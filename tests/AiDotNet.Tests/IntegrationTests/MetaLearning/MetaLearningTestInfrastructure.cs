@@ -296,21 +296,6 @@ internal sealed class ResetTrackingOptimizer : IGradientBasedOptimizer<double, M
     {
     }
 
-    public IFullModel<double, Matrix<double>, Vector<double>> ApplyGradients(Vector<double> gradients, IFullModel<double, Matrix<double>, Vector<double>> model)
-    {
-        LastComputedGradients = gradients;
-        return model;
-    }
-
-    public IFullModel<double, Matrix<double>, Vector<double>> ApplyGradients(
-        Vector<double> originalParameters,
-        Vector<double> gradients,
-        IFullModel<double, Matrix<double>, Vector<double>> model)
-    {
-        LastComputedGradients = gradients;
-        return ((IParameterizable<double, Matrix<double>, Vector<double>>)model).WithParameters(originalParameters);
-    }
-
     public Vector<double> ReverseUpdate(Vector<double> updatedParameters, Vector<double> appliedGradients)
     {
         return updatedParameters;
@@ -336,16 +321,6 @@ internal sealed class ResetTrackingOptimizer : IGradientBasedOptimizer<double, M
     }
 
     public bool SupportsGpuUpdate => false;
-
-    public void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException("GPU operations are not supported in ResetTrackingOptimizer.");
-    }
-
-    public void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException("GPU operations are not supported in ResetTrackingOptimizer.");
-    }
 
     public void DisposeGpuState()
     {

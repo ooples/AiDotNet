@@ -359,17 +359,4 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
             }
         }
     }
-
-    /// <summary>
-    /// Updates parameters on the GPU using vanilla SGD.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        backend.SgdUpdate(
-            parameters,
-            gradients,
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            0.0f, // No weight decay for basic SGD
-            parameterCount);
-    }
 }

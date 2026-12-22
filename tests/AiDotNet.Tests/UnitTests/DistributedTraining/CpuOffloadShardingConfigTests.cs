@@ -418,12 +418,8 @@ public class CpuOffloadShardingConfigTests
         public double GetCurrentLearningRate() => throw new NotSupportedException();
         public void Step(AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<T> context) => throw new NotSupportedException();
         public Vector<T> LastComputedGradients => throw new NotSupportedException();
-        public IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> gradients, IFullModel<T, TInput, TOutput> model) => throw new NotSupportedException();
-        public IFullModel<T, TInput, TOutput> ApplyGradients(Vector<T> originalParameters, Vector<T> gradients, IFullModel<T, TInput, TOutput> model) => throw new NotSupportedException();
         public Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients) => throw new NotSupportedException();
         public bool SupportsGpuUpdate => throw new NotSupportedException();
-        public void UpdateParametersGpu(AiDotNet.Tensors.Engines.DirectGpu.IGpuBuffer parameters, AiDotNet.Tensors.Engines.DirectGpu.IGpuBuffer gradients, int parameterCount, AiDotNet.Tensors.Engines.DirectGpu.IDirectGpuBackend backend) => throw new NotSupportedException();
-        public void InitializeGpuState(int parameterCount, AiDotNet.Tensors.Engines.DirectGpu.IDirectGpuBackend backend) => throw new NotSupportedException();
         public void DisposeGpuState() => throw new NotSupportedException();
     }
 }

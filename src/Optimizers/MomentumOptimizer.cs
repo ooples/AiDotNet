@@ -453,7 +453,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     }
 
     /// <summary>
-    /// Resets the legacy vector, per-parameter tape, and device-resident velocity state.
+    /// Resets the legacy vector, and per-parameter tape velocity state.
     /// </summary>
     /// <remarks>
     /// The base reset restores shared optimizer state, but momentum history belongs to this optimizer.
@@ -464,7 +464,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         base.Reset();
         _velocity = null;
         _tapeVelocity.Clear();
-        DisposeGpuState();
         InitializeAdaptiveParameters();
     }
 
@@ -616,59 +615,9 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for velocity state.
-    /// </summary>
-    private IGpuBuffer? _gpuVelocity;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes Momentum optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuVelocity != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuVelocity = backend.AllocateBuffer(zeros);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the SGD with momentum kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuVelocity == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.SgdMomentumUpdate(
-            parameters,
-            gradients,
-            (_gpuVelocity ?? throw new InvalidOperationException("_gpuVelocity is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)NumOps.ToDouble(CurrentMomentum),
-            0.0f, // Basic momentum doesn't have weight decay
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuVelocity?.Dispose();
-        _gpuVelocity = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }

@@ -333,22 +333,6 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
     }
 
     /// <summary>
-    /// Updates parameters using GPU-accelerated coordinate descent.
-    /// </summary>
-    /// <remarks>
-    /// Coordinate descent optimizes one coordinate at a time sequentially.
-    /// GPU implementation is not yet available because coordinate descent's sequential
-    /// nature doesn't parallelize well on GPU.
-    /// </remarks>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        throw new NotSupportedException(
-            "GPU-accelerated coordinate descent is not yet implemented. " +
-            "Coordinate descent's sequential per-coordinate updates don't parallelize well on GPU. " +
-            "Use CPU-based UpdateParameters or consider using Adam/AdamW for GPU-resident training.");
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters (learning rates and momentums) based on the optimization progress.
     /// </summary>
     /// <param name="currentStepData">Data from the current optimization step.</param>

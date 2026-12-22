@@ -365,19 +365,6 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
         return $"{baseKey}_MiniBatchGD_{_options.BatchSize}_{_options.MaxEpochs}";
     }
 
-    /// <summary>
-    /// Updates parameters on the GPU using vanilla SGD (same as SGD for parameter updates).
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        backend.SgdUpdate(
-            parameters,
-            gradients,
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            0.0f, // No weight decay
-            parameterCount);
-    }
-
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

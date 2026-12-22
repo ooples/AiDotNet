@@ -560,59 +560,9 @@ public partial class AdagradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     #region GPU Optimizer Support
 
     /// <summary>
-    /// GPU buffer for accumulated squared gradients.
-    /// </summary>
-    private IGpuBuffer? _gpuAccumulatedGrad;
-
-    /// <summary>
     /// Gets whether this optimizer supports GPU-accelerated parameter updates.
     /// </summary>
     public override bool SupportsGpuUpdate => true;
-
-    /// <summary>
-    /// Initializes Adagrad optimizer state on the GPU.
-    /// </summary>
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        if (_gpuStateInitialized && _gpuAccumulatedGrad != null)
-            return;
-
-        var zeros = new float[parameterCount];
-        _gpuAccumulatedGrad = backend.AllocateBuffer(zeros);
-
-        _gpuStateInitialized = true;
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using the Adagrad kernel.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuAccumulatedGrad == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        backend.AdagradUpdate(
-            parameters,
-            gradients,
-            (_gpuAccumulatedGrad ?? throw new InvalidOperationException("_gpuAccumulatedGrad is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Epsilon,
-            0.0f, // Adagrad doesn't have weight decay in these options
-            parameterCount
-        );
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuAccumulatedGrad?.Dispose();
-        _gpuAccumulatedGrad = null;
-        _gpuStateInitialized = false;
-    }
 
     #endregion
 }
