@@ -241,6 +241,39 @@ public class GaussianMixtureScikitLearnTests
         }
     }
 
+    /// <summary>
+    /// Files written by 0.236.1. Release 0.236.1 kept its own bound, a sum over the rows, and named the mixture's fields
+    /// after this class; they now belong to its base class.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("Full")]
+    [InlineData("Tied")]
+    [InlineData("Diagonal")]
+    [InlineData("Spherical")]
+    public async Task FilesOfAnOlderRelease_StillLoad(string type)
+    {
+        await Task.Yield();
+        var document = JObject.Parse(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData", "gaussian_mixture_0.236.1.json")));
+        var data = Matrix<double>(document, "data");
+        var saved = Field(document, "cases").Single(entry => Text(entry, "name") == type);
+
+        var loaded = new GaussianMixtureModel<double>();
+        loaded.Deserialize(Convert.FromBase64String(Text(saved, "file")));
+
+        Assert.Equal(type, ((GMMOptions<double>)loaded.GetOptions()).CovarianceType.ToString());
+        Assert.Equal(Numbers(saved, "weights"), loaded.Weights?.ToArray());
+        Assert.Equal(Numbers(saved, "firstMean"), loaded.Means?.GetRow(0).ToArray());
+        Assert.Equal(Number(saved, "lowerBound"), loaded.LowerBound);
+        Assert.Equal(Integers(saved, "labels"), Labels(loaded.Predict(data)));
+        Assert.Equal(2, loaded.PredictProba(data).Columns);
+
+        // Saving it again writes the new names.
+        var again = new GaussianMixtureModel<double>();
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(loaded.ScoreSamples(data).ToArray(), again.ScoreSamples(data).ToArray());
+    }
+
     /// <summary>Fits of one iteration that each go on from the last one are one fit of as many iterations.</summary>
     [Fact(Timeout = 120000)]
     public async Task WarmStart_GoesOnFromTheLastFit()
