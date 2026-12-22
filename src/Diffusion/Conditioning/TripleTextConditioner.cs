@@ -123,20 +123,6 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
         _t5Encoder = t5Encoder ?? throw new ArgumentNullException(nameof(t5Encoder));
     }
 
-    /// <summary>
-    /// Loads a paper-canonical SDXL-style triple encoder with its real
-    /// pretrained tokenizers from HuggingFace (CLIP-L + CLIP-G + T5).
-    /// </summary>
-    public static TripleTextConditioner<T> FromPretrained(
-        CLIPVariant clipLVariant = CLIPVariant.ViTL14,
-        CLIPVariant clipGVariant = CLIPVariant.ViTBigG14,
-        T5Variant t5Variant = T5Variant.XXL,
-        string? cacheDir = null) =>
-        new TripleTextConditioner<T>(
-            clipLEncoder: CLIPTextConditioner<T>.FromPretrained(clipLVariant, cacheDir: cacheDir),
-            clipGEncoder: CLIPTextConditioner<T>.FromPretrained(clipGVariant, cacheDir: cacheDir),
-            t5Encoder: T5TextConditioner<T>.FromPretrained(t5Variant, cacheDir: cacheDir));
-
     /// <inheritdoc />
     public override Tensor<T> Encode(Tensor<T> input)
     {
@@ -182,8 +168,8 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
         var t5Embeddings = _t5Encoder.EncodeText(t5Tokens);
 
         // Get pooled embeddings from both CLIP encoders
-        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings);
-        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings);
+        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings, clipLTokens);
+        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings, clipGTokens);
 
         // Concatenate pooled embeddings: [batchSize, clipL_dim + clipG_dim]
         var combinedPooled = ConcatenatePooledEmbeddings(clipLPooled, clipGPooled);
@@ -212,8 +198,8 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
         var clipLEmbeddings = _clipLEncoder.EncodeText(clipLTokens);
         var clipGEmbeddings = _clipGEncoder.EncodeText(clipGTokens);
 
-        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings);
-        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings);
+        var clipLPooled = _clipLEncoder.GetPooledEmbedding(clipLEmbeddings, clipLTokens);
+        var clipGPooled = _clipGEncoder.GetPooledEmbedding(clipGEmbeddings, clipGTokens);
 
         return ConcatenatePooledEmbeddings(clipLPooled, clipGPooled);
     }

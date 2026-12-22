@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Linq;
+using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -100,7 +101,11 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
         : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>())
     {
         Guard.NotNull(tokenizer);
-        if (options is not null) Options = options;
+        if (options is not null)
+        {
+            Options = options;
+            MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
+        }
         Tokenizer = tokenizer;
         MaxSequenceLength = maxSequenceLength;
         EmbeddingDimension = embeddingDimension;
@@ -131,11 +136,36 @@ public abstract partial class TextConditioningBase<T> : NeuralNetworkBase<T>, IC
 
     /// <inheritdoc />
     public virtual Tensor<T> Encode(Tensor<T> input) =>
-        EncodeCompiled(input, RunLayerStack);
+        OnEncoded(EncodeCompiled(input, RunLayerStack), input);
 
     /// <inheritdoc />
-    public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null) =>
-        RunLayerStack(tokenIds);
+    /// <remarks>
+    /// <paramref name="attentionMask"/> holds one value per token; zero marks padding, which no token then attends to. An
+    /// encoder that cannot hide padding throws for a mask with a zero in it.
+    /// </remarks>
+    public virtual Tensor<T> EncodeText(Tensor<T> tokenIds, Tensor<T>? attentionMask = null)
+    {
+        Guard.NotNull(tokenIds);
+        return OnEncoded(attentionMask is not null && HidesTokens(attentionMask, tokenIds)
+            ? EncodeMasked(tokenIds, attentionMask)
+            : RunLayerStack(tokenIds), tokenIds);
+    }
+
+    /// <summary>Encodes <paramref name="tokenIds"/> with the zero positions of <paramref name="attentionMask"/> hidden.</summary>
+    private protected virtual Tensor<T> EncodeMasked(Tensor<T> tokenIds, Tensor<T> attentionMask) =>
+        throw new NotSupportedException(
+            $"{GetType().Name} cannot hide padding from its attention. Encode each prompt without padding instead of passing a mask.");
+
+    /// <summary>Called with every encoding before it is returned, and the ids it came from.</summary>
+    private protected virtual Tensor<T> OnEncoded(Tensor<T> encoded, Tensor<T> tokenIds) => encoded;
+
+    private bool HidesTokens(Tensor<T> attentionMask, Tensor<T> tokenIds)
+    {
+        if (attentionMask.Length != tokenIds.Length)
+            throw new ArgumentException(
+                $"The attention mask holds {attentionMask.Length} values for {tokenIds.Length} token ids.", nameof(attentionMask));
+        return attentionMask.ToArray().Any(value => NumOps.ToDouble(value) == 0.0);
+    }
 
     /// <summary>
     /// PyTorch-style direct forward pass: walk the inherited
