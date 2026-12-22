@@ -139,6 +139,54 @@ public class PausedRunTests
         });
     }
 
+    /// <summary>A schedule that changes the rate at every batch, in compiled and in eager training.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASavedRun_KeepsAScheduleThatStepsPerBatch(bool compiled)
+    {
+        await Task.Yield();
+        var previous = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+            ASavedRunEqualsOneRun("AdamOptimizer`3", Network<float>(), options =>
+            {
+                Set(options, "LearningRateScheduler", new StepLRScheduler(0.02, stepSize: 4, gamma: 0.8));
+                Set(options, "SchedulerStepMode", SchedulerStepMode.StepPerBatch);
+            });
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(previous);
+        }
+    }
+
+    /// <summary>Layers that keep a random generator in a field of their own.</summary>
+    [Fact]
+    public void TheRandomStreamsOfALayer_AreRestored()
+    {
+        var layer = new GraphAttentionLayer<double>(4, 4) { RandomSeed = 3 };
+        var other = new GraphAttentionLayer<double>(4, 4) { RandomSeed = 8 };
+        var field = typeof(GraphAttentionLayer<double>).GetField(
+            "_random", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The layer keeps its generator in another field.");
+        Random Of(GraphAttentionLayer<double> owner) => Assert.IsAssignableFrom<Random>(field.GetValue(owner));
+        for (int i = 0; i < 5; i++) Of(layer).Next();
+
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        layer.SaveRandomStreams(writer);
+        writer.Flush();
+        stream.Position = 0;
+        other.LoadRandomStreams(new BinaryReader(stream));
+
+        Assert.Equal(3, other.RandomSeed);
+        Assert.Equal(
+            Enumerable.Range(0, 8).Select(_ => Of(layer).Next()).ToArray(),
+            Enumerable.Range(0, 8).Select(_ => Of(other).Next()).ToArray());
+    }
+
     private static void ASavedRunEqualsOneRun<T>(
         string name, FeedForwardNeuralNetwork<T> start, Action<object>? configure = null)
     {
