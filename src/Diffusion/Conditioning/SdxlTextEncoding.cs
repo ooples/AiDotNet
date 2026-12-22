@@ -3,7 +3,7 @@ using AiDotNet.Interfaces;
 namespace AiDotNet.Diffusion.Conditioning;
 
 /// <summary>
-/// One text encoder's contribution to SDXL, as diffusers' <c>encode_prompt</c> takes it: the U-Net's cross-attention reads
+/// One text encoder's contribution to SDXL or Stable Diffusion 3, as diffusers' <c>encode_prompt</c> takes it: the denoiser reads
 /// the output of the second-to-last block, before the final norm, while pooling reads the final normalized state.
 /// </summary>
 /// <remarks>Only a CLIP conditioner running its own encoder has a second-to-last block to read. Any other conditioner

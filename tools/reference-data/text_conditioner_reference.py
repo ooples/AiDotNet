@@ -1,11 +1,14 @@
 """CLIP, SigLIP and T5 text encoder references: Hugging Face transformers, run in float64 on CPU.
 
-Five small random models, state dict recorded, over the same padded ids:
+Six small random models, state dict recorded, over the same padded ids:
   clip_quick  CLIPTextModelWithProjection, quick GELU, legacy eos_token_id 2 (OpenAI's ViT-L/14 configuration)
   clip_gelu   CLIPTextModelWithProjection, exact GELU, a real eos_token_id, other epsilon and feed-forward width (OpenCLIP)
   siglip      SiglipTextModel, tanh GELU, no causal mask, a head with bias over the last position
   t5_v11      T5EncoderModel, gated GELU, heads * d_kv != d_model (T5 v1.1)
   t5_v10      T5EncoderModel, ReLU, 8 buckets and maximum distance 6 (original T5)
+  t5_wide     T5EncoderModel wider than two CLIP encoders together, for the sd3 case
+
+sd3 is diffusers' StableDiffusion3Pipeline.encode_prompt over clip_quick, clip_gelu and t5_wide, with and without T5.
 
 Each records the output without and with an attention mask, CLIP's and SigLIP's hidden states and pooled output, and
 one SGD step (lr 0.05) on the loss mean((output - target)^2), plus mean(pooled^2) where there is one: loss, every gradient, every updated weight, loss after.
@@ -96,6 +99,38 @@ def record(model, ids, mask, pooled_name, generator):
     return result
 
 
+def stable_diffusion_3(clip_l, clip_g, t5):
+    """The pipeline's own encode_prompt; its tokenizers return fixed ids, which the fixture records."""
+    import types
+    import torch
+    from diffusers import StableDiffusion3Pipeline as Pipeline
+    ids = {
+        "clip_l": torch.tensor([[14, 3, 7, 15, 15, 15, 15, 15, 15], [14, 5, 9, 2, 6, 15, 15, 15, 15]]),
+        "clip_g": torch.tensor([[14, 3, 7, 15, 0, 0, 0, 0, 0], [14, 5, 9, 2, 6, 15, 0, 0, 0]]),
+        "t5": torch.tensor([[4, 9, 3, 12, 7, 5, 8, 1, 0, 0], [6, 2, 11, 1, 0, 0, 0, 0, 0, 0]]),
+    }
+
+    class Encoder(Pipeline):
+        def __init__(self, text_encoder_3):
+            for name, value in dict(
+                text_encoder=clip_l, text_encoder_2=clip_g, text_encoder_3=text_encoder_3, tokenizer_max_length=9,
+                transformer=types.SimpleNamespace(config=types.SimpleNamespace(joint_attention_dim=t5.config.d_model)),
+                **{n: (lambda *_, key=key, **__: types.SimpleNamespace(input_ids=ids[key]))
+                   for n, key in (("tokenizer", "clip_l"), ("tokenizer_2", "clip_g"), ("tokenizer_3", "t5"))},
+            ).items():
+                object.__setattr__(self, name, value)
+
+    result = {name: value.flatten().tolist() for name, value in ids.items()}
+    for suffix, encoder in (("", t5), ("_without_t5", None)):
+        with torch.no_grad():
+            sequence, _, pooled, _ = Encoder(encoder).encode_prompt(
+                ["a", "b"], None, None, device=torch.device("cpu"), do_classifier_free_guidance=False, max_sequence_length=10)
+        result["sequence" + suffix] = flat(sequence)
+        result["shape" + suffix] = list(sequence.shape)
+        result["pooled" + suffix] = flat(pooled)
+    return result
+
+
 def compute():
     import torch
     from transformers import CLIPTextConfig, CLIPTextModelWithProjection, SiglipTextConfig, SiglipTextModel, T5Config, T5EncoderModel
@@ -103,7 +138,7 @@ def compute():
     torch.set_num_threads(4)
     patch_float64()
     generator = torch.Generator().manual_seed(29)
-    result = {}
+    result, models = {}, {}
     # The end token is the largest id; the padding after it repeats it (row 0) or is id 0 (row 1), so that pooling the last
     # position, or the last end token, gives another answer.
     clip_ids = torch.tensor([[14, 3, 7, 15, 15, 15, 15], [14, 5, 9, 2, 6, 15, 0]])
@@ -118,6 +153,7 @@ def compute():
         model = CLIPTextModelWithProjection(config).double().eval()
         randomize(model, generator)
         result[name] = record(model, clip_ids, clip_mask, "text_embeds", generator)
+        models[name] = model
 
     config = SiglipTextConfig(**{k: v for k, v in common.items() if k not in ("bos_token_id", "pad_token_id")},
                               hidden_act="gelu_pytorch_tanh", intermediate_size=20, projection_size=5)
@@ -132,11 +168,19 @@ def compute():
                         relative_attention_num_buckets=32, relative_attention_max_distance=128)),
         ("t5_v10", dict(d_model=8, d_ff=16, d_kv=4, num_heads=2, feed_forward_proj="relu", layer_norm_epsilon=1e-3,
                         relative_attention_num_buckets=8, relative_attention_max_distance=6)),
+        ("t5_wide", dict(d_model=28, d_ff=16, d_kv=4, num_heads=2, feed_forward_proj="gated-gelu",
+                         relative_attention_num_buckets=32, relative_attention_max_distance=128)),
     ):
         config = T5Config(vocab_size=16, num_layers=2, dropout_rate=0.1, **extra)
         model = T5EncoderModel(config).double().eval()
         randomize(model, generator)
         result[name] = record(model, t5_ids, t5_mask, None, generator)
+        models[name] = model
+    # record takes a training step; go back to the weights it recorded.
+    for name, model in models.items():
+        shapes = result[name]["shapes"]
+        model.load_state_dict({k: torch.tensor(v).reshape(shapes[k]) for k, v in result[name]["state"].items()}, strict=False)
+    result["sd3"] = stable_diffusion_3(models["clip_quick"], models["clip_gelu"], models["t5_wide"])
     return result
 
 
@@ -162,7 +206,7 @@ def main():
         import torch
         state = result["t5_v10"]["state"]
         torch.save({k: torch.tensor(v, dtype=torch.float32).reshape(result["t5_v10"]["shapes"][k]) for k, v in state.items()}, BIN_FIXTURE)
-        print("wrote", {k: (v["loss"], v["loss_after"]) for k, v in result.items()})
+        print("wrote", {k: (v["loss"], v["loss_after"]) for k, v in result.items() if "loss" in v})
         return
     with open(FIXTURE, encoding="utf-8") as f:
         bad = differs(json.load(f), result)

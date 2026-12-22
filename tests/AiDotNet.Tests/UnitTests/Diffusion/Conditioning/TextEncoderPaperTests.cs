@@ -8,6 +8,49 @@ using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Diffusion.Conditioning;
 
+/// <summary>Stable Diffusion 3's combined text conditioning against diffusers' StableDiffusion3Pipeline.encode_prompt.</summary>
+public class TripleTextConditionerPaperTests
+{
+    private const int ClipLength = 9, T5Length = 10, Width = 28;
+
+    [Theory(Timeout = 300000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task JointSequenceAndPooledText_MatchTheReference(bool withT5)
+    {
+        await Task.Yield();
+        using var clipL = new TextEncoderReference("clip_quick");
+        using var clipG = new TextEncoderReference("clip_gelu");
+        using var t5 = new TextEncoderReference("t5_wide");
+        var tokenizer = TextEncoderReference.Tokenizer();
+        CLIPTextConditioner<double> Clip(TextEncoderReference reference) =>
+            new(tokenizer, options: new CLIPTextConditionerOptions { Pretrained = reference.Checkpoint() });
+        var model = withT5
+            ? new TripleTextConditioner<double>(Clip(clipL), Clip(clipG), new T5TextConditioner<double>(tokenizer,
+                options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint(), MaxSequenceLength = T5Length }))
+            : new TripleTextConditioner<double>(Clip(clipL), Clip(clipG), Width, T5Length);
+
+        var expected = TextEncoderReference.Combination("sd3");
+        var ids = new[] { ("clip_l", ClipLength), ("clip_g", ClipLength), ("t5", T5Length) }.Take(withT5 ? 3 : 2)
+            .Select(part => (Values: TextEncoderReference.Values(expected, part.Item1), Length: part.Item2)).ToArray();
+        var rows = Enumerable.Range(0, 2).SelectMany(b => ids.SelectMany(part => part.Values.Skip(b * part.Length).Take(part.Length))).ToArray();
+        var sequence = model.EncodeText(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(
+            new[] { 2, rows.Length / 2 }, new AiDotNet.Tensors.LinearAlgebra.Vector<double>(rows)));
+
+        string suffix = withT5 ? string.Empty : "_without_t5";
+        Assert.Equal(new[] { 2, ClipLength + T5Length, Width }, sequence.Shape.ToArray());
+        TextEncoderReference.Same(TextEncoderReference.Values(expected, "sequence" + suffix), sequence, "sequence");
+        TextEncoderReference.Same(TextEncoderReference.Values(expected, "pooled" + suffix), model.GetPooledEmbedding(sequence), "pooled");
+        Assert.Throws<ArgumentException>(() => model.GetPooledEmbedding(sequence.Clone()));
+
+        // The prompt route a diffusion model takes gives the same tensors as encoding with all encoders at once.
+        var (prompt, pooled) = model.EncodeTriple("a cat");
+        Assert.Equal(prompt.ToArray(), model.EncodeText(model.Tokenize("a cat")).ToArray());
+        Assert.Equal(pooled.ToArray(), model.GetCombinedPooledEmbedding("a cat").ToArray());
+        Assert.Equal(model.EncodeTriple(string.Empty).SequenceEmbeddings.ToArray(), model.GetUnconditionalEmbedding(1).ToArray());
+    }
+}
+
 /// <summary>CLIP's text encoder against Hugging Face's CLIPTextModelWithProjection.</summary>
 public class CLIPTextConditionerPaperTests
 {
