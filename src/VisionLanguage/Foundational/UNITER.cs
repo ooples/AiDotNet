@@ -65,10 +65,10 @@ public partial class UNITER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusi
     private readonly UNITEROptions _options;
 
     // The configured warmup start, or LearningRate / WarmupSteps when none is set.
-    private static double WarmupInitialLearningRateOrDefault(UNITEROptions options)
+    private double WarmupInitialLearningRateOrDefault(UNITEROptions options)
     {
         double? configured = options.WarmupInitialLearningRate;
-        return configured ?? options.LearningRate / System.Math.Max(1, options.WarmupSteps);
+        return configured ?? PaperOptimizerFactory.LearningRateFor(this, options) / System.Math.Max(1, options.WarmupSteps);
     }
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -130,8 +130,8 @@ public partial class UNITER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusi
                     // global-norm clipping. Previously this configured optimizer was
                     // never passed to TrainWithTape, which silently substituted the
                     // framework's generic Adam at 1e-3.
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                     Beta1 = 0.9,
                     Beta2 = 0.98,
                     Epsilon = 1e-6,
@@ -139,7 +139,7 @@ public partial class UNITER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusi
                     MaxGradientNorm = _options.MaxGradientNorm,
                     SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
                     LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                        baseLearningRate: _options.LearningRate,
+                        baseLearningRate: PaperOptimizerFactory.LearningRateFor(this, _options),
                         warmupSteps: _options.WarmupSteps,
                         totalSteps: _options.TotalTrainingSteps,
                         warmupInitLr: WarmupInitialLearningRateOrDefault(_options),

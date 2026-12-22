@@ -111,9 +111,9 @@ public partial class Oscar<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
     {
         _options = options ?? new OscarOptions();
         Options = _options;
-        if (_options.LearningRate <= 0.0 || double.IsNaN(_options.LearningRate) || double.IsInfinity(_options.LearningRate))
+        if (_options.LearningRate is { } rate && (rate <= 0.0 || double.IsNaN(rate) || double.IsInfinity(rate)))
             throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be finite and greater than zero.");
-        if (_options.WeightDecay < 0.0 || double.IsNaN(_options.WeightDecay) || double.IsInfinity(_options.WeightDecay))
+        if (_options.WeightDecay is { } decay && (decay < 0.0 || double.IsNaN(decay) || double.IsInfinity(decay)))
             throw new ArgumentOutOfRangeException(nameof(options), "WeightDecay must be finite and non-negative.");
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -121,8 +121,8 @@ public partial class Oscar<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
                 this,
                 new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options)
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

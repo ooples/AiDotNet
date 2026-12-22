@@ -307,7 +307,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public AdamOptimizer(
         IFullModel<T, TInput, TOutput>? model,
         AdamOptimizerOptions<T, TInput, TOutput>? options = null)
-        : base(model, options ?? new())
+        : base(model, options ?? PaperOptimizerFactory.DefaultOptionsFor(model, new AdamOptimizerOptions<T, TInput, TOutput>()))
     {
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;

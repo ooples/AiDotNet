@@ -313,8 +313,8 @@ public partial class Helix<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate,
-                WeightDecay = _options.WeightDecay,
+                InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
             });
 
     protected override void InitializeLayers()

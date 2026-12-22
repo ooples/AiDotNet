@@ -115,8 +115,8 @@ public partial class VisualBERT<T> : VisionLanguageModelBase<T>, IVisionLanguage
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

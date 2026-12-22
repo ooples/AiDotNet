@@ -154,11 +154,11 @@ public partial class DFNCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVision
                     this,
                     new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                     {
-                        InitialLearningRate = 5e-4,
+                        InitialLearningRate = _options.LearningRate ?? 5e-4,
                         Beta1 = 0.9,
                         Beta2 = 0.98,
                         Epsilon = 1e-6,
-                        WeightDecay = 0.2,
+                        WeightDecay = _options.WeightDecay ?? 0.2,
                     }
                 ));
         base.ImageSize = _options.ImageSize;

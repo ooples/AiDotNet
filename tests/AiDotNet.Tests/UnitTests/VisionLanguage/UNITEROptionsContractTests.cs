@@ -14,8 +14,8 @@ public sealed class UNITEROptionsContractTests
         await Task.Yield();
         var options = new UNITEROptions();
 
-        Assert.Equal(5e-5, options.LearningRate, precision: 12);
-        Assert.Equal(0.01, options.WeightDecay, precision: 12);
+        Assert.Equal(5e-5, options.LearningRate);
+        Assert.Equal(0.01, options.WeightDecay);
         Assert.Equal(10_000, options.WarmupSteps);
         Assert.Equal(200_000, options.TotalTrainingSteps);
         Assert.Null(options.WarmupInitialLearningRate);

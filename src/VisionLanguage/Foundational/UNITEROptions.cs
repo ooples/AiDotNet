@@ -92,10 +92,10 @@ public class UNITEROptions : FoundationalVLMOptions
     /// </exception>
     public void Validate()
     {
-        if (!IsFinite(LearningRate) || LearningRate <= 0.0)
+        if (LearningRate is { } rate && (!IsFinite(rate) || rate <= 0.0))
             throw new ArgumentOutOfRangeException(nameof(LearningRate), LearningRate,
                 "LearningRate must be finite and greater than zero.");
-        if (!IsFinite(WeightDecay) || WeightDecay < 0.0)
+        if (WeightDecay is { } decay && (!IsFinite(decay) || decay < 0.0))
             throw new ArgumentOutOfRangeException(nameof(WeightDecay), WeightDecay,
                 "WeightDecay must be finite and non-negative.");
         if (WarmupSteps < 0)

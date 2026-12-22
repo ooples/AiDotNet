@@ -111,11 +111,11 @@ public partial class ViLT<T> : VisionLanguageModelBase<T>, IVisionLanguageFusion
                     // Official ViLT pre-training uses AdamW at 1e-4 with a
                     // 2,500-step warmup over 25,000 steps and 0.01 weight decay.
                     // The old parameterless AdamW silently trained at 1e-3.
-                    InitialLearningRate = _options.LearningRate,
-                    WeightDecay = _options.WeightDecay,
+                    InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
+                    WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
                     SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
                     LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                        baseLearningRate: _options.LearningRate,
+                        baseLearningRate: PaperOptimizerFactory.LearningRateFor(this, _options),
                         warmupSteps: _options.WarmupSteps,
                         totalSteps: _options.TotalTrainingSteps,
                         warmupInitLr: _options.WarmupInitialLearningRate,
