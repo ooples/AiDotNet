@@ -125,7 +125,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Fingerprinting.ConformerFPOptions.SegmentDurationSec",
             "AiDotNet.Audio.Fingerprinting.ConformerFPOptions.Temperature",
             "AiDotNet.Audio.Fingerprinting.GraFPrintOptions.DisableFusedOptimizerStep",
-            "AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentDurationSec",
+            "AiDotNet.Audio.Fingerprinting.GraFPrintOptions.NumAttentionHeads",
             "AiDotNet.Audio.Fingerprinting.NeuralFPOptions.DropoutRate",
             "AiDotNet.Audio.Fingerprinting.PeakNetFPOptions.PeakNeighborhood",
             "AiDotNet.Audio.Fingerprinting.PeakNetFPOptions.SegmentDurationSec",

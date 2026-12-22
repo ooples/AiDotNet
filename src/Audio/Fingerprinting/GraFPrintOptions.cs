@@ -37,7 +37,14 @@ public class GraFPrintOptions : ModelOptions
     public int HopLength { get; set; } = 512;
 
     /// <summary>Gets or sets the segment duration in seconds.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe gives spectrograms, not recordings. GraFPrintPaperTests.Segments_MatchTheReference checks it.")]
     public double SegmentDurationSec { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the part of a segment that the next one repeats. Every segment of a recording has its own fingerprint.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe gives spectrograms, not recordings. GraFPrintPaperTests.Recordings_AreFoundByTheirSegments checks it.")]
+    public double SegmentOverlap { get; set; } = 0.9;
 
     #endregion
 
@@ -53,6 +60,7 @@ public class GraFPrintOptions : ModelOptions
     public int NumGnnLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the number of graph attention heads.</summary>
+    [Obsolete("GraFPrint has no attention. This value is ignored.")]
     public int NumAttentionHeads { get; set; } = 4;
 
     /// <summary>Gets or sets the k-nearest neighbors for graph construction.</summary>
@@ -74,7 +82,7 @@ public class GraFPrintOptions : ModelOptions
     public int ProjectionExpansion { get; set; } = 32;
 
     /// <summary>Gets or sets the maximum stochastic-depth rate across graph blocks.</summary>
-    public double DropoutRate { get; set; } = 0.1;
+    public double DropoutRate { get; set; }
 
     /// <summary>
     /// Optional global L2 gradient clipping threshold. The official GraFPrint

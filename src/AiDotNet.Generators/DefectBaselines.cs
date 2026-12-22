@@ -117,7 +117,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.Fingerprinting.ASTModel<T>",
             "global::AiDotNet.Audio.Fingerprinting.CLAPModel<T>",
             "global::AiDotNet.Audio.Fingerprinting.ConformerFP<T>",
-            "global::AiDotNet.Audio.Fingerprinting.GraFPrint<T>",
             "global::AiDotNet.Audio.Fingerprinting.PANNsModel<T>",
             "global::AiDotNet.Audio.Fingerprinting.PeakNetFP<T>",
             "global::AiDotNet.Audio.Foundations.HuBERT<T>",

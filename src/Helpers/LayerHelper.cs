@@ -21116,6 +21116,7 @@ public static partial class LayerHelper<T>
             nonlinearityForInit: relu,
             biasMode: BiasMode.Always);
         yield return new GraFPrintFrequencyStrideLayer<T>(peakStride);
+        yield return new GraFPrintNodesLayer<T>();
 
         // Official tiny-encoder widths [64,128,256,512], scaled from the existing
         // GnnHiddenDim option (256 is the published tiny configuration).
@@ -21142,7 +21143,6 @@ public static partial class LayerHelper<T>
         yield return new ActivationLayer<T>(leaky);
 
         int blockIndex = 0;
-        int maxDilation = Math.Max(1, 128 / kNeighbors);
         for (int stage = 0; stage < channels.Length; stage++)
         {
             if (stage > 0)
@@ -21157,12 +21157,12 @@ public static partial class LayerHelper<T>
 
             for (int block = 0; block < blockCounts[stage]; block++)
             {
-                int dilation = Math.Min(blockIndex / 4 + 1, maxDilation);
                 double dropPath = totalBlocks > 1
                     ? dropoutRate * blockIndex / (totalBlocks - 1)
                     : 0.0;
+                // The authors' code means to spread the neighbors out with depth, but its counter stays at zero: they are always the nearest.
                 yield return new GraFPrintGraphBlockLayer<T>(
-                    channels[stage], kNeighbors, dilation, dropPath);
+                    channels[stage], kNeighbors, dilation: 1, dropPath);
                 blockIndex++;
             }
         }

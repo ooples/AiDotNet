@@ -30340,3 +30340,5 @@ AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.get -> double
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.set -> void
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.get -> int
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.set -> void
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.set -> void
