@@ -4,6 +4,7 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -48,7 +49,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// var events = new Vector&lt;int&gt;(new int[] { 1, 0, 1, 0, 1, 1 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new RandomSurvivalForest&lt;double&gt;(numTrees: 100, maxDepth: 10))
+///     .ConfigureModel(new RandomSurvivalForest&lt;double&gt;(new RandomSurvivalForestOptions { NumTrees = 100, MaxDepth = 10 }))
 ///     .Build(features, times, events);
 ///
 /// var risk = result.Predict(features);
@@ -65,30 +66,32 @@ namespace AiDotNet.SurvivalAnalysis;
 [ResearchPaper("Random Survival Forests", "https://doi.org/10.1214/08-AOAS169", Year = 2008, Authors = "Hemant Ishwaran, Udaya B. Kogalur, Eugene H. Blackstone, Michael S. Lauer")]
 public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 {
+    private readonly RandomSurvivalForestOptions _options;
+
     /// <summary>
     /// Gets the number of trees in the forest.
     /// </summary>
-    public int NumTrees { get; }
+    public int NumTrees => _options.NumTrees;
 
     /// <summary>
     /// Gets the maximum depth of each tree.
     /// </summary>
-    public int MaxDepth { get; }
+    public int MaxDepth => _options.MaxDepth;
 
     /// <summary>
     /// Gets the minimum samples per leaf.
     /// </summary>
-    public int MinSamplesLeaf { get; }
+    public int MinSamplesLeaf => _options.MinSamplesLeaf;
 
     /// <summary>
-    /// Gets the number of features to consider at each split.
+    /// Gets the number of features to consider at each split: the setting, or after training the number that was used.
     /// </summary>
     public int MaxFeatures { get; private set; }
 
     /// <summary>
     /// Gets whether each tree is grown on a bootstrap sample (true, as in Ishwaran et al.) or on the full data.
     /// </summary>
-    public bool Bootstrap { get; }
+    public bool Bootstrap => _options.Bootstrap;
 
     /// <summary>
     /// Random generator for reproducibility.
@@ -116,33 +119,16 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>
     /// Creates a new Random Survival Forest.
     /// </summary>
-    /// <param name="numTrees">Number of trees (default: 100).</param>
-    /// <param name="maxDepth">Maximum tree depth (default: 10).</param>
-    /// <param name="minSamplesLeaf">Minimum samples per leaf (default: 6).</param>
-    /// <param name="maxFeatures">Features to consider at each split (default: 0 = sqrt(p)).</param>
-    /// <param name="seed">Random seed for reproducibility.</param>
-    /// <param name="bootstrap">Grow each tree on a bootstrap sample (default: true, as in Ishwaran et al.).</param>
-    public RandomSurvivalForest(
-        int numTrees = 100,
-        int maxDepth = 10,
-        int minSamplesLeaf = 6,
-        int maxFeatures = 0,
-        int? seed = null,
-        bool bootstrap = true) : base()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    public RandomSurvivalForest(RandomSurvivalForestOptions? options = null)
+        : base(options ?? new RandomSurvivalForestOptions())
     {
-        if (numTrees < 1)
-            throw new ArgumentOutOfRangeException(nameof(numTrees), "Must have at least 1 tree.");
-        if (maxDepth < 1)
-            throw new ArgumentOutOfRangeException(nameof(maxDepth), "Max depth must be at least 1.");
-        if (minSamplesLeaf < 1)
-            throw new ArgumentOutOfRangeException(nameof(minSamplesLeaf), "Min samples per leaf must be at least 1.");
-
-        NumTrees = numTrees;
-        MaxDepth = maxDepth;
-        MinSamplesLeaf = minSamplesLeaf;
-        MaxFeatures = maxFeatures;
-        Bootstrap = bootstrap;
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _options = (RandomSurvivalForestOptions)SurvivalOptions;
+        MaxFeatures = _options.MaxFeatures;
+        _random = _options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -154,10 +140,8 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         int n = x.Rows;
         int p = x.Columns;
 
-        // Set max features if not specified
-        if (MaxFeatures <= 0)
-            MaxFeatures = (int)Math.Ceiling(Math.Sqrt(p));
-        MaxFeatures = Math.Min(MaxFeatures, p);
+        // From the setting, not from an earlier training, whose data may have had another number of features.
+        MaxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : (int)Math.Ceiling(Math.Sqrt(p)), p);
 
         var features = Tensor<T>.FromMatrix(x);
         var timeTensor = times.AsTensor();
@@ -750,7 +734,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        return new RandomSurvivalForest<T>(NumTrees, MaxDepth, MinSamplesLeaf, MaxFeatures, bootstrap: Bootstrap);
+        return new RandomSurvivalForest<T>(new RandomSurvivalForestOptions(_options));
     }
 
     /// <summary>

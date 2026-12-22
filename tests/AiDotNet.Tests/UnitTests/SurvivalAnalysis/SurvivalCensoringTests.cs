@@ -188,8 +188,8 @@ public class SurvivalCensoringTests
         var ex = Assert.Throws<ArgumentException>(
             () => new KaplanMeierEstimator<double>().Train(plainCovariates, Times()));
 
-        Assert.Contains("must be 0 or 1", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("move it", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("must hold 0 or 1", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Set EventColumn", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

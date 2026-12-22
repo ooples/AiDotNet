@@ -4,6 +4,7 @@ using AiDotNet.LinearAlgebra;
 using AiDotNet.Tensors.LinearAlgebra;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -74,6 +75,8 @@ namespace AiDotNet.SurvivalAnalysis;
 [ResearchPaper("Nonparametric Estimation from Incomplete Observations", "https://doi.org/10.2307/2281868", Year = 1958, Authors = "Edward L. Kaplan, Paul Meier")]
 public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
 {
+    private readonly KaplanMeierEstimatorOptions _options;
+
 
     /// <inheritdoc />
     /// <remarks>The estimated survival curve. Kaplan-Meier is non-parametric, so the curve IS the fitted state; the hand-written restore also refreshed BaselineSurvivalFunction from it, which is kept.</remarks>
@@ -110,9 +113,11 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the KaplanMeierEstimator class.
     /// </summary>
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Kaplan-Meier has no parameters to set - it's a non-parametric
+    /// <b>For Beginners:</b> Kaplan-Meier has no parameters to tune - it's a non-parametric
     /// method that estimates the survival curve directly from the data.
     ///
     /// Usage:
@@ -124,8 +129,10 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// </code>
     /// </para>
     /// </remarks>
-    public KaplanMeierEstimator()
+    public KaplanMeierEstimator(KaplanMeierEstimatorOptions? options = null)
+        : base(options ?? new KaplanMeierEstimatorOptions())
     {
+        _options = (KaplanMeierEstimatorOptions)SurvivalOptions;
     }
 
     /// <summary>
@@ -302,7 +309,7 @@ public partial class KaplanMeierEstimator<T> : SurvivalModelBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new KaplanMeierEstimator<T>();
+        var newModel = new KaplanMeierEstimator<T>(new KaplanMeierEstimatorOptions(_options));
         newModel.SetParameters(parameters);
         return newModel;
     }

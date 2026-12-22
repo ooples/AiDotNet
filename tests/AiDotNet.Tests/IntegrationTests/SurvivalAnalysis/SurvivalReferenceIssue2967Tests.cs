@@ -49,7 +49,7 @@ public class SurvivalReferenceIssue2967Tests
         await Task.Yield();
         var (x, weeks, arrests) = RossiRecidivismData.Load();
 
-        var cox = new CoxProportionalHazards<double>(ties: CoxTieMethod.Breslow);
+        var cox = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { Ties = CoxTieMethod.Breslow });
         cox.FitSurvival(x, weeks, arrests);
         var coefficients = cox.GetCoefficients();
         Assert.NotNull(coefficients);

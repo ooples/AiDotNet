@@ -5,6 +5,7 @@ using AiDotNet.Interfaces;
 using Newtonsoft.Json;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Options;
 namespace AiDotNet.SurvivalAnalysis;
 
 /// <summary>
@@ -50,7 +51,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// var events = new Vector&lt;int&gt;(new int[] { 1, 0, 1, 0, 1, 1 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new LogNormalAFT&lt;double&gt;(maxIterations: 100, tolerance: 1e-6))
+///     .ConfigureModel(new LogNormalAFT&lt;double&gt;(new LogNormalAFTOptions { MaxIterations = 100, Tolerance = 1e-6 }))
 ///     .Build(features, times, events);
 ///
 /// var risk = result.Predict(features);
@@ -104,25 +105,27 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     /// </summary>
     public T Scale { get; private set; }
 
+    private readonly LogNormalAFTOptions _options;
+
     /// <summary>
     /// Gets the maximum iterations for optimization.
     /// </summary>
-    public int MaxIterations { get; }
+    public int MaxIterations => _options.MaxIterations;
 
     /// <summary>
     /// Gets the tolerance for convergence.
     /// </summary>
-    public double Tolerance { get; }
+    public double Tolerance => _options.Tolerance;
 
     /// <summary>
     /// Creates a new Log-Normal AFT model.
     /// </summary>
-    /// <param name="maxIterations">Maximum iterations for optimization (default: 100).</param>
-    /// <param name="tolerance">Convergence tolerance (default: 1e-6).</param>
-    public LogNormalAFT(int maxIterations = 100, double tolerance = 1e-6) : base()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    public LogNormalAFT(LogNormalAFTOptions? options = null)
+        : base(options ?? new LogNormalAFTOptions())
     {
-        MaxIterations = maxIterations;
-        Tolerance = tolerance;
+        _options = (LogNormalAFTOptions)SurvivalOptions;
         Intercept = NumOps.Zero;
         Scale = NumOps.One;
     }
@@ -325,7 +328,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new LogNormalAFT<T>(MaxIterations, Tolerance);
+        var copy = new LogNormalAFT<T>(new LogNormalAFTOptions(_options));
         copy.SetParameters(parameters);
         return copy;
     }

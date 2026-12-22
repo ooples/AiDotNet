@@ -1,0 +1,110 @@
+using Newtonsoft.Json;
+
+namespace AiDotNet.Models.Options;
+
+/// <summary>
+/// The settings every survival model shares: which column of the training data says whether the event happened.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The event column is used by <c>Train(x, y)</c>, where <c>y</c> holds the times. Events passed separately, as in
+/// <c>Build(features, times, events)</c> or <c>FitSurvival(x, times, events)</c>, are used as they are.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Survival data says how long each subject was followed and whether the event was seen in that
+/// time. This tells the model where to find the second part.
+/// </para>
+/// </remarks>
+public class SurvivalModelOptions : ModelOptions
+{
+    private int? _eventColumn;
+
+    /// <summary>Creates the default settings: the first column holds the events.</summary>
+    public SurvivalModelOptions()
+    {
+    }
+
+    /// <summary>Creates a copy of other settings.</summary>
+    /// <param name="other">The settings to copy.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="other"/> is null.</exception>
+    public SurvivalModelOptions(SurvivalModelOptions other)
+        : base(other)
+    {
+        _eventColumn = other._eventColumn;
+        EventColumnSpecified = other.EventColumnSpecified;
+        EventColumnName = other.EventColumnName;
+    }
+
+    /// <summary>
+    /// Gets or sets the column of <c>x</c> that holds the events, counted from 0.
+    /// </summary>
+    /// <value>0, the first column, by default. Null means that every event happened, so no column is read.</value>
+    /// <remarks>
+    /// <para>
+    /// The column holds 1 where the event was observed and 0 where the subject was censored. Anything else is
+    /// refused. A 0/1 feature in this column can't be told apart from events, so check the layout of your data.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> "Censored" means the study ended, or the subject left, before the event was seen. Use null
+    /// only when you saw the event for every subject.
+    /// </para>
+    /// </remarks>
+    public int? EventColumn
+    {
+        get => EventColumnSpecified ? _eventColumn : 0;
+        set
+        {
+            _eventColumn = value;
+            EventColumnSpecified = true;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="EventColumn"/> was set, so that its default doesn't contradict <see cref="EventColumnName"/>.
+    /// </summary>
+    /// <remarks>
+    /// Json.NET leaves <see cref="EventColumn"/> out while this is false and sets it when it reads the column: it looks
+    /// for a member with this exact name, so renaming it would break that.
+    /// </remarks>
+    [JsonIgnore]
+    internal bool EventColumnSpecified { get; set; }
+
+    /// <summary>
+    /// Gets or sets the name of the column of <c>x</c> that holds the events.
+    /// </summary>
+    /// <value>Null by default: <see cref="EventColumn"/> decides.</value>
+    /// <remarks>
+    /// The name is looked up in the model's <c>FeatureNames</c>, which must then name every column of <c>x</c>, the
+    /// event column included. If <see cref="EventColumn"/> is set too, both must mean the same column.
+    /// </remarks>
+    public string? EventColumnName { get; set; }
+
+    /// <summary>
+    /// Checks the settings.
+    /// </summary>
+    /// <exception cref="ArgumentException">A setting is out of range, or two settings contradict each other.</exception>
+    public virtual void Validate()
+    {
+        if (EventColumn < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(EventColumn), EventColumn,
+                "EventColumn is a column number counted from 0, or null if every event happened.");
+        }
+
+        if (EventColumnName is null) return;
+
+        if (string.IsNullOrWhiteSpace(EventColumnName))
+        {
+            throw new ArgumentException("EventColumnName is empty. Name a column, or use null for none.",
+                nameof(EventColumnName));
+        }
+
+        if (EventColumn is null)
+        {
+            throw new ArgumentException(
+                $"EventColumn is null, which means that every event happened, but EventColumnName is " +
+                $"'{EventColumnName}'. Set only one of them.",
+                nameof(EventColumnName));
+        }
+    }
+}

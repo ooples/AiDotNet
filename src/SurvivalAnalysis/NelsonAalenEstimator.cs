@@ -3,6 +3,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using Newtonsoft.Json;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -65,6 +66,8 @@ namespace AiDotNet.SurvivalAnalysis;
 [ResearchPaper("Theory of Counting Processes", "https://doi.org/10.1007/978-1-4612-4532-4")]
 public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
 {
+    private readonly NelsonAalenEstimatorOptions _options;
+
     /// <summary>
     /// The cumulative hazard values at each event time.
     /// </summary>
@@ -90,8 +93,12 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     /// <summary>
     /// Creates a new Nelson-Aalen estimator.
     /// </summary>
-    public NelsonAalenEstimator() : base()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    public NelsonAalenEstimator(NelsonAalenEstimatorOptions? options = null)
+        : base(options ?? new NelsonAalenEstimatorOptions())
     {
+        _options = (NelsonAalenEstimatorOptions)SurvivalOptions;
     }
 
     /// <summary>
@@ -212,7 +219,7 @@ public partial class NelsonAalenEstimator<T> : SurvivalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new NelsonAalenEstimator<T>();
+        var copy = new NelsonAalenEstimator<T>(new NelsonAalenEstimatorOptions(_options));
         copy.SetParameters(parameters);
         return copy;
     }

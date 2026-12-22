@@ -5,6 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
 using Newtonsoft.Json;
 
 using AiDotNet.Models.Parameters;
@@ -30,7 +31,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// - Managing trained model state
 /// </para>
 /// </remarks>
-public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
+public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigurableModel<T>, IModelShape, IParameterizable<T, Matrix<T>, Vector<T>>, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
     /// <summary>Enumerates canonical persistent state without flattening tensor-backed components.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
@@ -133,7 +134,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     protected int NumFeatures { get; set; }
 
     /// <summary>
-    /// Gets or sets the feature names.
+    /// Gets or sets the names of the features, or of every column of the training data including the event column.
     /// </summary>
     public string[]? FeatureNames { get; set; }
 
@@ -243,9 +244,51 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     /// <summary>
     /// Initializes a new instance of the SurvivalModelBase class.
     /// </summary>
-    protected SurvivalModelBase()
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
+    protected SurvivalModelBase(SurvivalModelOptions? options = null)
     {
+        SurvivalOptions = options ?? new SurvivalModelOptions();
+        SurvivalOptions.Validate();
         _defaultLossFunction = new MeanSquaredErrorLoss<T>();
+    }
+
+    /// <summary>The one place the settings live: <see cref="EventColumn"/> and the options can't differ.</summary>
+    private protected SurvivalModelOptions SurvivalOptions { get; }
+
+    /// <summary>
+    /// The column of x that the last training read the events from, or -1 if it read none. Kept apart from the setting,
+    /// which can change after training, because prediction drops this column.
+    /// </summary>
+    private int _trainedEventColumn;
+
+    /// <summary>
+    /// Gets the model's settings.
+    /// </summary>
+    /// <returns>The settings object the model uses.</returns>
+    public virtual ModelOptions GetOptions() => SurvivalOptions;
+
+    /// <summary>
+    /// Gets or sets the column of <c>x</c> that <see cref="Train(Matrix{T}, Vector{T})"/> reads the events from.
+    /// </summary>
+    /// <value>0, the first column, by default. Null means that every event happened, so no column is read.</value>
+    /// <remarks>The same setting as <see cref="SurvivalModelOptions.EventColumn"/>.</remarks>
+    public int? EventColumn
+    {
+        get => SurvivalOptions.EventColumn;
+        set => SurvivalOptions.EventColumn = value;
+    }
+
+    /// <summary>
+    /// Gets or sets the name of the column of <c>x</c> that <see cref="Train(Matrix{T}, Vector{T})"/> reads the events
+    /// from. It is looked up in <see cref="FeatureNames"/>, which must then name every column of <c>x</c>.
+    /// </summary>
+    /// <value>Null by default: <see cref="EventColumn"/> decides.</value>
+    /// <remarks>The same setting as <see cref="SurvivalModelOptions.EventColumnName"/>.</remarks>
+    public string? EventColumnName
+    {
+        get => SurvivalOptions.EventColumnName;
+        set => SurvivalOptions.EventColumnName = value;
     }
 
     #region ISurvivalModel Interface Implementation
@@ -401,11 +444,14 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     /// <param name="events">Event indicators (1 = event occurred, 0 = censored).</param>
     public virtual void FitSurvival(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
+        SurvivalOptions.Validate();
         ValidateSurvivalData(x, times, events);
         NumFeatures = x.Columns;
 
         FitSurvivalCore(x, times, events);
 
+        // Events that came separately were never in x. A matrix with one column more is then read in the default layout.
+        _trainedEventColumn = 0;
         IsFitted = true;
     }
 
@@ -430,32 +476,16 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     public abstract Vector<T> GetBaselineSurvival(Vector<T> times);
 
     /// <summary>
-    /// Reconciles a predict-time feature matrix with the <c>[event | covariates]</c> layout that
-    /// <see cref="Train(Matrix{T}, Vector{T})"/> consumes.
+    /// Returns the covariates of a matrix given to a prediction, without the event column if it is still there.
     /// </summary>
-    /// <param name="input">Either the covariates alone, or the same design matrix that was trained on.</param>
-    /// <returns>The covariate columns, with the event indicator dropped if it was present.</returns>
+    /// <param name="input">Either the covariates alone, or a matrix with the columns the model was trained on.</param>
+    /// <returns>The covariate columns.</returns>
     /// <remarks>
-    /// <para>
-    /// A model fit through <c>Train</c> drops column 0 (the event indicator) before learning, so it
-    /// holds <see cref="NumFeatures"/> coefficients rather than <c>input.Columns</c> of them. Handing
-    /// the same matrix straight back to <c>Predict</c> would then run the coefficient loop one column
-    /// past its end — an <see cref="ArgumentOutOfRangeException"/> from inside the numeric code, which
-    /// says nothing about the actual mistake. This mirrors
-    /// <c>CausalModelBase.ExtractCovariates</c>, which reconciles the identical
-    /// <c>[treatment | covariates]</c> layout.
-    /// </para>
-    /// <para>
-    /// A matrix that already has <see cref="NumFeatures"/> columns is returned unchanged, so the
-    /// covariate-only path — <c>FitSurvival(x, times, events)</c>, or
-    /// <c>AiModelBuilder.Build(features, times, events)</c>, where the event indicator was never folded
-    /// into X — keeps working. The two widths differ by exactly one, so which one was passed is never
-    /// ambiguous.
-    /// </para>
+    /// <see cref="Train(Matrix{T}, Vector{T})"/> takes the events out of x before learning, so the model has
+    /// <see cref="NumFeatures"/> features where x had one column more. The two widths tell the layouts apart. The column
+    /// dropped is the one the training read, even if <see cref="EventColumn"/> was changed since.
     /// </remarks>
-    /// <exception cref="ArgumentException">
-    /// <paramref name="input"/> has neither <see cref="NumFeatures"/> nor <c>NumFeatures + 1</c> columns.
-    /// </exception>
+    /// <exception cref="ArgumentException"><paramref name="input"/> has another number of columns.</exception>
     protected Matrix<T> ExtractCovariates(Matrix<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -465,18 +495,82 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
             return input;
         }
 
+        if (_trainedEventColumn < 0)
+        {
+            throw new ArgumentException(
+                $"Predict input has {input.Columns} columns but the model was fit with {NumFeatures} covariates. " +
+                "It was trained with every event taken to have happened (EventColumn = null), so there is no event " +
+                "column to drop.",
+                nameof(input));
+        }
+
         if (input.Columns == NumFeatures + 1)
         {
-            return AiDotNetEngine.Current
-                .TensorSlice(Tensor<T>.FromMatrix(input), new[] { 0, 1 }, new[] { input.Rows, NumFeatures })
-                .ToMatrix();
+            return WithoutColumn(input, _trainedEventColumn);
         }
 
         throw new ArgumentException(
             $"Predict input has {input.Columns} columns but the model was fit with {NumFeatures} " +
             $"covariates; expected {NumFeatures} (covariates only) or {NumFeatures + 1} " +
-            "([event | covariates], matching Train).",
+            $"(with the events in column {_trainedEventColumn}, matching Train).",
             nameof(input));
+    }
+
+    private static Matrix<T> WithoutColumn(Matrix<T> x, int column)
+    {
+        var kept = Enumerable.Range(0, x.Columns).Where(c => c != column).ToArray();
+        return AiDotNetEngine.Current
+            .TensorIndexSelect(Tensor<T>.FromMatrix(x), new Tensor<int>(kept, new[] { kept.Length }), 1)
+            .ToMatrix();
+    }
+
+    /// <summary>The column of x that holds the events, or null if every event happened.</summary>
+    private int? FindEventColumn(int columns)
+    {
+        SurvivalOptions.Validate();
+        if (EventColumnName is not string name)
+        {
+            if (EventColumn >= columns)
+            {
+                throw new ArgumentException(
+                    $"EventColumn = {EventColumn}, but x has {columns} columns, numbered from 0. Set EventColumn to the " +
+                    "column that holds the events, or to null if every event happened.");
+            }
+
+            return EventColumn;
+        }
+
+        if (FeatureNames is not { } names || names.Length != columns)
+        {
+            throw new ArgumentException(
+                $"EventColumnName = '{name}' is looked up in FeatureNames, which must name all {columns} columns of x, " +
+                $"the event column included. It holds {(FeatureNames is null ? "no" : FeatureNames.Length.ToString())} names.");
+        }
+
+        var matches = Enumerable.Range(0, columns).Where(c => string.Equals(names[c], name, StringComparison.Ordinal)).ToArray();
+        if (matches.Length != 1)
+        {
+            throw new ArgumentException(
+                $"EventColumnName = '{name}' matches {(matches.Length == 0 ? "no column" : $"{matches.Length} columns")} of x. " +
+                $"The names in FeatureNames are: {string.Join(", ", names)}.");
+        }
+
+        if (SurvivalOptions.EventColumnSpecified && EventColumn != matches[0])
+        {
+            throw new ArgumentException(
+                $"EventColumnName = '{name}' is column {matches[0]}, but EventColumn = {EventColumn}. " +
+                "Set only one of them, or make both mean the same column.");
+        }
+
+        return matches[0];
+    }
+
+    /// <summary>The name of a covariate, whether or not <see cref="FeatureNames"/> also names the event column.</summary>
+    private protected string CovariateName(int covariate)
+    {
+        bool eventColumnNamed = _trainedEventColumn >= 0 && FeatureNames is not null && FeatureNames.Length == NumFeatures + 1;
+        int position = eventColumnNamed && covariate >= _trainedEventColumn ? covariate + 1 : covariate;
+        return FeatureNames is not null && position < FeatureNames.Length ? FeatureNames[position] : $"Feature_{covariate}";
     }
 
     /// <summary>
@@ -579,37 +673,32 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
     internal bool HasSuppliedEvents => _suppliedEvents is not null;
 
     /// <summary>
-    /// Standard model training — splits the design matrix and redirects to survival-specific training.
+    /// Trains the model on a matrix that holds the events in one of its columns.
     /// </summary>
     /// <param name="x">
-    /// The design matrix. Column 0 is the event indicator — 1 if the event was observed, 0 if the
-    /// subject was censored — and columns 1.. are the covariates.
+    /// The covariates and one column that says whether the event was observed (1) or the subject was censored (0).
+    /// That column is the first unless <see cref="EventColumn"/> or <see cref="EventColumnName"/> says otherwise. With
+    /// <see cref="EventColumn"/> set to null, every column is a covariate and every event happened.
     /// </param>
     /// <param name="y">The observed time for each subject: time to event, or time to censoring.</param>
     /// <remarks>
     /// <para>
-    /// Survival data is three things — a time, whether the event actually happened, and the covariates —
-    /// but the <c>IFullModel</c> contract this base inherits exposes a single <c>Train(X, Y)</c>. The
-    /// convention here matches the one <see cref="AiDotNet.CausalInference.CausalModelBase{T}"/> already
-    /// uses for its treatment indicator: the extra per-subject signal is column 0 of X.
+    /// Survival data is a time, whether the event happened, and the covariates, but <c>IFullModel</c> has a single
+    /// <c>Train(x, y)</c>. Counting censored subjects as though they had the event biases every estimate downward, so
+    /// the model doesn't assume it: say so with <see cref="EventColumn"/> if it is true of your data.
     /// </para>
     /// <para>
-    /// This method used to set every event indicator to 1, which silently asserted that nobody was
-    /// censored. Censoring is the entire reason survival analysis exists as a separate field: a subject
-    /// still alive when the study ended has not had the event, and counting them as though they had
-    /// biases every survival estimate downward. A model that quietly does that is worse than one that
-    /// refuses the data, because the answer looks reasonable.
+    /// A 0/1 covariate in the event column looks like valid events and can't be detected.
     /// </para>
     /// <para>
-    /// <b>For Beginners:</b> Say you follow 100 patients for a year. Some have the event you are
-    /// measuring; others are still fine when the year ends, or move away and stop being followed. You do
-    /// not know when — or whether — the event will happen for that second group; you only know it had not
-    /// happened yet. That is "censored", and column 0 is where you say which is which.
+    /// <b>For Beginners:</b> Say you follow 100 patients for a year. Some have the event you are measuring; others are
+    /// still fine when the year ends, or stop being followed. For that second group you only know that the event had
+    /// not happened yet. That is "censored", and the event column is where you say which is which.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// X has fewer than two columns, its row count does not match <paramref name="y"/>, or column 0
-    /// holds something other than 0 and 1.
+    /// The rows of x don't match <paramref name="y"/>, the event column can't be found, it holds something other than 0
+    /// and 1, or no covariate is left beside it.
     /// </exception>
     public virtual void Train(Matrix<T> x, Vector<T> y)
     {
@@ -628,15 +717,6 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
             return;
         }
 
-        if (x.Columns < 2)
-        {
-            throw new ArgumentException(
-                "Survival models require at least 2 columns in X: column 0 is the event indicator " +
-                "(1 = the event was observed, 0 = the subject was censored) and columns 1.. are the " +
-                "covariates. Y is the observed time for each subject.",
-                nameof(x));
-        }
-
         if (x.Rows != y.Length)
         {
             throw new ArgumentException(
@@ -644,33 +724,44 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
                 nameof(y));
         }
 
-        int n = x.Rows;
-        int p = x.Columns - 1;
-        var engine = AiDotNetEngine.Current;
-        var design = Tensor<T>.FromMatrix(x);
-        var indicators = engine.TensorSlice(design, new[] { 0, 0 }, new[] { n, 1 }).Reshape(new[] { n });
+        if (FindEventColumn(x.Columns) is not int eventColumn)
+        {
+            FitSurvival(x, y, new Vector<int>(Enumerable.Repeat(1, y.Length).ToArray()));
+            _trainedEventColumn = -1;
+            return;
+        }
 
-        // Reading the indicator strictly rather than rounding: a covariate left in column 0 by
-        // mistake is the one failure this cannot recover from, and it would otherwise be read as
-        // censoring and silently change the answer.
+        if (x.Columns < 2)
+        {
+            throw new ArgumentException(
+                "Survival models require at least 2 columns in X: one is the event indicator (1 = the event was observed, " +
+                "0 = the subject was censored) and the others are the covariates. If every event happened, set EventColumn " +
+                "to null. Y is the observed time for each subject.",
+                nameof(x));
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var indicators = engine.TensorSlice(Tensor<T>.FromMatrix(x), new[] { 0, eventColumn }, new[] { x.Rows, 1 })
+            .Reshape(new[] { x.Rows });
+
+        // Read strictly rather than rounded: a covariate in this column would otherwise be read as censoring and
+        // silently change the answer.
         var valid = engine.TensorAdd(
             engine.TensorEquals(indicators, NumOps.Zero),
             engine.TensorEquals(indicators, NumOps.One));
         int firstInvalid = valid.ToVector().IndexOf(NumOps.Zero);
         if (firstInvalid >= 0)
         {
-            T indicator = indicators.GetFlatIndexValue(firstInvalid);
+            string setting = EventColumnName is null ? $"EventColumn = {eventColumn}" : $"EventColumnName = '{EventColumnName}'";
             throw new ArgumentException(
-                $"Column 0 of X is the event indicator and must be 0 or 1; found {indicator} at row " +
-                $"{firstInvalid}. If that column is a covariate, move it: survival training needs to know which " +
-                "subjects were censored, and cannot infer it.",
+                $"Column {eventColumn} of x is read as the event indicator ({setting}) and must hold 0 or 1; found " +
+                $"{indicators.GetFlatIndexValue(firstInvalid)} at row {firstInvalid}. Set EventColumn to the column that " +
+                "holds the events, or to null if every event happened.",
                 nameof(x));
         }
 
-        var events = indicators.Cast<int>().ToVector();
-        var features = engine.TensorSlice(design, new[] { 0, 1 }, new[] { n, p }).ToMatrix();
-
-        FitSurvival(features, y, events);
+        FitSurvival(WithoutColumn(x, eventColumn), y, indicators.Cast<int>().ToVector());
+        _trainedEventColumn = eventColumn;
     }
 
     #endregion
@@ -916,6 +1007,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         {
             { "NumFeatures", NumFeatures },
             { "IsFitted", IsFitted },
+            { nameof(SurvivalModelOptions.EventColumnSpecified), SurvivalOptions.EventColumnSpecified },
             // The fitted coefficients and curves are the parameter vector. Nothing wrote it, so a model loaded into a
             // fresh instance came back "fitted" with no coefficients (Cox) or no survival curve (Kaplan-Meier).
             // Stored as doubles, as the clustering payload is: Newtonsoft.Json has no converter for Half.
@@ -966,6 +1058,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
 
         NumFeatures = modelDataObj["NumFeatures"]?.ToObject<int>() ?? 0;
         IsFitted = modelDataObj["IsFitted"]?.ToObject<bool>() ?? false;
+
+        // The declared state restored the settings through their setters, which marks EventColumn as set.
+        if (modelDataObj[nameof(SurvivalModelOptions.EventColumnSpecified)]?.ToObject<bool>() is bool specified)
+        {
+            SurvivalOptions.EventColumnSpecified = specified;
+        }
 
         var parameterValues = modelDataObj["Parameters"]?.ToObject<double[]>();
         if (parameterValues is not null && parameterValues.Length > 0)
@@ -1018,10 +1116,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         var result = new Dictionary<string, T>();
         for (int i = 0; i < NumFeatures; i++)
         {
-            string name = FeatureNames is not null && i < FeatureNames.Length
-                ? FeatureNames[i]
-                : $"Feature_{i}";
-            result[name] = NumOps.One;
+            result[CovariateName(i)] = NumOps.One;
         }
         return result;
     }

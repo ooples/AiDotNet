@@ -5,6 +5,7 @@ using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.SurvivalAnalysis;
 
@@ -59,7 +60,7 @@ namespace AiDotNet.SurvivalAnalysis;
 /// var events = new Vector&lt;int&gt;(new int[] { 1, 0, 1, 0, 1, 1 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new CoxProportionalHazards&lt;double&gt;(maxIterations: 100))
+///     .ConfigureModel(new CoxProportionalHazards&lt;double&gt;(new CoxProportionalHazardsOptions { MaxIterations = 100 }))
 ///     .Build(features, times, events);
 ///
 /// var risk = result.Predict(features);
@@ -94,34 +95,11 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _coefficients = new Vector<T>(0);
 
-    /// <summary>
-    /// Maximum number of iterations for optimization.
-    /// </summary>
-    private readonly int _maxIterations;
-
-    /// <summary>
-    /// Convergence tolerance for optimization.
-    /// </summary>
-    private readonly double _tolerance;
-
-    /// <summary>
-    /// L2 regularization strength (ridge penalty).
-    /// </summary>
-    private readonly double _l2Penalty;
-
-    /// <summary>
-    /// How tied event times share the risk set in the partial likelihood.
-    /// </summary>
-    private readonly CoxTieMethod _ties;
+    private readonly CoxProportionalHazardsOptions _options;
     // Keep the logarithm: exp(-H0) may round to one even when a subject's H0 * exp(eta) is material.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private double[]? _logBaselineCumulativeHazard;
 
-
-    /// <summary>
-    /// Random number generator for initialization.
-    /// </summary>
-    private readonly Random _random;
 
     /// <summary>
     /// Gets the model type.
@@ -130,55 +108,28 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the CoxProportionalHazards class.
     /// </summary>
-    /// <param name="maxIterations">Maximum Newton-Raphson iterations. Default is 100; the fit usually converges in
-    /// fewer than ten.</param>
-    /// <param name="tolerance">Convergence tolerance on the largest coefficient change of a Newton step, measured in
-    /// units of the coefficient's curvature (|delta beta_j| * sqrt(|H_jj|)), so it does not depend on covariate units.
-    /// Default is 1e-6.</param>
-    /// <param name="l2Penalty">L2 regularization strength. Default is 0.0.</param>
-    /// <param name="seed">Random seed for reproducibility.</param>
-    /// <param name="ties">How tied event times enter the partial likelihood. Default is <see cref="CoxTieMethod.Efron"/>,
-    /// as in R <c>survival::coxph</c> and lifelines <c>CoxPHFitter</c>; <see cref="CoxTieMethod.Breslow"/> matches
-    /// statsmodels <c>PHReg</c>'s default. The baseline hazard is Breslow's estimator either way, as in lifelines.</param>
+    /// <param name="options">The model's settings. The model keeps this object; null means the defaults.</param>
+    /// <exception cref="ArgumentException">A setting is out of range.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The Cox model is fitted by Newton-Raphson
-    /// to maximize the partial likelihood, as lifelines and statsmodels do. Parameters:
-    ///
-    /// - maxIterations: When to stop if not converged
-    /// - tolerance: How small the improvement must be to declare convergence
-    /// - l2Penalty: Regularization to prevent overfitting (higher = more regularization)
-    /// - ties: How to handle subjects whose events are recorded at the same time
+    /// to maximize the partial likelihood, as lifelines and statsmodels do. See
+    /// <see cref="CoxProportionalHazardsOptions"/> for the settings.
     ///
     /// Usage:
     /// <code>
     /// var features = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
     /// var times = new Vector&lt;double&gt;(new double[] { 0.0, 1.0, 0.0, 1.0 });
-    /// var cox = new CoxProportionalHazards&lt;double&gt;(l2Penalty: 0.1);
+    /// var cox = new CoxProportionalHazards&lt;double&gt;(new CoxProportionalHazardsOptions { L2Penalty = 0.1 });
     /// cox.FitSurvival(features, times, events);
     /// var hazardRatios = cox.PredictHazardRatio(newPatients);
     /// </code>
     /// </para>
     /// </remarks>
-    public CoxProportionalHazards(
-        int maxIterations = 100,
-        double tolerance = 1e-6,
-        double l2Penalty = 0.0,
-        int? seed = null,
-        CoxTieMethod ties = CoxTieMethod.Efron)
+    public CoxProportionalHazards(CoxProportionalHazardsOptions? options = null)
+        : base(options ?? new CoxProportionalHazardsOptions())
     {
-        if (!Enum.IsDefined(typeof(CoxTieMethod), ties))
-        {
-            throw new ArgumentOutOfRangeException(nameof(ties), ties, "Unknown tie method.");
-        }
-
-        _ties = ties;
-        _maxIterations = maxIterations;
-        _tolerance = tolerance;
-        _l2Penalty = l2Penalty;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _options = (CoxProportionalHazardsOptions)SurvivalOptions;
     }
 
     /// <summary>
@@ -254,8 +205,8 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         }
 
         var partialLikelihood = new CoxPartialLogLikelihood(
-            design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _l2Penalty, _ties);
-        var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _maxIterations, _tolerance);
+            design.ToArray(), sortedEvents, groupEnds.ToArray(), x.Rows, p, _options.L2Penalty, _options.Ties);
+        var beta = SurvivalMaximumLikelihood.Maximize(partialLikelihood.Evaluate, new double[p], _options.MaxIterations, _options.Tolerance);
         var wideCoefficients = new Tensor<double>(new[] { p }, new Vector<double>(beta));
         _coefficients = wideCoefficients.Cast<T>().ToVector();
 
@@ -420,7 +371,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new CoxProportionalHazards<T>(_maxIterations, _tolerance, _l2Penalty, ties: _ties);
+        var newModel = new CoxProportionalHazards<T>(new CoxProportionalHazardsOptions(_options));
         newModel.SetParameters(parameters);
         return newModel;
     }
@@ -442,10 +393,7 @@ public partial class CoxProportionalHazards<T> : SurvivalModelBase<T>
         var importances = AiDotNetEngine.Current.Abs(_coefficients).ToArray();
         for (int i = 0; i < importances.Length; i++)
         {
-            string name = FeatureNames is not null && i < FeatureNames.Length
-                ? FeatureNames[i]
-                : $"Feature_{i}";
-            result[name] = importances[i];
+            result[CovariateName(i)] = importances[i];
         }
 
         return result;
