@@ -11442,7 +11442,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (Layers.Count < 2 || Layers[^1] is not IFusedReadoutLossLayer<T> head) return null;
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput)
+        // A staged step compiles the model's own forward and loss, so a readout taken out of them would keep every step on
+        // the eager tape. Its head scores a few classes per point: there is no vocabulary-sized output to avoid.
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || StagesCompiledTrainingStep)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
@@ -20442,6 +20444,67 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     // The optimizer whose staged step the fused path last declined: staging every later step would only cost its padding.
     private object? _stagingDeclinedFor;
+
+    /// <summary>
+    /// <paramref name="objective"/>, computed on a compiled gradient plan when the optimizer's own plan declines the step
+    /// (no compiled update for this optimizer or numeric type). The enclosing eager step then clips and updates as it
+    /// always does. The objective must be fully staged: every tensor it reads computed before the step.
+    /// </summary>
+    private protected Func<Tensor<T>> OnGradientPlanWhenDeclined(
+        Func<Tensor<T>> objective,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        Func<IReadOnlyList<Tensor<T>>> parameters)
+    {
+        // The stepper counts a declined step before it evaluates the objective on the eager tape; its own warm-up, trace
+        // and compiled steps come earlier and must see the plain objective.
+        var stepper = Training.TapeTrainingStepper<T>.ForOwner(optimizer);
+        int eagerSteps = stepper.EagerStepCount;
+        return () => (stepper.EagerStepCount > eagerSteps ? OnGradientPlan(objective, parameters()) : null) ?? objective();
+    }
+
+    private Tensor<T>? OnGradientPlan(Func<Tensor<T>> objective, IReadOnlyList<Tensor<T>> parameters)
+    {
+        LastStagedObjectiveMiss = StagedObjectiveRefusal();
+        if (LastStagedObjectiveMiss is not null) return null;
+        try
+        {
+            using var whole = new UnpaddedStep();
+            var plans = _stagedObjectivePlans ??= new Training.StagedObjectivePlans<T>();
+            var (value, gradients) = plans.Evaluate(whole, objective,
+                loss => Engine.TensorMultiplyScalar(loss, NumOps.One), parameters, Array.Empty<Tensor<T>>());
+            CompiledStagedObjectives++;
+            var output = new Tensor<T>(new[] { value }, new[] { 1 });
+            if (gradients.Count > 0)
+                AiDotNet.Tensors.Engines.Autodiff.DifferentiableOps.RecordIfActive("StagedObjective", output,
+                    gradients.Select(pair => pair.Parameter).ToArray(), StagedObjectiveBackward,
+                    new object[] { gradients.Select(pair => pair.Gradient).ToArray() });
+            return output;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _stagedObjectivePlans?.Clear();
+            _stagedObjectiveFailure = "the staged gradient plan failed: " + ex.GetType().Name + ": " + ex.Message;
+            LastStagedObjectiveMiss = _stagedObjectiveFailure;
+            return null;
+        }
+    }
+
+    /// <summary>A staged step whose plan already ends in the scalar loss, so that nothing of its output is padding.</summary>
+    private sealed class UnpaddedStep : Training.StagedTrainingStep<T>
+    {
+        internal UnpaddedStep() : base(new Tensor<T>(new[] { 1 }), new Tensor<T>(new[] { 1 })) { }
+
+        internal override void UseRealShape() { }
+
+        internal override Training.StagedTrainingStep<T> ResumeWithRealShape() => this;
+
+        internal override Tensor<T> RemovePadding(Tensor<T> output) => new(output.ToArray(), output.Shape.ToArray());
+
+        internal override Tensor<T> PadGradient(Tensor<T> gradient, Tensor<T> output)
+            => new(gradient.ToArray(), output.Shape.ToArray());
+
+        public override void Dispose() { }
+    }
 
     private void ReleaseStagedTrainingStep()
     {

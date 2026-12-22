@@ -110,13 +110,12 @@ internal sealed class RvrtGuidedDeformableAttention<T>
         var units = new T[kvChannels];
         units.AsSpan().Fill(ops.One);
         var kernel = new Tensor<T>(units, new[] { kvChannels, 1, 1, 1 });
-        var window = new T[18];
-        for (int t = 0; t < 9; t++)
-        {
-            window[2 * t] = ops.FromDouble(t / 3 - 1);
-            window[2 * t + 1] = ops.FromDouble(t % 3 - 1);
-        }
-        var places = new Tensor<T>(window, new[] { 1, 9, 1, 2, 1, 1 });
+        // The nine (dy, dx) places, row by row, repeated for every row, group and pixel.
+        var places = engine.TensorTile(
+            new Tensor<T>(
+                ConversionsHelper.FromDoubles<T>(new double[] { -1, -1, -1, 0, -1, 1, 0, -1, 0, 0, 0, 1, 1, -1, 1, 0, 1, 1 }),
+                new[] { 1, 9, 1, 2, 1, 1 }),
+            new[] { n, 1, groups, 1, h, w });
         int[] one = { 1, 1 }, none = { 0, 0 };
 
         var outputs = new Tensor<T>[clip];
@@ -132,7 +131,7 @@ internal sealed class RvrtGuidedDeformableAttention<T>
                 var offset = engine.TensorPermute(
                     engine.Reshape(engine.TensorNarrow(offsetBlocks[b], 1, i, 1), new[] { n, groups, 9, 2, h, w }),
                     new[] { 0, 2, 1, 3, 4, 5 });
-                offset = engine.Reshape(engine.TensorBroadcastAdd(offset, places), new[] { n * 9, groups * 2, h, w });
+                offset = engine.Reshape(engine.TensorAdd(offset, places), new[] { n * 9, groups * 2, h, w });
                 var sampled = engine.DeformableConv2DGrouped(frame, kernel, offset, null, one, none, one, kvChannels, groups);
                 columns[b] = engine.Reshape(
                     engine.TensorPermute(engine.Reshape(sampled, new[] { n, 9, kvChannels, area }), new[] { 0, 2, 1, 3 }),

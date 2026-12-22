@@ -555,7 +555,7 @@ public class PointCloudCompiledTrainingTests
     // A scene whose points all lie within a few cells: each cell's mean position depends on which points a view has, so no
     // cell of a local view is within the tiny matching radius of one of the global view. In the sparse scene every cell
     // holds one point, whose position is the same in every view.
-    private static (Run Run, int Fused, int Hybrid, StateEntry[] State) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
+    private static (Run Run, int Fused, int Hybrid, StateEntry[] State, long GradientPlanSteps, string? Miss) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
     {
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = momentum
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
@@ -574,6 +574,8 @@ public class PointCloudCompiledTrainingTests
         var scenes = new List<Tensor<double>> { Cloud(1, 2.0), Cloud(2, 0.02) };
         if (!endsUnmatched) scenes.Add(Cloud(3, 2.0));
         var state = Array.Empty<StateEntry>();
+        long gradientPlanSteps = 0;
+        string? miss = null;
         var run = Record(compile, () =>
         {
             var options = PointCloudTestOptions.SmallSonata(Classes);
@@ -586,12 +588,14 @@ public class PointCloudCompiledTrainingTests
             var model = new Sonata<double>(Architecture(), options: options);
             double loss = model.Pretrain(scenes, optimizer);
             if (!momentum) state = OptimizerState(optimizer, model);
+            gradientPlanSteps = model.CompiledStagedObjectives;
+            miss = model.LastStagedObjectiveMiss;
             var teacher = model.Teacher ?? throw new InvalidOperationException("Pretraining creates the teacher.");
             return (model, model.PretrainingBuckets, new[] { loss }, new[] { Flatten(model.StudentParameters()) },
                 new[] { Flatten(teacher.GetTrainableParameters()) });
         });
         var stepper = TapeTrainingStepper<double>.ForOwner(optimizer);
-        return (run, stepper.FusedStepCount, stepper.HybridStepCount, state);
+        return (run, stepper.FusedStepCount, stepper.HybridStepCount, state, gradientPlanSteps, miss);
     }
 
     private sealed record StateEntry(int Parameter, string Name, double[] Values);
@@ -616,7 +620,8 @@ public class PointCloudCompiledTrainingTests
     }
 
     [Theory(Timeout = 120000)]
-    // A normal step after the unmatched one: it also reads the velocity the unmatched step must have left alone.
+    // Plans have no momentum update for double weights: the matched scenes compute their gradients on a plan and the eager
+    // optimizer applies them. A normal step after the unmatched one also reads the velocity that one must have left alone.
     [InlineData(true, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
     [InlineData(false, true)]
@@ -628,8 +633,11 @@ public class PointCloudCompiledTrainingTests
         var eager = PretrainSonataWithAnUnmatchedScene(false, endsUnmatched, momentum);
         var compiled = PretrainSonataWithAnUnmatchedScene(true, endsUnmatched, momentum);
         Assert.Equal(0, eager.Fused + eager.Hybrid);
-        Assert.Equal(1, compiled.Hybrid);
-        Assert.Equal(endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(momentum ? 0 : 1, compiled.Hybrid);
+        Assert.Equal(momentum ? 0 : endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(0, eager.GradientPlanSteps);
+        Assert.True(compiled.GradientPlanSteps == (momentum ? 2 : 0),
+            $"{compiled.GradientPlanSteps} steps took their gradients from a plan; last miss: {compiled.Miss}");
         AssertSameLoss("Sonata", eager.Run.Losses[0], compiled.Run.Losses[0], SinglePrecisionLossTolerance);
         AssertSameValues("student", eager.Run.Parameters[0], compiled.Run.Parameters[0], LaterLossTolerance);
         AssertSameValues("teacher", eager.Run.RunningStatistics[0], compiled.Run.RunningStatistics[0], LaterLossTolerance);
