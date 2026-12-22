@@ -1167,6 +1167,10 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     protected override bool ReportsRetainedOutputUpdateOutcome => true;
 
     /// <inheritdoc />
+    /// <remarks>The <see cref="Half"/> step keeps each parameter's count in its promoted state.</remarks>
+    private protected override bool CountsStepsPerParameter => typeof(T) != typeof(Half);
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);
@@ -1296,7 +1300,8 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             ApplyGlobalNormGradientClipping(context, GradientOptions.MaxGradientNorm, globalNormSq);
         }
 
-        if (ReferenceEquals(context, _rankInvariantContext))
+        // The gradient dictionary identifies the step: the context itself is a part of it when step counts differ.
+        if (_rankInvariantContext is { } rankInvariant && ReferenceEquals(context.Gradients, rankInvariant.Gradients))
         {
             try
             {

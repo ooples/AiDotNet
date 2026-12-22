@@ -71,6 +71,10 @@ internal sealed class GradientBucketReducer<T> : IDisposable
     private Dictionary<Tensor<T>, Tensor<T>>? _ownedUnpackGradients;
     private float[]? _gpuDownloadScratch;
     private double _rankWeight = 1.0;
+
+    // By canonical parameter index: whether this rank contributed a gradient this step and, once the step is
+    // synchronized, whether any rank did.
+    private readonly bool[] _receivedGradient;
     private int _nextBucketToDispatch;
     private bool _disposed;
 
@@ -78,14 +82,18 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
     private readonly struct BucketEntry
     {
-        public BucketEntry(Tensor<T> parameter, int offset, int length)
+        public BucketEntry(Tensor<T> parameter, int index, int offset, int length)
         {
             Parameter = parameter;
+            Index = index;
             Offset = offset;
             Length = length;
         }
 
         public Tensor<T> Parameter { get; }
+
+        /// <summary>The parameter's position in the canonical parameter order.</summary>
+        public int Index { get; }
         public int Offset { get; }
         public int Length { get; }
     }
@@ -185,6 +193,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
 
         _uniqueParameters = unique.ToArray();
         _uniqueParameterLengths = new int[_uniqueParameters.Length];
+        _receivedGradient = new bool[_uniqueParameters.Length];
         for (int i = 0; i < _uniqueParameters.Length; i++)
         {
             _uniqueParameterLengths[i] = _uniqueParameters[i].Length;
@@ -219,7 +228,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             {
                 var param = _uniqueParameters[i];
                 int len = param.Length;
-                entries[i] = new BucketEntry(param, offset, len);
+                entries[i] = new BucketEntry(param, i, offset, len);
                 _paramLocations[param] = new ParamSlot(0, i, offset, len);
                 offset += len;
             }
@@ -247,7 +256,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                     currentOffset = 0;
                 }
 
-                currentEntries.Add(new BucketEntry(param, currentOffset, len));
+                currentEntries.Add(new BucketEntry(param, i, currentOffset, len));
                 currentOffset = checked(currentOffset + len);
             }
 
@@ -377,6 +386,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
         lock (_syncLock)
         {
             _rankWeight = rankWeight;
+            Array.Clear(_receivedGradient, 0, _receivedGradient.Length);
             _nextBucketToDispatch = 0;
             LastExposedWaitMilliseconds = 0.0;
             LastTotalCollectiveMilliseconds = 0.0;
@@ -436,6 +446,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                     "Disable OverlapCommunication when a model contains shared/tied parameter references or recomputed subgraphs that invoke backward hooks multiple times for the same parameter.");
             }
 
+            _receivedGradient[bucket.Entries[slot.EntryIndex].Index] |= !IsZeroScale(_rankWeight);
             if (!bucket.SlotReady[slot.EntryIndex])
             {
                 WriteScaledToVectorSlice(parameter, gradient, bucket.Buffer, slot.Offset, slot.Length, _rankWeight);
@@ -475,7 +486,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
     /// hanging), dispatches remaining collectives, waits for completion in strict bucket order, and unpacks the
     /// reduced gradients.
     /// </summary>
-    /// <param name="gradients">Dictionary of parameter gradients; populated in-place with reduced gradients when <c>useReduceScatter == false</c>.</param>
+    /// <param name="gradients">Dictionary of parameter gradients; populated in-place with reduced gradients when <c>useReduceScatter == false</c>. A parameter without a gradient on any rank stays absent.</param>
     /// <param name="reducedLocalShard">When <c>useReduceScatter == true</c>, receives this rank's contiguous reduced gradient shard of length <c>myValidLen</c>; otherwise <c>null</c>.</param>
     /// <exception cref="ObjectDisposedException">Thrown if this reducer has been disposed.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="gradients"/> is null.</exception>
@@ -525,6 +536,7 @@ internal sealed class GradientBucketReducer<T> : IDisposable
                         }
 
                         WriteScaledToVectorSlice(entry.Parameter, grad, bucket.Buffer, entry.Offset, entry.Length, _rankWeight);
+                        _receivedGradient[entry.Index] = true;
                     }
                     else
                     {
@@ -638,6 +650,8 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             LastTotalCollectiveMilliseconds = syncCollectiveTicks * 1000.0 / Stopwatch.Frequency;
         }
 
+        SynchronizeReceivedGradients();
+
         if (_useReduceScatter)
         {
             int myStart = _rank * _shardSize;
@@ -660,6 +674,35 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             reducedLocalShard = null;
             UnpackAllReduceBuckets(gradients);
         }
+    }
+
+    /// <summary>
+    /// Whether any rank contributed a gradient for the parameter at <paramref name="parameterIndex"/> of the canonical
+    /// order in the step <see cref="FlushAndSynchronize"/> just synchronized.
+    /// </summary>
+    internal bool ReceivedGradient(int parameterIndex) => _receivedGradient[parameterIndex];
+
+    // The buckets carry zeros for a parameter without a gradient, which cannot be told from a zero gradient. An
+    // optimizer leaves a parameter without a gradient alone, so the ranks agree on which parameters those are, as
+    // PyTorch's DDP does with its bitmap of locally used parameters.
+    private void SynchronizeReceivedGradients()
+    {
+        if (_worldSize <= 1 || _receivedGradient.Length == 0) return;
+
+        var received = new Vector<T>(_receivedGradient.Length);
+        Span<T> flags = received.AsWritableSpan();
+        T one = NumOps.One, zero = NumOps.Zero;
+        for (int i = 0; i < flags.Length; i++) flags[i] = _receivedGradient[i] ? one : zero;
+
+        long start = Stopwatch.GetTimestamp();
+        _backend.AllReduce(received, ReductionOperation.Max);
+        double elapsed = (Stopwatch.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+        LastExposedWaitMilliseconds += elapsed;
+        LastTotalCollectiveMilliseconds += elapsed;
+
+        ReadOnlySpan<T> anyRank = received.AsSpan();
+        var comparer = EqualityComparer<T>.Default;
+        for (int i = 0; i < anyRank.Length; i++) _receivedGradient[i] = !comparer.Equals(anyRank[i], zero);
     }
 
     private void DispatchBucketAsync(IAsyncCommunicationBackend<T> asyncBackend, Bucket bucket)
@@ -730,6 +773,12 @@ internal sealed class GradientBucketReducer<T> : IDisposable
             for (int s = 0; s < entries.Length; s++)
             {
                 var entry = entries[s];
+                if (!_receivedGradient[entry.Index])
+                {
+                    gradients.Remove(entry.Parameter);
+                    continue;
+                }
+
                 if (!gradients.TryGetValue(entry.Parameter, out var destTensor) ||
                     destTensor is null ||
                     destTensor.Length != entry.Length ||
