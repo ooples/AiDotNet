@@ -685,6 +685,76 @@ public class PerParameterStepCountTests
         for (int p = 0; p < restored.Length; p++) Assert.Equal(uninterrupted[p].ToArray(), restored[p].ToArray());
     });
 
+    /// <summary>
+    /// An optimizer that already trained loads a checkpoint that lacks part of the state - the declared state, or all
+    /// tape state - and must not mix in what it held: it steps like a new optimizer that loaded the same checkpoint.
+    /// </summary>
+    [Theory]
+    [InlineData("Adam", false)]
+    [InlineData("AdamW", false)]
+    [InlineData("AMSGrad", false)]
+    [InlineData("LAMB", false)]
+    [InlineData("LARS", false)]
+    [InlineData("ASGD", false)]
+    [InlineData("Adam", true)]
+    [InlineData("AMSGrad", true)]
+    [InlineData("AdaMax", true)]
+    [InlineData("Nadam", true)]
+    [InlineData("RAdam", true)]
+    [InlineData("LAMB", true)]
+    [InlineData("LARS", true)]
+    [InlineData("Muon", true)]
+    [InlineData("ASGD", true)]
+    [InlineData("Adafactor", true)]
+    [InlineData("ScheduleFree", true)]
+    [InlineData("ScaledAdam", true)]
+    [InlineData("DAdaptAdam", true)]
+    public void OldCheckpoint_LoadedAfterTraining_KeepsNothingOfThatTraining(string name, bool withoutTapeState) => OnCpu(() =>
+    {
+        var saving = Create(name);
+        var saved = Parameters();
+        for (int t = 1; t <= 4; t++) saving.Step(new TapeStepContext<double>(saved, PresentGradients(saved, t), 0.0));
+        byte[] old = WithoutDeclaredState(saving.Serialize());
+        if (withoutTapeState) old = WithoutTapeState(old);
+
+        var used = Create(name);
+        var earlier = Copy(saved);
+        for (int t = 5; t <= 11; t++) used.Step(new TapeStepContext<double>(earlier, PresentGradients(earlier, t), 0.0));
+        used.Deserialize(old);
+        var fresh = Create(name);
+        fresh.Deserialize(old);
+
+        // The same tensors the earlier training stepped, so state it left behind would be found again.
+        for (int p = 0; p < saved.Length; p++) saved[p].AsSpan().CopyTo(earlier[p].AsWritableSpan());
+        var expected = Copy(saved);
+        for (int t = 5; t <= 9; t++)
+        {
+            used.Step(new TapeStepContext<double>(earlier, PresentGradients(earlier, t), 0.0));
+            fresh.Step(new TapeStepContext<double>(expected, PresentGradients(expected, t), 0.0));
+        }
+
+        for (int p = 0; p < expected.Length; p++) Assert.Equal(expected[p].ToArray(), earlier[p].ToArray());
+    });
+
+    // The payload without the declared-state block and its trailer (block length, then the 0xA1D057A7 marker), if any.
+    private static byte[] WithoutDeclaredState(byte[] payload)
+    {
+        if (BitConverter.ToInt32(payload, payload.Length - sizeof(int)) != unchecked((int)0xA1D057A7)) return payload;
+        int block = BitConverter.ToInt32(payload, payload.Length - (2 * sizeof(int)));
+        int inner = payload.Length - (2 * sizeof(int)) - block;
+        Assert.InRange(inner, 1, payload.Length - 1);
+        return payload.Take(inner).ToArray();
+    }
+
+    // The payload up to the section of the tape state, which starts with its length-prefixed name.
+    private static byte[] WithoutTapeState(byte[] payload)
+    {
+        byte[] marker = System.Text.Encoding.UTF8.GetBytes("AiDotNet.GradientTapeOptimizerState.");
+        int at = Enumerable.Range(1, payload.Length - marker.Length)
+            .First(i => marker.Select((value, j) => payload[i + j] == value).All(same => same));
+        return payload.Take(at - 1).ToArray();
+    }
+
     /// <summary>After Reset the moments start at zero, so the step count of their bias correction must too.</summary>
     [Theory]
     [InlineData("Adam")]
