@@ -292,14 +292,14 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
 
     /// <summary>
     /// The objective a training step minimizes: the set-prediction loss (Hungarian-matched class cross-entropy, mask
-    /// BCE and Dice over every decoder layer), or the configured loss when one was given.
+    /// BCE and Dice over every decoder layer), or the configured loss when one was given. It goes through the family's
+    /// evaluation, so it is not a step and reads a fixed point sample: evaluating it no longer advanced the generator the
+    /// next step draws from, nor compared a different sample before and after a step.
     /// </summary>
     T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-    {
-        if (!_usesSetPredictionLoss || _network is null || !_useNativeMode) return EvaluateTrainingObjective(input, target);
-        using var noGrad = new NoGradScope<T>();
-        return SetPredictionLoss(input, target).ToArray()[0];
-    }
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _network is not null && _useNativeMode ? SetPredictionLoss : null, input, target,
+            _network?.TrainingRandom);
 
     /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
