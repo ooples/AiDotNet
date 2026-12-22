@@ -182,9 +182,9 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
 
         _lastIterations = adamStep;
         var A = ExtractAdjacencyMatrix(d);
-        var (finalLoss, _, _, _, _) = ComputeObjectiveAndGradients(data, n, d, h, 0, _sValues[^1]);
-        _lastLoss = finalLoss;
+        var (finalLoss, _, _, _, _) = ComputeObjectiveAndGradients(data, n, d, h, 1, _sValues[^1]);
         _lastH = ComputeLogDetConstraintFromA(A, _sValues[^1], d).H;
+        _lastLoss = finalLoss - _lastH;
 
         // The shared base projection, not a local copy. The copy that used to live here sorted
         // edges by magnitude with no tiebreak, and List<T>.Sort is introsort, which is not stable --
@@ -341,17 +341,25 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         var gW1 = Engine.Reshape(Engine.TensorPermute(gradByInput.Reshape(new[] { d, d, h }), new[] { 1, 0, 2 }),
             new[] { d, d, h });
 
-        totalLoss *= 0.5 / n;
+        // The gradients so far are those of half the squared error per sample, e / 2. The reference's score is
+        // d/2 * log(e), and mu weighs the score and the L1 penalty but not the acyclicity constraint.
+        double errorPerSample = Math.Max(totalLoss / n, 1e-300);
+        double score = 0.5 * d * Math.Log(errorPerSample);
+        T scoreScale = NumOps.FromDouble(mu * d / errorPerSample);
+        gW1 = Engine.TensorMultiplyScalar(gW1, scoreScale);
+        gB1 = Engine.TensorMultiplyScalar(gB1, scoreScale);
+        gW2 = Engine.TensorMultiplyScalar(gW2, scoreScale);
+        gB2 = Engine.TensorMultiplyScalar(gB2, scoreScale);
 
         // DAGMA constraint gradient
         var A = ExtractAdjacencyMatrix(d);
         var (hVal, hGrad) = ComputeLogDetConstraintFromA(A, s, d);
-        double obj = totalLoss + Lambda1 * ComputeL1NormFromA(A, d) + mu * hVal;
+        double obj = mu * (score + Lambda1 * NumOps.ToDouble(Engine.TensorSum(Engine.TensorAbs(_W1)))) + hVal;
 
         // For i != j with A[i, j] >= 1e-12:
-        // gW1[j, i, k] += mu * hGrad[i, j] * W1[j, i, k] / A[i, j] + lambda1 * sign(W1[j, i, k])
+        // gW1[j, i, k] += hGrad[i, j] * W1[j, i, k] / A[i, j] + mu * lambda1 * sign(W1[j, i, k])
         var adjacency = Engine.TensorTranspose(Tensor<T>.FromMatrix(A)); // [j, i]
-        var dhda = Engine.TensorMultiplyScalar(Engine.TensorTranspose(Tensor<T>.FromMatrix(hGrad)), NumOps.FromDouble(mu));
+        var dhda = Engine.TensorTranspose(Tensor<T>.FromMatrix(hGrad));
         var ones = Engine.TensorOnesLike(adjacency);
         var usable = Engine.TensorMultiply(OffDiagonalMask(d),
             Engine.TensorSubtract(ones, Engine.TensorLessThan(adjacency, NumOps.FromDouble(1e-12))));
@@ -362,7 +370,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
             Engine.TensorMultiply(Engine.TensorBroadcastTo(dhda.Reshape(new[] { d, d, 1 }), shape), _W1),
             Engine.TensorBroadcastTo(safeAdjacency.Reshape(new[] { d, d, 1 }), shape));
         var extra = Engine.TensorAdd(constraintGrad,
-            Engine.TensorMultiplyScalar(Engine.TensorSign(_W1), NumOps.FromDouble(Lambda1)));
+            Engine.TensorMultiplyScalar(Engine.TensorSign(_W1), NumOps.FromDouble(mu * Lambda1)));
         gW1 = Engine.TensorAdd(gW1, Engine.TensorWhere(usablePerUnit, extra, Engine.TensorZerosLike(extra)));
 
         return (obj, gW1, gB1, gW2, gB2);
@@ -378,13 +386,6 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         (_b1, _mb1, _vb1) = AdamUpdate(_b1, gB1, _mb1, _vb1, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
         (_W2, _mW2, _vW2) = AdamUpdate(_W2, gW2, _mW2, _vW2, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
         (_b2, _mb2, _vb2) = AdamUpdate(_b2, gB2, _mb2, _vb2, ADAM_BETA1, ADAM_BETA2, 1e-8, _learningRate, bc1, bc2);
-    }
-
-    private double ComputeL1NormFromA(Matrix<T> A, int d)
-    {
-        var a = Tensor<T>.FromMatrix(A);
-        var offDiagonal = Engine.TensorWhere(OffDiagonalMask(d), Engine.TensorAbs(a), Engine.TensorZerosLike(a));
-        return NumOps.ToDouble(Engine.TensorSum(offDiagonal));
     }
 
     #endregion

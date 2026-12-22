@@ -17,9 +17,9 @@ namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 /// <b>Two variants:</b>
 /// <list type="bullet">
 /// <item><b>GOLEM-EV (Equal Variance):</b> Assumes equal noise variance across all variables.
-/// Score = n*d/2 * log(||X - XW||²_F) - log|det(I - W)| + lambda1*||W||_1</item>
+/// Score = d/2 * log(||X - XW||²_F) - log|det(I - W)| + lambda1*||W||_1 + lambda2*h(W)</item>
 /// <item><b>GOLEM-NV (Non-equal Variance):</b> Allows different noise variances.
-/// Score = sum_j [n/2 * log(||X_j - XW_j||²) - log|det(I - W)|/d] + lambda1*||W||_1</item>
+/// Score = 1/2 * sum_j log(||X_j - XW_j||²) - log|det(I - W)| + lambda1*||W||_1 + lambda2*h(W)</item>
 /// </list>
 /// </para>
 /// <para>
@@ -53,7 +53,9 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
     private const double DEFAULT_LEARNING_RATE = 0.001;
     private const double ADAM_BETA1 = 0.9;
     private const double ADAM_BETA2 = 0.999;
-    private const int DEFAULT_NUM_ITERATIONS = 50000;
+    private const int DEFAULT_NUM_ITERATIONS = 100000;
+    private const double DEFAULT_LAMBDA1_EQUAL_VARIANCE = 2e-2;
+    private const double DEFAULT_LAMBDA1_UNEQUAL_VARIANCE = 2e-3;
     private const double DEFAULT_LAMBDA2 = 5.0;
     private const double CONVERGENCE_TOL = 1e-6;
     private const int CHECKPOINT_INTERVAL = 1000;
@@ -87,8 +89,9 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
     /// </summary>
     public GOLEMAlgorithm(CausalDiscoveryOptions? options = null, bool equalVariance = true)
     {
+        Lambda1 = equalVariance ? DEFAULT_LAMBDA1_EQUAL_VARIANCE : DEFAULT_LAMBDA1_UNEQUAL_VARIANCE;
         ApplyOptions(options);
-        // Preserve GOLEM's published 50,000-step default while honoring the
+        // Preserve the authors' 100,000-step default while honoring the
         // common MaxIterations option when callers explicitly provide it.
         if (options?.MaxIterations is null)
             MaxIterations = DEFAULT_NUM_ITERATIONS;
@@ -104,6 +107,7 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
     {
         int n = data.Rows;
         int d = data.Columns;
+        data = CenterColumns(data);
 
         // Initialize W = 0
         var weights = new Tensor<T>(new[] { d, d });
@@ -184,7 +188,7 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
 
     /// <summary>
     /// GOLEM-EV score: equal variance assumption.
-    /// Score = n*d/2 * log(||X - XW||²_F / n) - log|det(I - W)|
+    /// Score = d/2 * log(||X - XW||²_F / (n*d)) - log|det(I - W)|, the authors' score up to a constant.
     /// Gradient computed analytically.
     /// </summary>
     private (double Score, Matrix<T> Gradient) ComputeGOLEMEV(Matrix<T> X, Matrix<T> W, int n, int d)
@@ -206,36 +210,33 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
 
         double logDetImW = LogAbsDeterminant(ImW);
 
-        // Score = (n*d/2) * log(sigma^2) - n * log|det(I-W)|
-        // Same overflow: n * d is evaluated in int before /2.0 promotes the result.
-        double score = ((double)n * d / 2.0) * Math.Log(sigmaSquared) - n * logDetImW;
+        double score = d / 2.0 * Math.Log(sigmaSquared) - logDetImW;
 
-        // X^T R term: d/dW [(n*d/2)*log(sigma^2)] = -X^T R / sigma^2
+        // X^T R term: d/dW [(d/2)*log(sigma^2)] = -X^T R / (n sigma^2)
         var xtr = Engine.TensorMatMul(Engine.TensorTranspose(x), R);
-        var grad = Engine.TensorDivideScalar(Engine.TensorNegate(xtr), NumOps.FromDouble(sigmaSquared));
+        var grad = Engine.TensorDivideScalar(Engine.TensorNegate(xtr), NumOps.FromDouble(n * sigmaSquared));
 
-        // Log-det term: d/dW [-n * log|det(I-W)|] = n * (I-W)^{-T}
-        grad = AddLogDetGradient(grad, ImW, n);
+        // Log-det term: d/dW [-log|det(I-W)|] = (I-W)^{-T}
+        grad = AddLogDetGradient(grad, ImW);
 
         return (score, grad.ToMatrix());
     }
 
     /// <summary>
-    /// Adds n * (I - W)^{-T} to the gradient when I - W is invertible.
+    /// Adds (I - W)^{-T} to the gradient when I - W is invertible.
     /// </summary>
-    private Tensor<T> AddLogDetGradient(Tensor<T> grad, Tensor<T> ImW, int n)
+    private Tensor<T> AddLogDetGradient(Tensor<T> grad, Tensor<T> ImW)
     {
         var invImW = InvertSmallMatrix(ImW.ToMatrix());
         if (invImW is null)
             return grad;
 
-        return Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(
-            Engine.TensorTranspose(Tensor<T>.FromMatrix(invImW)), NumOps.FromDouble(n)));
+        return Engine.TensorAdd(grad, Engine.TensorTranspose(Tensor<T>.FromMatrix(invImW)));
     }
 
     /// <summary>
     /// GOLEM-NV score: non-equal variance assumption.
-    /// Score = sum_j [n/2 * log(||R_j||^2 / n)] - n * log|det(I - W)|
+    /// Score = 1/2 * sum_j log(||R_j||^2 / n) - log|det(I - W)|, the authors' score up to a constant.
     /// </summary>
     private (double Score, Matrix<T> Gradient) ComputeGOLEMNV(Matrix<T> X, Matrix<T> W, int n, int d)
     {
@@ -258,14 +259,14 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
 
         // Per-variable residual variance, floored at 1e-15
         var sigma = Engine.TensorMax(Engine.TensorDivideScalar(rssPerVar, NumOps.FromDouble(n)), NumOps.FromDouble(1e-15));
-        double score = -n * logDetImW
-            + (n / 2.0) * NumOps.ToDouble(Engine.TensorSum(Engine.TensorLog(sigma)));
+        double score = -logDetImW
+            + 0.5 * NumOps.ToDouble(Engine.TensorSum(Engine.TensorLog(sigma)));
 
         // Gradient: -X^T R / rss_j per column
         var xtr = Engine.TensorMatMul(Engine.TensorTranspose(x), R);
         var grad = Engine.TensorDivide(Engine.TensorNegate(xtr), Engine.TensorBroadcastTo(rssPerVar, new[] { d, d }));
 
-        grad = AddLogDetGradient(grad, ImW, n);
+        grad = AddLogDetGradient(grad, ImW);
 
         return (score, grad.ToMatrix());
     }

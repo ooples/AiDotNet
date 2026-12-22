@@ -122,6 +122,14 @@ public abstract class ContinuousOptimizationBase<T> : CausalDiscoveryBase<T>
         }
     }
 
+    /// <summary>Subtracts every column's mean: the linear models have no intercept.</summary>
+    private protected Matrix<T> CenterColumns(Matrix<T> data)
+    {
+        var x = Tensor<T>.FromMatrix(data);
+        var mean = Engine.TensorDivideScalar(Engine.ReduceSum(x, new[] { 0 }, true), NumOps.FromDouble(data.Rows));
+        return Engine.TensorSubtract(x, Engine.TensorBroadcastTo(mean, new[] { data.Rows, data.Columns })).ToMatrix();
+    }
+
     /// <summary>
     /// Computes the L2 loss: (1/2n) * ||X - XW||²_F and its gradient.
     /// </summary>

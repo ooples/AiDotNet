@@ -124,7 +124,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             hPrev = h;
         }
 
-        return ReportLagged(BuildLaggedGraph(Xt, W, A, d));
+        return ReportLagged(BuildLaggedGraph(W, A, d));
     }
 
     /// <summary>
@@ -132,17 +132,14 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
     /// |w| ≥ threshold, and the lag-τ links X_i(t - τ) -> X_j(t) the entries of the lag-τ block of A with
     /// |a| ≥ threshold (autoregressive a_ii included). Its summary graph keeps, per ordered pair of distinct
     /// variables, the entry of largest magnitude (the contemporaneous one on ties), so self-effects never
-    /// become self-loops. When no link between distinct variables survives, the contemporaneous links are the
-    /// pairwise |correlation| of the contemporaneous data (i &lt; j, both sums of squares above 1e-10,
-    /// |corr| ≥ threshold).
+    /// become self-loops.
     /// </summary>
-    private LaggedCausalGraph<T> BuildLaggedGraph(Tensor<T> Xt, Tensor<T> W, Tensor<T> A, int d)
+    private LaggedCausalGraph<T> BuildLaggedGraph(Tensor<T> W, Tensor<T> A, int d)
     {
         T threshold = NumOps.FromDouble(_wThreshold);
         var zeros = new Tensor<T>(new[] { d, d });
         var offDiagonal = OffDiagonalMask(d);
         var lagged = NewLaggedGraph(d);
-        bool betweenVariables = false;
 
         var contemporaneous = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(
             Engine.TensorMultiply(offDiagonal, AtLeast(Engine.TensorAbs(W), threshold)), W, zeros));
@@ -150,7 +147,6 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         {
             if (contemporaneous[position] == 0) continue;
             lagged.SetLink(position / d, position % d, 0, contemporaneous[position]);
-            betweenVariables = true;
         }
 
         for (int lag = 1; lag <= MaxLag; lag++)
@@ -161,32 +157,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             {
                 if (kept[position] == 0) continue;
                 lagged.SetLink(position / d, position % d, lag, kept[position]);
-                betweenVariables |= position / d != position % d;
             }
-        }
-
-        // Fallback: if thresholding removed all edges (e.g., near-degenerate data
-        // where gradient descent produces symmetric small weights), use correlation.
-        if (betweenVariables)
-            return lagged;
-
-        // Use pairwise correlation on the standardized contemporaneous data
-        var centered = CenterColumns(Xt);
-        var cross = Engine.TensorMatMul(Engine.TensorTranspose(centered), centered);
-        var ss = Engine.TensorDiagonal(cross);
-        var corr = Engine.TensorAbs(Engine.TensorDivide(cross, Engine.TensorSqrt(Engine.TensorOuter(ss, ss))));
-        var shape = new[] { d, d };
-        T ssFloor = NumOps.FromDouble(1e-10);
-        var ssOk = Engine.TensorMultiply(
-            Engine.TensorGreaterThan(Engine.TensorBroadcastTo(ss.Reshape(new[] { d, 1 }), shape), ssFloor),
-            Engine.TensorGreaterThan(Engine.TensorBroadcastTo(ss.Reshape(new[] { 1, d }), shape), ssFloor));
-        var keep = Engine.TensorMultiply(Engine.TensorMultiply(Engine.TensorTriu(Engine.TensorOnesLike(corr), 1), ssOk),
-            AtLeast(corr, threshold));
-        var fallback = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(keep, corr, zeros));
-        for (int position = 0; position < fallback.Length; position++)
-        {
-            if (fallback[position] != 0)
-                lagged.SetLink(position / d, position % d, 0, fallback[position]);
         }
 
         return lagged;
@@ -236,9 +207,9 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
                 Engine.TensorCountNonzero(Engine.TensorGreaterThan(Engine.TensorAbs(A), notNaNBound)) < lagDim * d)
                 throw new ArithmeticException("Function does not accept floating point Not-a-Number values.");
 
-            // Gradient of acyclicity constraint w.r.t. W: 2 * (e^{W∘W}) ∘ W
+            // Gradient of acyclicity constraint w.r.t. W: 2 * (e^{W∘W})ᵀ ∘ W
             var (expWoW, h) = ExpHadamardSquare(W, d);
-            var gradH = Engine.TensorMultiplyScalar(Engine.TensorMultiply(expWoW, W), two);
+            var gradH = Engine.TensorMultiplyScalar(Engine.TensorMultiply(Engine.TensorTranspose(expWoW), W), two);
 
             // Combined gradient for W: grad_loss + lambda1*sign(W) + (alpha + rho*h) * grad_h
             var constraintMult = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(h, rhoT), alphaT).Reshape(new[] { 1, 1 });
