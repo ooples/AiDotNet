@@ -1093,6 +1093,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             var segmentGradients = _segmentGradients ??=
                 new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
             segmentGradients.Clear();
+            using var segmentScope = gradOptBase?.UseSegmentParameters(ParametersOfSegments(ownedSegments, uniqueParams));
             bool clipsFullGradients = Strategy == DistributedStrategy.ZeRO1 || maxGradNorm > 0.0 || optClipNorm > 0.0;
             if (clipsFullGradients)
             {
@@ -2344,6 +2345,14 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
     // One list instance per layout: the optimizer's step keys its index fast path on it.
     private Tensor<T>[] OwnedSegmentValues(OwnedSegment[] segments)
         => _ownedSegmentValues ??= Array.ConvertAll(segments, segment => segment.Value);
+
+    // The whole parameter each owned segment belongs to.
+    private static Dictionary<Tensor<T>, Tensor<T>> ParametersOfSegments(OwnedSegment[] segments, Tensor<T>[] parameters)
+    {
+        var map = new Dictionary<Tensor<T>, Tensor<T>>(segments.Length, TensorReferenceComparer<Tensor<T>>.Instance);
+        foreach (var segment in segments) map[segment.Value] = parameters[segment.ParameterIndex];
+        return map;
+    }
 
     private ShardedParameterNorms<T> EnsureShardNorms(Tensor<T>[] uniqueParams, OwnedSegment[] segments, int shardSize)
     {

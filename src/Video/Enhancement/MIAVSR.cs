@@ -370,8 +370,8 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     /// <summary>
     /// Begins one optimizer step: new Gumbel noise for its masks, and the step's SPyNet phase. Both are decided
     /// here, before a compiled step chooses between replaying its plan and the eager tape, because a replay never
-    /// re-runs the forward: a SPyNet fine-tuning at its own learning rate makes the base trainer take the eager
-    /// tape, and a frozen one is estimated off the tape, so it gets no gradient and Adam leaves it in place.
+    /// re-runs the forward: a fine-tuned SPyNet trains on the eager tape (<see cref="SupportsFusedCompiledTraining"/>),
+    /// and a frozen one is estimated off the tape, so it gets no gradient and Adam leaves it in place.
     /// </summary>
     private void BeginTrainingStep()
     {
@@ -386,12 +386,16 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
         else if (_flowEstimator is not null && _options.FineTuneFlowEstimator)
         {
             // Declare the fine-tuning rate from the first step, while SPyNet is still frozen (off the tape, so it gets
-            // no gradient). A layer rate makes every step take the eager tape; declaring it only when the freeze ends
-            // would switch a run that had already committed to the fused plan, which the base refuses because the
-            // plan's optimizer moments cannot move to the eager optimizer.
+            // no gradient).
             network.FlowEstimator.LearningRateScale = FineTuneFlowLearningRateScale();
         }
     }
+
+    /// <inheritdoc />
+    /// <remarks>A fine-tuned flow estimator starts frozen, off the tape, and joins the training after FlowFreezeSteps. A
+    /// compiled plan holds the parameters it was built with, so such a run trains on the eager tape from its first
+    /// step.</remarks>
+    protected override bool SupportsFusedCompiledTraining => !_options.FineTuneFlowEstimator;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

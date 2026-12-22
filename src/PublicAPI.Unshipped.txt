@@ -30288,3 +30288,4 @@ AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.ge
 AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.set -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.Video.Enhancement.MIAVSR<T>.SupportsFusedCompiledTraining.get -> bool

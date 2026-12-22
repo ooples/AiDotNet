@@ -5,7 +5,8 @@ namespace AiDotNet.Training;
 internal sealed class StreamingLars8Bit<T> : BlockQuantizedStreamingOptimizer<T>
 {
     private readonly double _momentum;
-    private readonly double _weightDecay;
+    private readonly double _configuredWeightDecay;
+    private double _weightDecay => ParameterWeightDecay(_configuredWeightDecay);
     private readonly double _trustCoefficient;
     private readonly double _epsilon;
     private readonly bool _useNesterov;
@@ -21,7 +22,7 @@ internal sealed class StreamingLars8Bit<T> : BlockQuantizedStreamingOptimizer<T>
         : base(nameof(StreamingLars8Bit<T>), learningRate, new[] { true })
     {
         _momentum = momentum;
-        _weightDecay = weightDecay;
+        _configuredWeightDecay = weightDecay;
         _trustCoefficient = trustCoefficient;
         _epsilon = epsilon;
         _useNesterov = useNesterov;
