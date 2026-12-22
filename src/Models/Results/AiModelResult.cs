@@ -6278,7 +6278,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 TypeNameHandling = TypeNameHandling.Auto,
                 SerializationBinder = new SafeSerializationBinder(),
                 Converters = JsonConverterRegistry.GetAllConverters(),
-                ContractResolver = new AiModelResultContractResolver()
+                ContractResolver = new AiModelResultContractResolver(skipsModel: Model is not null)
             };
 
             // Deserialize the object
@@ -6359,8 +6359,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
-                    OptimizationResult.BestSolution = Model;
                 }
+
+                if (Model != null)
+                    OptimizationResult.BestSolution = Model;
 
                 RestoreUncertaintyStateFrom(deserializedObject);
 
@@ -6579,16 +6581,28 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         // Decompress if needed (CompressionHelper automatically detects compressed data)
         var decompressedData = CompressionHelper.DecompressIfNeeded(data);
         var jsonString = Encoding.UTF8.GetString(decompressedData);
-        // Use TypeNameHandling.Auto to match serialization and minimize type info exposure
-        var settings = new JsonSerializerSettings
+        var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
+            // Matches serialization and minimizes type info exposure
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
             ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
-        };
-        var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
-        return deserializedObject?.ModelMetaData ?? new();
+        });
+
+        // Only the metadata: creating the model in the file is what the caller's factory is for.
+        using var reader = new JsonTextReader(new StringReader(jsonString));
+        while (reader.Read())
+        {
+            if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName
+                && string.Equals(reader.Value as string, nameof(ModelMetaData), StringComparison.Ordinal))
+            {
+                reader.Read();
+                return serializer.Deserialize<ModelMetadata<T>>(reader) ?? new();
+            }
+        }
+
+        return new();
     }
 
     /// <summary>
