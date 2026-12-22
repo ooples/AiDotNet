@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.ComputerVision.Segmentation.Foundation;

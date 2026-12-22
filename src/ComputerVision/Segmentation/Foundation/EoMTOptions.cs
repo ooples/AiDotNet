@@ -1,4 +1,4 @@
-﻿using AiDotNet.Enums;
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;

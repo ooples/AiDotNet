@@ -3002,6 +3002,10 @@ internal static class OptionSensitivityFixtureSetup
             case AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM<T> model:
                 AudioPaLMFixture.Prepare(model);
                 break;
+            case AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T> model:
+                // DiffSeg reads a pretrained U-Net's self-attention; an untrained one is degenerate for its options.
+                DiffSegOptionFixture.Prepare(model);
+                break;
         }
     }
 }
