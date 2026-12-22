@@ -1858,20 +1858,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Calibrate if calibration data is provided and strategy requires it
         if (calibrationData != null && internalConfig.CalibrationMethod != CalibrationMethod.None)
         {
-            try
-            {
-                quantizer.Calibrate(model, calibrationData);
-            }
-            catch (Exception ex)
-            {
-                // Log detailed error info to help diagnose calibration issues
-                System.Diagnostics.Trace.TraceWarning($"Warning: Calibration failed ({ex.GetType().Name}): {ex}");
-                if (ex.InnerException != null)
-                {
-                    Console.WriteLine($"  Inner exception: {ex.InnerException.Message}");
-                }
-                Console.WriteLine("Proceeding with default quantization behavior.");
-            }
+            quantizer.Calibrate(model, calibrationData);
         }
 
         // Per-layer quantization sensitivity profiling: when enabled, measure swap-in layer sensitivity and store a
@@ -1881,14 +1868,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (internalConfig.EnableLayerSensitivityProfiling)
         {
             var profiler = new Deployment.Optimization.Quantization.Calibration.LayerSensitivityProfiler<T>(internalConfig);
-            try
-            {
-                profiler.ProfileAndApply(model, calibrationData);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
-            {
-                System.Diagnostics.Trace.TraceWarning($"Warning: Layer sensitivity profiling failed ({ex.GetType().Name}): {ex.Message}. Proceeding with uniform bit widths.");
-            }
+            profiler.ProfileAndApply(model, calibrationData);
         }
 
         // QAT SIMULATION (Post-Training): If QAT is enabled, apply fake quantization once
@@ -1899,60 +1879,53 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // For full QAT, use the training API with quantization hooks enabled during training.
         if (internalConfig.UseQuantizationAwareTraining && !skipPostTrainingQatSimulation)
         {
-            try
+            var currentParams = InterfaceGuard.Parameterizable(model).GetParameters();
+            Vector<T> qatConditionedParams;
+
+            if (internalConfig.EnableTwoStageScaleInvariantSte)
             {
-                var currentParams = InterfaceGuard.Parameterizable(model).GetParameters();
-                Vector<T> qatConditionedParams;
+                var efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(internalConfig);
+                efficientQat.OnEpochStart(internalConfig.QATWarmupEpochs);
 
-                if (internalConfig.EnableTwoStageScaleInvariantSte)
-                {
-                    var efficientQat = new Deployment.Optimization.Quantization.Training.EfficientQATOptimizer<T>(internalConfig);
-                    efficientQat.OnEpochStart(internalConfig.QATWarmupEpochs);
-
-                    // Two forward passes, no training: Stage 1's first pass sets each block's codes and scale (the
-                    // multiplicative log-scale is 0, so it reproduces plain block quantization), and Stage 2's first
-                    // pass re-quantizes those codes and refits each block's scale by least squares. The trust-region
-                    // updates (UpdateLogScaleMultipliers, ApplyTrustRegionSteStep) belong to a training loop and do not
-                    // run here.
-                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
-                        efficientQat.SetLayerBitWidth,
-                        (slice, layer) =>
-                        {
-                            efficientQat.SetQatStage(1);
-                            var stage1 = efficientQat.ApplyBlockWiseQuantization(slice, layer);
-                            efficientQat.SetQatStage(2);
-                            return efficientQat.ApplyBlockWiseQuantization(stage1, layer);
-                        });
-                }
-                else
-                {
-                    var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
-
-                    // Simulate warmup completion by setting epoch to warmup value
-                    qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
-
-                    // Apply fake quantization to model parameters to condition them for quantization
-                    // This simulates what would happen during QAT training iterations
-                    qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
-                        qatHook.SetLayerBitWidth, qatHook.ApplyFakeQuantization);
-                }
-
-                // Create a new model with QAT-conditioned parameters
-                model = InterfaceGuard.Parameterizable(model).WithParameters(qatConditionedParams);
-
-                // Recalibrate after QAT conditioning — calibration stats from pre-QAT weights
-                // would skew scale selection for the quantized model
-                if (calibrationData is not null)
-                {
-                    quantizer.Calibrate(model, calibrationData);
-                }
-
-                Console.WriteLine($"QAT simulation applied using {internalConfig.QATMethod} method");
+                // Two forward passes, no training: Stage 1's first pass sets each block's codes and scale (the
+                // multiplicative log-scale is 0, so it reproduces plain block quantization), and Stage 2's first
+                // pass re-quantizes those codes and refits each block's scale by least squares. The trust-region
+                // updates (UpdateLogScaleMultipliers, ApplyTrustRegionSteStep) belong to a training loop and do not
+                // run here.
+                qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                    efficientQat.SetLayerBitWidth,
+                    (slice, layer) =>
+                    {
+                        efficientQat.SetQatStage(1);
+                        var stage1 = efficientQat.ApplyBlockWiseQuantization(slice, layer);
+                        efficientQat.SetQatStage(2);
+                        return efficientQat.ApplyBlockWiseQuantization(stage1, layer);
+                    });
             }
-            catch (Exception ex)
+            else
             {
-                System.Diagnostics.Trace.TraceWarning($"Warning: QAT simulation failed: {ex}. Proceeding with standard PTQ.");
+                var qatHook = new Deployment.Optimization.Quantization.Training.QATTrainingHook<T>(internalConfig);
+
+                // Simulate warmup completion by setting epoch to warmup value
+                qatHook.OnEpochStart(internalConfig.QATWarmupEpochs);
+
+                // Apply fake quantization to model parameters to condition them for quantization
+                // This simulates what would happen during QAT training iterations
+                qatConditionedParams = ConditionPerLayer(model, currentParams, internalConfig,
+                    qatHook.SetLayerBitWidth, qatHook.ApplyFakeQuantization);
             }
+
+            // Create a new model with QAT-conditioned parameters
+            model = InterfaceGuard.Parameterizable(model).WithParameters(qatConditionedParams);
+
+            // Recalibrate after QAT conditioning — calibration stats from pre-QAT weights
+            // would skew scale selection for the quantized model
+            if (calibrationData is not null)
+            {
+                quantizer.Calibrate(model, calibrationData);
+            }
+
+            Console.WriteLine($"QAT simulation applied using {internalConfig.QATMethod} method");
         }
 
         // Apply quantization - this returns a NEW model with quantized parameters
@@ -1965,26 +1938,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // internals, leaving the quantized model UNTRAINED so its Predict throws "Model must be trained before
         // making predictions" (surfaced when a downstream consumer such as the JIT path then traces it). Re-seat
         // the quantized parameters onto a full DeepCopy of the trained source, which keeps those internals, and
-        // apply the parameters in-place (SetParameters) rather than rebuilding.
-        try
-        {
-            var trainedQuantized = model.DeepCopy();
-            InterfaceGuard.Parameterizable(trainedQuantized).SetParameters(quantizedParameters);
-            quantizedModel = trainedQuantized;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
-        {
-            // Preserving trained state failed for an EXPECTED reason (e.g. a model that can't round-trip via
-            // DeepCopy/SetParameters). Do NOT fall back to the quantizer's rebuilt model — for families that keep
-            // trained internals outside the parameter vector it is UNTRAINED and would throw at predict time (the
-            // exact defect this path fixes). Skip quantization so the caller keeps the original trained,
-            // unquantized model rather than a landmine. Cancellation and out-of-memory are NOT expected here and
-            // propagate so they aren't silently turned into a successful-looking build.
-            _accelerationLogger?.Invoke(
-                $"[AiDotNet] Quantization skipped: could not preserve trained state ({ex.GetType().Name}: {ex.Message}); " +
-                "keeping the original trained model.");
-            return (null, null, null);
-        }
+        // apply the parameters in-place (SetParameters) rather than rebuilding. A model that can't do this fails the
+        // build: neither an untrained nor an unquantized model is what the caller asked for.
+        var trainedQuantized = model.DeepCopy();
+        InterfaceGuard.Parameterizable(trainedQuantized).SetParameters(quantizedParameters);
+        quantizedModel = trainedQuantized;
 
         // Calculate actual quantized size based on bit width
         // For sub-byte quantization (4-bit), we need to account for packing
@@ -2023,8 +1981,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
             {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"Warning: Quantization retention diagnostics failed ({ex.GetType().Name}): {ex.Message}.");
+                ReportMissing("The quantization retention report", ex);
                 retentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
                 {
                     ModelName = referenceModel.GetType().Name,

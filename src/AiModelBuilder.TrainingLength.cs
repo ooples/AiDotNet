@@ -3,6 +3,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 
 namespace AiDotNet;
@@ -20,6 +21,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         _returnedEpoch = null;
         _trainingNotices.Clear();
+    }
+
+    /// <summary>
+    /// Records that a report or audit is missing, and why. Such a failure doesn't stop the build; a step that changes the
+    /// model or its scores must throw instead.
+    /// </summary>
+    /// <param name="part">What is missing, as the subject of a sentence.</param>
+    /// <param name="ex">The failure.</param>
+    /// <param name="result">The result, when it was already made and its notices were copied.</param>
+    private void ReportMissing(string part, Exception ex, AiModelResult<T, TInput, TOutput>? result = null)
+    {
+        Trace.TraceWarning($"[AiDotNet] {part} failed: {ex}");
+        ReportMissing(part, $"{ex.GetType().Name}: {ex.Message}", result);
+    }
+
+    private void ReportMissing(string part, string reason, AiModelResult<T, TInput, TOutput>? result = null)
+    {
+        // The first reason is the cause; a later one about the same part only follows from it.
+        string start = $"{part} is missing: ";
+        if (!_trainingNotices.Any(notice => notice.StartsWith(start, StringComparison.Ordinal)))
+            _trainingNotices.Add(start + reason);
+        if (result is not null) result.TrainingNotices = _trainingNotices.ToArray();
     }
 
     private void ReportLastEpoch(int epoch, string reason)

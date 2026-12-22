@@ -197,13 +197,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     _configuredSimilarityMetric.Calculate(predicted, actual));
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // A metric is a report, not the model: a failure here must not discard a completed
-            // training run. Surfaced rather than dropped, so an absent metric is explained.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Configured metric could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; the metric is absent from AiModelResult.ConfiguredMetrics.");
+            ReportMissing("The configured metric", ex, result);
         }
     }
 
@@ -278,11 +274,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             result.SetClusteringEvaluation(evaluation);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Clustering evaluation could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.ClusteringEvaluation is null.");
+            ReportMissing("The clustering evaluation", ex, result);
         }
     }
 
@@ -355,11 +349,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             result.SetFinancialEvaluation(evaluation);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Financial evaluation could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.FinancialEvaluation is null.");
+            ReportMissing("The financial evaluation", ex, result);
         }
     }
 
@@ -410,11 +402,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var report = monitor.Check(testPredicted, testActual);
             result.SetDriftMonitoring(report, monitor);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Drift monitoring could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.DriftReport is null.");
+            ReportMissing("The drift report", ex, result);
         }
     }
 
@@ -465,11 +455,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 .Select(scores, representation, _activeLearningBatchSize, _configuredActiveLearningStrategy.Name, space);
             result.SetActiveLearningSelection(selection);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Active-learning selection could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.ActiveLearningSelection is null.");
+            ReportMissing("The active-learning selection", ex, result);
         }
     }
 
@@ -515,11 +503,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 .Select(scores, representation, _queryStrategyBatchSize, _configuredQueryStrategy.Name, space);
             result.SetActiveLearningSelection(selection);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Query-strategy selection could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.ActiveLearningSelection is null.");
+            ReportMissing("The query-strategy selection", ex, result);
         }
     }
 
@@ -1537,49 +1523,41 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>
     /// Runs the default self-supervised pretraining loop when a method was configured without an explicit
     /// pretrain action: pretrains over the unlabeled inputs, watches for representation collapse, and
-    /// probes representation quality. Returns the report, or <c>null</c> when it could not run.
+    /// probes representation quality. Returns the report. A failure stops the build: the caller asked for
+    /// a pretrained model.
     /// </summary>
     private SelfSupervisedLearning.SelfSupervisedLearningPretrainingResult<T>? RunDefaultSelfSupervisedLearningPretraining(
         SelfSupervisedLearning.SelfSupervisedLearningConfig<T> config, TInput x, TOutput y)
     {
-        try
+        var method = config.Method;
+        if (method is null)
         {
-            if (x is not Tensor<T> data)
-            {
-                throw new NotSupportedException(
-                    $"default self-supervised pretraining requires Tensor inputs (got {typeof(TInput).Name}).");
-            }
-
-            // Targets feed the optional linear probe; only use them when they line up one-per-sample.
-            Tensors.LinearAlgebra.Vector<T>? targets = null;
-            try
-            {
-                var candidate = ConversionsHelper.ConvertToVector<T, TOutput>(y);
-                if (candidate.Length == data.Shape[0]) targets = candidate;
-            }
-            catch
-            {
-                targets = null;
-            }
-
-            var method = config.Method;
-            if (method is null)
-            {
-                return null;
-            }
-
-            int epochs = config.PretrainingEpochs ?? 5;
-            int batchSize = config.BatchSize ?? 32;
-            return SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run(
-                method, data, targets, epochs, batchSize);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Default self-supervised pretraining could not run: {ex.Message}. Main training proceeds " +
-                "on the un-pretrained model; AiModelResult.SelfSupervisedLearningPretrainingResult is null.");
+            // Only settings were stored, for a pretraining step the caller runs.
             return null;
         }
+
+        if (x is not Tensor<T> data)
+        {
+            throw new NotSupportedException(
+                $"default self-supervised pretraining requires Tensor inputs (got {typeof(TInput).Name}).");
+        }
+
+        // Targets feed the optional linear probe; only use them when they line up one-per-sample.
+        Tensors.LinearAlgebra.Vector<T>? targets = null;
+        try
+        {
+            var candidate = ConversionsHelper.ConvertToVector<T, TOutput>(y);
+            if (candidate.Length == data.Shape[0]) targets = candidate;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ReportMissing("The linear probe of the self-supervised pretraining", ex);
+        }
+
+        int epochs = config.PretrainingEpochs ?? 5;
+        int batchSize = config.BatchSize ?? 32;
+        return SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run(
+            method, data, targets, epochs, batchSize);
     }
 
     /// <summary>
@@ -1614,13 +1592,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // shows no effect). The test partition (TestResult.X) is not always populated for tabular
             // models, so prepared training data is the reliable source.
             AiDotNet.Tensors.LinearAlgebra.Matrix<T>? testMatrix = null;
-            try { testMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX); } catch { testMatrix = null; }
+            try
+            {
+                testMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ReportMissing("The explanation faithfulness report", ex, result);
+            }
+
 
             // Use the TRAINED model (the optimizer's best solution), not the possibly-untrained _model.
             if (optimizationResult.BestSolution is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
                 || testMatrix is null || testMatrix.Rows == 0)
             {
                 // Non-tabular models: surface the explainer for on-demand use; no uniform audit path.
+                ReportMissing("The explanation faithfulness report", "it covers models with a feature matrix as input only", result);
                 result.SetExplainability(_configuredModelExplainer, null);
                 return;
             }
@@ -1643,11 +1630,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     width = w;
                     break;
                 }
-                catch { /* try a narrower width */ }
+                catch (Exception ex) when (ex is not OperationCanceledException) { /* try a narrower width */ }
             }
 
             if (width < 0)
             {
+                ReportMissing("The explanation faithfulness report", "the model accepted no number of feature columns", result);
                 result.SetExplainability(_configuredModelExplainer, null);
                 return;
             }
@@ -1690,11 +1678,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ModelImportanceFaithfulness = modelImportanceFaithfulness,
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Explanation faithfulness could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.ExplanationFaithfulness is null.");
+            ReportMissing("The explanation faithfulness report", ex, result);
             result.SetExplainability(_configuredModelExplainer, null);
         }
     }
@@ -1734,7 +1720,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             return fallback;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }
@@ -1779,9 +1765,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
                 labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 RobustnessLogger.LogWarning(ex, "Robustness audit skipped: the data is not tabular.");
+                ReportMissing("The adversarial robustness report", ex, result);
                 dataMatrix = null;
             }
 
@@ -1792,7 +1779,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
                 || labelVector.Length != dataMatrix.Rows)
             {
-                return; // robustness audit currently covers tabular models only.
+                ReportMissing("The adversarial robustness report", "it covers models with a feature matrix as input and one target per row only", result);
+                return;
             }
 
             var numOps = MathHelper.GetNumericOperations<T>();
@@ -1810,7 +1798,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     width = w;
                     break;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Expected while probing: a width the model does not accept throws, and the next one is tried.
                     System.Diagnostics.Trace.TraceInformation(
@@ -1818,7 +1806,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
-            if (width < 0) return;
+            if (width < 0)
+            {
+                ReportMissing("The adversarial robustness report", "the model accepted no number of feature columns", result);
+                return;
+            }
 
             // Correctness band for regression: within a fraction of the label standard deviation.
             double labelMean = 0;
@@ -1884,10 +1876,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         attack.GetOptions().Epsilon = budget;
                         TInput[] adversarial;
                         try { adversarial = attack.GenerateAdversarialBatch(inputs, labels, attackModel); }
-                        catch (Exception ex)
+                        catch (Exception ex) when (ex is not OperationCanceledException)
                         {
                             // The attack could not run (e.g. its predict contract does not fit the model).
                             RobustnessLogger.LogWarning(ex, "Robustness audit: {Attack} failed at budget {Budget}.", attack.GetType().Name, budget);
+                            ReportMissing($"The attack {attack.GetType().Name} in the adversarial robustness report", ex, result);
                             continue;
                         }
 
@@ -1961,12 +1954,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 SweepAvailable = sweepAvailable,
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             RobustnessLogger.LogWarning(ex, "Adversarial robustness could not be computed; AiModelResult.AdversarialRobustness is null.");
-            System.Diagnostics.Trace.TraceWarning(
-                $"Adversarial robustness could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.AdversarialRobustness is null.");
+            ReportMissing("The adversarial robustness report", ex, result);
         }
     }
 
@@ -2004,9 +1995,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
                 labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 RobustnessLogger.LogWarning(ex, "Certification skipped: the data is not tabular.");
+                ReportMissing("The certified robustness report", ex, result);
                 dataMatrix = null;
             }
 
@@ -2015,6 +2007,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
                 || labelVector.Length != dataMatrix.Rows)
             {
+                ReportMissing("The certified robustness report", "it covers models with a feature matrix as input and one target per row only", result);
                 return;
             }
 
@@ -2057,12 +2050,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 SandwichAvailable = sandwich,
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             RobustnessLogger.LogWarning(ex, "Certified robustness could not be computed; AiModelResult.CertifiedRobustness is null.");
-            System.Diagnostics.Trace.TraceWarning(
-                $"Certified robustness could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.CertifiedRobustness is null.");
+            ReportMissing("The certified robustness report", ex, result);
         }
     }
 
@@ -2109,12 +2100,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             // Baseline predictive loss (RMSE on the prepared data) of the uncompressed, trained model.
-            AiDotNet.Tensors.LinearAlgebra.Vector<T>? targets;
-            try { targets = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
-            catch { targets = null; }
-            if (targets is null || targets.Length == 0)
+            var targets = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
+            if (targets.Length == 0)
             {
-                return; // cannot score retention without comparable targets.
+                ReportMissing("The model compression report", "there are no targets to score the compressed model on", result);
+                return;
             }
 
             double baselineLoss = PredictionRmse(model, preparedX, targets, numOps);
@@ -2144,17 +2134,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (k <= 0) continue;
                 if (k > len) k = len;
 
+                string point = $"The point for {fraction * 100:0} % of the weights in the model compression report";
+
                 // Gather the k smallest-magnitude weights, compress + decompress just those.
                 var sub = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(k);
                 for (int i = 0; i < k; i++) sub[i] = original[order[i]];
 
                 (AiDotNet.Tensors.LinearAlgebra.Vector<T> compressed, ICompressionMetadata<T> meta) packed;
                 try { packed = _configuredModelCompressionStrategy.Compress(sub); }
-                catch { continue; }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ReportMissing(point, ex, result);
+                    continue;
+                }
 
                 AiDotNet.Tensors.LinearAlgebra.Vector<T> decompressed;
                 try { decompressed = _configuredModelCompressionStrategy.Decompress(packed.compressed, packed.meta); }
-                catch { continue; }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ReportMissing(point, ex, result);
+                    continue;
+                }
                 if (decompressed.Length != k) continue;
 
                 // Scatter the decompressed weights back over the compressed positions; keep the rest exact.
@@ -2172,15 +2172,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 long compressedBytes;
                 try { compressedBytes = _configuredModelCompressionStrategy.GetCompressedSize(packed.compressed, packed.meta); }
-                catch { continue; }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ReportMissing(point, ex, result);
+                    continue;
+                }
                 compressedBytes += (long)(len - k) * bytesPerElement; // the exact remainder still costs bytes.
                 double ratio = _configuredModelCompressionStrategy.CalculateCompressionRatio(originalBytes, Math.Max(1, compressedBytes));
 
                 // Rebuild the model from the (partially) compressed weights and re-evaluate for real.
-                IFullModel<T, TInput, TOutput> rebuilt;
-                try { rebuilt = parameterizable.WithParameters(mixed); }
-                catch { continue; }
-                double compressedLoss = PredictionRmse(rebuilt, preparedX, targets, numOps);
+                double compressedLoss;
+                try { compressedLoss = PredictionRmse(parameterizable.WithParameters(mixed), preparedX, targets, numOps); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    ReportMissing(point, ex, result);
+                    continue;
+                }
+
                 if (double.IsNaN(compressedLoss)) continue;
 
                 double retained = baselineLoss <= 1e-12
@@ -2274,11 +2282,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 SweepAvailable = frontier.Count > 1,
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Model compression audit could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.ModelCompression is null.");
+            ReportMissing("The model compression report", ex, result);
         }
     }
 
@@ -2297,24 +2303,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IFullModel<T, TInput, TOutput> model, TInput preparedX,
         AiDotNet.Tensors.LinearAlgebra.Vector<T> targets, INumericOperations<T> numOps)
     {
-        try
+        var predictions = model.Predict(preparedX);
+        var predVector = ConversionsHelper.ConvertToVector<T, TOutput>(predictions);
+        int m = Math.Min(predVector.Length, targets.Length);
+        if (m == 0) return double.NaN;
+        double sum = 0;
+        for (int i = 0; i < m; i++)
         {
-            var predictions = model.Predict(preparedX);
-            var predVector = ConversionsHelper.ConvertToVector<T, TOutput>(predictions);
-            int m = Math.Min(predVector.Length, targets.Length);
-            if (m == 0) return double.NaN;
-            double sum = 0;
-            for (int i = 0; i < m; i++)
-            {
-                double d = numOps.ToDouble(predVector[i]) - numOps.ToDouble(targets[i]);
-                sum += d * d;
-            }
-            return Math.Sqrt(sum / m);
+            double d = numOps.ToDouble(predVector[i]) - numOps.ToDouble(targets[i]);
+            sum += d * d;
         }
-        catch
-        {
-            return double.NaN;
-        }
+        return Math.Sqrt(sum / m);
     }
 
     /// <summary>
@@ -2346,7 +2345,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ITimeSeriesDecomposition<T> decomposition = _configuredTimeSeriesDecomposition;
             AiDotNet.Tensors.LinearAlgebra.Vector<T>? target = null;
             try { target = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
-            catch { target = null; }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ReportMissing("The decomposition of the training target", ex, result);
+            }
+
             if (target is not null && target.Length >= 8)
             {
                 var redecomposed = TryRedecompose(_configuredTimeSeriesDecomposition, target);
@@ -2478,11 +2481,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ForecastEvaluated = forecastEvaluated,
             });
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Time-series decomposition audit could not be computed: {ex.Message}. The trained model is " +
-                "unaffected; AiModelResult.TimeSeriesDecomposition is null.");
+            ReportMissing("The time-series decomposition report", ex, result);
         }
     }
 
@@ -2680,11 +2681,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             _continualLearningRetention = learner.EvaluateAllTasks();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The retention report is a diagnostic; a failure here must not discard a completed task.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Continual-learning retention report could not be computed: {ex.Message}.");
+            ReportMissing("The continual-learning retention report", ex);
         }
     }
 
@@ -2729,16 +2728,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// than replacing it.
     /// </para>
     /// <para>
-    /// A cross-validator failing must not destroy a completed training run, so the failure is
-    /// surfaced and the result is left null — matching the documented "not performed" meaning.
+    /// A cross-validator that fails fails the build with its own exception: its scores were asked for, and a null
+    /// result reads as "not performed".
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Why a configured cross-validator failed, if it did. Kept so the failure is inspectable
-    /// rather than inferred from a null result.
-    /// </summary>
-    internal Exception? _crossValidationFailure;
-
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
         TInput preparedX, TOutput preparedY,
@@ -2749,24 +2742,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
-        {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
-        }
-        catch (Exception ex)
-        {
-            // Surfaced, not swallowed silently: a caller who configured cross-validation and gets a
-            // null result would otherwise read it as "not performed" (per its own docs) with no clue
-            // that it ran and failed. The trained model is deliberately left intact.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Configured cross-validator '{_crossValidator.GetType().Name}' failed: {ex}. " +
-                "The trained model is unaffected; CrossValidationResult is left unset.");
-            _crossValidationFailure = ex;
-
-            // Surface the failure on the result so facade users can distinguish "ran and failed" from
-            // "never performed" (a null CrossValidationResult reads the same for both otherwise).
-            result.CrossValidationError = ex;
-        }
+        result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
     }
 
     /// <summary>
@@ -2873,29 +2849,46 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         int horizon = 1;
-        try
+        if (ReadMostDerivedProperty(_model, "Options") is { } options)
         {
-            object? options = _model.GetType().GetProperty("Options")?.GetValue(_model);
-            if (options is not null)
+            foreach (var name in new[] { "ForecastHorizon", "Horizon", "OutputHorizon" })
             {
-                foreach (var name in new[] { "ForecastHorizon", "Horizon", "OutputHorizon" })
+                if (ReadMostDerivedProperty(options, name) is int value && value > 0)
                 {
-                    var prop = options.GetType().GetProperty(name);
-                    if (prop is not null && prop.PropertyType == typeof(int)
-                        && prop.GetValue(options) is int v && v > 0)
-                    {
-                        horizon = v;
-                        break;
-                    }
+                    horizon = value;
+                    break;
                 }
             }
         }
-        catch
-        {
-            // Best-effort only — any reflection hiccup falls back to the minimal 1-row embargo.
-        }
 
         return Math.Max(1, horizon);
+    }
+
+    /// <summary>
+    /// The value of a public property, or null when the object has none. Of a property that a derived class hides with
+    /// <c>new</c> the derived one is read, where <see cref="Type.GetProperty(string)"/> can throw. A getter's own
+    /// exception passes through.
+    /// </summary>
+    private static object? ReadMostDerivedProperty(object instance, string name)
+    {
+        for (var type = instance.GetType(); type is not null; type = type.BaseType)
+        {
+            var property = type.GetProperty(name, System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
+            if (property is null || !property.CanRead || property.GetIndexParameters().Length > 0) continue;
+
+            try
+            {
+                return property.GetValue(instance);
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+                throw;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -2987,6 +2980,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 return true;
             }
 
+            _trainingNotices.Add(
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = (TOutput)(object)(r.yTest ?? Vector<T>.Empty());
             return true;
@@ -3031,6 +3026,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 return true;
             }
 
+            _trainingNotices.Add(
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = yTest;
             return true;
@@ -3067,29 +3064,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        try
+        var inner = splitter.Split(trainX, trainY);
+        if (inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
         {
-            var inner = splitter.Split(trainX, trainY);
-            if (inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
-            {
-                return false;
-            }
-
-            innerX = inner.XTrain;
-            innerY = inner.yTrain;
-            valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-            valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            // The splitter cannot subdivide this partition (too few rows for its fold/embargo
-            // geometry, say). Fall back rather than fail the whole build over a validation set.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Splitter '{splitter.Description}' could not subdivide its training partition for a " +
-                $"validation set ({ex.Message}); validation will mirror the test partition.");
             return false;
         }
+
+        innerX = inner.XTrain;
+        innerY = inner.yTrain;
+        valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
+        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        return true;
     }
 
     /// <summary>
@@ -3114,27 +3099,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        try
+        var inner = splitter.SplitTensor(trainX, trainY);
+        if (Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
         {
-            var inner = splitter.SplitTensor(trainX, trainY);
-            if (Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
-            {
-                return false;
-            }
-
-            innerX = inner.XTrain;
-            innerY = inner.yTrain;
-            valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-            valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Splitter '{splitter.Description}' could not subdivide its tensor training partition for a " +
-                $"validation set ({ex.Message}); validation will mirror the test partition.");
             return false;
         }
+
+        innerX = inner.XTrain;
+        innerY = inner.yTrain;
+        valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
+        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        return true;
     }
 
     /// <summary>
@@ -3302,12 +3277,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             List<string> issues;
             try { issues = _trainingMonitor.CheckForIssues(monitorSessionId); }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Degrade to "no issues reported" for this epoch, but surface the failure so a broken
-                // monitor integration is visible to operators instead of being silently swallowed.
                 issues = new List<string>();
-                System.Diagnostics.Trace.TraceWarning($"Training monitor CheckForIssues failed at epoch {epoch}: {ex}");
+                ReportMissing("The training monitor's check for issues", ex);
             }
             if (issues.Count > 0)
             {
@@ -4854,11 +4827,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 (lossAttributionX, lossAttributionY, lossAttributionReason) =
                     await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Diagnostics never fail the build: the stream-trained model is returned without the token sections.
                 lossAttributionReason = $"Reading the streaming validation data failed ({ex.GetType().Name}: {ex.Message}); the token-level sections were not measured.";
-                System.Diagnostics.Trace.TraceWarning($"Loss attribution: {lossAttributionReason}");
+                ReportMissing("The token sections of the loss attribution", ex);
             }
 
             MeasureLossAttribution(
@@ -5536,7 +5509,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="dataX">The partition's input features.</param>
     /// <param name="dataY">The partition's target values.</param>
     /// <param name="featureCount">The number of input features, used for the error and prediction statistics.</param>
-    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty or evaluation fails.</returns>
+    /// <returns>The populated dataset result, or <c>null</c> if the partition is empty or its predictions and targets differ in number.</returns>
     private OptimizationResult<T, TInput, TOutput>.DatasetResult? BuildDirectBranchDatasetResult(
         IFullModel<T, TInput, TOutput> model, TInput dataX, TOutput dataY, int featureCount)
     {
@@ -5545,34 +5518,47 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return null;
         }
 
+        var predictions = model.Predict(dataX);
+        Vector<T> predictedVec;
+        Vector<T> actualVec;
         try
         {
-            var predictions = model.Predict(dataX);
-            var predictedVec = ConversionsHelper.ConvertToVector<T, TOutput>(predictions);
-            var actualVec = ConversionsHelper.ConvertToVector<T, TOutput>(dataY);
-            return new OptimizationResult<T, TInput, TOutput>.DatasetResult
-            {
-                X = dataX,
-                Y = dataY,
-                Predictions = predictions,
-                ErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
-                {
-                    Actual = actualVec,
-                    Predicted = predictedVec,
-                    FeatureCount = featureCount
-                }),
-                PredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
-                {
-                    Actual = actualVec,
-                    Predicted = predictedVec,
-                    NumberOfParameters = featureCount
-                }),
-            };
+            predictedVec = ConversionsHelper.ConvertToVector<T, TOutput>(predictions);
+            actualVec = ConversionsHelper.ConvertToVector<T, TOutput>(dataY);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
-            return null; // fall back to the training partition rather than crash the build.
+            // An output type without numbers to compare; the model itself is trained and predicts.
+            ReportMissing("The error statistics of the trained model", ex);
+            return null;
         }
+
+        if (predictedVec.Length != actualVec.Length)
+        {
+            // Class indices against one score per class, for example: no error statistics are defined.
+            ReportMissing("The error statistics of the trained model",
+                $"it predicts {predictedVec.Length} values for {actualVec.Length} targets");
+            return null;
+        }
+
+        return new OptimizationResult<T, TInput, TOutput>.DatasetResult
+        {
+            X = dataX,
+            Y = dataY,
+            Predictions = predictions,
+            ErrorStats = new ErrorStats<T>(new ErrorStatsInputs<T>
+            {
+                Actual = actualVec,
+                Predicted = predictedVec,
+                FeatureCount = featureCount
+            }),
+            PredictionStats = new PredictionStats<T>(new PredictionStatsInputs<T>
+            {
+                Actual = actualVec,
+                Predicted = predictedVec,
+                NumberOfParameters = featureCount
+            }),
+        };
     }
 
     private static bool HasRows(TInput data) => data switch
@@ -6532,9 +6518,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         runId: experimentRunId,
                         modelId: null); // Model ID will be set after registry
                 }
-                catch (Exception)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // Data version control linkage is optional - don't fail training
+                    ReportMissing("The link from the data version to the experiment run", ex);
                 }
             }
         }
@@ -6704,12 +6690,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (trainingObservabilityEnabled)
         {
             try { totalPlannedEpochs = finalOptimizer.GetOptions().MaxIterations; }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Leave totalPlannedEpochs at its default, but do not hide the failure: a broken/misbehaving
-                // GetOptions() otherwise silently feeds TotalEpochs = 0 into every registered callback.
-                System.Diagnostics.Trace.TraceWarning(
-                    $"Could not read MaxIterations from optimizer options for TrainingProgress.TotalEpochs: {ex}");
+                ReportMissing("The number of planned epochs in the training callbacks", ex);
             }
             epochBridge = new EpochProgressBridge(
                 this, monitorSessionId, cancellationToken, totalPlannedEpochs,
@@ -7502,9 +7485,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             hyperparameters["model_type"] = model.GetType().Name;
             hyperparameters["optimizer_type"] = finalOptimizer.GetType().Name;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore errors collecting hyperparameters - they are optional
+            ReportMissing("Part of the hyperparameter record", ex);
         }
 
         // Build training metrics history from optimization result
@@ -7527,45 +7510,38 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_quantizer != null && optimizationResult.BestSolution != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-            try
+            // Use preprocessed training data as calibration data for consistent quantization
+            // This ensures calibration sees the same data distribution as during training
+            int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
+            IEnumerable<TInput>? calibrationData = null;
+            if (XTrain is TInput[] xTrainArray)
             {
-                // Use preprocessed training data as calibration data for consistent quantization
-                // This ensures calibration sees the same data distribution as during training
-                int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
-                IEnumerable<TInput>? calibrationData = null;
-                if (XTrain is TInput[] xTrainArray)
-                {
-                    calibrationData = xTrainArray.Take(Math.Min(calibrationSampleCount, xTrainArray.Length));
-                }
-                else if (XTrain is IEnumerable<TInput> xTrainEnumerable)
-                {
-                    calibrationData = xTrainEnumerable.Take(calibrationSampleCount);
-                }
-                else if (XTrain != null)
-                {
-                    // Wrap single item as calibration data if not enumerable
-                    calibrationData = new[] { XTrain };
-                }
-
-                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
-                    optimizationResult.BestSolution,
-                    _quantizer,
-                    calibrationData);
-
-                if (quantizedModel != null && quantizationInfoResult != null)
-                {
-                    // CRITICAL: Use the quantized model instead of the original
-                    optimizationResult.BestSolution = quantizedModel;
-                    quantizationInfo = quantizationInfoResult;
-                    quantizationRetentionReport = retentionReportResult;
-                    var strategy = _quantizer.Configuration.Strategy;
-                    Console.WriteLine($"Quantization applied: {strategy} strategy, " +
-                        $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
-                }
+                calibrationData = xTrainArray.Take(Math.Min(calibrationSampleCount, xTrainArray.Length));
             }
-            catch (Exception ex)
+            else if (XTrain is IEnumerable<TInput> xTrainEnumerable)
             {
-                System.Diagnostics.Trace.TraceWarning($"Warning: Quantization failed: {ex}. Model will use original precision.");
+                calibrationData = xTrainEnumerable.Take(calibrationSampleCount);
+            }
+            else if (XTrain != null)
+            {
+                // Wrap single item as calibration data if not enumerable
+                calibrationData = new[] { XTrain };
+            }
+
+            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+                optimizationResult.BestSolution,
+                _quantizer,
+                calibrationData);
+
+            if (quantizedModel != null && quantizationInfoResult != null)
+            {
+                // CRITICAL: Use the quantized model instead of the original
+                optimizationResult.BestSolution = quantizedModel;
+                quantizationInfo = quantizationInfoResult;
+                quantizationRetentionReport = retentionReportResult;
+                var strategy = _quantizer.Configuration.Strategy;
+                Console.WriteLine($"Quantization applied: {strategy} strategy, " +
+                    $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
             }
         }
 
