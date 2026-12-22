@@ -3730,8 +3730,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
 
                 // Real per-step STE QAT wraps each optimizer update, so it exists before the distillation step that
-                // takes those updates.
-                streamingQat = CreateStreamingQatSession(epochs);
+                // takes those updates. Each distillation generation has a session of its own.
+                streamingQat = CreateStreamingQatSession(generationEpochs);
                 if (streamingQat is not null && globalStep > 0)
                 {
                     // The checkpoint's quantization state (ranges, scales, codes, stage, annealing factor) continues
@@ -3740,7 +3740,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         streamingQat.RestoreCheckpointState(qatState, $"step {globalStep}");
                     }
-                    else if (streamingQat.ResumesPastQuantizedSteps(startEpoch, cursorBatchInEpoch, cursorSamplesInEpoch))
+                    else if (streamingQat.ResumesPastQuantizedSteps(startEpoch % generationEpochs, cursorBatchInEpoch, cursorSamplesInEpoch))
                     {
                         throw new InvalidOperationException(
                             $"Cannot resume streaming quantization-aware training at step {globalStep}: the checkpoint was " +
@@ -3792,13 +3792,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _generationStart = null;
                 if (distillationGenerations > 1 && _knowledgeDistillationOptions is { } generationKd)
                 {
-                    if (streamingQat is not null)
-                    {
-                        throw new NotSupportedException(
-                            "SelfDistillationGenerations above 1 is not supported with a quantization-aware streaming run: the "
-                            + "quantization state would not start over with a generation.");
-                    }
-
                     generationStudent = GenerationStudent(_model);
                     if (resumedDistillation is { Generation: { } savedGeneration } resumed)
                     {
@@ -3881,12 +3874,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             generationStudent, _optimizer, generationSample, _generationStart, _distillationGeneration);
                         // New adapters need their dropout streams; redrawn weights leave the layers, and theirs, in place.
                         if (_loraConfiguration is not null) ConfigureStochasticStreams(distBackend, streamingOptions?.Seed);
+                        if (streamingQat is not null)
+                        {
+                            // The student was trained to work with quantized weights, so those are what it teaches with.
+                            streamingQat.QuantizeWeights(teacher);
+                            streamingQat = CreateStreamingQatSession(generationEpochs);
+                            _activeStreamingQat = streamingQat;
+                        }
+
                         _generationTeacher = teacher;
                         distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
                     }
 
                     _startDistillationEpoch?.Invoke(epoch % generationEpochs);
-                    streamingQat?.OnEpochStart(epoch);
+                    streamingQat?.OnEpochStart(epoch % generationEpochs);
                     T epochLoss = numOps.Zero;
                     long epochStartStep = globalStep;
                     int epochBatches = 0;

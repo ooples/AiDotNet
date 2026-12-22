@@ -506,7 +506,11 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// teacher is the pruned student before it. SlimSAM, which is narrowed from pretrained weights, trains one generation only.
     /// </para>
     /// <para>
-    /// More than one generation needs a neural-network student. It is not supported with a quantization-aware streaming run. In a distributed run every rank trains the weights rank 0 draws, and keeps its own
+    /// In a quantization-aware streaming run, every generation starts its quantization over, warm-up epochs included, and its
+    /// teacher is the student before it with quantized weights.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student. In a distributed run every rank trains the weights rank 0 draws, and keeps its own
     /// copy of the teacher. A streaming run's checkpoints hold the current teacher, so it can be resumed in any generation.
     /// </para>
     /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or

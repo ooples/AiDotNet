@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -13,6 +14,7 @@ using AiDotNet.KnowledgeDistillation.Privileged;
 using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LoRA;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -114,7 +116,8 @@ public class DistillationOptionTechniqueTests
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
         bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null,
         string? checkpoints = null, long? maxSteps = null, bool resume = false, ILoRAConfiguration<double>? lora = null,
-        int rows = Rows, ICommunicationBackend<double>? rank = null, DistributedStrategy strategy = DistributedStrategy.DDP)
+        int rows = Rows, ICommunicationBackend<double>? rank = null, DistributedStrategy strategy = DistributedStrategy.DDP,
+        QuantizationConfiguration? quantization = null)
     {
         var row = sample ?? Row;
         var shape = sampleShape ?? new[] { row.Length };
@@ -139,6 +142,8 @@ public class DistillationOptionTechniqueTests
             .ConfigureKnowledgeDistillation(kd);
 
         if (lora is not null) builder.ConfigureLoRA(lora);
+        if (quantization is not null)
+            builder.ConfigureQuantization(new Int8Quantizer<double, Tensor<double>, Tensor<double>>(quantization));
         if (rank is not null) builder.ConfigureDistributedTraining(rank, strategy);
 
         if (checkpoints is not null)
@@ -723,14 +728,82 @@ public class DistillationOptionTechniqueTests
         }
     }
 
+    private const int WarmupEpochs = 2;
+
+    // Four bits, so that rounding a weight is plainly visible.
+    private static QuantizationConfiguration QuantizationAware() => new()
+    {
+        Mode = QuantizationMode.Int8,
+        TargetBitWidth = 4,
+        UseQuantizationAwareTraining = true,
+        QATWarmupEpochs = WarmupEpochs,
+    };
+
+    [Fact(Timeout = 180000)]
+    public async Task Generations_WithQuantizationAwareTraining_LearnFromTheQuantizedStudent()
+    {
+        await Task.Yield();
+        string root = Path.Combine(Path.GetTempPath(), "kd-qat-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Kd(int generations)
+            {
+                var kd = Options(alpha: 0.5);
+                kd.SelfDistillationGenerations = generations;
+                return kd;
+            }
+
+            // By hand: train one student and quantize a copy of it with the state its training ended in.
+            var firstKd = Kd(generations: 1);
+            firstKd.Teacher = new ConstantTeacher(FirstLogits);
+            var firstRun = await Distill(streaming: true, firstKd, OneHot, checkpoints: root, maxSteps: Epochs, quantization: QuantizationAware());
+            var checkpoint = new CheckpointManager<double, Tensor<double>, Tensor<double>>(root).LoadLatestCheckpoint();
+            Assert.NotNull(checkpoint);
+            var state = checkpoint?.Metadata[AiModelBuilder<double, Tensor<double>, Tensor<double>>.StreamingQatStateKey];
+            var session = new AiModelBuilder<double, Tensor<double>, Tensor<double>>.StreamingQatSession(QuantizationAware(), Epochs);
+            session.RestoreCheckpointState(Convert.ToString(state) ?? string.Empty, "first generation");
+            session.OnEpochStart(Epochs - 1);
+            var row = Repeat(Row, 1);
+            var teacher = Student();
+            _ = teacher.Predict(row);
+            var trained = firstRun.Weights[Epochs - 1];
+            teacher.SetParameters(new Vector<double>((double[])trained.Clone()));
+            session.QuantizeWeights(teacher);
+            Assert.True(trained.Zip(teacher.GetParameters().ToArray(), (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+
+            // Then a newly initialized student with that teacher; its quantization starts with the warm-up again.
+            var second = Student();
+            _ = second.Predict(row);
+            second.ReinitializeParameters(row, generation: 1);
+            var secondKd = Kd(generations: 1);
+            secondKd.TeacherModel = teacher;
+            var secondRun = await Distill(streaming: true, secondKd, OneHot, given: second, quantization: QuantizationAware());
+
+            var bornAgainKd = Kd(generations: 2);
+            bornAgainKd.Teacher = new ConstantTeacher(FirstLogits);
+            var bornAgain = await Distill(streaming: true, bornAgainKd, OneHot, quantization: QuantizationAware());
+
+            AssertTrainAlike(firstRun.Losses.Concat(secondRun.Losses).ToArray(), bornAgain.Losses.ToArray());
+            AssertTrainAlike(secondRun.Weights[Epochs - 1], bornAgain.Weights[2 * Epochs - 1]);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    public enum StudentKind { Plain, LoRA, QuantizationAware }
+
     // Stops inside the first generation, at the end of it, and inside the second.
     [Theory(Timeout = 180000)]
-    [InlineData(3, false)]
-    [InlineData(Epochs, false)]
-    [InlineData(Epochs + 2, false)]
-    [InlineData(3, true)]
-    [InlineData(Epochs + 2, true)]
-    public async Task ResumedRun_ContinuesTheAverageAndTheGeneration(int stopAt, bool withLoRA)
+    [InlineData(3, StudentKind.Plain)]
+    [InlineData(Epochs, StudentKind.Plain)]
+    [InlineData(Epochs + 2, StudentKind.Plain)]
+    [InlineData(3, StudentKind.LoRA)]
+    [InlineData(Epochs + 2, StudentKind.LoRA)]
+    [InlineData(Epochs, StudentKind.QuantizationAware)]
+    [InlineData(Epochs + WarmupEpochs + 1, StudentKind.QuantizationAware)]
+    public async Task ResumedRun_ContinuesTheAverageAndTheGeneration(int stopAt, StudentKind kind)
     {
         await Task.Yield();
         string root = Path.Combine(Path.GetTempPath(), "kd-resume-" + Guid.NewGuid().ToString("N"));
@@ -744,7 +817,8 @@ public class DistillationOptionTechniqueTests
                 kd.UseEMA = true;
                 kd.EMADecay = 0.6;
                 return Distill(streaming: true, kd, OneHot, checkpoints: Path.Combine(root, folder), maxSteps: steps, resume: resume,
-                    lora: withLoRA ? new DefaultLoRAConfiguration<double>(rank: 2) : null);
+                    lora: kind == StudentKind.LoRA ? new DefaultLoRAConfiguration<double>(rank: 2) : null,
+                    quantization: kind == StudentKind.QuantizationAware ? QuantizationAware() : null);
             }
 
             var straight = await Run("straight", 2 * Epochs, resume: false);
