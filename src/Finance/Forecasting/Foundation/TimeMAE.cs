@@ -76,6 +76,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
 
     private int _contextLength;
     private int _forecastHorizon;
+    private int _numFeatures = 1;
     private int _patchLength;
     private int _hiddenDimension;
     private int _numEncoderLayers;
@@ -93,13 +94,13 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
     /// <inheritdoc/>
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
     /// <inheritdoc/>
     public override int PatchSize => _patchLength;
     /// <inheritdoc/>
     public override int Stride => _patchLength;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => true;
+    public override bool IsChannelIndependent => _numFeatures == 1;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
@@ -170,6 +171,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
     {
         Guard.Positive(options.ContextLength, nameof(options.ContextLength));
         Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
         Guard.Positive(options.PatchLength, nameof(options.PatchLength));
         Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
         Guard.Positive(options.NumEncoderLayers, nameof(options.NumEncoderLayers));
@@ -188,6 +190,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
+        _numFeatures = options.NumFeatures;
         _patchLength = options.PatchLength;
         _hiddenDimension = options.HiddenDimension;
         _numEncoderLayers = options.NumEncoderLayers;
@@ -224,10 +227,14 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultTimeMAELayers(
-                _contextLength, _forecastHorizon, _patchLength,
+                ContextWidth, ForecastWidth, _patchLength * _numFeatures,
                 _hiddenDimension, _numEncoderLayers, _numDecoderLayers, _numHeads, _dropout));
         }
     }
+
+    // A patch covers PatchLength steps of every feature, as the paper's patch convolution over the input channels.
+    private int ContextWidth => _contextLength * _numFeatures;
+    private int ForecastWidth => _forecastHorizon * _numFeatures;
 
     #endregion
 
@@ -257,6 +264,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
                 { "NetworkType", "TimeMAE" },
                 { "ContextLength", _contextLength },
                 { "ForecastHorizon", _forecastHorizon },
+                { "NumFeatures", _numFeatures },
                 { "PatchLength", _patchLength },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumEncoderLayers", _numEncoderLayers },
@@ -292,7 +300,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
         var predictions = new List<Tensor<T>>();
-        var currentInput = input;
+        var currentInput = _numFeatures > 1 ? AsSeriesBatch(input, _contextLength, _numFeatures) : input;
         int stepsRemaining = steps;
 
         while (stepsRemaining > 0)
@@ -328,7 +336,9 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceReversibly(input, out _, out _);
+        => _numFeatures > 1
+            ? NormalizePerInstanceFeatureOnTape(input, _numFeatures, DefaultRevInEpsilon, out _, out _)
+            : NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -357,7 +367,8 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
     /// reconstructed full signal alongside the patch-level mask. The caller can compute
     /// reconstruction loss ONLY over masked patches (the paper's self-supervised signal).
     /// </summary>
-    /// <param name="input">Input time series of shape [B, contextLength] or [contextLength].</param>
+    /// <param name="input">Input time series of shape [B, contextLength] or [contextLength]; with several
+    /// features, [B, contextLength, NumFeatures] or [contextLength, NumFeatures]. A masked patch hides every feature.</param>
     /// <param name="seed">
     /// Optional seed for reproducible masking. When null, uses the cryptographically-secure
     /// <see cref="RandomHelper.CreateSecureRandom"/>.
@@ -384,19 +395,26 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         if (_contextLength <= 0 || _contextLength % _patchLength != 0)
             throw new InvalidOperationException(
                 $"ContextLength ({_contextLength}) must be positive and divisible by PatchLength ({_patchLength}).");
+        bool addedBatch = false;
+        if (_numFeatures > 1)
+        {
+            addedBatch = input.Rank < 3;
+            input = Engine.Reshape(
+                AsSeriesBatch(input, _contextLength, _numFeatures), new[] { input.Length / ContextWidth, ContextWidth });
+        }
+
         if (input.Rank != 1 && input.Rank != 2)
             throw new ArgumentException(
                 $"TimeMAE pretraining expects rank-1 or rank-2 input; got rank {input.Rank}, shape "
                 + $"[{string.Join(", ", input.Shape.ToArray())}].",
                 nameof(input));
         int trailingDim = input.Shape[input.Rank - 1];
-        if (trailingDim != _contextLength)
+        if (trailingDim != ContextWidth)
             throw new ArgumentException(
                 $"TimeMAE pretraining expects each sample to have length {_contextLength}; got shape "
                 + $"[{string.Join(", ", input.Shape.ToArray())}].",
                 nameof(input));
 
-        bool addedBatch = false;
         if (input.Rank == 1)
         {
             input = input.Reshape(new[] { 1, input.Length });
@@ -433,9 +451,10 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
             for (int p = 0; p < numPatches; p++)
             {
                 bool isMasked = !NumOps.Equals(patchMask.Data.Span[b * numPatches + p], NumOps.Zero);
-                for (int t = 0; t < _patchLength; t++)
+                int patchWidth = _patchLength * _numFeatures;
+                for (int t = 0; t < patchWidth; t++)
                 {
-                    int idx = b * _contextLength + p * _patchLength + t;
+                    int idx = b * ContextWidth + p * patchWidth + t;
                     masked.Data.Span[idx] = isMasked ? NumOps.Zero : input.Data.Span[idx];
                 }
             }
@@ -457,25 +476,30 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
                 "TimeMAE pretraining requires a built layer stack, but Layers is empty.");
         if (Layers[Layers.Count - 1] is not DenseLayer<T> forecastHead
             || forecastHead.GetInputShape().Length == 0
-            || forecastHead.GetInputShape()[^1] != _contextLength
+            || forecastHead.GetInputShape()[^1] != ContextWidth
             || forecastHead.GetOutputShape().Length == 0
-            || forecastHead.GetOutputShape()[^1] != _forecastHorizon)
+            || forecastHead.GetOutputShape()[^1] != ForecastWidth)
         {
             throw new InvalidOperationException(
                 $"TimeMAE pretraining expected the final layer to be a forecast-head DenseLayer<T> "
-                + $"of shape ({_contextLength} → {_forecastHorizon}), but found "
+                + $"of shape ({ContextWidth} → {ForecastWidth}), but found "
                 + $"{Layers[Layers.Count - 1].GetType().Name}. The 'Layers.Count - 1' reconstruction "
                 + "boundary only holds for the LayerHelper.CreateDefaultTimeMAELayers stack.");
         }
 
-        var current = ApplyInstanceNormalization(masked);
+        var current = AsLayerInput(ApplyInstanceNormalization(
+            _numFeatures > 1 ? Engine.Reshape(masked, new[] { batchSize, _contextLength, _numFeatures }) : masked));
         int reconEnd = Layers.Count - 1; // skip validated final Dense(contextLength → forecastHorizon)
         for (int i = 0; i < reconEnd; i++)
             current = Layers[i].Forward(current);
 
-        if (addedBatch && current.Rank == 2 && current.Shape[0] == 1)
+        if (_numFeatures > 1)
+            current = Engine.Reshape(
+                current, addedBatch && batchSize == 1
+                    ? new[] { _contextLength, _numFeatures } : new[] { batchSize, _contextLength, _numFeatures });
+        else if (addedBatch && current.Rank == 2 && current.Shape[0] == 1)
             current = Engine.Reshape(current, new[] { current.Shape[1] });
-        if (addedBatch)
+        if (addedBatch && batchSize == 1)
             patchMask = patchMask.Reshape(new[] { numPatches });
 
         return (current, patchMask);
@@ -485,8 +509,22 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
+    /// <summary>[B, steps, features] as the [B, steps * features] row the layers read; a univariate input as it is.</summary>
+    private Tensor<T> AsLayerInput(Tensor<T> normalized)
+        => _numFeatures > 1 ? Engine.Reshape(normalized, new[] { normalized.Shape[0], ContextWidth }) : normalized;
+
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
+        if (_numFeatures > 1)
+        {
+            var hidden = AsLayerInput(NormalizePerInstanceFeatureOnTape(
+                AsSeriesBatch(input, _contextLength, _numFeatures), _numFeatures, DefaultRevInEpsilon, out var mean, out var std));
+            foreach (var layer in Layers)
+                hidden = layer.Forward(hidden);
+            return DenormalizePerInstanceFeature(
+                Engine.Reshape(hidden, new[] { hidden.Shape[0], _forecastHorizon, _numFeatures }), mean, std);
+        }
+
         var normalized = NormalizeInstanceReversibly(input, out var revinMean, out var revinStd);
         var current = normalized;
 
@@ -537,7 +575,8 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         try
         {
             var activations = new Dictionary<string, Tensor<T>>();
-            var current = ApplyInstanceNormalization(input);
+            var current = AsLayerInput(ApplyInstanceNormalization(
+                _numFeatures > 1 ? AsSeriesBatch(input, _contextLength, _numFeatures) : input));
             if (current.Rank == 1)
                 current = current.Reshape(new[] { 1, current.Length });
 
@@ -597,7 +636,7 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
     private new int GetParameterCount()
     {
         int numPatches = _contextLength / _patchLength;
-        long total = (long)_patchLength * _hiddenDimension + _hiddenDimension;
+        long total = (long)_patchLength * _numFeatures * _hiddenDimension + _hiddenDimension;
 
         long perEncoderLayer = 4L * _hiddenDimension * _hiddenDimension + 4 * _hiddenDimension;
         perEncoderLayer += 2L * _hiddenDimension * (_hiddenDimension * 4) + _hiddenDimension + (_hiddenDimension * 4);
@@ -609,8 +648,8 @@ public partial class TimeMAE<T> : TimeSeriesFoundationModelBase<T>
         perDecoderLayer += 4L * _hiddenDimension;
         total += perDecoderLayer * _numDecoderLayers;
 
-        total += (long)_hiddenDimension * _patchLength + _patchLength;
-        total += (long)numPatches * _patchLength * _forecastHorizon;
+        total += ((long)_hiddenDimension + 1) * _patchLength * _numFeatures;
+        total += (long)numPatches * _patchLength * _numFeatures * ForecastWidth;
 
         return (int)Math.Min(total, int.MaxValue);
     }

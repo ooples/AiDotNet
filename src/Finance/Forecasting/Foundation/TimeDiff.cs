@@ -13,6 +13,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.TimeSeries;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -80,6 +81,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
     private int _contextLength;
     private int _forecastHorizon;
+    private int _numFeatures = 1;
     private int _hiddenDimension;
     private int _numLayers;
     private int _diffusionSteps;
@@ -113,13 +115,13 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// <inheritdoc />
     public override int PredictionHorizon => _forecastHorizon;
     /// <inheritdoc />
-    public override int NumFeatures => 1;
+    public override int NumFeatures => _numFeatures;
     /// <inheritdoc />
     public override int PatchSize => 1;
     /// <inheritdoc />
     public override int Stride => 1;
     /// <inheritdoc />
-    public override bool IsChannelIndependent => true;
+    public override bool IsChannelIndependent => _numFeatures == 1;
     /// <inheritdoc />
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc />
@@ -177,6 +179,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
     private void CopyOptionsToFields(TimeDiffOptions<T> options)
     {
+        if (options.NumFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(options), "NumFeatures must be positive.");
+        _numFeatures = options.NumFeatures;
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _hiddenDimension = options.HiddenDimension;
@@ -295,7 +299,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
                 AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(_options.Seed);
             try
             {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultTimeDiffLayers(_contextLength, _forecastHorizon, _hiddenDimension, _numLayers, dropout: _dropout));
+                Layers.AddRange(LayerHelper<T>.CreateDefaultTimeDiffLayers(_contextLength, OutputWidth, _hiddenDimension, _numLayers, dropout: _dropout));
             }
             finally
             {
@@ -324,7 +328,17 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
     // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
+        => _useNativeMode ? PredictNative(input) : ForecastOnnx(input);
+
+    private Tensor<T> PredictNative(Tensor<T> input)
+    {
+        if (_numFeatures > 1) return PredictEachRow(AsSeriesBatch(input, _contextLength, _numFeatures), ForwardNative);
+        bool rows = input.Rank == 2 && input.Shape[0] > 1 && input.Shape[1] == _contextLength;
+        return PredictEachRow(rows ? AsSeriesBatch(input, _contextLength, 1) : input, ForwardNative);
+    }
+
+    // The values one series' forecast holds: every feature of every future step.
+    private int OutputWidth => _forecastHorizon * _numFeatures;
 
     /// <summary>
     /// One training step of Algorithm 1: sample a batch of diffusion steps k, diffuse the
@@ -361,55 +375,50 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     {
         if (expectedOutput.Length <= 0) return Array.Empty<Training.TrainingObjective<T>>();
 
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 1)
-            conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-
-        int outputLen = _forecastHorizon;
+        int outputLen = OutputWidth;
         var rand = TrainingRandom;
-        int rows = Math.Max(1, _trainingBatchSize);
-
-        var autoregressiveInit = BuildAutoregressiveInit(conditioned, outputLen);
-        var timesteps = new int[rows];
-        var clean = new Tensor<T>(new[] { rows, outputLen });
-        var noised = new Tensor<T>(new[] { rows, outputLen });
-        var mixed = new Tensor<T>(new[] { rows, outputLen });
-        for (int r = 0; r < rows; r++)
+        Tensor<T> packedRows, clean;
+        using (new NoGradScope<T>())
         {
-            int k = rand.Next(_diffusionSteps);
-            timesteps[r] = k;
-            T sqrtAlphaBar = _sqrtAlphasCumprod[k];
-            T sqrtOneMinus = _sqrtOneMinusAlphasCumprod[k];
-            for (int i = 0; i < outputLen; i++)
+            // Every series of the batch gets the same share of the step's rows, each with its own draws.
+            int batch = TrainingSeriesCount(input, expectedOutput);
+            var conditioned = ConditioningSeries(input, batch);
+            var targets = TargetRows(expectedOutput, batch);
+            int rows = Math.Max(batch, _trainingBatchSize);
+            var timesteps = new int[rows];
+            var series = new int[rows];
+            var noise = new Tensor<T>(new[] { rows, outputLen });
+            var mask = new double[rows * outputLen];
+            for (int r = 0; r < rows; r++)
             {
-                T epsilon = SampleStandardNormal(rand);
-                T y = i < expectedOutput.Length ? expectedOutput[i] : NumOps.Zero;
-                T past = MappedPastValue(conditioned, outputLen, i);
-                int flat = r * outputLen + i;
-
-                clean.Data.Span[flat] = y;
-                noised.Data.Span[flat] = NumOps.Add(
-                    NumOps.Multiply(sqrtAlphaBar, y),
-                    NumOps.Multiply(sqrtOneMinus, epsilon));
-
-                if (_useFutureMixup)
+                series[r] = r % batch;
+                timesteps[r] = rand.Next(_diffusionSteps);
+                for (int i = 0; i < outputLen; i++)
                 {
+                    noise.Data.Span[r * outputLen + i] = SampleStandardNormal(rand);
                     // Equation 14: each element of m_k is drawn from Uniform[0, 1).
-                    double m = rand.NextDouble();
-                    mixed.Data.Span[flat] = NumOps.Add(
-                        NumOps.Multiply(NumOps.FromDouble(m), past),
-                        NumOps.Multiply(NumOps.FromDouble(1.0 - m), y));
-                }
-                else
-                {
-                    mixed.Data.Span[flat] = past;
+                    if (_useFutureMixup) mask[r * outputLen + i] = rand.NextDouble();
                 }
             }
+
+            clean = SelectRows(targets, series);
+            var noised = Engine.TensorAdd(
+                Engine.TensorMultiply(AtSteps(_sqrtAlphasCumprod, timesteps), clean),
+                Engine.TensorMultiply(AtSteps(_sqrtOneMinusAlphasCumprod, timesteps), noise));
+            var mixed = SelectRows(MappedPast(conditioned), series);
+            if (_useFutureMixup)
+            {
+                var m = new Tensor<T>(new[] { rows, outputLen }, ArimaEstimation.ToVector<T>(mask));
+                mixed = Engine.TensorAdd(
+                    Engine.TensorMultiply(m, mixed),
+                    Engine.TensorMultiply(Engine.TensorSubtract(Engine.TensorFullLike(m, NumOps.One), m), clean));
+            }
+
+            // The denoiser's input rows carry no parameter dependency, so they are built here and handed to the shared
+            // fused session as the step's input: a compiled plan replays each step's own draws.
+            packedRows = BuildDenoiserInput(noised, mixed, SelectRows(BuildAutoregressiveInit(conditioned), series), timesteps);
         }
 
-        // The denoiser's input rows carry no parameter dependency, so they are built here and handed to the shared
-        // fused session as the step's input: a compiled plan replays each step's own draws.
-        var packedRows = BuildDenoiserInput(noised, mixed, autoregressiveInit, timesteps, rows, outputLen);
         return new[]
         {
             new Training.TrainingObjective<T>(
@@ -436,26 +445,20 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 1)
-            conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-
-        int outputLen = _forecastHorizon;
         var rand = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
-
-        var noised = new Tensor<T>(new[] { 1, outputLen });
-        var mixed = new Tensor<T>(new[] { 1, outputLen });
-        for (int i = 0; i < outputLen; i++)
+        Tensor<T> packed;
+        using (new NoGradScope<T>())
         {
-            noised.Data.Span[i] = SampleStandardNormal(rand);
-            mixed.Data.Span[i] = MappedPastValue(conditioned, outputLen, i);
+            var conditioned = ConditioningSeries(input, _numFeatures > 1 ? input.Length / (_contextLength * _numFeatures) : 1);
+            int rows = conditioned.Shape[0];
+            packed = BuildDenoiserInput(
+                NoiseRows(rand, rows), MappedPast(conditioned), BuildAutoregressiveInit(conditioned),
+                Enumerable.Repeat(_diffusionSteps - 1, rows).ToArray());
         }
 
-        return DenoiserForward(
-            noised, mixed, BuildAutoregressiveInit(conditioned, outputLen),
-            new[] { _diffusionSteps - 1 }, rows: 1, outputLen: outputLen);
+        return DenoiseRows(packed);
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -463,7 +466,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        AdditionalInfo = new Dictionary<string, object> { { "NetworkType", "TimeDiff" }, { "ContextLength", _contextLength }, { "ForecastHorizon", _forecastHorizon }, { "HiddenDimension", _hiddenDimension }, { "DiffusionSteps", _diffusionSteps }, { "UseFutureMixup", _useFutureMixup }, { "UseAutoregressiveInit", _useAutoregressiveInit }, { "UseNativeMode", _useNativeMode } },
+        AdditionalInfo = new Dictionary<string, object> { { "NetworkType", "TimeDiff" }, { "ContextLength", _contextLength }, { "ForecastHorizon", _forecastHorizon }, { "NumFeatures", _numFeatures }, { "HiddenDimension", _hiddenDimension }, { "DiffusionSteps", _diffusionSteps }, { "UseFutureMixup", _useFutureMixup }, { "UseAutoregressiveInit", _useAutoregressiveInit }, { "UseNativeMode", _useNativeMode } },
         ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
     };
 
@@ -475,12 +478,19 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     #region IForecastingModel Implementation
 
     /// <inheritdoc />
-    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) => _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
+    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
+    {
+        RejectQuantiles(quantiles);
+        return _useNativeMode ? PredictNative(historicalData) : ForecastOnnx(historicalData);
+    }
+
     /// <inheritdoc />
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
         // TimeDiff is non-autoregressive — truncate output to requested steps
         var fullForecast = Forecast(input, null);
+        if (_numFeatures > 1)
+            return steps >= _forecastHorizon ? fullForecast : Engine.TensorNarrow(fullForecast, 1, 0, steps).Contiguous();
         if (steps >= fullForecast.Length) return fullForecast;
         var result = new Tensor<T>(new[] { steps });
         fullForecast.AsSpan().Slice(0, steps).CopyTo(result.Data.Span);
@@ -497,7 +507,9 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
+        => _numFeatures > 1
+            ? NormalizePerInstanceFeatureOnTape(input, _numFeatures, DefaultRevInEpsilon, out _, out _)
+            : NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
 
     /// <inheritdoc />
     public override Dictionary<string, T> GetFinancialMetrics() { T lastLoss = LastLoss is not null ? LastLoss : NumOps.Zero; return new Dictionary<string, T> { ["ContextLength"] = NumOps.FromDouble(_contextLength), ["ForecastHorizon"] = NumOps.FromDouble(_forecastHorizon), ["DiffusionSteps"] = NumOps.FromDouble(_diffusionSteps), ["LastLoss"] = lastLoss }; }
@@ -529,11 +541,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// </remarks>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var conditioned = ApplyInstanceNormalization(input);
-        bool addedBatchDim = false;
-        if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
-
-        int outputLen = _forecastHorizon;
+        int outputLen = OutputWidth;
+        var conditioned = ConditioningSeries(input, 1);
 
         // Restart the noise stream at the configured seed so Predict called twice on the same
         // input returns the same answer. With Seed null the draw is secure and not reproducible.
@@ -541,17 +550,12 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        var autoregressiveInit = BuildAutoregressiveInit(conditioned, outputLen);
+        var autoregressiveInit = BuildAutoregressiveInit(conditioned);
 
         // Equation 15: with the future unavailable at inference, the mixup branch collapses to
         // the mapped past alone.
-        var mixed = new Tensor<T>(new[] { 1, outputLen });
-        var xk = new Tensor<T>(new[] { 1, outputLen });
-        for (int i = 0; i < outputLen; i++)
-        {
-            mixed.Data.Span[i] = MappedPastValue(conditioned, outputLen, i);
-            xk.Data.Span[i] = SampleStandardNormal(rand);
-        }
+        var mixed = MappedPast(conditioned);
+        var xk = NoiseRows(rand, 1);
 
         T one = NumOps.One;
         T guard = NumOps.FromDouble(1e-10);
@@ -575,7 +579,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         for (int k = _diffusionSteps - 1; k >= 0; k--)
         {
             step[0] = k;
-            var predicted = DenoiserForward(xk, mixed, autoregressiveInit, step, 1, outputLen);
+            var predicted = DenoiseRows(BuildDenoiserInput(xk, mixed, autoregressiveInit, step));
 
             T coefficientXk = coefficientXkTable[k];
             T coefficientX0 = coefficientX0Table[k];
@@ -594,28 +598,22 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
                     Engine.TensorMultiplyScalar(x0Hat, coefficientX0));
 
                 // Noise in the same order; none is drawn at the last step.
-                var z = new Tensor<T>(gridShape);
-                if (k > 0)
-                {
-                    var zSpan = z.Data.Span;
-                    for (int i = 0; i < outputLen; i++)
-                        zSpan[i] = SampleStandardNormal(rand);
-                }
+                var z = k > 0 ? NoiseRows(rand, 1) : new Tensor<T>(gridShape);
 
                 xk = Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(z, sigma));
             }
         }
 
-        if (addedBatchDim && xk.Rank == 2 && xk.Shape[0] == 1) xk = xk.Reshape(new[] { xk.Shape[1] });
-        return xk;
+        if (_numFeatures > 1) return Engine.Reshape(xk, new[] { 1, _forecastHorizon, _numFeatures });
+        return input.Rank == 1 ? Engine.Reshape(xk, new[] { outputLen }) : xk;
     }
 
     /// <inheritdoc />
     protected override Tensor<T> ForecastOnnx(Tensor<T> input) { if (OnnxSession == null) throw new InvalidOperationException("ONNX session is not initialized."); int batchSize = input.Shape[0]; int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length; int features = input.Shape.Length > 2 ? input.Shape[2] : 1; var inputData = new float[batchSize * seqLen * features]; NumOps.ToFloatSpan(input.AsSpan().Slice(0, Math.Min(input.Length, inputData.Length)), inputData.AsSpan(0, Math.Min(input.Length, inputData.Length))); var inputTensor = new OnnxTensors.DenseTensor<float>(inputData, new[] { batchSize, seqLen, features }); var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor("input", inputTensor) }; using var results = OnnxSession.Run(inputs); var outputTensor = results.First().AsTensor<float>(); var outputShape = outputTensor.Dimensions.ToArray(); var output = new Tensor<T>(outputShape); int totalElements = 1; foreach (var dim in outputShape) totalElements *= dim; NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length))); return output; }
 
     /// <summary>
-    /// Runs the denoiser once over <paramref name="rows"/> rows: packs
-    /// [x_k | z_mix | z_ar | diffusion-step embedding] per row and returns the predicted x_0.
+    /// The denoiser's packed [x_k | z_mix | z_ar | diffusion-step embedding] rows, one per diffusion step in
+    /// <paramref name="timesteps"/>.
     /// </summary>
     /// <remarks>
     /// Training and inference both go through here, which is the whole point of the method
@@ -634,41 +632,19 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// embedding of Equation 17 is shared with the sibling diffusion forecasters through
     /// <see cref="TimeSeriesFoundationModelBase{T}.WriteDiffusionTimestepEmbedding"/>.
     ///
-    /// The packed row is built by a direct span fill rather than traced engine arithmetic
-    /// because none of its parts carries a parameter dependency: x_k is either prior noise or a
+    /// None of the packed row's parts carries a parameter dependency: x_k is either prior noise or a
     /// noised target, both conditioning components are functions of the normalized input, and
     /// the step encoding is a constant. Only the layer chain below needs the tape.
     /// </remarks>
-    private Tensor<T> DenoiserForward(
-        Tensor<T> xk, Tensor<T> mixed, T[] autoregressiveInit,
-        IReadOnlyList<int> timesteps, int rows, int outputLen)
-        => DenoiseRows(BuildDenoiserInput(xk, mixed, autoregressiveInit, timesteps, rows, outputLen));
-
-    /// <summary>The denoiser's packed [x_k | z_mix | z_ar | step embedding] rows.</summary>
     private Tensor<T> BuildDenoiserInput(
-        Tensor<T> xk, Tensor<T> mixed, T[] autoregressiveInit,
-        IReadOnlyList<int> timesteps, int rows, int outputLen)
+        Tensor<T> xk, Tensor<T> mixed, Tensor<T> autoregressiveInit, IReadOnlyList<int> timesteps)
     {
-        int rowLen = outputLen + outputLen + outputLen + DiffusionTimestepEmbeddingDim;
-        var packed = new Tensor<T>(new[] { rows, rowLen });
-        var destination = packed.Data.Span;
-        for (int r = 0; r < rows; r++)
-        {
-            int baseIndex = r * rowLen;
-            for (int i = 0; i < outputLen; i++)
-            {
-                int flat = r * outputLen + i;
-                destination[baseIndex + i] = flat < xk.Length ? xk[flat] : NumOps.Zero;
-                destination[baseIndex + outputLen + i] = flat < mixed.Length ? mixed[flat] : NumOps.Zero;
-                destination[baseIndex + 2 * outputLen + i] = autoregressiveInit[i];
-            }
-
-            int step = timesteps.Count == 1 ? timesteps[0] : timesteps[r];
+        var embedding = new Tensor<T>(new[] { timesteps.Count, DiffusionTimestepEmbeddingDim });
+        for (int r = 0; r < timesteps.Count; r++)
             WriteDiffusionTimestepEmbedding(
-                destination.Slice(baseIndex + 3 * outputLen, DiffusionTimestepEmbeddingDim), step);
-        }
-
-        return packed;
+                embedding.Data.Span.Slice(r * DiffusionTimestepEmbeddingDim, DiffusionTimestepEmbeddingDim), timesteps[r]);
+        using var noGrad = new NoGradScope<T>();
+        return Engine.TensorConcatenate(new[] { xk, mixed, autoregressiveInit, embedding }, 1);
     }
 
     /// <summary>The denoiser's layer chain over packed input rows, returning the predicted x_0.</summary>
@@ -682,8 +658,61 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     }
 
     /// <summary>
-    /// The mapped past F(x_{-L+1:0}) of Equation 15, evaluated at horizon position
-    /// <paramref name="position"/>.
+    /// The normalized context as [series, steps, features]. A univariate input is <paramref name="batch"/> series of
+    /// whatever length it has.
+    /// </summary>
+    private Tensor<T> ConditioningSeries(Tensor<T> input, int batch)
+    {
+        if (_numFeatures > 1) return ApplyInstanceNormalization(AsSeriesBatch(input, _contextLength, _numFeatures));
+        var normalized = ApplyInstanceNormalization(input);
+        return Engine.Reshape(normalized.Contiguous(), new[] { batch, normalized.Length / batch, 1 });
+    }
+
+    /// <summary>
+    /// How many series a training pair holds: the leading axis of the input when the target has one forecast for each,
+    /// one otherwise.
+    /// </summary>
+    private int TrainingSeriesCount(Tensor<T> input, Tensor<T> target)
+    {
+        if (_numFeatures > 1)
+        {
+            int batch = AsSeriesBatch(input, _contextLength, _numFeatures).Shape[0];
+            if (target.Length != batch * OutputWidth)
+                throw new ArgumentException(
+                    $"TimeDiff's target holds {target.Length} values; [{batch}, {_forecastHorizon}, {_numFeatures}] needs {batch * OutputWidth}.",
+                    nameof(target));
+            return batch;
+        }
+
+        return input.Rank > 1 && target.Length == input.Shape[0] * OutputWidth ? input.Shape[0] : 1;
+    }
+
+    /// <summary>The target as [batch, horizon * features]; one series' target is cut or zero-filled to that width.</summary>
+    private Tensor<T> TargetRows(Tensor<T> target, int batch)
+    {
+        var rows = new Tensor<T>(new[] { batch, OutputWidth });
+        int count = Math.Min(rows.Length, target.Length);
+        target.Contiguous().AsSpan().Slice(0, count).CopyTo(rows.Data.Span);
+        return rows;
+    }
+
+    private Tensor<T> SelectRows(Tensor<T> source, int[] rows)
+        => Engine.TensorIndexSelect(source, new Tensor<int>(new[] { rows.Length }, new Vector<int>(rows)), 0);
+
+    /// <summary>The schedule's value at every row's diffusion step, [rows, 1].</summary>
+    private Tensor<T> AtSteps(Vector<T> table, int[] timesteps)
+        => Engine.Reshape(SelectRows(Tensor<T>.FromVector(table), timesteps), new[] { timesteps.Length, 1 });
+
+    private Tensor<T> NoiseRows(Random random, int rows)
+    {
+        var noise = new Tensor<T>(new[] { rows, OutputWidth });
+        var values = noise.Data.Span;
+        for (int i = 0; i < values.Length; i++) values[i] = SampleStandardNormal(random);
+        return noise;
+    }
+
+    /// <summary>
+    /// The mapped past F(x_{-L+1:0}) of Equation 15 over the horizon, [series, horizon * features].
     /// </summary>
     /// <remarks>
     /// The paper uses a convolution network for F. Here F is the trailing horizon-length window
@@ -691,17 +720,28 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// rest of the packed row - the same arrangement the sibling forecasters use, and the reason
     /// the conditioning is packed RAW rather than pre-projected.
     /// </remarks>
-    private T MappedPastValue(Tensor<T> conditioned, int outputLen, int position)
+    private Tensor<T> MappedPast(Tensor<T> conditioned)
     {
-        if (conditioned.Length == 0) return NumOps.Zero;
-        int index = conditioned.Length - outputLen + position;
-        if (index < 0) return conditioned[0];
-        if (index >= conditioned.Length) return conditioned[conditioned.Length - 1];
-        return conditioned[index];
+        int batch = conditioned.Shape[0], steps = conditioned.Shape[1];
+        using var noGrad = new NoGradScope<T>();
+        Tensor<T> window;
+        if (steps >= _forecastHorizon)
+        {
+            window = Engine.TensorNarrow(conditioned, 1, steps - _forecastHorizon, _forecastHorizon);
+        }
+        else
+        {
+            // A context shorter than the horizon repeats its first step.
+            var parts = Enumerable.Repeat(Engine.TensorNarrow(conditioned, 1, 0, 1).Contiguous(), _forecastHorizon - steps).ToList();
+            parts.Add(conditioned);
+            window = Engine.TensorConcatenate(parts.ToArray(), 1);
+        }
+
+        return Engine.Reshape(window.Contiguous(), new[] { batch, OutputWidth });
     }
 
     /// <summary>
-    /// The autoregressive initial guess z_ar of Equation 16, or zeros when
+    /// The autoregressive initial guess z_ar of Equation 16, [series, horizon * features], or zeros when
     /// <c>UseAutoregressiveInit</c> is off.
     /// </summary>
     /// <remarks>
@@ -713,22 +753,21 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     /// "this simple AR model cannot accurately approximate a complex nonlinear time series in
     /// general, [but] it can still capture simple patterns, such as short-term trends."
     /// </remarks>
-    private T[] BuildAutoregressiveInit(Tensor<T> conditioned, int outputLen)
+    private Tensor<T> BuildAutoregressiveInit(Tensor<T> conditioned)
     {
-        var result = new T[outputLen];
-        if (!_useAutoregressiveInit || conditioned.Length == 0)
-        {
-            for (int i = 0; i < outputLen; i++) result[i] = NumOps.Zero;
-            return result;
-        }
+        int batch = conditioned.Shape[0], steps = conditioned.Shape[1];
+        if (!_useAutoregressiveInit) return new Tensor<T>(new[] { batch, OutputWidth });
 
-        T last = conditioned[conditioned.Length - 1];
-        T previous = conditioned.Length > 1 ? conditioned[conditioned.Length - 2] : last;
-        T trend = NumOps.Subtract(last, previous);
-        for (int i = 0; i < outputLen; i++)
-            result[i] = NumOps.Add(last, NumOps.Multiply(trend, NumOps.FromDouble(i + 1)));
-
-        return result;
+        using var noGrad = new NoGradScope<T>();
+        var shape = new[] { batch, _forecastHorizon, _numFeatures };
+        var last = Engine.TensorNarrow(conditioned, 1, steps - 1, 1).Contiguous();
+        var previous = steps > 1 ? Engine.TensorNarrow(conditioned, 1, steps - 2, 1).Contiguous() : last;
+        var ahead = Engine.Reshape(
+            Engine.TensorArange<T>(1, _forecastHorizon + 1, 1), new[] { 1, _forecastHorizon, 1 });
+        var trend = Engine.TensorMultiply(
+            Engine.TensorBroadcastTo(Engine.TensorSubtract(last, previous), shape), Engine.TensorBroadcastTo(ahead, shape));
+        var guess = Engine.TensorAdd(Engine.TensorBroadcastTo(last, shape), trend);
+        return Engine.Reshape(guess.Contiguous(), new[] { batch, OutputWidth });
     }
 
 
@@ -771,31 +810,17 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 1)
-            conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-
-        int outputLen = _forecastHorizon;
+        using var noGrad = new NoGradScope<T>();
+        // The quadrature is scored on the first series of a batch.
+        var conditioned = ConditioningSeries(input, TrainingSeriesCount(input, target));
+        if (conditioned.Shape[0] > 1) conditioned = Engine.TensorNarrow(conditioned, 0, 0, 1).Contiguous();
         var (noised, _, timesteps) = BuildDeterministicDenoisingBatch(
-            target, outputLen, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
+            target, OutputWidth, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
 
-        int rows = timesteps.Length;
-        var clean = new Tensor<T>(new[] { rows, outputLen });
-        var mixed = new Tensor<T>(new[] { rows, outputLen });
-        for (int r = 0; r < rows; r++)
-        {
-            for (int i = 0; i < outputLen; i++)
-            {
-                int flat = r * outputLen + i;
-                clean.Data.Span[flat] = i < target.Length ? target[i] : NumOps.Zero;
-                mixed.Data.Span[flat] = MappedPastValue(conditioned, outputLen, i);
-            }
-        }
-
-        var predicted = DenoiserForward(
-            noised, mixed, BuildAutoregressiveInit(conditioned, outputLen),
-            timesteps, rows, outputLen);
-        return _lossFunction.ComputeLoss(predicted, clean);
+        var first = new int[timesteps.Length];
+        var predicted = DenoiseRows(BuildDenoiserInput(
+            noised, SelectRows(MappedPast(conditioned), first), SelectRows(BuildAutoregressiveInit(conditioned), first), timesteps));
+        return _lossFunction.ComputeLoss(predicted, SelectRows(TargetRows(target, 1), first));
     }
 
     #endregion

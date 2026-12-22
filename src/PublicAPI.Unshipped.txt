@@ -30482,3 +30482,11 @@ AiDotNet.Models.Options.ChronosFinanceOptions<T>.Trend.get -> AiDotNet.Enums.Aut
 AiDotNet.Models.Options.ChronosFinanceOptions<T>.Trend.set -> void
 AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.SampleForecasts(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.ForecastWithQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, double[]! quantiles, int steps) -> System.Collections.Generic.Dictionary<double, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.Models.Options.TimeDiffOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeDiffOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!
+AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.set -> void

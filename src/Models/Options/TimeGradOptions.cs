@@ -76,6 +76,8 @@ public class TimeGradOptions<T> : TimeSeriesFoundationModelOptions
         ResidualChannels = other.ResidualChannels;
         DilationCycleLength = other.DilationCycleLength;
         TimeEmbeddingDim = other.TimeEmbeddingDim;
+        NumFeatures = other.NumFeatures;
+        LagsSeq = (int[])other.LagsSeq.Clone();
     }
 
     /// <summary>
@@ -273,4 +275,27 @@ public class TimeGradOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public int TimeEmbeddingDim { get; set; } = 16;
+
+    /// <summary>
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1. With more, series are [batch, time steps, variables] and so are the forecasts.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. Each diffusion step draws all of them together, so their joint movements are modeled.</para>
+    /// <para>The dimension D of the paper's multivariate distribution (Rasul et al. 2021, Sec. 3); <c>target_dim</c> in the reference code.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the distances back in time the RNN reads at every step.
+    /// </summary>
+    /// <value>Empty by default: the RNN reads only the value just before each step, the same as { 1 }.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Daily patterns in hourly data repeat every 24 steps. With { 1, 24, 168 } the model also
+    /// sees the value one day and one week earlier at each step. The history must then cover ContextLength plus the
+    /// largest lag minus one steps.</para>
+    /// <para><c>lags_seq</c> in the reference implementation of Rasul et al. 2021.</para>
+    /// </remarks>
+    public int[] LagsSeq { get; set; } = System.Array.Empty<int>();
 }
