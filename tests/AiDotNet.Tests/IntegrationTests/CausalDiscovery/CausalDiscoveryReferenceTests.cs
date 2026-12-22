@@ -70,7 +70,8 @@ public class CausalDiscoveryReferenceTests
     //      of the columns (3, 4 and 3 graphs in 12 random orders). AiDotNet gives one graph in all 12, which is also
     //      causal-learn's in some of them.
     //  91 (1000 x 7): same edges, one different mark. Here AiDotNet's graph depends on the column order (two graphs, 6
-    //      orders each) and causal-learn's does not: the tests contradict each other, and neither graph is shown right.
+    //      orders each) and causal-learn's does not. Two discriminating paths end in the same edge, and rule R4 follows the
+    //      one it finds first. The true graph doesn't have that edge, so neither result is shown right.
     // With exact independences instead of tests, on 400 random models, AiDotNet's marks are all correct and causal-learn's
     // are wrong in 2 graphs.
     [Theory(Timeout = 120000)]
@@ -256,6 +257,50 @@ public class CausalDiscoveryReferenceTests
         var marginal = new PCAlgorithm<double>(options).DiscoverStructure(data);
         Assert.Equal(EdgeEndpoint.None, full.GetEndpoints(1, 2).AtFrom);
         Assert.NotEqual(EdgeEndpoint.None, marginal.GetEndpoints(1, 2).AtFrom);
+    }
+
+    /// <summary>
+    /// The graph x -> a, a -> c, a &lt;- L1 -> b, b &lt;- L2 -> c with L1 and L2 hidden, worked out by hand. The only
+    /// independences are x _|_ b and x _|_ c given a. So a is a collider on x - a - b (R0); it is none on x - a - c, which
+    /// gives a -> c (R1); and b *-> a -> c gives b *-> c (R2). The path x, a, b, c of 3 edges is then discriminating for b,
+    /// and b isn't in the set that separates x and c, so rule R4 puts arrowheads at b on both its edges. Without R4 they
+    /// stay circles.
+    /// </summary>
+    [Theory]
+    [InlineData(null, EdgeEndpoint.Arrow)]
+    [InlineData(3, EdgeEndpoint.Arrow)]
+    [InlineData(2, EdgeEndpoint.Circle)]
+    public void MaxPathLength_LimitsTheDiscriminatingPathInEdges(int? limit, EdgeEndpoint atB)
+    {
+        // Cosines over a full period grid are exactly uncorrelated, so the independences hold to rounding.
+        const int rows = 2000;
+        double Source(int k, int row) => Math.Cos(Math.PI * k * (2 * row + 1) / (2.0 * rows));
+        var data = new Matrix<double>(rows, 4);
+        for (int i = 0; i < rows; i++)
+        {
+            double hidden1 = Source(1, i), hidden2 = Source(2, i);
+            double x = Source(3, i);
+            double a = x + hidden1 + Source(4, i);
+            data[i, 0] = x;
+            data[i, 1] = a;
+            data[i, 2] = (2 * hidden1) + hidden2 + Source(5, i);
+            data[i, 3] = a + (2 * hidden2) + Source(6, i);
+        }
+
+        var graph = new FCIAlgorithm<double>(new CausalDiscoveryOptions { MaxPathLength = limit }).DiscoverStructure(data);
+
+        void AssertEdge(int from, int to, EdgeEndpoint atFrom, EdgeEndpoint atTo)
+        {
+            var edge = graph.GetEndpoints(from, to);
+            Assert.Equal((atFrom, atTo), (edge.AtFrom, edge.AtTo));
+        }
+
+        AssertEdge(0, 1, EdgeEndpoint.Circle, EdgeEndpoint.Arrow);
+        AssertEdge(1, 3, EdgeEndpoint.Tail, EdgeEndpoint.Arrow);
+        AssertEdge(1, 2, EdgeEndpoint.Arrow, atB);
+        AssertEdge(2, 3, atB, EdgeEndpoint.Arrow);
+        AssertEdge(0, 2, EdgeEndpoint.None, EdgeEndpoint.None);
+        AssertEdge(0, 3, EdgeEndpoint.None, EdgeEndpoint.None);
     }
 
     [Fact]
