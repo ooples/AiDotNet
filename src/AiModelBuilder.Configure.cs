@@ -2361,6 +2361,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int updates = 0;
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+        using var progress = new OwnObjectiveProgress(this, epochs, cancellationToken);
         for (int epoch = 0; epoch < epochs && !(updates >= maxSteps); epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2392,8 +2393,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, updates - epochStart)));
-            if (run is not null && !run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
+            run?.EndEpoch(epoch, meanLoss, () => meanLoss);
+            if (progress.Stops(epoch, meanLoss)) break;
         }
+        progress.Dispose();
 
         run?.Finish();
 
@@ -2443,7 +2446,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
-            quantizationRetentionReport: quantizationRetentionReport);
+            progress.History,
+            progress.StopReason is not null,
+            progress.StopReason,
+            quantizationRetentionReport);
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the

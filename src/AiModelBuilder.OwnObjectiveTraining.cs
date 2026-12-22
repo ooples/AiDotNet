@@ -104,4 +104,59 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         batch = joined;
         return true;
     }
+
+    /// <summary>
+    /// What follows an in-memory epoch of a model training on its own objective, as from a stream: the training callbacks, the
+    /// training monitor, the stopping criterion and the optimizer's early stopping, on the epoch's mean loss.
+    /// </summary>
+    private sealed class OwnObjectiveProgress : IDisposable
+    {
+        private readonly AiModelBuilder<T, TInput, TOutput> _owner;
+        private readonly EpochProgressBridge _bridge;
+        private readonly string? _monitorSession;
+        private readonly int _epochs;
+        private readonly List<double> _losses = new();
+        private bool _ended;
+
+        public OwnObjectiveProgress(AiModelBuilder<T, TInput, TOutput> owner, int epochs, CancellationToken cancellationToken)
+        {
+            _owner = owner;
+            _epochs = epochs;
+            owner._stoppingLossHistory.Clear();
+            if (owner._trainingMonitor is { } monitor && owner._model is { } model)
+                _monitorSession = monitor.StartSession(
+                    sessionName: $"training-{model.GetType().Name}",
+                    metadata: new Dictionary<string, object> { ["model_type"] = model.GetType().Name, ["start_time"] = DateTime.UtcNow });
+            _bridge = new EpochProgressBridge(owner, _monitorSession, cancellationToken, epochs, MathHelper.GetNumericOperations<T>().Zero);
+            owner.InvokeTrainingCallbacksBegin(epochs);
+        }
+
+        /// <summary>Why training ended before its last epoch, or null.</summary>
+        public string? StopReason { get; private set; }
+
+        /// <summary>The mean loss of every epoch; null for a model that reports no loss.</summary>
+        public Dictionary<string, List<double>>? History =>
+            _owner._model is IOwnTrainingSetup<T> ? new Dictionary<string, List<double>> { ["train_loss"] = _losses } : null;
+
+        /// <summary>Reports the epoch and returns whether training ends with it.</summary>
+        public bool Stops(int epoch, T loss)
+        {
+            _losses.Add(MathHelper.GetNumericOperations<T>().ToDouble(loss));
+            if (!_bridge.OnEpoch(epoch, _epochs, loss))
+                StopReason = _bridge.StopReason ?? "a training callback requested a stop";
+            else if (_owner._model is DiffusionModelBase<T>
+                && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(_owner._optimizer, epoch, () => loss))
+                StopReason = $"optimizer early-stopping criterion met at epoch {epoch}";
+            return StopReason is not null;
+        }
+
+        /// <summary>Tells the callbacks and the monitor that training has ended, also when it failed.</summary>
+        public void Dispose()
+        {
+            if (_ended) return;
+            _ended = true;
+            _owner.InvokeTrainingCallbacksEnd(_bridge.LastEpoch, _epochs, _bridge.LastLoss, _bridge.Elapsed);
+            if (_monitorSession is not null) _owner._trainingMonitor?.EndSession(_monitorSession);
+        }
+    }
 }
