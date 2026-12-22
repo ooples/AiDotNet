@@ -149,21 +149,21 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
         double sigmaMin = _sigmaMin ?? NumOps.ToDouble(spaced[n - 1]);
         double maxInv = Math.Pow(sigmaMax, 1.0 / KarrasRho);
         double minInv = Math.Pow(sigmaMin, 1.0 / KarrasRho);
-        var sigmas = new Vector<T>(n + 1);
+        var levels = new double[n + 1];
         var timesteps = new int[n];
         int last = TrainTimesteps - 1;
         for (int i = 0; i < n; i++)
         {
             double ramp = n == 1 ? 0.0 : (double)i / (n - 1);
             double sigma = Math.Pow(maxInv + (ramp * (minInv - maxInv)), KarrasRho);
-            sigmas[i] = NumOps.FromDouble(sigma);
+            levels[i] = sigma;
             int t = (int)Math.Round(DiscreteTimestep(sigma), MidpointRounding.ToEven);
             if (i > 0) t = Math.Min(t, timesteps[i - 1] - 1);
             timesteps[i] = Math.Max(0, Math.Min(last, t));
         }
 
         SetTimestepArray(timesteps);
-        _sigmas = sigmas;
+        _sigmas = new Tensor<double>(levels, new[] { n + 1 }).Cast<T>().ToVector();
     }
 
     /// <summary>
