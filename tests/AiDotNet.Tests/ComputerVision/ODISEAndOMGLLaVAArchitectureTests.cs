@@ -429,6 +429,32 @@ public class ODISEAndOMGLLaVAArchitectureTests
     }
 
     [Fact]
+    public void OMGLLaVA_Options_RejectInvalidLoraAndRotarySettings_AndCopyTheTokenizerBytes()
+    {
+        void Rejects(Action<OMGLLaVAOptions> change)
+        {
+            var options = TinyOMGLLaVA();
+            options.Validate();
+            change(options);
+            Assert.Throws<ArgumentException>(options.Validate);
+        }
+
+        Rejects(o => o.LoraAlpha = double.NaN);
+        Rejects(o => o.LoraRank = -1);
+        Rejects(o => o.LoraDropout = -0.1);
+        Rejects(o => o.LoraDropout = 1);
+        Rejects(o => o.LoraDropout = double.NaN);
+        Rejects(o => o.LlmRopeTheta = 0);
+        Rejects(o => o.LlmRopeTheta = double.PositiveInfinity);
+
+        var original = TinyOMGLLaVA();
+        original.TokenizerModel = new byte[] { 1, 2, 3 };
+        var copy = new OMGLLaVAOptions(original);
+        original.TokenizerModel[0] = 9;
+        Assert.Equal(new byte[] { 1, 2, 3 }, copy.TokenizerModel);
+    }
+
+    [Fact]
     public void OMGLLaVA_Predict_ReturnsOneMaskPerClassName_AtTheInputResolution()
     {
         using var model = new OMGLLaVA<double>(Architecture(40, 2), new DeterministicTextEncoder<double>(), options: TinyOMGLLaVA());
