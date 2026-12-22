@@ -224,10 +224,63 @@ public class EarlyStoppingTrainingPathTests
             streaming, earlyStopping: true, minDelta: 1e6, optimizerEarlyStopping: false));
     }
 
+    private sealed class PredictionCountingNetwork : NeuralNetwork<float>
+    {
+        public PredictionCountingNetwork() : base(TwoOutputs())
+        {
+        }
+
+        public int Predictions { get; private set; }
+
+        public override Tensor<float> Predict(Tensor<float> input)
+        {
+            Predictions++;
+            return base.Predict(input);
+        }
+    }
+
+    // This optimizer takes no gradients, so the loop computes and applies them itself. The gradient step already has the
+    // loss, and reading it must not cost another forward pass.
+    [Fact(Timeout = 120000)]
+    public async Task Distillation_ReadsTheLossFromTheGradientStep()
+    {
+        await Task.Yield();
+        var student = new PredictionCountingNetwork();
+        var losses = new List<float>();
+        var predictions = new List<int>();
+        await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(new NormalOptimizer<float, Tensor<float>, Tensor<float>>(
+                null, new GeneticAlgorithmOptimizerOptions<float, Tensor<float>, Tensor<float>>
+                {
+                    MaxIterations = Planned,
+                    InitialLearningRate = 0.05,
+                }))
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
+            {
+                TeacherForward = TeacherLogits,
+                Alpha = 0.0,
+                BatchSize = Rows,
+                UseEarlyStopping = false,
+                OnEpochComplete = (_, loss) =>
+                {
+                    losses.Add(loss);
+                    predictions.Add(student.Predictions);
+                },
+            })
+            .BuildAsync(WithColumns(LinearRows().X, InDim), new Tensor<float>(new[] { Rows, 2 }));
+
+        Assert.Equal(Planned, losses.Count);
+        Assert.True(losses[Planned - 1] < losses[0], $"Loss went from {losses[0]} to {losses[Planned - 1]}.");
+        Assert.Equal(predictions[0], predictions[Planned - 1]);
+    }
+
     // Fitted once per batch, and an epoch is one batch, so it counts the epochs.
     private sealed class CountingProbe : IImitationGapProbe<float>
     {
         public int Fits { get; private set; }
+
+        public int Estimates { get; private set; }
 
         public float Fit(Tensor<float> studentFeatures, Tensor<float> teacherLogits)
         {
@@ -236,10 +289,13 @@ public class EarlyStoppingTrainingPathTests
         }
 
         public Tensor<float> EstimateGap(Tensor<float> studentFeatures, Tensor<float> teacherLogits)
-            => new(new[] { teacherLogits.Shape[0] });
+        {
+            Estimates++;
+            return new Tensor<float>(new[] { teacherLogits.Shape[0] });
+        }
     }
 
-    private static async Task<int> PrivilegedEpochs(bool earlyStopping)
+    private static async Task<CountingProbe> PrivilegedRun(bool earlyStopping, bool validation)
     {
         var probe = new CountingProbe();
         var (x, _) = LinearRows();
@@ -266,18 +322,124 @@ public class EarlyStoppingTrainingPathTests
                 UseEarlyStopping = earlyStopping,
                 EarlyStoppingPatience = DistillationPatience,
                 EarlyStoppingMinDelta = 1e6,
+                ValidationInputs = validation ? new[] { WithColumns(x, InDim + 1) } : null,
+                ValidationLabels = validation ? new[] { targets } : null,
             })
             .ConfigureDistillationStrategy(new AdvisorDistillationStrategy<float>(probe: probe))
             .BuildAsync(WithColumns(x, InDim + 1), targets);
-        return probe.Fits;
+        return probe;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrivilegedDistillation_StopsAtAPlateau_ButNotWhenOff(bool validation)
+    {
+        await Task.Yield();
+        var stopped = await PrivilegedRun(earlyStopping: true, validation);
+        Assert.Equal(1 + DistillationPatience, stopped.Fits);
+        // Each loss reads the gap once: one per training epoch, and one more when it also scores the held-out rows.
+        Assert.Equal((validation ? 2 : 1) * stopped.Fits, stopped.Estimates);
+        Assert.Equal(Planned, (await PrivilegedRun(earlyStopping: false, validation)).Fits);
+    }
+
+    // A held-out point in the middle of the training inputs, where the teacher wants the opposite of what it teaches
+    // everywhere else: the training loss falls every epoch while the validation loss rises.
+    private const float HeldOutMark = 0.125f;
+
+    private static Tensor<float> HeldOutPoint()
+    {
+        var point = new Tensor<float>(new[] { InDim });
+        point[0] = HeldOutMark;
+        return point;
+    }
+
+    private static Tensor<float> ContradictoryTeacher(Tensor<float> input)
+    {
+        var logits = TeacherLogits(input);
+        for (int i = 0; i < logits.Shape[0]; i++)
+        {
+            if (input[i, 0] != HeldOutMark) continue;
+            logits[i, 0] = -2f;
+            logits[i, 1] = 2f;
+        }
+
+        return logits;
+    }
+
+    private static KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>> ValidatedDistillation(
+        bool validate, Action onEpoch) => new()
+        {
+            TeacherForward = ContradictoryTeacher,
+            Alpha = 0.0,
+            BatchSize = Rows,
+            EarlyStoppingPatience = DistillationPatience,
+            EarlyStoppingMinDelta = 0.0,
+            ValidateAfterEpoch = validate,
+            ValidationInputs = new[] { HeldOutPoint(), HeldOutPoint() },
+            ValidationLabels = new[] { new Tensor<float>(new[] { 2 }), new Tensor<float>(new[] { 2 }) },
+            OnEpochComplete = (_, _) => onEpoch(),
+        };
+
+    private static IAiModelBuilder<float, Tensor<float>, Tensor<float>> DistillationBuilder(
+        KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>> kd)
+        => new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(new NeuralNetwork<float>(TwoOutputs()))
+            .ConfigureOptimizer(Optimizer(earlyStopping: true, batchSize: Rows))
+            .ConfigureKnowledgeDistillation(kd);
+
+    [Fact(Timeout = 120000)]
+    public async Task Distillation_JudgesTheValidationLossWhenItIsGiven()
+    {
+        await Task.Yield();
+        var features = WithColumns(LinearRows().X, InDim);
+        var labels = new Tensor<float>(new[] { Rows, 2 });
+
+        int validated = 0;
+        var validationLosses = new List<float>();
+        await DistillationBuilder(ValidatedDistillation(validate: true, () => validated++))
+            .ConfigureTrainingCallback(progress =>
+            {
+                Assert.NotNull(progress.Metrics);
+                validationLosses.Add(progress.Metrics["validation_loss"]);
+                return true;
+            })
+            .BuildAsync(features, labels);
+        Assert.Equal(1 + DistillationPatience, validated);
+        Assert.Equal(validated, validationLosses.Count);
+        Assert.True(validationLosses[^1] > validationLosses[0]);
+
+        // The same run judged on its training loss keeps going.
+        int unvalidated = 0;
+        await DistillationBuilder(ValidatedDistillation(validate: false, () => unvalidated++)).BuildAsync(features, labels);
+        Assert.Equal(Planned, unvalidated);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task PrivilegedDistillation_StopsAtAPlateau_ButNotWhenOff()
+    public async Task Distillation_RejectsValidationDataItCannotUse()
     {
         await Task.Yield();
-        Assert.Equal(1 + DistillationPatience, await PrivilegedEpochs(earlyStopping: true));
-        Assert.Equal(Planned, await PrivilegedEpochs(earlyStopping: false));
+        var features = WithColumns(LinearRows().X, InDim);
+        var labels = new Tensor<float>(new[] { Rows, 2 });
+
+        var unlabelled = ValidatedDistillation(validate: true, () => { });
+        unlabelled.ValidationLabels = null;
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => DistillationBuilder(unlabelled).BuildAsync(features, labels));
+
+        var mismatched = ValidatedDistillation(validate: true, () => { });
+        mismatched.ValidationLabels = new[] { new Tensor<float>(new[] { 2 }) };
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => DistillationBuilder(mismatched).BuildAsync(features, labels));
+
+        var (x, _) = LinearRows();
+        await Assert.ThrowsAsync<NotSupportedException>(() =>
+            DistillationBuilder(ValidatedDistillation(validate: true, () => { }))
+                .ConfigureDataLoader(new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(
+                    sampleCount: Rows,
+                    sampleReader: (i, _) => Task.FromResult((x[i], new Tensor<float>(new[] { 2 }))),
+                    batchSize: Rows,
+                    prefetchCount: 1,
+                    numWorkers: 1))
+                .BuildAsync());
     }
 
     // ---- Grouped ----

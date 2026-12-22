@@ -129,6 +129,31 @@ internal class PrivilegedDistillationTrainer<T>
     }
 
     /// <summary>
+    /// The student's mean weighted loss over held-out rows, in inference mode. Nothing is trained.
+    /// </summary>
+    public double EvaluateStudent(
+        NeuralNetworkBase<T> student, Tensor<T> observable, Tensor<T> privileged, Tensor<T> taskTargets)
+    {
+        int rows = RowCount(observable, privileged, taskTargets);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        double sum = 0.0;
+        for (int start = 0; start < rows; start += Options.BatchSize)
+        {
+            int count = Math.Min(Options.BatchSize, rows - start);
+            var x = Engine.TensorNarrow(observable, 0, start, count).Contiguous();
+            var loss = Strategy.ComputeWeightedLoss(
+                student.Predict(x),
+                Teacher.GetPrivilegedLogits(x, Engine.TensorNarrow(privileged, 0, start, count).Contiguous()),
+                x,
+                Engine.TensorNarrow(taskTargets, 0, start, count).Contiguous());
+            sum += numOps.ToDouble(loss.GetFlat(0)) * count;
+        }
+
+        return sum / rows;
+    }
+
+    /// <summary>
     /// Returns the strategy's imitation weights for the teacher's privileged calls, <c>[rows]</c>.
     /// </summary>
     public Tensor<T> ComputeImitationWeights(Tensor<T> observable, Tensor<T> privileged)
