@@ -340,7 +340,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             var xi = GetRow(FittedX, i);
             for (int j = i; j < n; j++)
             {
-                double kval = _numOps.ToDouble(_kernel.Calculate(xi, GetRow(FittedX, j)));
+                double kval = _numOps.ToDouble(OnSelection(_kernel).Calculate(xi, GetRow(FittedX, j)));
                 _baseKernelDouble[i, j] = kval;
                 _baseKernelDouble[j, i] = kval;
             }
@@ -565,7 +565,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         // logParams[0] (lengthscale) is intentionally not applied to the kernel matrix here, and this is
         // NOT a regression from the cached-kernel optimization: on master BOTH BuildKernelMatrix(lengthscale,
         // …) and ComputeCrossCovariance(x, lengthscale, …) accepted a lengthscale argument but never used it
-        // — each called the generic _kernel.Calculate(…), whose lengthscale is fixed at kernel construction.
+        // — each called the generic OnSelection(_kernel).Calculate(…), whose lengthscale is fixed at kernel construction.
         // So the sampled lengthscale has always been vestigial for a generic IKernelFunction: it feeds only
         // the prior below (and is reported by GetPosteriorStatistics), never the training kernel or the
         // predictive cross-covariance. Caching _baseKernelDouble therefore reproduces the previous posterior
@@ -765,7 +765,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
                 // Scale kernel output by MCMC-sampled outputVar.
                 // The base kernel provides correlation structure; outputVar scales magnitude.
-                double kval = _numOps.ToDouble(_kernel.Calculate(xi, xj)) * outputVar;
+                double kval = _numOps.ToDouble(OnSelection(_kernel).Calculate(xi, xj)) * outputVar;
 
                 // Add noise variance to diagonal
                 if (i == j)
@@ -793,7 +793,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         for (int i = 0; i < n; i++)
         {
             var xi = GetRow(FittedX, i);
-            kstar[i] = _numOps.Multiply(_kernel.Calculate(x, xi), scale);
+            kstar[i] = _numOps.Multiply(OnSelection(_kernel).Calculate(x, xi), scale);
         }
 
         return kstar;

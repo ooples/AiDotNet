@@ -331,7 +331,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanKernelMatrix[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanKernelMatrix[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -375,7 +375,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanKernelMatrix[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanKernelMatrix[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -395,7 +395,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                rawNoiseKernel[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                rawNoiseKernel[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
         var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
@@ -478,7 +478,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                noiseKernelMatrix[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                noiseKernelMatrix[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -494,7 +494,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                meanCross[ri, cj] = _meanKernel.Calculate(rowA, _X.GetRow(cj));
+                meanCross[ri, cj] = OnSelection(_meanKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -504,7 +504,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                noiseCross[ri, cj] = _noiseKernel.Calculate(rowA, _X.GetRow(cj));
+                noiseCross[ri, cj] = OnSelection(_noiseKernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -522,7 +522,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
             var rowA = XNew.GetRow(ri);
-            meanSelf[ri] = _meanKernel.Calculate(rowA, rowA);
+            meanSelf[ri] = OnSelection(_meanKernel).Calculate(rowA, rowA);
         }
 
         var kStarStar = Tensor<T>.FromVector(meanSelf);

@@ -625,7 +625,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         T mean = engine.DotProduct(KuuInvKStar, _variationalMean);
 
         // Predictive variance: k** - k*^T * Kuu^(-1) * k* + k*^T * Kuu^(-1) * S * Kuu^(-1) * k*
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = OnSelection(_kernel).Calculate(x, x);
 
         // First term: k** - k*^T * Kuu^(-1) * k*
         T variance = _numOps.Subtract(kStarStar, engine.DotProduct(kStar, KuuInvKStar));
@@ -757,7 +757,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
         return K;
@@ -771,7 +771,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
         }
         return k;
     }

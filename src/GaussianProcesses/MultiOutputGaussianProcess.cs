@@ -313,7 +313,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
 
         var v = MatrixSolutionHelper.SolveLinearSystem(_K, k_star, MatrixDecompositionType.Cholesky);
         var variance = _numOps.Subtract(
-            _numOps.Multiply(_fittedSignalVariance[0], _kernel.Calculate(x, x)), k_star.DotProduct(v));
+            _numOps.Multiply(_fittedSignalVariance[0], OnSelection(_kernel).Calculate(x, x)), k_star.DotProduct(v));
         var covariance = engine.TensorMultiplyScalar(engine.TensorEye<T>(_Y.Columns), variance).ToMatrix();
 
         return (means, covariance);
@@ -380,7 +380,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
 
@@ -415,7 +415,7 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
         }
 
         return k;

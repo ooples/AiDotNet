@@ -275,15 +275,19 @@ public partial class LinearEmbeddingModel : ModelBase<double, Matrix<double>, Te
     /// </summary>
     /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
     /// <remarks>
-    /// The parameters keep their number and their values. Those of the features left out have no effect and a gradient of
-    /// zero, so they come back unchanged when the feature is selected again. Methods accept data with all columns, or with
-    /// just the selected ones in this order. The selection is saved and copied with the model.
+    /// A different selection discards the fit: the parameters go back to the values of a new model, so train again after
+    /// changing it. Their number stays the same; those of the features left out have no effect and a gradient of zero.
+    /// Methods accept data with all columns, or with just the selected ones in this order. The selection is saved and
+    /// copied with the model.
     /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
     {
         int[] selection = InputFeatureSelection.Validate(featureIndices, _inputDim);
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputDim)) return;
         _activeFeatures = selection.Length == _inputDim ? null : selection;
+
+        // The parameters were fitted together, so the rest would predict wrongly without those of the dropped features.
+        _parameters = new LinearEmbeddingModel(_inputDim, _embeddingDim, _learningRate)._parameters;
     }
 
     /// <inheritdoc/>

@@ -520,7 +520,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
 
         // Compute kernel vector between test point and training points
         var kStar = CalculateKernelVector(_X, x);
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = OnSelection(_kernel).Calculate(x, x);
 
         // For a Gaussian likelihood the variational posterior is exactly the GP
         // posterior, so use the numerically stable standard GP-regression form:
@@ -689,7 +689,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
         return K;
@@ -703,7 +703,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
         }
         return k;
     }

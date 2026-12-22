@@ -104,6 +104,9 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     {
         base.RegisterState(state);
         state.DeclareLayoutVersion(ParameterLayoutStateName, ParameterLayoutVersion, MigrateParameterLayout);
+
+        // An older file does not say whether its model was trained; it was saved to be used, so take it as trained.
+        state.DeclareLayoutVersion("VectorModel.$fitState", 1, saved => _isFitted |= saved == 0);
     }
 
     // Runs after the flat parameter vector has been restored. Layout 0 (a checkpoint saved before the layout was
@@ -178,11 +181,37 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             _model.Coefficients = coefficients;
             _model.Intercept = parameters[parameters.Length - 1];
             _model._cachedFeatureImportance = null;
+
+            // A discarded fit is all zeros, also when it is loaded; any other values are a model again.
+            if (_model._fitDiscarded && _model.Engine.TensorCountNonzero(Tensor<T>.FromVector(parameters)) > 0)
+            {
+                _model._fitDiscarded = false;
+            }
         }
     }
     // The columns in use, in the order given, or null for all. The coefficients of the others are zero, and their columns
     // are never read.
     private int[]? _activeFeatures;
+
+    // Whether the coefficients come from training rather than from the caller, and whether a new selection has discarded
+    // such a fit, after which the model needs training or new parameters.
+    private bool _isFitted;
+    private bool _fitDiscarded;
+
+    private void EnsureFitIsCurrent()
+    {
+        if (_fitDiscarded)
+        {
+            throw new InvalidOperationException(
+                "The model was not trained since its features were selected. Train it before using it.");
+        }
+    }
+
+    private void MarkFitted()
+    {
+        _isFitted = true;
+        _fitDiscarded = false;
+    }
 
     /// <summary>The coefficients of the columns in use.</summary>
     private Vector<T> ActiveCoefficients => _activeFeatures is { } active ? Coefficients.GetElements(active) : Coefficients;
@@ -515,6 +544,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         updated.ToVector().AsSpan().CopyTo(Coefficients.AsWritableSpan());
         Intercept = NumOps.Subtract(
             Intercept, NumOps.Multiply(learningRate, gradients[Coefficients.Length]));
+        MarkFitted();
 
         // Invalidate cached feature importance since coefficients changed
         _cachedFeatureImportance = null;
@@ -554,6 +584,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentNullException(nameof(input));
         }
 
+        EnsureFitIsCurrent();
         input = InputFeatureSelection.Cut(input, _activeFeatures, FeatureCount);
         if (_activeFeatures is null && input.Length != Coefficients.Length)
         {
@@ -967,6 +998,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         }
 
         TrainInternal(input, expectedOutput);
+        MarkFitted();
     }
 
     /// <summary>
@@ -998,6 +1030,7 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             throw new ArgumentNullException(nameof(input));
         }
 
+        EnsureFitIsCurrent();
         return PredictInternal(input);
     }
 
@@ -1046,7 +1079,8 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
             return new VectorModel<T>(coefficients)
             {
                 Intercept = parameters[FeatureCount],
-                _activeFeatures = (int[]?)_activeFeatures?.Clone()
+                _activeFeatures = (int[]?)_activeFeatures?.Clone(),
+                _isFitted = _isFitted
             };
         }
 
@@ -1105,9 +1139,10 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
     /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
     /// <remarks>
     /// <para>
-    /// <see cref="Coefficients"/> keeps one value per feature. Those of the features left out become 0 and stay 0 through
-    /// later training; the others keep their values until the model is trained again. Methods accept data with all columns,
-    /// or with just the selected ones in this order. The selection is saved and copied with the model.
+    /// <see cref="Coefficients"/> keeps one value per feature, and those of the features left out are 0. A different
+    /// selection discards the fit of a trained model, so train it again before predicting. Coefficients that you gave to a
+    /// model that was never trained are kept for the selected features. Methods accept data with all columns, or with just
+    /// the selected ones in this order. The selection is saved and copied with the model.
     /// </para>
     /// </remarks>
     public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
@@ -1116,8 +1151,15 @@ public partial class VectorModel<T> : ModelBase<T, Matrix<T>, Vector<T>>, IInter
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, FeatureCount)) return;
         _activeFeatures = FeatureCount > 0 && selection.Length == FeatureCount ? null : selection;
 
-        // Zero out the coefficients of inactive features, in place (the model owns this vector).
-        if (FeatureCount > 0)
+        if (_isFitted)
+        {
+            // The coefficients were fitted together, so the rest would predict wrongly without the dropped ones.
+            Coefficients = new Vector<T>(FeatureCount);
+            Intercept = NumOps.Zero;
+            _isFitted = false;
+            _fitDiscarded = true;
+        }
+        else if (FeatureCount > 0)
         {
             var kept = new Vector<T>(InputFeatureSelection.Spread(
                 Coefficients.GetElements(selection).ToArray(), selection, FeatureCount));

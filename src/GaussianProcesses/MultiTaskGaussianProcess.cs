@@ -348,7 +348,7 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                inputKernelMatrix[ri, cj] = _kernel.Calculate(rowA, _X.GetRow(cj));
+                inputKernelMatrix[ri, cj] = OnSelection(_kernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -561,7 +561,7 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
-                Kx[ri, cj] = _kernel.Calculate(rowA, _X.GetRow(cj));
+                Kx[ri, cj] = OnSelection(_kernel).Calculate(rowA, _X.GetRow(cj));
             }
         }
 
@@ -638,12 +638,12 @@ public partial class MultiTaskGaussianProcess<T> : GaussianProcessBase<T>
         var kStar = new Vector<T>(_X.Rows);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
-            kStar[ri] = _kernel.Calculate(x, _X.GetRow(ri));
+            kStar[ri] = OnSelection(_kernel).Calculate(x, _X.GetRow(ri));
         }
 
         var engine = Engine;
         var taskCovariance = Tensor<T>.FromMatrix(_taskCovariance);
-        T kStarStar = _kernel.Calculate(x, x);
+        T kStarStar = OnSelection(_kernel).Calculate(x, x);
 
         // Mean_t = Σ_t2 B[t, t2] Σ_i k*_i α[t2·n + i] = (B · (A k*))_t with A = α reshaped to [tasks, n].
         // The prior explains deviations from the task mean; add the mean back.

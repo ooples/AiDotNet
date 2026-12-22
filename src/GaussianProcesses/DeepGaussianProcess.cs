@@ -186,6 +186,8 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
             int outputDim = i < layerWidths.Length ? layerWidths[i] : 1;
             _layers.Add(new DGPLayer<T>(layerKernels[i], outputDim, numInducingPoints, _numOps));
         }
+
+        _layers[0].KernelOnSelection = OnSelection;
     }
 
     /// <summary>
@@ -245,6 +247,8 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
             int outputDim = i < numLayers - 1 ? hiddenWidth : 1;
             _layers.Add(new DGPLayer<T>(kernel, outputDim, numInducingPoints, _numOps));
         }
+
+        _layers[0].KernelOnSelection = OnSelection;
     }
 
     /// <summary>
@@ -725,6 +729,13 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 internal class DGPLayer<T>
 {
     private IKernelFunction<T> _kernel;
+
+    /// <summary>
+    /// Picks the settings of the selected features out of the kernel, for the layer that sees the data; null for the others.
+    /// </summary>
+    internal Func<IKernelFunction<T>, IKernelFunction<T>>? KernelOnSelection { get; set; }
+
+    private IKernelFunction<T> ActiveKernel => KernelOnSelection is null ? _kernel : KernelOnSelection(_kernel);
     private readonly int _outputDim;
     private readonly int _numInducingPoints;
     private readonly INumericOperations<T> _numOps;
@@ -843,7 +854,7 @@ internal class DGPLayer<T>
             var ai = _inducingInputs.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                kernelUU[i, j] = _kernel.Calculate(ai, _inducingInputs.GetRow(j));
+                kernelUU[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -860,7 +871,7 @@ internal class DGPLayer<T>
             var ai = input.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                Kxu[i, j] = _kernel.Calculate(ai, _inducingInputs.GetRow(j));
+                Kxu[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -874,7 +885,7 @@ internal class DGPLayer<T>
             var ai = _inducingInputs.GetRow(r);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                kernelUU[r, j] = _kernel.Calculate(ai, _inducingInputs.GetRow(j));
+                kernelUU[r, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 
@@ -948,7 +959,7 @@ internal class DGPLayer<T>
             var ai = _inducingInputs.GetRow(i);
             for (int j = 0; j < layerInput.Rows; j++)
             {
-                Kuf[i, j] = _kernel.Calculate(ai, layerInput.GetRow(j));
+                Kuf[i, j] = ActiveKernel.Calculate(ai, layerInput.GetRow(j));
             }
         }
 
@@ -987,7 +998,7 @@ internal class DGPLayer<T>
             var ai = input.GetRow(i);
             for (int j = 0; j < _inducingInputs.Rows; j++)
             {
-                Kxu[i, j] = _kernel.Calculate(ai, _inducingInputs.GetRow(j));
+                Kxu[i, j] = ActiveKernel.Calculate(ai, _inducingInputs.GetRow(j));
             }
         }
 

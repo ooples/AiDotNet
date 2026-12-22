@@ -31,7 +31,7 @@ namespace AiDotNet.Kernels;
 /// This enables GPs with millions of data points on commodity hardware.
 /// </para>
 /// </remarks>
-public class GridInterpolationKernel<T> : IKernelFunction<T>
+public class GridInterpolationKernel<T> : IKernelFunction<T>, IColumnKernel<T>
 {
     /// <summary>
     /// Grid points per dimension that cubic convolution draws on (GPyTorch's
@@ -266,6 +266,15 @@ public class GridInterpolationKernel<T> : IKernelFunction<T>
         var engine = AiDotNetEngine.Current;
         _gridKernels = _gridCoordinates.Select(coords => ToeplitzGridKernel(engine, coords)).ToArray();
         _precomputed = true;
+    }
+
+    /// <inheritdoc/>
+    IKernelFunction<T> IColumnKernel<T>.SelectColumns(int[] active, int inputFeatures)
+    {
+        KernelColumnSelection.RequireFullWidth(this, NumDimensions, active, inputFeatures);
+        return new GridInterpolationKernel<T>(
+            _baseKernel.SelectColumns(active, NumDimensions),
+            Array.ConvertAll(active, feature => _gridCoordinates[feature]));
     }
 
     /// <summary>

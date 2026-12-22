@@ -148,11 +148,146 @@ public class FeatureSelectionContractTests
         Assert.Throws<InvalidOperationException>(() => model.Predict(full.GetRow(0)));
 
         // A kernel for the new selection must not be fitted to the old columns.
-        model.UpdateKernel(new ARDKernel<double>(new Vector<double>(new[] { 1.0, 2.0 })));
+        model.UpdateKernel(new GaussianKernel<double>(2.0));
         model.Fit(full, y);
-        using var reference = new StandardGaussianProcess<double>(new ARDKernel<double>(new Vector<double>(new[] { 1.0, 2.0 })));
+        using var reference = new StandardGaussianProcess<double>(new GaussianKernel<double>(2.0));
         reference.Fit(cut, y);
         Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(full).ToArray());
+    }
+
+    public static IEnumerable<object[]> KernelsForFourFeatures()
+    {
+        var rbf = new GaussianKernel<double>(1.0);
+        Vector<double> V(params double[] values) => new(values);
+        IKernelFunction<double> Ard(params double[] scales) => new ARDKernel<double>(V(scales));
+        var grid = Enumerable.Range(0, 4).Select(k => V(-3 - k, 0, 3 + k, 6 + (2 * k))).ToArray();
+        var points = new Matrix<double>(new double[,] { { 9, 1, 9, 2 }, { 9, 3, 9, 0 } });
+        var cutPoints = new Matrix<double>(new double[,] { { 2, 1 }, { 0, 3 } });
+
+        // The kernel for columns 0 to 3, and the one it must equal on columns 3 and 1.
+        yield return new object[] { Ard(9, 2, 9, 3), Ard(3, 2) };
+        yield return new object[]
+        {
+            new ScaleKernel<double>(new SumKernel<double>(Ard(9, 2, 9, 3), new ProductKernel<double>(rbf, Ard(9, 5, 9, 4))), 2.0),
+            new ScaleKernel<double>(new SumKernel<double>(Ard(3, 2), new ProductKernel<double>(rbf, Ard(4, 5))), 2.0),
+        };
+        yield return new object[]
+        {
+            new AdditiveStructureKernel<double>(
+                new[] { Ard(9, 2), rbf, rbf }, new[] { new[] { 0, 1 }, new[] { 2 }, new[] { 3 } }, V(0.5, 7, 2)),
+            new AdditiveStructureKernel<double>(new[] { Ard(2), rbf }, new[] { new[] { 1 }, new[] { 0 } }, V(0.5, 2)),
+        };
+        yield return new object[]
+        {
+            new ProductStructureKernel<double>(new[] { Ard(9, 2), Ard(9, 3) }, new[] { new[] { 0, 1 }, new[] { 2, 3 } }),
+            new ProductStructureKernel<double>(new[] { Ard(2), Ard(3) }, new[] { new[] { 1 }, new[] { 0 } }),
+        };
+        yield return new object[]
+        {
+            new CylindricalKernel<double>(Ard(9, 2), new[] { 0, 1 }, new[] { 2, 3 }, V(9, 5), V(9, 1.5)),
+            new CylindricalKernel<double>(Ard(2), new[] { 1 }, new[] { 0 }, V(5), V(1.5)),
+        };
+        yield return new object[]
+        {
+            new GridKernel<double>(new[] { rbf, Ard(2), rbf, Ard(3) }, grid),
+            new GridKernel<double>(new[] { Ard(3), Ard(2) }, new[] { grid[3], grid[1] }),
+        };
+        yield return new object[]
+        {
+            new InducingPointKernel<double>(Ard(9, 2, 9, 3), points), new InducingPointKernel<double>(Ard(3, 2), cutPoints),
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(KernelsForFourFeatures))]
+    public void KernelSettings_AreWrittenForTheFullData(
+        IKernelFunction<double> full, IKernelFunction<double> expected)
+    {
+        var a = new Vector<double>(new[] { 0.4, -1.0 });
+        var b = new Vector<double>(new[] { 1.7, 0.6 });
+        var selected = full.SelectColumns(new[] { 3, 1 }, 4);
+
+        Assert.Equal(expected.Calculate(a, b), selected.Calculate(a, b), 12);
+        Assert.Equal(expected.Calculate(a, a), selected.Calculate(a, a), 12);
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(3)]
+    public void RandomFeatureKernel_LeavesOutTheFrequenciesOfOtherColumns(int features)
+    {
+        var kernel = new RFFKernel<double>(4, features, seed: 7);
+        var a = new Vector<double>(new[] { 0.0, -1.0, 0.0, 0.4 });
+        var b = new Vector<double>(new[] { 0.0, 0.6, 0.0, 1.7 });
+
+        double cut = kernel.SelectColumns(new[] { 3, 1 }, 4).Calculate(
+            new Vector<double>(new[] { 0.4, -1.0 }), new Vector<double>(new[] { 1.7, 0.6 }));
+
+        Assert.Equal(kernel.Calculate(a, b), cut, 12);
+    }
+
+    [Fact]
+    public void GaussianProcess_PicksTheLengthScalesOfTheSelectedColumns()
+    {
+        var (full, cut, y) = Data();
+        using var model = new StandardGaussianProcess<double>(
+            new ARDKernel<double>(new Vector<double>(new[] { 9.0, 2.0, 9.0, 3.0 })));
+        using var reference = new StandardGaussianProcess<double>(
+            new ARDKernel<double>(new Vector<double>(new[] { 3.0, 2.0 })));
+        model.SetActiveFeatureIndices(new[] { 3, 1 });
+
+        model.Fit(full, y);
+        reference.Fit(cut, y);
+        Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(full).ToArray());
+
+        // Data that is already cut works as well.
+        model.Fit(cut, y);
+        Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(cut).ToArray());
+    }
+
+    [Fact]
+    public void LengthScalesForTheSelectedColumnsOnly_AreRefused()
+    {
+        var (full, cut, y) = Data();
+        using var model = new StandardGaussianProcess<double>(
+            new ARDKernel<double>(new Vector<double>(new[] { 3.0, 2.0 })));
+        model.SetActiveFeatureIndices(new[] { 3, 1 });
+
+        var error = Assert.Throws<ArgumentException>(() => model.Fit(full, y));
+
+        Assert.Contains("every column of the full data", error.Message);
+        Assert.Throws<ArgumentException>(() => model.Fit(cut, y));
+    }
+
+    [Fact]
+    public void LinearModels_ANewSelectionDiscardsTheFit()
+    {
+        var (full, cut, y) = Data(fill: 0.5);
+        using var vector = new VectorModel<double>(new Vector<double>(4));
+        vector.Train(new Matrix<double>(new double[,]
+            { { 1, 0, 0, 2 }, { 0, 1, 0, 1 }, { 0, 0, 1, 5 }, { 1, 1, 0, 0 }, { 2, 0, 1, 1 }, { 0, 3, 1, 1 } }), y);
+        vector.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Throws<InvalidOperationException>(() => vector.Predict(full));
+        using var loaded = new VectorModel<double>(new Vector<double>(4));
+        loaded.Deserialize(vector.Serialize());
+        Assert.Throws<InvalidOperationException>(() => loaded.Predict(full));
+        using var reference = new VectorModel<double>(new Vector<double>(2));
+        reference.Train(cut, y);
+        foreach (var model in new[] { vector, loaded })
+        {
+            model.Train(full, y);
+            Assert.Equal(reference.Predict(cut).ToArray(), model.Predict(full).ToArray());
+        }
+
+        var linear = new LinearVectorModel(4);
+        linear.Train(full, y);
+        linear.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Equal(new LinearVectorModel(4).GetParameters().ToArray(), linear.GetParameters().ToArray());
+
+        var embedding = new LinearEmbeddingModel(4, 2);
+        embedding.Train(full, new Tensor<double>(new[] { 6, 2 }));
+        embedding.SetActiveFeatureIndices(new[] { 3, 1 });
+        Assert.Equal(new LinearEmbeddingModel(4, 2).GetParameters().ToArray(), embedding.GetParameters().ToArray());
     }
 
     [Fact]

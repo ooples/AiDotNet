@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
+using AiDotNet.Kernels;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -49,10 +52,36 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// <summary>Cuts the training data to the selected features, fits, and then records the width of the data.</summary>
     private protected void FitSelected(Matrix<T> X, Action<Matrix<T>> fit)
     {
-        fit(InputFeatureSelection.Cut(X, _activeFeatures, 0));
+        var selected = InputFeatureSelection.Cut(X, _activeFeatures, 0);
+        int previousWidth = _inputFeatures;
         _inputFeatures = InputFeatureSelection.InputWidth(_activeFeatures, X.Columns);
+        _kernelsOnSelection.Clear();
+        try
+        {
+            fit(selected);
+        }
+        catch
+        {
+            _inputFeatures = previousWidth;
+            _kernelsOnSelection.Clear();
+            throw;
+        }
+
         _fitDiscarded = false;
     }
+
+    // The kernels as they apply to the selected columns, built on first use.
+    [Scratch]
+    private readonly ConcurrentDictionary<IKernelFunction<T>, IKernelFunction<T>> _kernelsOnSelection = new();
+
+    /// <summary>
+    /// The kernel to use on data that is cut to the selected features: its settings per feature are written for the full
+    /// data, so this picks those of the features in use.
+    /// </summary>
+    private protected IKernelFunction<T> OnSelection(IKernelFunction<T> kernel)
+        => _activeFeatures is { } active && active.Length != _inputFeatures
+            ? _kernelsOnSelection.GetOrAdd(kernel, full => full.SelectColumns(active, _inputFeatures))
+            : kernel;
 
     /// <summary>The values of a point that the fit uses.</summary>
     private protected Vector<T> SelectInput(Vector<T> x)
@@ -96,9 +125,10 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// <param name="featureIndices">Column numbers, starting at 0: at least one, and none twice.</param>
     /// <remarks>
     /// <para>
-    /// The kernel only sees the selected columns, in the order given here. Kernel settings with one entry per feature, such
-    /// as the length scales of <see cref="Kernels.ARDKernel{T}"/>, therefore have one entry per selected feature, and a
-    /// feature number in a kernel setting counts selected features, not columns of the data.
+    /// Write kernel settings for the full data: one length scale per column for <see cref="Kernels.ARDKernel{T}"/>, and
+    /// column numbers of the full data in feature groups. The model picks out those of the selected features. Settings for
+    /// another number of features are an error. A kernel of your own only sees the selected columns, in the order given
+    /// here.
     /// </para>
     /// <para>
     /// A different selection discards the fit, so fit again after changing it. Selecting every column of the data the
@@ -112,6 +142,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         int[] selection = InputFeatureSelection.Validate(featureIndices, _inputFeatures);
         if (InputFeatureSelection.IsCurrent(selection, _activeFeatures, _inputFeatures)) return;
         _activeFeatures = selection;
+        _kernelsOnSelection.Clear();
         _fitDiscarded = true;
     }
 

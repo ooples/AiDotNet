@@ -345,7 +345,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     protected override (T mean, T variance) PredictCore(Vector<T> x)
     {
         var Kus = CalculateKernelVector(_inducingPoints, x);
-        var Kss = _kernel.Calculate(x, x);
+        var Kss = OnSelection(_kernel).Calculate(x, x);
 
         var f_mean = Kus.DotProduct(_alpha);
 
@@ -459,7 +459,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         {
             for (int j = 0; j < X2.Rows; j++)
             {
-                K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
+                K[i, j] = OnSelection(_kernel).Calculate(X1.GetRow(i), X2.GetRow(j));
             }
         }
 
@@ -491,7 +491,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            k[i] = _kernel.Calculate(X.GetRow(i), x);
+            k[i] = OnSelection(_kernel).Calculate(X.GetRow(i), x);
         }
 
         return k;
@@ -524,7 +524,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var diag = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
-            diag[i] = _kernel.Calculate(X.GetRow(i), X.GetRow(i));
+            diag[i] = OnSelection(_kernel).Calculate(X.GetRow(i), X.GetRow(i));
         }
 
         return diag;

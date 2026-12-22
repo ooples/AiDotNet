@@ -683,7 +683,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
             var rowA = XNew.GetRow(ri);
-            selfKernel[ri] = _kernel.Calculate(rowA, rowA);
+            selfKernel[ri] = OnSelection(_kernel).Calculate(rowA, rowA);
         }
 
         var kStarStar = Tensor<T>.FromVector(selfKernel);
@@ -712,7 +712,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
             for (int j = 0; j < X2.Rows; j++)
             {
                 var xj = GetRow(X2, j);
-                K[i, j] = _kernel.Calculate(xi, xj);
+                K[i, j] = OnSelection(_kernel).Calculate(xi, xj);
             }
         }
         return K;
