@@ -8,7 +8,6 @@ using AiDotNet.PointCloud.Interfaces;
 using AiDotNet.PointCloud.Layers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using PointNetModelOptions = AiDotNet.PointCloud.Options.PointNetOptions;
 
 namespace AiDotNet.PointCloud.Models;
 
@@ -73,7 +72,7 @@ namespace AiDotNet.PointCloud.Models;
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPointCloudClassification<T>
 {
-    private readonly PointNetModelOptions _options;
+    private readonly PointNetOptions _options;
 
     private int _numClasses;
     private int _inputFeatureDim;
@@ -108,19 +107,12 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// </summary>
     /// <param name="options">Configuration options for the PointNet model.</param>
     /// <param name="lossFunction">Optional loss function for training.</param>
-    public PointNet(PointNetOptions options, ILossFunction<T>? lossFunction = null, PointNetModelOptions? modelOptions = null)
-        : base(CreateArchitecture(options.NumClasses, options.InputFeatureDim), lossFunction ?? new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
+    public PointNet(PointNetOptions options, ILossFunction<T>? lossFunction = null)
+        : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
         // The head ends in an identity Dense layer (raw logits), so the default must be the logits form of
         // cross-entropy (PyTorch F.cross_entropy), as for DGCNN. CategoricalCrossEntropyLoss expects
         // probabilities: on logits it clamps a negative true-class logit to eps and the gradient vanishes.
     {
-        _options = modelOptions ?? new PointNetModelOptions();
-        Options = _options;
-
-        if (options == null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
         if (options.NumClasses <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options.NumClasses), "Number of classes must be positive.");
@@ -147,6 +139,9 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
             throw new ArgumentOutOfRangeException(nameof(options.FeatureTransformRegularizationWeight),
                 "FeatureTransformRegularizationWeight must be a finite, non-negative number.");
         }
+
+        _options = options;
+        Options = _options;
 
         _numClasses = options.NumClasses;
         _featureTransformRegularizationWeight = options.FeatureTransformRegularizationWeight;

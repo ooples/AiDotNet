@@ -96,7 +96,6 @@ namespace AiDotNet.PhysicsInformed.PINNs
         private readonly List<NeuralNetworkBase<T>> _scaleNetworks;
         private readonly IBoundaryCondition<T>[] _boundaryConditions;
         private readonly IInitialCondition<T>? _initialCondition;
-        private readonly MultiScaleTrainingOptions<T> _trainingOptions;
 
         private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
         private readonly bool _usesDefaultOptimizer;
@@ -126,7 +125,6 @@ namespace AiDotNet.PhysicsInformed.PINNs
         /// <param name="multiScalePDE">The multi-scale PDE specification.</param>
         /// <param name="boundaryConditions">Boundary conditions for the problem.</param>
         /// <param name="initialCondition">Initial condition for time-dependent problems (optional).</param>
-        /// <param name="trainingOptions">Options for multi-scale training.</param>
         /// <param name="optimizer">Optimization algorithm.</param>
         /// <remarks>
         /// For Beginners:
@@ -143,12 +141,12 @@ namespace AiDotNet.PhysicsInformed.PINNs
             IMultiScalePDE<T> multiScalePDE,
             IBoundaryCondition<T>[] boundaryConditions,
             IInitialCondition<T>? initialCondition = null,
-            MultiScaleTrainingOptions<T>? trainingOptions = null,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             MultiScalePINNOptions? options = null)
             : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
         {
             options ??= new MultiScalePINNOptions();
+            options.Validate();
             _options = options;
             Options = _options;
 
@@ -158,7 +156,6 @@ namespace AiDotNet.PhysicsInformed.PINNs
             _boundaryConditions = boundaryConditions;
             _initialCondition = initialCondition;
             _numCollocationPointsPerScale = options.NumCollocationPointsPerScale;
-            _trainingOptions = trainingOptions ?? new MultiScaleTrainingOptions<T>();
 
             _usesDefaultOptimizer = optimizer == null;
             _defaultOptimizerLearningRate = 0.001;
@@ -172,10 +169,19 @@ namespace AiDotNet.PhysicsInformed.PINNs
             AdoptConfiguredOptimizer(_optimizer);
 
             // Initialize scale weights
+            if (options.ManualScaleWeights is { } manual && manual.Length != _multiScalePDE.NumberOfScales)
+            {
+                throw new ArgumentException(
+                    $"ManualScaleWeights has {manual.Length} weights, but the equation has {_multiScalePDE.NumberOfScales} scales.",
+                    nameof(options));
+            }
+
             _scaleWeights = new T[_multiScalePDE.NumberOfScales];
             for (int i = 0; i < _scaleWeights.Length; i++)
             {
-                _scaleWeights[i] = _multiScalePDE.GetScaleLossWeight(i);
+                _scaleWeights[i] = options.ManualScaleWeights is { } weights
+                    ? NumOps.FromDouble(weights[i])
+                    : _multiScalePDE.GetScaleLossWeight(i);
             }
 
             // Create sub-networks for each scale
@@ -183,7 +189,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
             CreateScaleNetworks(architecture);
 
             // Start with just coarse scale if sequential training
-            _currentActiveScales = _trainingOptions.UseSequentialScaleTraining ? 1 : _multiScalePDE.NumberOfScales;
+            _currentActiveScales = _options.UseSequentialScaleTraining ? 1 : _multiScalePDE.NumberOfScales;
 
             InitializeLayers();
             _collocationPoints = new Tensor<T>(new[] { 0, _multiScalePDE.InputDimension });
@@ -428,7 +434,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
 
             try
             {
-                if (_trainingOptions.UseSequentialScaleTraining)
+                if (_options.UseSequentialScaleTraining)
                 {
                     // Progressive training: coarse to fine
                     SolveSequential(epochs, history, verbose);
@@ -452,8 +458,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
         /// </summary>
         private void SolveSequential(int epochs, TrainingHistory<T> history, bool verbose)
         {
-            int pretrainingEpochs = _trainingOptions.ScalePretrainingEpochs;
-            int epochsPerScale = epochs / _multiScalePDE.NumberOfScales;
+            int epochsPerScale = Math.Min(_options.ScalePretrainingEpochs, epochs / _multiScalePDE.NumberOfScales);
 
             for (int scale = 0; scale < _multiScalePDE.NumberOfScales; scale++)
             {
@@ -492,7 +497,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 history.AddEpoch(loss);
 
                 // Update scale weights adaptively
-                if (_trainingOptions.UseAdaptiveScaleWeighting && epoch > 0 && epoch % 100 == 0)
+                if (_options.UseAdaptiveScaleWeighting && _options.ManualScaleWeights is null && epoch > 0 && epoch % 100 == 0)
                 {
                     UpdateAdaptiveScaleWeights();
                 }
@@ -731,7 +736,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
                 total = total is null ? term : Engine.TensorAdd(total, term);
             }
 
-            T couplingWeight = _trainingOptions.CouplingWeight ?? NumOps.One;
+            T couplingWeight = NumOps.FromDouble(_options.CouplingWeight);
             for (int coarse = 0; coarse < _currentActiveScales - 1; coarse++)
             {
                 int fine = coarse + 1;
