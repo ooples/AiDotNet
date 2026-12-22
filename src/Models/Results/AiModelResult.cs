@@ -342,6 +342,27 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         }
     }
 
+    /// <summary>Hands a loaded model the data loader transform of your own that it was saved with.</summary>
+    /// <param name="transform">
+    /// A new instance of the class. It is given the settings from the file, so its own do not matter.
+    /// </param>
+    /// <remarks>
+    /// Needed only for a class of your own that implements <c>ISavableTransform</c>; <c>Predict</c> names it when it is
+    /// missing. Call this once for each of them, in the order they were applied.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The model was saved with another class.</exception>
+    /// <exception cref="InvalidOperationException">The model is not missing a transform.</exception>
+    public void RestoreTransform(AiDotNet.Data.Transforms.ISavableTransform transform)
+    {
+        if (transform is null) throw new ArgumentNullException(nameof(transform));
+        if (PreprocessingInfo is not { LoaderTransform: { } loaderTransform } info)
+        {
+            throw new InvalidOperationException("This model is not missing a transform.");
+        }
+
+        PreprocessingInfo = info.With(loaderTransform.Restore(transform), info.TransformNewInputs);
+    }
+
     /// <summary>Remembers the transform the training loader applied.</summary>
     internal void RememberLoaderTransform(AiDotNet.Data.Transforms.LoaderTransform<T> transform, bool transformNewInputs)
         => PreprocessingInfo = (PreprocessingInfo ?? new PreprocessingInfo<T, TInput, TOutput>()).With(transform, transformNewInputs);

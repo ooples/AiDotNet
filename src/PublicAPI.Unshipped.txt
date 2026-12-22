@@ -30536,3 +30536,7 @@ AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.IsFitted.get -> bool
 AiDotNet.Data.Transforms.Numeric.StandardScaleTransform<T>.StandardScaleTransform() -> void
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.get -> bool
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TransformNewInputs.set -> void
+AiDotNet.Data.Transforms.ISavableTransform
+AiDotNet.Data.Transforms.ISavableTransform.LoadSettings(string! settings) -> void
+AiDotNet.Data.Transforms.ISavableTransform.SaveSettings() -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.RestoreTransform(AiDotNet.Data.Transforms.ISavableTransform! transform) -> void

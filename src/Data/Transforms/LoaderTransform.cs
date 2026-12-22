@@ -69,14 +69,62 @@ internal sealed class LoaderTransform<T>
 
     /// <summary>The names of the parts that cannot be written to a file.</summary>
     public IReadOnlyList<string> UnsavableParts()
-        => Steps(Transform).Where(step => step is not (ISavedByStatistics<T> or IdentityTransform<T[]>))
+        => Steps(Transform).Where(step => step is not (ISavedByStatistics<T> or IdentityTransform<T[]> or ISavableTransform or MissingTransform<T>))
             .Select(step => step.GetType().Name).Distinct().ToList();
 
     public SavedLoaderTransform<T> Save() => new()
     {
         SampleShape = _sampleShape,
-        Steps = Steps(Transform).OfType<ISavedByStatistics<T>>().Select(step => step.Save()).ToList(),
+        Steps = Steps(Transform).Where(step => step is not IdentityTransform<T[]>).Select(step => Save(step)).ToList(),
     };
+
+    private static SavedTransformStep<T> Save(ITransform<T[], T[]> step) => step switch
+    {
+        ISavedByStatistics<T> known => known.Save(),
+        ISavableTransform own => new SavedTransformStep<T>
+        {
+            Kind = TransformStepKind.Own,
+            ClassName = NameOf(own),
+            Settings = own.SaveSettings(),
+        },
+        MissingTransform<T> missing => new SavedTransformStep<T>
+        {
+            Kind = TransformStepKind.Own,
+            ClassName = missing.ClassName,
+            Settings = missing.Settings,
+        },
+        _ => throw new NotSupportedException($"{step.GetType().Name} cannot be saved."),
+    };
+
+    // Not FullName: for a generic class that contains the runtime's assembly versions.
+    private static string NameOf(ISavableTransform transform) => transform.GetType().ToString();
+
+    /// <summary>Puts a user's transform in the place of the first saved one of its class that is still missing.</summary>
+    public LoaderTransform<T> Restore(ISavableTransform transform)
+    {
+        var steps = Steps(Transform).ToArray();
+        var missing = steps.OfType<MissingTransform<T>>().ToList();
+        if (missing.Count == 0) throw new InvalidOperationException("This model is not missing a transform.");
+
+        int index = Array.FindIndex(steps, step => step is MissingTransform<T> saved && saved.ClassName == NameOf(transform));
+        if (index < 0 || transform is not ITransform<T[], T[]> step || steps[index] is not MissingTransform<T> found)
+        {
+            throw new ArgumentException(
+                $"The model was saved with {string.Join(", ", missing.Select(m => m.ClassName).Distinct())}, " +
+                $"not {NameOf(transform)}.", nameof(transform));
+        }
+
+        transform.LoadSettings(found.Settings);
+        if (NeedsFit(step))
+        {
+            throw new ArgumentException(
+                $"{NameOf(transform)} is still not fitted after LoadSettings. SaveSettings has to include what it learned.",
+                nameof(transform));
+        }
+
+        steps[index] = step;
+        return new LoaderTransform<T>(steps.Length == 1 ? steps[0] : new Compose<T[]>(steps), _sampleShape);
+    }
 
     /// <summary>
     /// Rebuilds a saved transform. The file only names one of the kinds below; it never names a type to create.
@@ -89,6 +137,7 @@ internal sealed class LoaderTransform<T>
 
     private static ITransform<T[], T[]> Load(SavedTransformStep<T> step)
     {
+        if (step.Kind == TransformStepKind.Own) return new MissingTransform<T>(step.ClassName, step.Settings);
         T[] first = step.First.ToArray();
         T[] second = step.Second.ToArray();
         return step.Kind switch
@@ -115,6 +164,9 @@ internal enum TransformStepKind
     StandardScale = 1,
     MinMaxScale = 2,
     Normalize = 3,
+
+    /// <summary>A user's <see cref="ISavableTransform"/>.</summary>
+    Own = 4,
 }
 
 /// <summary>A loader transform in a saved result.</summary>
@@ -136,4 +188,26 @@ internal sealed class SavedTransformStep<T>
     public double TargetMin { get; set; }
 
     public double TargetMax { get; set; }
+
+    public string ClassName { get; set; } = string.Empty;
+
+    public string Settings { get; set; } = string.Empty;
+}
+
+/// <summary>Stands in for a user's transform in a loaded model until the user hands the class in.</summary>
+internal sealed class MissingTransform<T> : ITransform<T[], T[]>
+{
+    public MissingTransform(string className, string settings)
+    {
+        ClassName = className;
+        Settings = settings;
+    }
+
+    public string ClassName { get; }
+
+    public string Settings { get; }
+
+    public T[] Apply(T[] input) => throw new InvalidOperationException(
+        $"This model transforms its inputs with {ClassName}, which a file cannot contain. Create one and pass it to " +
+        "RestoreTransform, or set TransformNewInputs to false when the inputs are transformed already.");
 }

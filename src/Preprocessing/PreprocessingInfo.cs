@@ -86,8 +86,8 @@ public class PreprocessingInfo<T, TInput, TOutput>
         if (parts.Count == 0) return;
         throw new NotSupportedException(
             $"The model needs the data loader's transform for new inputs, and {string.Join(", ", parts)} cannot be saved. " +
-            "Set TransformNewInputs to false and transform new inputs yourself, or use the transforms of " +
-            "AiDotNet.Data.Transforms.Numeric.");
+            "Set TransformNewInputs to false and transform new inputs yourself, use the transforms of " +
+            "AiDotNet.Data.Transforms.Numeric, or implement ISavableTransform on a class of your own.");
     }
 
     /// <summary>

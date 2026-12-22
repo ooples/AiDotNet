@@ -225,6 +225,54 @@ public class LoaderTransformTests
         Assert.Throws<InvalidOperationException>(() => loaded.TransformNewInputs = true);
     }
 
+    /// <summary>A transform a user might write, with one setting.</summary>
+    private sealed class DivideBy : ITransform<double[], double[]>, ISavableTransform
+    {
+        private double _divisor;
+
+        public DivideBy(double divisor) => _divisor = divisor;
+
+        public double[] Apply(double[] input) => input.Select(value => value / _divisor).ToArray();
+
+        public string SaveSettings() => _divisor.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+        public void LoadSettings(string settings)
+            => _divisor = double.Parse(settings, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private sealed class OtherTransform : ITransform<double[], double[]>, ISavableTransform
+    {
+        public double[] Apply(double[] input) => input;
+
+        public string SaveSettings() => string.Empty;
+
+        public void LoadSettings(string settings)
+        {
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AUsersOwnTransform_IsSavedAndHandedInAgain()
+    {
+        await Task.Yield();
+        var result = await Build(
+            Loader(new Compose<double[]>(new DivideBy(100.0), new StandardScaleTransform<double>(), new DivideBy(4.0))),
+            new FeedForwardNeuralNetwork<double>(Architecture()));
+        var (x, _) = Data();
+        var expected = result.Predict(x).ToArray();
+
+        // Saving a loaded model again keeps the settings, although the class is still missing.
+        var loaded = SaveAndLoad(SaveAndLoad(result));
+        Assert.Contains(nameof(DivideBy), Assert.Throws<InvalidOperationException>(() => loaded.Predict(x)).Message);
+        Assert.Contains(nameof(DivideBy), Assert.Throws<ArgumentException>(() => loaded.RestoreTransform(new OtherTransform())).Message);
+
+        loaded.RestoreTransform(new DivideBy(1.0));
+        Assert.Throws<InvalidOperationException>(() => loaded.Predict(x));
+        loaded.RestoreTransform(new DivideBy(1.0));
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+        Assert.Throws<InvalidOperationException>(() => loaded.RestoreTransform(new DivideBy(1.0)));
+    }
+
     [Fact]
     public void AnUnfittedTransform_CannotBeApplied()
     {
