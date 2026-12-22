@@ -60,7 +60,7 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("A Time Series is Worth 64 Words: Long-term Forecasting with Transformers", "https://arxiv.org/abs/2211.14730", Year = 2023, Authors = "Yuqi Nie, Nam H. Nguyen, Phanwadee Sinthong, Jayant Kalagnanam")]
-public partial class PatchTST<T> : ForecastingModelBase<T>
+public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Native Mode Fields
 
@@ -142,10 +142,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </summary>
     private bool _channelIndependent;
 
-    /// <summary>
-    /// Whether to use instance normalization (RevIN).
-    /// </summary>
-    private bool _useInstanceNormalization;
+    /// <summary>How each series of the window is scaled before the network, and its forecast afterwards.</summary>
+    private ForecastInputScaling _inputScaling;
+
+    /// <summary>The distribution the head outputs, or none for point forecasts.</summary>
+    private ForecastDistribution _distributionOutput;
 
     /// <summary>
     /// Dropout rate.
@@ -241,7 +242,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         _modelDimension = options.ModelDimension;
         _feedForwardDimension = options.FeedForwardDimension;
         _channelIndependent = options.ChannelIndependent;
-        _useInstanceNormalization = options.UseInstanceNormalization;
+        _inputScaling = options.InputScaling;
+        _distributionOutput = options.DistributionOutput;
+        ValidateEnumOptions(options);
         _dropout = options.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -344,7 +347,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         _modelDimension = options.ModelDimension;
         _feedForwardDimension = options.FeedForwardDimension;
         _channelIndependent = options.ChannelIndependent;
-        _useInstanceNormalization = options.UseInstanceNormalization;
+        _inputScaling = options.InputScaling;
+        _distributionOutput = options.DistributionOutput;
+        ValidateEnumOptions(options);
         _dropout = options.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -434,9 +439,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             var defaultLayers = LayerHelper<T>.CreateDefaultPatchTSTLayers(
                 Architecture, SequenceLength, PredictionHorizon, NumFeatures,
                 _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension).ToList();
-            if (!_channelIndependent)
+            // A distribution output has one value per step for each of its parameters.
+            if (!_channelIndependent || _distributionOutput != ForecastDistribution.None)
                 defaultLayers[defaultLayers.Count - 1] = new DenseLayer<T>(
-                    outputSize: PredictionHorizon * NumFeatures, activationFunction: (IActivationFunction<T>?)null);
+                    outputSize: OutputsPerStep * PredictionHorizon * (_channelIndependent ? 1 : NumFeatures),
+                    activationFunction: (IActivationFunction<T>?)null);
 
             // Use default layer configuration
             Layers.AddRange(defaultLayers);
@@ -730,14 +737,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         // a window of another layout with the same element count was read as [SequenceLength, NumFeatures].
         ValidateInputShape(input);
 
-        if (UseNativeMode)
-        {
-            return ForecastNative(input, quantiles);
-        }
-        else
-        {
-            return ForecastOnnx(input);
-        }
+        if (quantiles is { Length: > 0 })
+            return ForecastDistributionQuantiles(input, quantiles);
+
+        return UseNativeMode ? ForecastNative(input, quantiles) : ForecastOnnx(input);
     }
 
     /// <summary>
@@ -867,7 +870,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
     {
-        if (!_useInstanceNormalization)
+        if (_inputScaling == ForecastInputScaling.None)
             return input;
 
         return ApplyRevIN(input, normalize: true);
@@ -930,26 +933,178 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
-        // Apply instance normalization if enabled
-        var processed = _useInstanceNormalization ? ApplyRevIN(input, normalize: true) : input;
+        if (_distributionOutput != ForecastDistribution.None)
+            return Distribution(input).Mean;
 
-        Tensor<T> output;
-        if (_channelIndependent)
+        var output = RunNetwork(input);
+        return _inputScaling == ForecastInputScaling.None ? output : ApplyRevIN(output, normalize: false);
+    }
+
+    /// <summary>
+    /// The network on the scaled window, before the scaling is undone: [batch, outputs per step x horizon, features].
+    /// </summary>
+    private Tensor<T> RunNetwork(Tensor<T> input)
+    {
+        var processed = _inputScaling == ForecastInputScaling.None ? input : ApplyRevIN(input, normalize: true);
+        return _channelIndependent ? ProcessChannelIndependent(processed) : ProcessAllChannels(processed);
+    }
+
+    /// <summary>The values the head gives per step and feature: one, or one per parameter of the distribution.</summary>
+    private int OutputsPerStep => _distributionOutput switch
+    {
+        ForecastDistribution.StudentT => 3,
+        ForecastDistribution.Normal or ForecastDistribution.NegativeBinomial => 2,
+        _ => 1,
+    };
+
+    private static void ValidateEnumOptions(PatchTSTOptions<T> options)
+    {
+        if (options.InputScaling is not (ForecastInputScaling.StandardDeviation or ForecastInputScaling.MeanAbsolute or ForecastInputScaling.None))
+            throw new ArgumentOutOfRangeException(nameof(options), options.InputScaling,
+                "InputScaling must be StandardDeviation, MeanAbsolute or None.");
+        if (options.DistributionOutput is not (ForecastDistribution.None or ForecastDistribution.StudentT
+            or ForecastDistribution.Normal or ForecastDistribution.NegativeBinomial))
+            throw new ArgumentOutOfRangeException(nameof(options), options.DistributionOutput,
+                "DistributionOutput must be None, StudentT, Normal or NegativeBinomial.");
+    }
+
+    /// <summary>
+    /// The forecast distribution of every step and feature in the units of the input, each tensor [batch, horizon,
+    /// features].
+    /// </summary>
+    /// <returns>
+    /// The mean, and the distribution's two shape parameters: the scale and the degrees of freedom of a Student-t (the
+    /// scale alone for a normal), or the total count and the logits of a negative binomial.
+    /// </returns>
+    /// <remarks>
+    /// The maps of Hugging Face's distribution outputs: positive parameters go through squareplus,
+    /// (x + sqrt(x^2 + 4)) / 2, and the degrees of freedom get 2 added, so the variance is finite. The Student-t and the
+    /// normal are shifted and stretched by the window's mean and scale. A negative binomial has to stay on whole
+    /// numbers, so log(scale) is added to its logits instead, which multiplies its mean by the scale.
+    /// </remarks>
+    private (Tensor<T> Mean, Tensor<T> First, Tensor<T>? Second) Distribution(Tensor<T> input)
+    {
+        var raw = RunNetwork(input);
+        int batch = input.Rank == 3 ? input.Shape[0] : 1, outputs = OutputsPerStep;
+        if (raw.Length != batch * outputs * PredictionHorizon * NumFeatures)
+            throw new InvalidOperationException(
+                $"PatchTST's {_distributionOutput} output needs {outputs} x {PredictionHorizon} steps x {NumFeatures} feature(s) for each "
+                + $"of {batch} window(s), but the network gave {raw.Length} values.");
+        var grid = Engine.Reshape(raw.Contiguous(), new[] { batch, outputs * PredictionHorizon, NumFeatures });
+        Tensor<T> Parameter(int index) => Engine.TensorNarrow(grid, 1, index * PredictionHorizon, PredictionHorizon).Contiguous();
+
+        var shape = new[] { batch, PredictionHorizon, NumFeatures };
+        bool scaled = _inputScaling != ForecastInputScaling.None && _instanceStd is not null;
+        Tensor<T> Stretch(Tensor<T> values) => scaled && _instanceStd is not null
+            ? Engine.TensorMultiply(values, Engine.TensorBroadcastTo(_instanceStd, shape)) : values;
+
+        if (_distributionOutput == ForecastDistribution.NegativeBinomial)
         {
-            output = ProcessChannelIndependent(processed);
+            var totalCount = SquarePlus(Parameter(0));
+            var logits = Parameter(1);
+            if (scaled && _instanceStd is not null)
+                logits = Engine.TensorAdd(logits, Engine.TensorBroadcastTo(Engine.TensorLog(_instanceStd), shape));
+            return (NegativeBinomialForecast<T>.Mean(totalCount, logits), totalCount, logits);
+        }
+
+        bool studentT = _distributionOutput == ForecastDistribution.StudentT;
+        var location = Stretch(Parameter(studentT ? 1 : 0));
+        if (scaled && _instanceMean is not null)
+            location = Engine.TensorAdd(location, Engine.TensorBroadcastTo(_instanceMean, shape));
+        return (
+            location,
+            Stretch(SquarePlus(Parameter(studentT ? 2 : 1))),
+            studentT ? Engine.TensorAddScalar(SquarePlus(Parameter(0)), NumOps.FromDouble(2.0)) : null);
+    }
+
+    /// <summary>(x + sqrt(x^2 + 4)) / 2, at least the float32 rounding unit.</summary>
+    private Tensor<T> SquarePlus(Tensor<T> raw)
+    {
+        var root = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorSquare(raw), NumOps.FromDouble(4.0)));
+        return Engine.TensorClampMin(
+            Engine.TensorMultiplyScalar(Engine.TensorAdd(raw, root), NumOps.FromDouble(0.5)), NumOps.FromDouble(1.1920929e-7));
+    }
+
+    /// <summary>The exact quantiles of the forecast distribution, [batch, horizon, features x levels].</summary>
+    private Tensor<T> ForecastDistributionQuantiles(Tensor<T> input, double[] quantiles)
+    {
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        if (!UseNativeMode)
+            throw new NotSupportedException(
+                "PatchTST does not support quantile forecasting from an ONNX graph, which holds the point forecast only. "
+                + "Pass null for a point forecast, or use the native model.");
+        if (_distributionOutput == ForecastDistribution.None)
+            throw new NotSupportedException(
+                "PatchTST does not support quantile forecasting with a point forecast output. Set "
+                + "PatchTSTOptions.DistributionOutput to StudentT, Normal or NegativeBinomial and train the model again. "
+                + "Pass null for a point forecast.");
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (mean, first, second) = Distribution(input);
+        int levels = quantiles.Length;
+        Tensor<T> values;
+        if (_distributionOutput == ForecastDistribution.NegativeBinomial && second is not null)
+        {
+            values = NegativeBinomialForecast<T>.Quantiles(first, second, quantiles);
         }
         else
         {
-            output = ProcessAllChannels(processed);
+            double[] location = mean.Contiguous().Cast<double>().ToArray(), scale = first.Contiguous().Cast<double>().ToArray();
+            double[]? freedom = second?.Contiguous().Cast<double>().ToArray();
+            double[] normal = quantiles.Select(StatisticalSpecialFunctions.InverseNormal).ToArray();
+            var result = new double[location.Length * levels];
+            for (int i = 0; i < location.Length; i++)
+                for (int q = 0; q < levels; q++)
+                    result[i * levels + q] = location[i] + scale[i]
+                        * (freedom is null ? normal[q] : StatisticalSpecialFunctions.InverseStudentT(quantiles[q], freedom[i]));
+            values = new Tensor<double>(result, new[] { result.Length }).Cast<T>();
         }
 
-        // Reverse instance normalization
-        if (_useInstanceNormalization)
-        {
-            output = ApplyRevIN(output, normalize: false);
-        }
+        return Engine.Reshape(values, new[] { mean.Shape[0], PredictionHorizon, NumFeatures * levels });
+    }
 
-        return output;
+    /// <inheritdoc/>
+    /// <remarks>
+    /// With a distribution output, the negative log-likelihood summed over the features and averaged over the steps and
+    /// windows, as Hugging Face's <c>PatchTSTForPrediction</c> computes it. Otherwise the loss function of the point forecast.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!UseNativeMode || _distributionOutput == ForecastDistribution.None)
+            return null;
+        if (_distributionOutput == ForecastDistribution.NegativeBinomial)
+            NegativeBinomialForecast<T>.RequireCounts(target, "PatchTST with a negative binomial output");
+        return new[] { new Training.TrainingObjective<T>(new[] { input, target }, data => DistributionLoss(data[0], data[1])) };
+    }
+
+    private Tensor<T> DistributionLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var (mean, first, second) = Distribution(input);
+        if (target.Length != mean.Length)
+            throw new ArgumentException(
+                $"The target holds {target.Length} values, but the forecast [{string.Join(", ", mean.Shape.ToArray())}] holds {mean.Length}.",
+                nameof(target));
+        var value = Engine.Reshape(target.Contiguous(), mean.Shape.ToArray());
+        var logDensity = second is null
+            ? ForecastQuantiles<T>.NormalLogDensity(value, mean, first)
+            : _distributionOutput == ForecastDistribution.StudentT
+                ? ForecastQuantiles<T>.StudentTLogDensity(value, second, mean, first)
+                : ForecastQuantiles<T>.NegativeBinomialLogProbability(value, first, second);
+        return Engine.TensorNegate(Engine.TensorDivideScalar(
+            Engine.ReduceSum(logDensity, null, keepDims: false), NumOps.FromDouble(mean.Shape[0] * PredictionHorizon)));
+    }
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return InInferenceMode(() => _distributionOutput == ForecastDistribution.None
+            ? DefaultLossFunction.CalculateLoss(Forward(input).ToVector(), target.ToVector())
+            : Engine.TensorSum(DistributionLoss(input, target)));
     }
 
     /// <summary>
@@ -1068,6 +1223,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     {
         int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
         int numChannels = NumFeatures;
+        int steps = OutputsPerStep * PredictionHorizon;
 
         // Assemble the per-channel forecasts into [batch, horizon, channels] with
         // tape-connected Engine ops. The previous version wrote each channel's
@@ -1085,20 +1241,23 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
                 // Normalize each channel forecast to [1, horizon, 1] so they can be
                 // concatenated along the channel axis. ProcessSingleChannel usually
-                // yields exactly PredictionHorizon values, but a custom layer stack
+                // yields exactly steps values, but a custom layer stack
                 // may emit a longer or shorter projection — narrow the surplus, and
                 // zero-pad a short tail rather than throwing inside TensorNarrow.
                 var flat = Engine.Reshape(channelOutput, new[] { channelOutput.Length });
-                if (flat.Length > PredictionHorizon)
+                if (flat.Length > steps)
                 {
-                    flat = Engine.TensorNarrow(flat, 0, 0, PredictionHorizon);
+                    flat = Engine.TensorNarrow(flat, 0, 0, steps);
                 }
-                else if (flat.Length < PredictionHorizon)
+                else if (flat.Length < steps)
                 {
-                    var pad = new Tensor<T>(new[] { PredictionHorizon - flat.Length });
+                    if (_distributionOutput != ForecastDistribution.None)
+                        throw new InvalidOperationException(
+                            $"PatchTST's {_distributionOutput} output needs {steps} values per channel, but the layers gave {flat.Length}.");
+                    var pad = new Tensor<T>(new[] { steps - flat.Length });
                     flat = Engine.Concat(new[] { flat, pad }, 0);
                 }
-                channelTensors.Add(Engine.Reshape(flat, new[] { 1, PredictionHorizon, 1 }));
+                channelTensors.Add(Engine.Reshape(flat, new[] { 1, steps, 1 }));
             }
 
             batchTensors.Add(numChannels == 1
@@ -1184,7 +1343,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             var output = CreateMixedPatches(input, b);
             foreach (var layer in Layers)
                 output = layer.Forward(output);
-            batchTensors.Add(Engine.Reshape(output, new[] { 1, PredictionHorizon, NumFeatures }));
+            batchTensors.Add(Engine.Reshape(output, new[] { 1, OutputsPerStep * PredictionHorizon, NumFeatures }));
         }
 
         return batchSize == 1 ? batchTensors[0] : Engine.Concat(batchTensors.ToArray(), 0);
@@ -1360,7 +1519,13 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             // forecast's gradient reaches the input window.
             Tensor<T> mean, std;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
+            {
+                if (_inputScaling == ForecastInputScaling.MeanAbsolute)
+                    MeanAbsoluteStatistics(input, out mean, out std);
+                else
+                    NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
+            }
+
             _instanceMean = mean;
             _instanceStd = std;
             return NormalizeByInstanceFeatureStatistics(input, mean, std);
@@ -1372,6 +1537,19 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         // Tape-connected denormalization: output * std + mean, each batch row and feature restored by its own
         // statistics. Manual per-element indexing here detached the graph right before the loss.
         return DenormalizePerInstanceFeature(input, _instanceMean, _instanceStd);
+    }
+
+    /// <summary>
+    /// The mean absolute value of each series, [batch, 1, features], and a shift of zero (Hugging Face's mean scaler). A
+    /// window of zeros gets that scaler's minimum, 1e-10.
+    /// </summary>
+    private void MeanAbsoluteStatistics(Tensor<T> input, out Tensor<T> mean, out Tensor<T> scale)
+    {
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        var series = Engine.Reshape(input.Contiguous(), new[] { batch, input.Length / (batch * NumFeatures), NumFeatures });
+        scale = Engine.TensorClampMin(
+            Engine.ReduceMean(Engine.TensorAbs(series), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-10));
+        mean = Engine.TensorZerosLike(scale);
     }
 
     /// <summary>Added to each feature's variance before the square root (the RevIN reference's eps).</summary>

@@ -102,7 +102,7 @@ public class ForecasterPaperReferenceIssue3089Tests
         {
             SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 3, PatchSize = 4, Stride = 2,
             NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
-            ChannelIndependent = false, UseInstanceNormalization = instanceNormalization,
+            ChannelIndependent = false, InputScaling = instanceNormalization ? ForecastInputScaling.StandardDeviation : ForecastInputScaling.None,
         });
 
     [Fact]
@@ -130,7 +130,7 @@ public class ForecasterPaperReferenceIssue3089Tests
             {
                 SequenceLength = 8, PredictionHorizon = 2, NumFeatures = 3, PatchSize = 4, Stride = 2,
                 NumLayers = 1, NumHeads = 2, ModelDimension = 4, FeedForwardDimension = 6, Dropout = 0,
-                UseInstanceNormalization = instanceNormalization,
+                InputScaling = instanceNormalization ? ForecastInputScaling.StandardDeviation : ForecastInputScaling.None,
             })
             : CreateChannelMixingPatchTst(instanceNormalization);
         model.SetTrainingMode(false);

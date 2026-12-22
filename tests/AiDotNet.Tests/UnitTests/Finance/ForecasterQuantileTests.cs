@@ -20,7 +20,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.Finance;
 
 /// <summary>
-/// The quantile forecasts of DeepState, TFT, TSMixer and WaveNet against hand-computed or SciPy values, their coverage
+/// The quantile forecasts of DeepState, TFT, TSMixer, WaveNet and PatchTST against hand-computed or SciPy values, their coverage
 /// after training on data whose distribution is known, and their save and load.
 /// </summary>
 public class ForecasterQuantileTests
@@ -492,12 +492,135 @@ public class ForecasterQuantileTests
         Assert.Equal(64, new WaveNetOptions<double>(new WaveNetOptions<double> { MuLawLevels = 64 }).MuLawLevels);
     }
 
+    // ---------- PatchTST ----------
+
+    private static PatchTST<double> SmallPatchTst(
+        ForecastDistribution output, ForecastInputScaling scaling = ForecastInputScaling.StandardDeviation, int features = 1,
+        bool channelIndependent = true, double learningRate = 0.001) => new(
+        Arch(features),
+        options: new PatchTSTOptions<double>
+        {
+            SequenceLength = 8, PredictionHorizon = 3, NumFeatures = features, PatchSize = 4, Stride = 2, NumLayers = 1,
+            NumHeads = 2, ModelDimension = 8, FeedForwardDimension = 16, Dropout = 0, Seed = 42, LearningRate = learningRate,
+            ChannelIndependent = channelIndependent, DistributionOutput = output, InputScaling = scaling,
+        });
+
+    /// <summary>
+    /// All parameters zero, so the head outputs zeros. squareplus(0) = 1: a Student-t has 3 degrees of freedom, location 0
+    /// and scale 1; a normal has mean 0 and deviation 1; a negative binomial has count 1 and logit 0.
+    /// </summary>
+    private static PatchTST<double> ZeroPatchTst(
+        ForecastDistribution output, ForecastInputScaling scaling, int features = 1, bool channelIndependent = true)
+    {
+        var model = SmallPatchTst(output, scaling, features, channelIndependent);
+        model.SetParameters(new Vector<double>(model.GetParameters().Length));
+        return model;
+    }
+
+    /// <summary>Mean 4.5, variance 5.25, mean absolute value 4.5.</summary>
+    private static Tensor<double> OneToEight() => T(new[] { 1, 8, 1 }, 1, 2, 3, 4, 5, 6, 7, 8);
+
+    private static readonly double WindowDeviation = Math.Sqrt(5.25 + 1e-5);
+
+    [Theory]
+    // SciPy: t.ppf(0.975, 3) and norm.ppf(0.975).
+    [InlineData(ForecastDistribution.StudentT, 3.1824463052837078)]
+    [InlineData(ForecastDistribution.Normal, 1.959963984540054)]
+    public void PatchTst_ContinuousQuantilesMatchHuggingFace(ForecastDistribution output, double z)
+    {
+        var x = OneToEight();
+        var levels = new[] { 0.025, 0.5, 0.975 };
+
+        var standard = ZeroPatchTst(output, ForecastInputScaling.StandardDeviation);
+        var q = standard.Forecast(x, levels);
+        Assert.Equal(new[] { 1, 3, 3 }, q.Shape.ToArray());
+        for (int step = 0; step < 3; step++)
+        {
+            Assert.Equal(4.5 - z * WindowDeviation, q.ToArray()[3 * step], 8);
+            Assert.Equal(4.5, q.ToArray()[3 * step + 1], 8);
+            Assert.Equal(4.5 + z * WindowDeviation, q.ToArray()[3 * step + 2], 8);
+        }
+
+        Assert.All(standard.Forecast(x, null).ToArray(), v => Assert.Equal(4.5, v, 10));
+        Assert.Equal(4.5 * z, ZeroPatchTst(output, ForecastInputScaling.MeanAbsolute).Forecast(x, levels).ToArray()[2], 8);
+        Assert.Equal(z, ZeroPatchTst(output, ForecastInputScaling.None).Forecast(x, levels).ToArray()[2], 8);
+    }
+
+    [Theory]
+    // SciPy: t.logpdf(1.5, 3) and norm.logpdf(1.5).
+    [InlineData(ForecastDistribution.StudentT, -2.1201204254943553)]
+    [InlineData(ForecastDistribution.Normal, -2.0439385332046727)]
+    public void PatchTst_LossSumsOverFeaturesLikeHuggingFace(ForecastDistribution output, double logDensity)
+    {
+        // Two copies of the series; every target sits 1.5 deviations above the mean, and the density of a stretched value
+        // is divided by the deviation.
+        var x = T(new[] { 1, 8, 2 }, Enumerable.Range(1, 8).SelectMany(v => new double[] { v, v }).ToArray());
+        var y = T(new[] { 1, 3, 2 }, Enumerable.Repeat(4.5 + 1.5 * WindowDeviation, 6).ToArray());
+        double expected = -2 * (logDensity - Math.Log(WindowDeviation));
+
+        Assert.Equal(expected, Objective(ZeroPatchTst(output, ForecastInputScaling.StandardDeviation, 2), x, y), 8);
+        Assert.Equal(expected, Objective(ZeroPatchTst(output, ForecastInputScaling.StandardDeviation, 2, false), x, y), 8);
+    }
+
+    [Fact]
+    public void PatchTst_NegativeBinomialScalesItsLogits()
+    {
+        // Count 1 and logit log(4.5): a geometric distribution with mean 4.5 and p = 4.5 / 5.5, so
+        // P(X <= k) = 1 - p^(k+1) and the smallest k at 0.9 is ceil(ln 0.1 / ln p) - 1 = 11.
+        var model = ZeroPatchTst(ForecastDistribution.NegativeBinomial, ForecastInputScaling.MeanAbsolute);
+        var x = OneToEight();
+
+        Assert.All(model.Forecast(x, null).ToArray(), v => Assert.Equal(4.5, v, 9));
+        Assert.Equal(new[] { 0.0, 3.0, 11.0 }, model.Forecast(x, Levels).ToArray().Take(3).ToArray());
+        double p = 4.5 / 5.5;
+        Assert.Equal(
+            -(3 * Math.Log(1 - p) + 9 * Math.Log(p)) / 3, Objective(model, x, T(new[] { 1, 3, 1 }, 2, 0, 7)), 9);
+        Assert.Throws<ArgumentException>(() => model.Train(x, T(new[] { 1, 3, 1 }, 2, 0.5, 7)));
+    }
+
+    [Fact]
+    public void PatchTst_PointModelRefusesQuantilesAndNamesTheOption()
+    {
+        var error = Assert.Throws<NotSupportedException>(
+            () => SmallPatchTst(ForecastDistribution.None).Forecast(OneToEight(), Levels));
+
+        Assert.Contains("does not support quantile forecasting", error.Message, StringComparison.Ordinal);
+        Assert.Contains("DistributionOutput", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ForecastDistribution.StudentT, ForecastInputScaling.StandardDeviation)]
+    [InlineData(ForecastDistribution.Normal, ForecastInputScaling.StandardDeviation)]
+    [InlineData(ForecastDistribution.NegativeBinomial, ForecastInputScaling.MeanAbsolute)]
+    public void PatchTst_IntervalsCoverTheDataAfterTraining(ForecastDistribution output, ForecastInputScaling scaling)
+    {
+        // Whole numbers near 40, so the negative binomial's coverage is not dominated by ties.
+        var random = new Random(10);
+        AssertCoverage(
+            SmallPatchTst(output, scaling, learningRate: 0.003),
+            () => Math.Max(0, Math.Round(40 + 8 * Gaussian(random))), 8, 3, 400);
+    }
+
+    [Theory]
+    [InlineData(ForecastDistribution.StudentT)]
+    [InlineData(ForecastDistribution.Normal)]
+    [InlineData(ForecastDistribution.NegativeBinomial)]
+    public void PatchTst_SavesLoadsAndKeepsLevelsInOrder(ForecastDistribution output)
+    {
+        var model = SmallPatchTst(output, features: 2);
+        var x = T(new[] { 2, 8, 2 }, Enumerable.Range(0, 32).Select(i => 20 + 3 * Math.Sin(i)).ToArray());
+
+        AssertRoundTrip(model, SmallPatchTst(output, features: 2), x, Levels);
+        AssertNonDecreasing(model.Forecast(x, Levels).ToArray(), 3);
+    }
+
     // ---------- Through the builder ----------
 
     [Theory(Timeout = 120000)]
     [InlineData("DeepState")]
     [InlineData("TFT")]
     [InlineData("WaveNet")]
+    [InlineData("PatchTST")]
     public async Task Builder_TrainsAndPredicts(string name)
     {
         var random = new Random(9);
@@ -505,6 +628,7 @@ public class ForecasterQuantileTests
         {
             "DeepState" => SmallDeepState(),
             "TFT" => SmallTft(),
+            "PatchTST" => SmallPatchTst(ForecastDistribution.StudentT),
             _ => SmallWaveNet(16, MuLawScaling.StandardDeviation),
         };
         int window = name == "WaveNet" ? 4 : 8, horizon = name == "WaveNet" ? 2 : 3;

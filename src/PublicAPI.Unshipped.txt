@@ -30078,3 +30078,19 @@ override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.DefineTrainingObjectiv
 override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Models.Options.PatchTSTOptions<T>.UseInstanceNormalization.get -> bool
+*REMOVED*AiDotNet.Models.Options.PatchTSTOptions<T>.UseInstanceNormalization.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.DistributionOutput.get -> AiDotNet.Enums.ForecastDistribution
+AiDotNet.Models.Options.PatchTSTOptions<T>.DistributionOutput.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.InputScaling.get -> AiDotNet.Enums.ForecastInputScaling
+AiDotNet.Models.Options.PatchTSTOptions<T>.InputScaling.set -> void
+AiDotNet.Enums.ForecastDistribution
+AiDotNet.Enums.ForecastDistribution.None = 0 -> AiDotNet.Enums.ForecastDistribution
+AiDotNet.Enums.ForecastDistribution.StudentT = 1 -> AiDotNet.Enums.ForecastDistribution
+AiDotNet.Enums.ForecastDistribution.Normal = 2 -> AiDotNet.Enums.ForecastDistribution
+AiDotNet.Enums.ForecastDistribution.NegativeBinomial = 3 -> AiDotNet.Enums.ForecastDistribution
+AiDotNet.Enums.ForecastInputScaling
+AiDotNet.Enums.ForecastInputScaling.StandardDeviation = 0 -> AiDotNet.Enums.ForecastInputScaling
+AiDotNet.Enums.ForecastInputScaling.MeanAbsolute = 1 -> AiDotNet.Enums.ForecastInputScaling
+AiDotNet.Enums.ForecastInputScaling.None = 2 -> AiDotNet.Enums.ForecastInputScaling
+override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?

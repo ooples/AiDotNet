@@ -1,4 +1,5 @@
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Finance.Forecasting;
 
@@ -38,6 +39,22 @@ internal static class NegativeBinomialForecast<T>
             for (int q = 0; q < levels; q++)
                 values[i * levels + q] = Quantile(counts[i], logOdds[i], quantiles[q]);
         return new Tensor<double>(values, totalCount.Shape.ToArray().Concat(new[] { levels }).ToArray()).Cast<T>();
+    }
+
+    /// <summary>Refuses targets that are not whole numbers of at least 0, which the distribution cannot produce.</summary>
+    /// <param name="target">The training targets.</param>
+    /// <param name="model">The model and its setting, as the error should name them.</param>
+    public static void RequireCounts(Tensor<T> target, string model)
+    {
+        if (target.Length == 0) return;
+        using var noGrad = new NoGradScope<T>();
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var values = target.Contiguous();
+        var distance = Engine.TensorAbs(Engine.TensorSubtract(values, Engine.TensorFloor(values)));
+        if (numOps.LessThan(Engine.TensorMinValue(values), numOps.Zero) || numOps.GreaterThan(Engine.TensorSum(distance), numOps.Zero))
+            throw new ArgumentException(
+                $"{model} is trained on counts: every target must be a whole number of at least 0. Use another output for "
+                + "other data, and do not normalize the targets.", nameof(target));
     }
 
     /// <summary>The smallest count k with P(X &lt;= k) at or above <paramref name="level"/>.</summary>

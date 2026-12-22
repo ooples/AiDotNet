@@ -574,7 +574,6 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
 
-
     /// <summary>
     /// Deserializes network-specific data from persistence.
     /// </summary>
@@ -585,7 +584,6 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// from a saved format. Called when loading a model from disk.
     /// </para>
     /// </remarks>
-
 
     #endregion
 
@@ -928,7 +926,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     {
         if (!_useNativeMode || !_useNegativeBinomialOutput)
             return null;
-        RequireCounts(target);
+        NegativeBinomialForecast<T>.RequireCounts(target, "TSMixer with UseNegativeBinomialOutput");
         return new[] { new Training.TrainingObjective<T>(new[] { input, target }, data => CountLoss(data[0], data[1])) };
     }
 
@@ -944,20 +942,6 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
             Engine.Reshape(target.Contiguous(), mean.Shape.ToArray()), totalCount, logits);
         return Engine.TensorNegate(Engine.TensorDivideScalar(
             Engine.ReduceSum(logProbability, null, keepDims: false), NumOps.FromDouble(mean.Length)));
-    }
-
-    /// <summary>Refuses targets that are not whole numbers of at least 0, which the negative binomial cannot produce.</summary>
-    private void RequireCounts(Tensor<T> target)
-    {
-        if (target.Length == 0) return;
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var values = target.Contiguous();
-        bool negative = NumOps.LessThan(Engine.TensorMinValue(values), NumOps.Zero);
-        var distance = Engine.TensorAbs(Engine.TensorSubtract(values, Engine.TensorFloor(values)));
-        if (negative || NumOps.GreaterThan(Engine.TensorSum(distance), NumOps.Zero))
-            throw new ArgumentException(
-                "TSMixer with UseNegativeBinomialOutput is trained on counts: every target must be a whole number of at "
-                + "least 0. Turn the option off for other data, and do not normalize the targets.", nameof(target));
     }
 
     /// <summary>
