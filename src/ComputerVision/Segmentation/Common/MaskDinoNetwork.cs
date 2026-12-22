@@ -493,9 +493,14 @@ internal sealed class MaskDinoNetwork<T>
     }
 
     /// <summary><c>FeatureResizer</c> (eval-mode dropout) of the token-averaged prompts <c>[B, L, Dl]</c>
-    /// (<c>agg_lang_feat</c>; every prompt token is valid): <c>[B, 1, D]</c>.</summary>
-    private Tensor<T> ResizePooledPrompts(int index, Tensor<T> prompts)
-        => Rows(_heads[index + 1], Rows(_heads[index], _engine.ReduceMean(prompts, new[] { 1 }, true)));
+    /// (<c>agg_lang_feat</c> over the valid tokens of <paramref name="layout"/>, every token without it): <c>[B, 1, D]</c>.</summary>
+    private Tensor<T> ResizePooledPrompts(int index, Tensor<T> prompts, PromptTokens<T>? layout)
+        => Rows(_heads[index + 1], Rows(_heads[index], PromptTokens<T>.Pool(_engine, prompts, layout)));
+
+    /// <summary>Decoder layer <paramref name="layer"/>'s retrieval scores of <paramref name="hs"/> against the prompts, per
+    /// class through the prompts' class map (per token without one).</summary>
+    private Tensor<T> Retrieve(int layer, Tensor<T> hs, Tensor<T>? prompts, PromptTokens<T>? layout)
+        => PromptTokens<T>.ToClasses(_engine, _retrieval[layer].Forward(hs, prompts ?? throw new ArgumentNullException(nameof(prompts))), layout);
 
     /// <summary>Backbone and pixel decoder: the mask features <c>[B, D, H/4, W/4]</c> and the encoder levels, coarsest first.</summary>
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels) Encode(Tensor<T> image)
@@ -505,10 +510,11 @@ internal sealed class MaskDinoNetwork<T>
     /// Backbone and pixel decoder with UNINEXT's early fusion: the prompt embeddings <paramref name="prompts"/>
     /// <c>[B, L, Dl]</c> and the projected levels update each other before the first encoder layer; returns the fused
     /// prompts with the features (the prompts unchanged when the network has no fusion block). With
-    /// <paramref name="dropout"/> (training) the fusion's attention dropout draws its masks from it.
+    /// <paramref name="dropout"/> (training) the fusion's attention dropout draws its masks from it; the padding tokens of
+    /// <paramref name="layout"/> are hidden from the visual update.
     /// </summary>
     public (Tensor<T> MaskFeatures, List<Mask2FormerMemoryLevel<T>> Levels, Tensor<T>? Prompts) Encode(Tensor<T> image, Tensor<T>? prompts,
-        Random? dropout = null)
+        Random? dropout = null, PromptTokens<T>? layout = null)
     {
         var fusion = Fusion;
         if (fusion is null || prompts is null)
@@ -520,7 +526,7 @@ internal sealed class MaskDinoNetwork<T>
         var fused = prompts;
         var (maskFeatures, levels) = PixelDecoder.Forward(Backbone.Forward(image), source =>
         {
-            var (visual, text) = fusion.Forward(source, prompts, dropout, Configuration.Uninext?.FusionDropout ?? 0);
+            var (visual, text) = fusion.Forward(source, prompts, dropout, Configuration.Uninext?.FusionDropout ?? 0, layout?.Mask);
             fused = text;
             return visual;
         });
@@ -528,11 +534,12 @@ internal sealed class MaskDinoNetwork<T>
     }
 
     /// <summary>The decoder's predictions for <paramref name="image"/> (UNINEXT: retrieved by <paramref name="prompts"/>
-    /// <c>[B, L, Dl]</c>).</summary>
-    public IReadOnlyList<MaskDinoPrediction<T>> Forward(Tensor<T> image, bool encoderOutput = false, Tensor<T>? prompts = null)
+    /// <c>[B, L, Dl]</c>, laid out by <paramref name="layout"/>).</summary>
+    public IReadOnlyList<MaskDinoPrediction<T>> Forward(Tensor<T> image, bool encoderOutput = false, Tensor<T>? prompts = null,
+        PromptTokens<T>? layout = null)
     {
-        var (maskFeatures, levels, fused) = Encode(image, prompts);
-        return Decode(maskFeatures, levels, encoderOutput, null, fused, image.Shape[2], image.Shape[3]);
+        var (maskFeatures, levels, fused) = Encode(image, prompts, null, layout);
+        return Decode(maskFeatures, levels, encoderOutput, null, fused, image.Shape[2], image.Shape[3], null, layout);
     }
 
     /// <summary>
@@ -550,11 +557,13 @@ internal sealed class MaskDinoNetwork<T>
     /// <paramref name="encoderOutput"/> (training) asks for all; the CondInst coordinates are in pixels of the
     /// <paramref name="imageHeight"/> x <paramref name="imageWidth"/> image (default: 8 times the stride-8 level). UNINEXT's
     /// denoising queries all carry the dynamic label encoding of the token-averaged prompts before fusion
-    /// (<paramref name="denoisingPrompts"/>, default <paramref name="prompts"/>), and its denoising part has no masks.
+    /// (<paramref name="denoisingPrompts"/>, default <paramref name="prompts"/>), and its denoising part has no masks. With
+    /// <paramref name="layout"/>, the averages cover the valid tokens and the retrieval scores become class scores
+    /// (<c>[B, N, K]</c>) through its class map.
     /// </remarks>
     public IReadOnlyList<MaskDinoPrediction<T>> Decode(Tensor<T> maskFeatures, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
         bool encoderOutput = false, MaskDinoDenoising? denoising = null, Tensor<T>? prompts = null, int imageHeight = 0, int imageWidth = 0,
-        Tensor<T>? denoisingPrompts = null)
+        Tensor<T>? denoisingPrompts = null, PromptTokens<T>? layout = null)
     {
         var engine = _engine;
         var c = Configuration;
@@ -652,7 +661,7 @@ internal sealed class MaskDinoNetwork<T>
             {
                 // DDETRSegmUniDN (DYNAMIC_LABEL_ENC): label_enc[known_bid], the image's resized pooled prompts; padding is zero.
                 var source = denoisingPrompts ?? prompts ?? throw new ArgumentNullException(nameof(prompts));
-                var label = engine.TensorBroadcastTo(ResizePooledPrompts(LabelEmbeddingIndex, source), new[] { b, pad, d });
+                var label = engine.TensorBroadcastTo(ResizePooledPrompts(LabelEmbeddingIndex, source, layout), new[] { b, pad, d });
                 var valid = new Tensor<double>(denoising.SlotValidity(), new[] { b, pad, 1 }).Cast<T>();
                 contents.Insert(0, engine.TensorMultiply(label, engine.TensorBroadcastTo(valid, new[] { b, pad, d })));
             }
@@ -669,7 +678,7 @@ internal sealed class MaskDinoNetwork<T>
         if (uninext && prompts is not null)
         {
             // STILL_TGT_FOR_BOTH: tgt + 0.0 * ref_feat, the resized pooled fused prompts (kept in the graph as the reference).
-            var refFeat = ResizePooledPrompts(TargetResizerIndex, prompts);
+            var refFeat = ResizePooledPrompts(TargetResizerIndex, prompts, layout);
             target = engine.TensorAdd(target, engine.TensorMultiplyScalar(engine.TensorBroadcastTo(refFeat, target.Shape.ToArray()),
                 MathHelper.GetNumericOperations<T>().Zero));
         }
@@ -722,14 +731,13 @@ internal sealed class MaskDinoNetwork<T>
                     int matching = queries - pad;
                     Tensor<T> Part(Tensor<T> x, int start, int count)
                         => engine.TensorSlice(x, new[] { 0, start, 0 }, new[] { b, count, x.Shape[2] });
-                    var known = new MaskDinoPrediction<T>(_retrieval[l].Forward(Part(hs, 0, pad), prompts ?? throw new ArgumentNullException(nameof(prompts))),
-                        null, Part(predicted, 0, pad), 0, 0);
+                    var known = new MaskDinoPrediction<T>(Retrieve(l, Part(hs, 0, pad), prompts, layout), null, Part(predicted, 0, pad), 0, 0);
                     predictions.Add(UninextHeads(l, Part(hs, pad, matching), Part(predicted, pad, matching), Part(previous, pad, matching), prompts,
-                        masks ? maskBranch : null, imageHeight, imageWidth, known));
+                        masks ? maskBranch : null, imageHeight, imageWidth, known, layout));
                 }
                 else
                 {
-                    predictions.Add(UninextHeads(l, hs, predicted, previous, prompts, masks ? maskBranch : null, imageHeight, imageWidth));
+                    predictions.Add(UninextHeads(l, hs, predicted, previous, prompts, masks ? maskBranch : null, imageHeight, imageWidth, null, layout));
                 }
             }
             else
@@ -763,10 +771,10 @@ internal sealed class MaskDinoNetwork<T>
     /// layer's reference centres.
     /// </summary>
     private MaskDinoPrediction<T> UninextHeads(int layer, Tensor<T> hs, Tensor<T> boxes, Tensor<T> reference, Tensor<T>? prompts,
-        Tensor<T>? maskBranch, int imageHeight, int imageWidth, MaskDinoPrediction<T>? denoising = null)
+        Tensor<T>? maskBranch, int imageHeight, int imageWidth, MaskDinoPrediction<T>? denoising = null, PromptTokens<T>? layout = null)
     {
         var engine = _engine;
-        var classLogits = _retrieval[layer].Forward(hs, prompts ?? throw new ArgumentNullException(nameof(prompts)));
+        var classLogits = Retrieve(layer, hs, prompts, layout);
         var iou = Configuration.Uninext is { IouBranch: true } ? Rows(_heads[IouStart + layer], hs) : null;     // [B, N, 1]
         var maskHead = MaskHead ?? throw new InvalidOperationException("The network has no CondInst mask branch.");
         int b = hs.Shape[0], n = hs.Shape[1];

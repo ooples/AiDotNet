@@ -322,6 +322,145 @@ public class MaskQueryTransformerArchitectureTests
         Assert.Equal(6_303_744, BiAttentionFusionBlock<double>.ParameterCount(256, 768, 2048));
     }
 
+    // ---- Token prompts: the fusion mask, masked pooling and the class map ----
+
+    [Fact]
+    public void UninextFusion_MaskedTokensHaveNoEffect_AndAllValidTokensMatchThePooledPath()
+    {
+        var engine = AiDotNetEngine.Current;
+        var block = new BiAttentionFusionBlock<double>(engine, new List<LayerBase<double>>(), 8, 6, 16, 4);
+        block.Initialize(new Random(3), 0.5);
+        var random = new Random(11);
+        Tensor<double> Draw(params int[] shape)
+        {
+            var x = new Tensor<double>(shape);
+            for (int i = 0; i < x.Length; i++) x[i] = random.NextDouble() * 2 - 1;
+            return x;
+        }
+
+        var visual = Draw(1, 5, 8);
+        var text = Draw(1, 2, 6);
+        var padded = engine.TensorConcatenate(new[] { text, Draw(1, 1, 6) }, 1);
+        var mask = new Tensor<double>(new[] { 1.0, 1.0, 0.0 }, new[] { 1, 3 });
+        using (new NoGradScope<double>())
+        {
+            var (plainVisual, plainText) = block.Forward(visual, text);
+            // A padding token (attention_mask_l = 0) reaches no visual token and leaves the valid tokens' updates alone.
+            var (maskedVisual, maskedText) = block.Forward(visual, padded, keyMask: mask);
+            AssertClose(plainVisual.ToArray(), maskedVisual, 1e-12, "visual update with a padding token");
+            AssertClose(plainText.ToArray(), engine.TensorSlice(maskedText, new[] { 0, 0, 0 }, new[] { 1, 2, 6 }), 1e-12, "valid tokens' update");
+            // An all-valid mask is the unmasked (pooled-prompt) path.
+            var (allValid, _) = block.Forward(visual, text, keyMask: new Tensor<double>(new[] { 1.0, 1.0 }, new[] { 1, 2 }));
+            AssertClose(plainVisual.ToArray(), allValid, 1e-15, "all-valid mask");
+
+            // agg_lang_feat: the padding token is left out of the average; without a layout every token counts.
+            var tokens = new PromptTokens<double>(mask, null);
+            var mean = engine.ReduceMean(text, new[] { 1 }, true).ToArray();
+            AssertClose(mean, PromptTokens<double>.Pool(engine, padded, tokens), 1e-12, "masked pooling");
+            AssertClose(mean, PromptTokens<double>.Pool(engine, text, null), 1e-15, "pooling without a layout");
+        }
+
+        // convert_grounding_to_od_logits: class 0 averages tokens 0 and 1, class 1 is token 2.
+        var map = new Tensor<double>(new[] { 0.5, 0.0, 0.5, 0.0, 0.0, 1.0 }, new[] { 3, 2 });
+        var logits = new Tensor<double>(new[] { 1.0, 3.0, 7.0 }, new[] { 1, 1, 3 });
+        var classes = PromptTokens<double>.ToClasses(engine, logits, new PromptTokens<double>(new Tensor<double>(new[] { 1.0, 1.0, 1.0 }, new[] { 1, 3 }), map));
+        Assert.Equal(new[] { 1, 1, 2 }, classes.Shape.ToArray());
+        Assert.Equal(new[] { 2.0, 7.0 }, classes.ToArray());
+        Assert.Same(logits, PromptTokens<double>.ToClasses(engine, logits, null));
+    }
+
+    // ---- BertTextEncoder against Hugging Face BertModel (tools/reference-data/bert_text_encoder_reference.py) ----
+
+    private static string ReferenceFile(string name)
+    {
+        string relative = Path.Combine("ComputerVision", "ReferenceData", name);
+        string path = Path.Combine(AppContext.BaseDirectory, relative);
+        if (File.Exists(path)) return path;
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+        return Path.Combine(dir?.FullName ?? throw new FileNotFoundException(name), "tests", "AiDotNet.Tests", relative);
+    }
+
+    /// <summary>The fixture's tiny BERT: hidden 32, 2 layers, 4 heads, its 40-token vocabulary, length 12.</summary>
+    private static AiDotNet.VisionLanguage.Encoders.BertTextEncoderOptions TinyBertOptions() => new()
+    {
+        TokenizerPath = ReferenceFile("bert_text_encoder_vocab.txt"),
+        WeightsPath = ReferenceFile("bert_text_encoder_reference.safetensors"),
+        Hidden = 32,
+        Layers = 2,
+        Heads = 4,
+        MaxLength = 12,
+    };
+
+    [Fact]
+    public void BertTextEncoder_MatchesHuggingFaceBertModel_WithPaddingSpecialTokensAndTruncation()
+    {
+        var fixture = JsonDocument.Parse(File.ReadAllText(ReferenceFile("bert_text_encoder_reference.json"))).RootElement;
+        var encoder = new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(TinyBertOptions());
+        Assert.Equal(32, encoder.TextEmbeddingDimension);
+        Assert.Equal(12, encoder.MaxSequenceLength);
+        foreach (var c in fixture.GetProperty("cases").EnumerateArray())
+        {
+            string text = c.GetProperty("text").GetString() ?? string.Empty;
+            var ids = c.GetProperty("ids").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+            var mask = Values(c.GetProperty("mask"));
+            var hidden = Values(c.GetProperty("hidden"));
+            // [CLS] ... [SEP] then [PAD] up to 12, truncated at 12 (BertTokenizer, padding="max_length").
+            Assert.Equal(ids, encoder.Tokenize(text).Ids);
+            var (tokens, tokenMask) = encoder.EncodeTokens(text);
+            Assert.Equal(new[] { 12, 32 }, tokens.Shape.ToArray());
+            Assert.Equal(mask, tokenMask.ToArray());
+            AssertClose(hidden, tokens, 1e-9, $"last_hidden_state of '{text}'");
+            // The pooled embedding averages the valid tokens (agg_lang_feat).
+            int valid = mask.Count(m => m > 0.5);
+            var pooled = encoder.EncodeText(text).ToArray();
+            Assert.Equal(32, pooled.Length);
+            for (int d = 0; d < 32; d++)
+                Assert.Equal(Enumerable.Range(0, 12).Where(i => mask[i] > 0.5).Sum(i => hidden[i * 32 + d]) / valid, pooled[d], 9);
+        }
+    }
+
+    [Fact]
+    public void BertTextEncoder_RejectsAMissingOrMismatchedCheckpoint()
+    {
+        var wrongWidth = TinyBertOptions();
+        wrongWidth.Hidden = 64;
+        Assert.ThrowsAny<InvalidDataException>(() => new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(wrongWidth));
+        var missing = TinyBertOptions();
+        missing.WeightsPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".safetensors");
+        Assert.Throws<FileNotFoundException>(() => new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(missing));
+        var heads = TinyBertOptions();
+        heads.Heads = 5;
+        Assert.Throws<ArgumentException>(() => new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(heads));
+    }
+
+    // Through the facade: UNINEXT with BERT token prompts (the class-name caption, its mask and positive map) trains.
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task UNINEXT_BertTokenPrompts_TrainThroughTheBuilder()
+    {
+        var encoder = new AiDotNet.VisionLanguage.Encoders.BertTextEncoder<double>(TinyBertOptions());
+        var model = new UNINEXT<double>(Arch(), encoder, null, null, new UNINEXTOptions
+        {
+            NumClasses = Classes, ClassNames = new[] { "person", "bicycle", "traffic light" }, ArchitectureOverride = TinyUninext(32), Seed = 7,
+        });
+        Assert.Equal(new[] { 1, Classes, Size, Size }, model.Predict(Image(1)).Shape.ToArray());
+        var before = model.GetParameters().ToArray();
+        var result = await new AiDotNet.AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(new AiDotNet.Data.Loaders.InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(Image(3), Target()))
+            .BuildAsync();
+        Assert.NotNull(result);
+        var trained = (result.Model as NeuralNetworkBase<double>) ?? model;
+        var after = trained.GetParameters().ToArray();
+        Assert.Equal(before.Length, after.Length);
+        Assert.All(after, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-12, "The builder left UNINEXT's parameters unchanged.");
+
+        // A referring expression is scored by its [CLS] token.
+        var referred = model.SegmentFromExpression(Image(5), "the man in the red shirt");
+        Assert.Equal(new[] { 1, Size, Size }, referred.Masks.Shape.ToArray());
+    }
+
     [Fact]
     public void UninextRetrievalHead_MatchesTheReferenceVlAlign()
     {
