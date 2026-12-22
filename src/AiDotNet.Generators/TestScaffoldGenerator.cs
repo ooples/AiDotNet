@@ -9701,9 +9701,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 8), " +
-                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { ContextLength = 64, " +
+                    "new AiDotNet.Models.Options.ChronosFinanceOptions<double> { DropoutRate = 0.0, " +
+                    "T5 = new AiDotNet.Models.Options.ChronosT5Settings { ContextLength = 64, " +
                     "PredictionLength = 8, NumTokens = 64, ModelDim = 16, FeedForwardDim = 32, KeyValueDim = 8, " +
-                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, DropoutRate = 0.0, LearningRate = 0.03 })";
+                    "NumHeads = 2, NumLayers = 2, NumSamples = 2, LearningRate = 0.03 } })";
             }
             else if (model.ClassName == "LLMTime" && model.TypeParameterCount == 1)
             {

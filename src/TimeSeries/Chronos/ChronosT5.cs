@@ -1,5 +1,6 @@
 using System.IO;
 using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -7,39 +8,6 @@ using AiDotNet.TextToSpeech.CodecBased;
 using Newtonsoft.Json.Linq;
 
 namespace AiDotNet.TimeSeries;
-
-/// <summary>
-/// The sizes and decoding settings of a Chronos-T5 model (Ansari et al. 2024; the official <c>ChronosConfig</c> and the
-/// T5 configuration of the released checkpoints).
-/// </summary>
-internal sealed record ChronosConfiguration(
-    int ContextLength, int PredictionLength, int NumTokens, double LowLimit, double HighLimit, int ModelDim,
-    int FeedForwardDim, int KeyValueDim, int Heads, int Layers, double Dropout, int RelativeBuckets,
-    int RelativeMaxDistance, int NumSamples, double Temperature, int TopK, double TopP)
-{
-    /// <summary>The T5 encoder-decoder these sizes describe: T5 v1.0 (ReLU feed-forward, tied embeddings), with the
-    /// vocabulary resized to the token count and the pad token as the decoder start.</summary>
-    public T5Configuration T5 => new(NumTokens, ModelDim, FeedForwardDim, KeyValueDim, Heads, Layers, Layers,
-        RelativeBuckets, RelativeMaxDistance, Dropout, LayerNormEpsilon: 1e-6, DecoderStartTokenId: ChronosTokenizer.PadTokenId,
-        EndTokenId: ChronosTokenizer.EosTokenId, GatedGelu: false, TieWordEmbeddings: true, PadTokenId: ChronosTokenizer.PadTokenId);
-
-    /// <summary>Checks every size and setting.</summary>
-    public void Validate()
-    {
-        if (ContextLength < 1 || PredictionLength < 1)
-            throw new ArgumentException("ContextLength and PredictionLength must be positive.");
-        if (NumTokens <= ChronosTokenizer.SpecialTokens + 1)
-            throw new ArgumentException($"NumTokens must exceed {ChronosTokenizer.SpecialTokens + 1} (the special tokens and one bin).");
-        if (!(HighLimit > LowLimit)) throw new ArgumentException("HighLimit must exceed LowLimit.");
-        if (ModelDim < 1 || FeedForwardDim < 1 || KeyValueDim < 1 || Heads < 1 || Layers < 1)
-            throw new ArgumentException("The T5 sizes must be positive.");
-        if (RelativeBuckets < 2 || RelativeMaxDistance < 1) throw new ArgumentException("The relative position sizes must be positive.");
-        if (Dropout < 0 || Dropout >= 1) throw new ArgumentException("Dropout must be in [0, 1).");
-        if (NumSamples < 1) throw new ArgumentException("NumSamples must be positive.");
-        if (!(Temperature > 0)) throw new ArgumentException("Temperature must be positive.");
-        if (!(TopP > 0 && TopP <= 1)) throw new ArgumentException("TopP must be in (0, 1].");
-    }
-}
 
 /// <summary>
 /// Chronos's <c>MeanScaleUniformBins</c> tokenizer (Ansari et al. 2024, §3.1; the official <c>chronos.chronos</c>):
@@ -148,10 +116,6 @@ internal sealed class ChronosTokenizer
     }
 }
 
-/// <summary>The official training recipe (Ansari et al. 2024, §5.2, and the official <c>train.py</c>).</summary>
-internal sealed record ChronosTraining(
-    double LearningRate, double WeightDecay, int Steps, int BatchSize, int MinPast, double DropProbability, double MaxGradNorm);
-
 /// <summary>
 /// Chronos-T5: the tokenizer, a T5 encoder-decoder over its tokens, the cross-entropy objective, sampled forecasts
 /// and training on a series. Both Chronos models (<see cref="ChronosFoundationModel{T}"/> and
@@ -163,19 +127,28 @@ internal sealed class ChronosT5<T>
     private readonly IEngine _engine;
     private readonly List<LayerBase<T>> _layers;
 
-    public ChronosConfiguration Configuration { get; }
+    /// <summary>The model's own copy of the settings it was built with; do not modify it.</summary>
+    public ChronosT5Settings Settings { get; }
     public ChronosTokenizer Tokenizer { get; }
     public T5Seq2Seq<T> Network { get; }
 
-    public ChronosT5(IEngine engine, List<LayerBase<T>> layers, ChronosConfiguration configuration)
+    /// <summary>Builds the network into <paramref name="layers"/> from a copy of <paramref name="settings"/>.</summary>
+    public ChronosT5(IEngine engine, List<LayerBase<T>> layers, ChronosT5Settings settings, double dropoutRate)
     {
-        configuration.Validate();
+        var own = new ChronosT5Settings(settings);
+        own.Validate();
+        if (!(dropoutRate >= 0 && dropoutRate < 1)) throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(dropoutRate));
         _engine = engine;
         _layers = layers;
-        Configuration = configuration;
-        Tokenizer = new ChronosTokenizer(configuration.NumTokens, configuration.LowLimit, configuration.HighLimit,
-            configuration.ContextLength);
-        Network = new T5Seq2Seq<T>(engine, layers, configuration.T5);
+        Settings = own;
+        Tokenizer = new ChronosTokenizer(own.NumTokens, own.LowLimit, own.HighLimit, own.ContextLength);
+        // T5 v1.0 (ReLU feed-forward, tied embeddings), with the vocabulary resized to the token count and the pad token
+        // as the decoder start.
+        Network = new T5Seq2Seq<T>(engine, layers, new T5Configuration(own.NumTokens, own.ModelDim, own.FeedForwardDim,
+            own.KeyValueDim, own.NumHeads, own.NumLayers, own.NumLayers, own.RelativeAttentionBuckets,
+            own.RelativeAttentionMaxDistance, dropoutRate, LayerNormEpsilon: 1e-6,
+            DecoderStartTokenId: ChronosTokenizer.PadTokenId, EndTokenId: ChronosTokenizer.EosTokenId, GatedGelu: false,
+            TieWordEmbeddings: true, PadTokenId: ChronosTokenizer.PadTokenId));
     }
 
     /// <summary>The official training's random initialization: Hugging Face's T5 initialization with
@@ -194,9 +167,10 @@ internal sealed class ChronosT5<T>
     }
 
     /// <summary>
-    /// Reads a released checkpoint's <c>config.json</c>: the T5 sizes and its <c>chronos_config</c>.
+    /// Reads a released checkpoint's <c>config.json</c>: the T5 sizes, its <c>chronos_config</c> and the dropout rate. The
+    /// training settings keep their defaults.
     /// </summary>
-    public static ChronosConfiguration ReadConfiguration(string configJson)
+    public static (ChronosT5Settings Settings, double DropoutRate) ReadConfiguration(string configJson)
     {
         var root = JObject.Parse(configJson);
         var chronos = root["chronos_config"] as JObject ?? throw new InvalidDataException("Not a Chronos config: no chronos_config.");
@@ -207,18 +181,36 @@ internal sealed class ChronosT5<T>
             throw new InvalidDataException("Only the released special tokens (PAD 0, EOS 1, appended EOS) are supported.");
         if ((string?)root["feed_forward_proj"] is { } projection && projection != "relu")
             throw new InvalidDataException($"Only the ReLU feed-forward of T5 v1.0 is supported, not '{projection}'.");
-        int layers = (int)root["num_layers"]!;
+        int layers = Required<int>(root, "num_layers");
         if (root["num_decoder_layers"] is { Type: not JTokenType.Null } decoderLayers && (int)decoderLayers != layers)
             throw new InvalidDataException("Encoder and decoder depths differ.");
         var kwargs = chronos["tokenizer_kwargs"] as JObject;
-        return new ChronosConfiguration(
-            (int)chronos["context_length"]!, (int)chronos["prediction_length"]!, (int)chronos["n_tokens"]!,
-            (double?)kwargs?["low_limit"] ?? -15.0, (double?)kwargs?["high_limit"] ?? 15.0,
-            (int)root["d_model"]!, (int)root["d_ff"]!, (int)root["d_kv"]!, (int)root["num_heads"]!, layers,
-            (double?)root["dropout_rate"] ?? 0.1, (int?)root["relative_attention_num_buckets"] ?? 32,
-            (int?)root["relative_attention_max_distance"] ?? 128, (int)chronos["num_samples"]!, (double)chronos["temperature"]!,
-            (int)chronos["top_k"]!, (double)chronos["top_p"]!);
+        var settings = new ChronosT5Settings
+        {
+            ContextLength = Required<int>(chronos, "context_length"),
+            PredictionLength = Required<int>(chronos, "prediction_length"),
+            NumTokens = Required<int>(chronos, "n_tokens"),
+            LowLimit = (double?)kwargs?["low_limit"] ?? -15.0,
+            HighLimit = (double?)kwargs?["high_limit"] ?? 15.0,
+            ModelDim = Required<int>(root, "d_model"),
+            FeedForwardDim = Required<int>(root, "d_ff"),
+            KeyValueDim = Required<int>(root, "d_kv"),
+            NumHeads = Required<int>(root, "num_heads"),
+            NumLayers = layers,
+            RelativeAttentionBuckets = (int?)root["relative_attention_num_buckets"] ?? 32,
+            RelativeAttentionMaxDistance = (int?)root["relative_attention_max_distance"] ?? 128,
+            NumSamples = Required<int>(chronos, "num_samples"),
+            Temperature = Required<double>(chronos, "temperature"),
+            TopK = Required<int>(chronos, "top_k"),
+            TopP = Required<double>(chronos, "top_p"),
+        };
+        return (settings, (double?)root["dropout_rate"] ?? 0.1);
     }
+
+    private static TValue Required<TValue>(JObject config, string name) where TValue : struct
+        => config[name] is { Type: not JTokenType.Null } token
+            ? token.ToObject<TValue>()
+            : throw new InvalidDataException($"The Chronos config has no {name}.");
 
     private static Tensor<T> Ids(int[] ids)
     {
@@ -270,7 +262,7 @@ internal sealed class ChronosT5<T>
     }
 
     /// <summary>
-    /// <see cref="Configuration"/>.NumSamples sample paths of the <paramref name="steps"/> values after
+    /// <see cref="Settings"/>.NumSamples sample paths of the <paramref name="steps"/> values after
     /// <paramref name="context"/>, as the official pipeline's <c>predict</c> draws them: the tokens of up to
     /// PredictionLength steps are sampled (temperature, top-k, top-p; EOS suppressed until the length is reached, as
     /// <c>min_new_tokens</c> does) and mapped back to values; a longer horizon continues from the context extended by
@@ -279,7 +271,7 @@ internal sealed class ChronosT5<T>
     public double[][] SamplePaths(IReadOnlyList<double> context, int steps, Random random)
     {
         if (steps < 1) throw new ArgumentException("The number of forecast steps must be positive.", nameof(steps));
-        var c = Configuration;
+        var c = Settings;
         var history = context.ToList();
         var paths = new double[c.NumSamples][];
         for (int s = 0; s < paths.Length; s++) paths[s] = new double[steps];
@@ -327,10 +319,11 @@ internal sealed class ChronosT5<T>
     /// <summary>
     /// The official optimizer: AdamW (betas 0.9 and 0.999, ε 1e-8) with the given weight decay on every parameter except
     /// the relative attention bias tables (the transformers Trainer skips parameters named "bias"), the learning rate
-    /// decayed linearly to zero over Steps, and global-norm clipping at MaxGradNorm.
+    /// decayed linearly to zero over TrainingSteps, and global-norm clipping at MaxGradNorm.
     /// </summary>
-    public AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer(ChronosTraining settings)
+    public AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer()
     {
+        var settings = Settings;
         var parameters = Training.TapeTrainingStep<T>.CollectParameters(_layers);
         var noDecay = new HashSet<Tensor<T>>(
             Training.TapeTrainingStep<T>.CollectParameters(new LayerBase<T>[] { Network.EncoderBias }
@@ -358,7 +351,7 @@ internal sealed class ChronosT5<T>
             EnableGradientClipping = settings.MaxGradNorm > 0,
             GradientClippingMethod = GradientClippingMethod.ByNorm,
             MaxGradientNorm = settings.MaxGradNorm > 0 ? settings.MaxGradNorm : 1.0,
-            LearningRateScheduler = new PolynomialLRScheduler(settings.LearningRate, settings.Steps, power: 1.0, endLearningRate: 0.0),
+            LearningRateScheduler = new PolynomialLRScheduler(settings.LearningRate, settings.TrainingSteps, power: 1.0, endLearningRate: 0.0),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
     }
@@ -367,30 +360,29 @@ internal sealed class ChronosT5<T>
     /// Trains on <paramref name="series"/> with the official recipe: each step slices BatchSize random windows (a
     /// split point at least MinPast values in and PredictionLength from the end; the context is up to ContextLength
     /// values before it and the label the PredictionLength after), drops each value to missing with a probability
-    /// drawn from U(0, DropProbability) per window, and minimizes the cross-entropy of the label tokens, averaged over
-    /// the batch's tokens, with AdamW. The learning rate decays linearly to zero over Steps, gradients are clipped to a
+    /// drawn from U(0, MissingValueProbability) per window, and minimizes the cross-entropy of the label tokens, averaged over
+    /// the batch's tokens, with AdamW. The learning rate decays linearly to zero over TrainingSteps, gradients are clipped to a
     /// global norm of MaxGradNorm, and weight decay skips the relative attention bias tables, as the transformers
     /// Trainer skips parameters named "bias". Dropout is on.
     /// </summary>
-    public void Train(IReadOnlyList<double> series, ChronosTraining settings, Random random, CancellationToken cancellation,
+    public void Train(IReadOnlyList<double> series, Random random, CancellationToken cancellation,
         bool stopAtCancellation, Func<int, double, bool>? report = null)
     {
-        var c = Configuration;
+        var c = Settings;
         int lastSplit = series.Count - c.PredictionLength;
-        if (lastSplit < settings.MinPast)
-            throw new ArgumentException($"Training needs a series of at least MinPast + PredictionLength ({settings.MinPast + c.PredictionLength}) " +
+        if (lastSplit < c.MinPast)
+            throw new ArgumentException($"Training needs a series of at least MinPast + PredictionLength ({c.MinPast + c.PredictionLength}) " +
                 $"values; got {series.Count}.", nameof(series));
-        if (settings.Steps < 1 || settings.BatchSize < 1) throw new ArgumentException("Steps and BatchSize must be positive.");
 
         var parameters = Training.TapeTrainingStep<T>.CollectParameters(_layers);
-        var optimizer = CreateOptimizer(settings);
+        var optimizer = CreateOptimizer();
 
-        for (int step = 0; step < settings.Steps; step++)
+        for (int step = 0; step < c.TrainingSteps; step++)
         {
             if (stopAtCancellation && cancellation.IsCancellationRequested) break;
             cancellation.ThrowIfCancellationRequested();
-            var windows = new List<(double[] Context, double[] Future)>(settings.BatchSize);
-            while (windows.Count < settings.BatchSize) windows.Add(Window(series, settings, random));
+            var windows = new List<(double[] Context, double[] Future)>(c.BatchSize);
+            while (windows.Count < c.BatchSize) windows.Add(Window(series, random));
 
             // One update on the shared eager step (which also advances the per-step schedule). The objective is built
             // once per step; the windows are drawn before it so a re-evaluation would replay them.
@@ -402,14 +394,14 @@ internal sealed class ChronosT5<T>
 
     // One training window (the official InstanceSplitter on a randomly sampled split point, after the missing-value
     // augmentation); a window whose context has no observed value is redrawn, as the official filter drops it.
-    private (double[] Context, double[] Future) Window(IReadOnlyList<double> series, ChronosTraining settings, Random random)
+    private (double[] Context, double[] Future) Window(IReadOnlyList<double> series, Random random)
     {
-        var c = Configuration;
+        var c = Settings;
         while (true)
         {
-            int split = settings.MinPast + random.Next(series.Count - c.PredictionLength - settings.MinPast + 1);
+            int split = c.MinPast + random.Next(series.Count - c.PredictionLength - c.MinPast + 1);
             int start = Math.Max(0, split - c.ContextLength);
-            double drop = random.NextDouble() * settings.DropProbability;
+            double drop = random.NextDouble() * c.MissingValueProbability;
             var context = new double[split - start];
             var future = new double[c.PredictionLength];
             bool observed = false;

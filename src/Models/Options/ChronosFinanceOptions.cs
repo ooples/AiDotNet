@@ -5,21 +5,52 @@ namespace AiDotNet.Models.Options;
 
 /// <summary>
 /// Configuration options for <c>Finance.Forecasting.Foundation.Chronos</c>, the tensor-API Chronos-T5 (Ansari et al.
-/// 2024). It shares its network, and so every setting, with <see cref="AiDotNet.TimeSeries.ChronosFoundationModel{T}"/>;
-/// see <see cref="ChronosOptions{T}"/> for each one. The defaults are Chronos-T5 (Small) and the paper's training
-/// recipe.
+/// 2024). It shares its network, and so its <see cref="T5"/> settings, with
+/// <see cref="AiDotNet.TimeSeries.ChronosFoundationModel{T}"/>. The defaults are Chronos-T5 (Small) and the paper's
+/// training recipe.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (typically double or float).</typeparam>
-public class ChronosFinanceOptions<T> : ChronosOptions<T>
+public class ChronosFinanceOptions<T> : TimeSeriesFoundationModelOptions
 {
-    /// <summary>Initializes the options with the defaults.</summary>
+    private ChronosT5Settings _t5 = new();
+
+    /// <summary>Initializes the options with the defaults, the released configurations' dropout rate of 0.1
+    /// included.</summary>
     public ChronosFinanceOptions()
     {
+        DropoutRate = 0.1;
     }
 
-    /// <summary>Copies <paramref name="other"/>.</summary>
-    public ChronosFinanceOptions(ChronosOptions<T> other)
+    /// <summary>Copies <paramref name="other"/>, its <see cref="T5"/> settings included.</summary>
+    public ChronosFinanceOptions(ChronosFinanceOptions<T> other)
         : base(other)
     {
+        _t5 = new ChronosT5Settings(other.T5);
+    }
+
+    /// <summary>Takes the <see cref="ChronosOptions{T}.T5"/> settings, dropout rate and seed of
+    /// <paramref name="other"/>, such as options read by <see cref="ChronosOptions{T}.FromPretrainedConfig"/>.</summary>
+    public ChronosFinanceOptions(ChronosOptions<T> other)
+    {
+        if (other is null) throw new ArgumentNullException(nameof(other));
+        _t5 = new ChronosT5Settings(other.T5);
+        Seed = other.Seed;
+        DropoutRate = other.DropoutRate;
+    }
+
+    /// <summary>The network's sizes and its tokenizer, decoding and training settings.</summary>
+    /// <remarks>A model copies them when it is built, so editing them afterwards does not change it.</remarks>
+    /// <exception cref="ArgumentNullException">Thrown when set to null.</exception>
+    public ChronosT5Settings T5
+    {
+        get => _t5;
+        set => _t5 = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        base.Validate();
+        T5.Validate();
     }
 }

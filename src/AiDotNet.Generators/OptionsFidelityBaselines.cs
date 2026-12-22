@@ -403,7 +403,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.SubsequenceLength",
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.UseSubsequences",
             "AiDotNet.Models.Options.TimerOptions<T>.MaxContextLength",
-            "AiDotNet.Models.Options.TimerOptions<T>.ModelSize",
             "AiDotNet.Models.Options.TimesNetOptions<T>.LossFunction",
             "AiDotNet.Models.Options.TradingAgentOptions<T>.AllowShortSelling",
             "AiDotNet.Models.Options.VisionTSOptions<T>.ImageHeight",

@@ -40,7 +40,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// var context = Tensor&lt;double&gt;.CreateRandom(2, 4);
 /// var options = new ChronosFinanceOptions&lt;double&gt;(ChronosOptions&lt;double&gt;.FromPretrainedConfig("chronos-t5-small/config.json"));
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(inputType: InputType.OneDimensional,
-///     taskType: NeuralNetworkTaskType.Regression, inputSize: options.ContextLength, outputSize: options.PredictionLength);
+///     taskType: NeuralNetworkTaskType.Regression, inputSize: options.T5.ContextLength, outputSize: options.T5.PredictionLength);
 /// var model = new Chronos&lt;double&gt;(architecture, options);
 /// model.LoadPretrainedWeights("chronos-t5-small/model.safetensors");
 /// Tensor&lt;double&gt; forecast = model.Forecast(context);
@@ -80,17 +80,16 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture, new CrossEntropyWithLogitsLoss<T>(), 1.0)
     {
-        _options = options ?? new ChronosFinanceOptions<T>();
+        // The model holds its own copy, so later edits to the caller's options reach neither it nor its clones.
+        _options = new ChronosFinanceOptions<T>(options ?? new ChronosFinanceOptions<T>());
+        _options.Validate();
         Options = _options;
         InitializeLayers();
-        _optimizer = optimizer ?? Core.CreateOptimizer(Training());
+        _optimizer = optimizer ?? Core.CreateOptimizer();
         SetBaseTrainOptimizer(_optimizer);
     }
 
     private ChronosT5<T> Core => _core ?? throw new InvalidOperationException("The Chronos network is not built.");
-
-    private ChronosTraining Training() => new(_options!.LearningRate, _options.WeightDecay, _options.TrainingSteps,
-        _options.BatchSize, _options.MinPast, _options.MissingValueProbability, _options.MaxGradNorm);
 
     /// <inheritdoc/>
     protected override void InitializeLayers()
@@ -99,7 +98,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("Chronos builds Chronos-T5 from its options; custom layers are not supported.");
         var layers = new List<LayerBase<T>>();
-        _core = new ChronosT5<T>(Engine, layers, _options.Configuration());
+        _core = new ChronosT5<T>(Engine, layers, _options.T5, _options.DropoutRate);
         _core.InitializeLikeReference(RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
         _trainingRandom = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1000);
         Layers.AddRange(layers);
@@ -107,9 +106,9 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
 
     /// <summary>
     /// Trains on one long series with the paper's recipe (section 5.2 and the official training script): each of
-    /// <see cref="ChronosFinanceOptions{T}.TrainingSteps"/> steps draws <see cref="ChronosFinanceOptions{T}.BatchSize"/>
-    /// windows split at random points at least <see cref="ChronosFinanceOptions{T}.MinPast"/> values in, drops observed
-    /// values with a probability drawn up to <see cref="ChronosFinanceOptions{T}.MissingValueProbability"/>, and takes
+    /// <see cref="ChronosT5Settings.TrainingSteps"/> steps draws <see cref="ChronosT5Settings.BatchSize"/>
+    /// windows split at random points at least <see cref="ChronosT5Settings.MinPast"/> values in, drops observed
+    /// values with a probability drawn up to <see cref="ChronosT5Settings.MissingValueProbability"/>, and takes
     /// one AdamW step on the windows' token cross-entropy.
     /// </summary>
     /// <param name="series">The series, at least MinPast + PredictionLength values long.</param>
@@ -123,7 +122,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         SetTrainingMode(true);
         try
         {
-            Core.Train(values, Training(), random, System.Threading.CancellationToken.None, stopAtCancellation: false);
+            Core.Train(values, random, System.Threading.CancellationToken.None, stopAtCancellation: false);
         }
         finally
         {
@@ -138,10 +137,10 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     #region Properties
 
     /// <inheritdoc/>
-    public override int SequenceLength => _options!.ContextLength;
+    public override int SequenceLength => Core.Settings.ContextLength;
 
     /// <inheritdoc/>
-    public override int PredictionHorizon => _options!.PredictionLength;
+    public override int PredictionHorizon => Core.Settings.PredictionLength;
 
     /// <inheritdoc/>
     public override int NumFeatures => 1;
@@ -162,7 +161,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     public override bool SupportsTraining => true;
 
     /// <summary>The vocabulary: the bins plus PAD and EOS.</summary>
-    public int NumTokens => _options!.NumTokens;
+    public int NumTokens => Core.Settings.NumTokens;
 
     /// <summary>The released size whose d_model is nearest this model's (Tiny 256, Mini 384, Small 512, Base 768,
     /// Large 1024).</summary>
@@ -172,15 +171,15 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         {
             var sizes = new[] { (256, FoundationModelSize.Tiny), (384, FoundationModelSize.Mini), (512, FoundationModelSize.Small),
                 (768, FoundationModelSize.Base), (1024, FoundationModelSize.Large) };
-            return sizes.OrderBy(s => Math.Abs(s.Item1 - _options!.ModelDim)).First().Item2;
+            return sizes.OrderBy(s => Math.Abs(s.Item1 - Core.Settings.ModelDim)).First().Item2;
         }
     }
 
     /// <summary>The context the model reads; a longer history is truncated to its last ContextLength values.</summary>
-    public override int MaxContextLength => _options!.ContextLength;
+    public override int MaxContextLength => Core.Settings.ContextLength;
 
     /// <summary>The steps one sampling pass predicts; <see cref="AutoregressiveForecast"/> continues past it.</summary>
-    public override int MaxPredictionHorizon => _options!.PredictionLength;
+    public override int MaxPredictionHorizon => Core.Settings.PredictionLength;
 
     #endregion
 
@@ -238,7 +237,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     {
         if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
         var contexts = Rows(historicalData, nameof(historicalData));
-        int steps = _options!.PredictionLength;
+        int steps = Core.Settings.PredictionLength;
         if (quantiles is null || quantiles.Length == 0) return Shaped(historicalData, Medians(contexts, steps), steps);
         if (quantiles.Any(q => !(q >= 0 && q <= 1))) throw new ArgumentOutOfRangeException(nameof(quantiles), "Quantiles must be in [0, 1].");
         var result = new double[contexts.Length][];
@@ -310,9 +309,9 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var futures = Rows(target, nameof(target));
         if (contexts.Length != futures.Length)
             throw new ArgumentException($"{contexts.Length} contexts but {futures.Length} targets.", nameof(target));
-        if (futures[0].Length != _options!.PredictionLength)
+        if (futures[0].Length != Core.Settings.PredictionLength)
             throw new ArgumentException(
-                $"Chronos trains on the PredictionLength ({_options.PredictionLength}) values after each context; got {futures[0].Length}.",
+                $"Chronos trains on the PredictionLength ({Core.Settings.PredictionLength}) values after each context; got {futures[0].Length}.",
                 nameof(target));
         return contexts.Zip(futures, (c, f) => (c, f)).ToList();
     }
@@ -361,12 +360,12 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     {
         return new Dictionary<string, T>
         {
-            ["ContextLength"] = NumOps.FromDouble(_options!.ContextLength),
-            ["PredictionLength"] = NumOps.FromDouble(_options.PredictionLength),
-            ["NumTokens"] = NumOps.FromDouble(_options.NumTokens),
-            ["ModelDim"] = NumOps.FromDouble(_options.ModelDim),
-            ["NumLayers"] = NumOps.FromDouble(_options.NumLayers),
-            ["NumSamples"] = NumOps.FromDouble(_options.NumSamples),
+            ["ContextLength"] = NumOps.FromDouble(Core.Settings.ContextLength),
+            ["PredictionLength"] = NumOps.FromDouble(Core.Settings.PredictionLength),
+            ["NumTokens"] = NumOps.FromDouble(Core.Settings.NumTokens),
+            ["ModelDim"] = NumOps.FromDouble(Core.Settings.ModelDim),
+            ["NumLayers"] = NumOps.FromDouble(Core.Settings.NumLayers),
+            ["NumSamples"] = NumOps.FromDouble(Core.Settings.NumSamples),
             ["LastLoss"] = LastLoss is not null ? LastLoss : NumOps.Zero,
         };
     }
@@ -382,11 +381,11 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
             FeatureCount = 1,
             AdditionalInfo = new Dictionary<string, object>
             {
-                { "ContextLength", _options!.ContextLength },
-                { "PredictionLength", _options.PredictionLength },
-                { "NumTokens", _options.NumTokens },
-                { "ModelDim", _options.ModelDim },
-                { "NumLayers", _options.NumLayers },
+                { "ContextLength", Core.Settings.ContextLength },
+                { "PredictionLength", Core.Settings.PredictionLength },
+                { "NumTokens", Core.Settings.NumTokens },
+                { "ModelDim", Core.Settings.ModelDim },
+                { "NumLayers", Core.Settings.NumLayers },
                 { "ModelSize", ModelSize.ToString() },
             }
         };

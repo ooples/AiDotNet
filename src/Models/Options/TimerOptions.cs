@@ -1,5 +1,4 @@
 using System;
-using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
 
@@ -81,7 +80,6 @@ public class TimerOptions<T> : TimeSeriesFoundationModelOptions
         MaskRatio = other.MaskRatio;
         UseAutoregressiveDecoding = other.UseAutoregressiveDecoding;
         MaxContextLength = other.MaxContextLength;
-        ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         LearningRateDecay = other.LearningRateDecay;
@@ -221,10 +219,4 @@ public class TimerOptions<T> : TimeSeriesFoundationModelOptions
     /// </para>
     /// </remarks>
     public int MaxContextLength { get; set; } = 4096;
-
-    /// <summary>
-    /// Gets or sets the model size variant for Timer-XL.
-    /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 }

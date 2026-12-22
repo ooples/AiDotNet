@@ -290,7 +290,7 @@ public static class OptionSensitivityHarness
 
         string modelKey;
         Type declaredOptions;
-        PropertyInfo? property;
+        OptionMember? property;
         object? fixtureValue;
         bool optionsPreparationDiverges = false;
         var source = Seeded(probe.Create);
@@ -308,7 +308,7 @@ public static class OptionSensitivityHarness
             }
 
             declaredOptions = declared;
-            property = FindWritableProperty(held.GetType(), option);
+            property = OptionMember.Find(held.GetType(), option);
             var prepared = (ModelOptions)CloneEngine.CopyConfiguration(held);
             probe.PrepareOptions?.Invoke(prepared);
             fixtureValue = property?.GetValue(prepared);
@@ -347,7 +347,7 @@ public static class OptionSensitivityHarness
         var rejected = new List<string>();
         var notHeld = new List<string>();
         var measured = new List<string>();
-        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, option))
+        foreach (var candidate in Perturbations(property.PropertyType, fixtureValue, property.Name))
         {
             TModel? perturbed;
             // What the options property reads back after the set: a setter may clamp or normalise the candidate.
@@ -896,6 +896,44 @@ public static class OptionSensitivityHarness
         }
     }
 
+    /// <summary>
+    /// The options property a case names: a property of the options, or "Group.Setting" for a setting of a group the
+    /// options hold (<see cref="ChronosT5Settings"/>).
+    /// </summary>
+    private sealed class OptionMember
+    {
+        private readonly PropertyInfo? _group;
+        private readonly PropertyInfo _property;
+
+        private OptionMember(PropertyInfo? group, PropertyInfo property)
+        {
+            _group = group;
+            _property = property;
+        }
+
+        /// <summary>The setting's own name, without its group's.</summary>
+        public string Name => _property.Name;
+
+        public Type PropertyType => _property.PropertyType;
+
+        public static OptionMember? Find(Type optionsType, string option)
+        {
+            int dot = option.IndexOf('.');
+            var group = dot < 0 ? null : FindWritableProperty(optionsType, option.Substring(0, dot));
+            if (dot >= 0 && group is null) return null;
+            var property = FindWritableProperty(group?.PropertyType ?? optionsType, option.Substring(dot + 1));
+            return property is null ? null : new OptionMember(group, property);
+        }
+
+        public object? GetValue(object options) => _property.GetValue(Holder(options));
+
+        public void SetValue(object options, object? value) => _property.SetValue(Holder(options), value);
+
+        private object Holder(object options)
+            => _group is null ? options : _group.GetValue(options)
+                ?? throw new InvalidOperationException($"{options.GetType().Name}.{_group.Name} is null.");
+    }
+
     private static PropertyInfo? FindWritableProperty(Type optionsType, string name)
     {
         // Most-derived declaration first, so a `new` re-declaration wins over the hidden base one.
@@ -1128,6 +1166,9 @@ public static class OptionSensitivityHarness
         if (left is null || right is null) return left is null && right is null;
         if (left is IEnumerable a && right is IEnumerable b && left is not string)
             return a.Cast<object?>().SequenceEqual(b.Cast<object?>());
+        // Every options copy holds its own settings group, so groups compare by their settings.
+        if (left is ChronosT5Settings && right is ChronosT5Settings)
+            return typeof(ChronosT5Settings).GetProperties().All(p => ValuesEqual(p.GetValue(left), p.GetValue(right)));
         return left.Equals(right);
     }
 
