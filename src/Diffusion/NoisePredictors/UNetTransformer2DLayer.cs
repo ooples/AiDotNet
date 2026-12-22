@@ -146,9 +146,9 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
                     Norm2 = new LayerNormalizationLayer<T>(channels),
                     CrossAttention = new DiffusionAttentionLayer<T>(channels, contextWidth == 0 ? channels : contextWidth, headCount),
                     Norm3 = new LayerNormalizationLayer<T>(channels),
-                    // GEGLU: proj(x) splits into a value half and a gate half, value * GELU(gate).
+                    // GEGLU: proj(x) splits into a value half and a gate half, value * GELU(gate), with the exact GELU.
                     FeedForwardValue = Linear(channels, feedForwardWidth, new IdentityActivation<T>()),
-                    FeedForwardGate = Linear(channels, feedForwardWidth, new GELUActivation<T>()),
+                    FeedForwardGate = Linear(channels, feedForwardWidth, new ExactGELUActivation<T>()),
                     FeedForwardDown = Linear(feedForwardWidth, channels, new IdentityActivation<T>()),
                 });
             }
@@ -376,6 +376,69 @@ internal sealed partial class UNetTransformer2DLayer<T> : LayerBase<T>
             throw new ArgumentException(
                 $"Expected one shared context or a batch of {batch}; got {contextBatch.Shape[0]}.", nameof(context));
         return Engine.TensorBroadcastTo(contextBatch, [batch, contextBatch.Shape[1], width]);
+    }
+
+    /// <summary>Loads a diffusers <c>Transformer2DModel</c>, whose projections are convolutions or linear layers.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        if (_towers.Count != 1)
+            throw new NotSupportedException("Stacked transformers with contexts of their own have no published layout to load.");
+        var tower = _towers[0];
+        UNetNoisePredictor<T>.LoadNorm(tower.Norm, _channels, source, $"{name}.norm");
+        LoadProjection(tower.ProjectionIn, source, $"{name}.proj_in");
+        LoadProjection(tower.ProjectionOut, source, $"{name}.proj_out");
+        for (int i = 0; i < tower.Blocks.Count; i++)
+        {
+            var block = tower.Blocks[i];
+            string at = $"{name}.transformer_blocks.{i}";
+            UNetNoisePredictor<T>.LoadNorm(block.Norm1, _channels, source, $"{at}.norm1");
+            UNetNoisePredictor<T>.LoadNorm(block.Norm2, _channels, source, $"{at}.norm2");
+            UNetNoisePredictor<T>.LoadNorm(block.Norm3, _channels, source, $"{at}.norm3");
+            block.SelfAttention.LoadTorchWeights(source, $"{at}.attn1");
+            block.CrossAttention.LoadTorchWeights(source, $"{at}.attn2");
+            LoadGatedProjection(block, source, $"{at}.ff.net.0.proj");
+            UNetNoisePredictor<T>.Load(block.FeedForwardDown, 4 * _channels, _channels, source, $"{at}.ff.net.2");
+        }
+    }
+
+    // Stable Diffusion 1.x stores 1x1 convolutions, 2.x and XL linear layers: the same matrix.
+    private void LoadProjection(DenseLayer<T> layer, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        bool convolution = source.ShapeOf($"{name}.weight") is { Length: 4 };
+        var weights = layer.GetWeights();
+        source.CopyTransposedTo($"{name}.weight",
+            convolution ? new[] { _channels, _channels, 1, 1 } : new[] { _channels, _channels }, _channels, _channels, weights);
+        var biases = layer.GetBiases();
+        source.CopyTo($"{name}.bias", new[] { _channels }, biases);
+        Engine.InvalidatePersistentTensor(weights);
+        Engine.InvalidatePersistentTensor(biases);
+    }
+
+    // The published layer is one projection whose first half of outputs are the values and second half the gates.
+    [ScalarKernel("Splits a stored matrix into two transposed ones while it is read.")]
+    private void LoadGatedProjection(TransformerBlock block, AiDotNet.ModelLoading.TorchTensorSource source, string name)
+    {
+        int width = 4 * _channels, channels = _channels;
+        Tensor<T>[] weights = { block.FeedForwardValue.GetWeights(), block.FeedForwardGate.GetWeights() };
+        Tensor<T>[] biases = { block.FeedForwardValue.GetBiases(), block.FeedForwardGate.GetBiases() };
+        source.ReadChunks($"{name}.weight", new[] { 2 * width, channels }, (start, values) =>
+        {
+            for (int k = 0; k < values.Length; k++)
+            {
+                int index = start + k, output = index / channels;
+                weights[output / width].AsWritableSpan()[index % channels * width + output % width] = NumOps.FromDouble(values[k]);
+            }
+        });
+        source.ReadChunks($"{name}.bias", new[] { 2 * width }, (start, values) =>
+        {
+            for (int k = 0; k < values.Length; k++)
+                biases[(start + k) / width].AsWritableSpan()[(start + k) % width] = NumOps.FromDouble(values[k]);
+        });
+        foreach (var tensor in weights.Concat(biases))
+        {
+            tensor.IncrementVersion();
+            Engine.InvalidatePersistentTensor(tensor);
+        }
     }
 
     private IEnumerable<ILayer<T>> ParameterLayers()
