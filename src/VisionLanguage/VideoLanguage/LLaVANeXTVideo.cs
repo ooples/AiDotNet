@@ -107,6 +107,7 @@ public partial class LLaVANeXTVideo<T> : VisionLanguageModelBase<T>, IVideoLangu
             Options = _options;
         }
         _useNativeMode = true;
+        // No PaperOptimizer: the release post and documentation state no optimizer, learning rate or batch size.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

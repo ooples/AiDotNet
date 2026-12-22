@@ -101,6 +101,7 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         _options = options ?? new QVQ72BOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: there is no paper, and the release post and model card state no training values.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -105,6 +105,8 @@ public partial class LLaVAOneVision15<T> : VisionLanguageModelBase<T>, IInstruct
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no optimizer values, and the released scripts are single-node
+        // demonstrations rather than the published run.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

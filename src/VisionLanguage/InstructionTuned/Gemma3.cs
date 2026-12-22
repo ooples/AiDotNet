@@ -106,6 +106,7 @@ public partial class Gemma3<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the report states no optimizer values.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

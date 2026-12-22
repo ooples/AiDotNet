@@ -104,6 +104,7 @@ public partial class Pixtral<T> : VisionLanguageModelBase<T>, IInstructionTunedV
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no training values, and no training code is published.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -106,6 +106,8 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the report and model card state no training values; the released script fine-tunes the
+        // finished model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

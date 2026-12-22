@@ -107,6 +107,8 @@ public partial class Aria<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no training values; the released configurations fine-tune the finished
+        // model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

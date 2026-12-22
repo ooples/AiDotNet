@@ -109,6 +109,7 @@ public partial class InternVL3<T> : VisionLanguageModelBase<T>, IInstructionTune
             throw new ArgumentOutOfRangeException(nameof(options), "InternVL3 learning rate must be positive.");
         if (_options.WeightDecay < 0.0)
             throw new ArgumentOutOfRangeException(nameof(options), "InternVL3 weight decay cannot be negative.");
+        // No PaperOptimizer: the paper states no optimizer values; the released script fine-tunes the finished model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

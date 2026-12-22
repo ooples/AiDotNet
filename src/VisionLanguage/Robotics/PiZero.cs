@@ -100,6 +100,7 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
         _options = options ?? new PiZeroOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no optimizer values; the released defaults are for fine-tuning.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

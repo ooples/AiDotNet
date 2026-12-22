@@ -101,6 +101,8 @@ public partial class MPLUGDocOwl<T> : VisionLanguageModelBase<T>, IDocumentUnder
         _options = options ?? new MPLUGDocOwlOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states the epochs and refers to mPLUG-Owl for the rest without saying which of
+        // its stages applies.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

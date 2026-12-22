@@ -102,6 +102,8 @@ public partial class RadFM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         _options = options ?? new RadFMOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper names AdamW without a learning rate or weight decay, and no launch script is
+        // published.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

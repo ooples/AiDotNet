@@ -116,6 +116,7 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
             Options = _options;
         }
         _useNativeMode = true;
+        // No PaperOptimizer: the method needs no training: it reuses the weights of LLaVA-NeXT.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

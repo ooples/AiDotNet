@@ -102,6 +102,7 @@ public partial class GeminiVision<T> : VisionLanguageModelBase<T>, IProprietaryV
         _options = options ?? new GeminiVisionOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the report states no optimizer values, and the model is closed.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

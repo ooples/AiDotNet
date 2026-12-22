@@ -101,6 +101,8 @@ public partial class OmniGen2<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         _options = options ?? new OmniGen2Options();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states step counts only; the released configuration fine-tunes the finished
+        // model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

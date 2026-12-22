@@ -105,6 +105,8 @@ public partial class InternVL2<T> : VisionLanguageModelBase<T>, IInstructionTune
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: InternVL2 has no paper and its release post states no optimizer values; the released
+        // scripts train InternVL 1.5 or fine-tune the finished model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

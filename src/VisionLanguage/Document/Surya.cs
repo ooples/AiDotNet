@@ -101,6 +101,7 @@ public partial class Surya<T> : VisionLanguageModelBase<T>, IDocumentUnderstandi
         _options = options ?? new SuryaOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: there is no paper, and the repository and model cards publish no training values.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

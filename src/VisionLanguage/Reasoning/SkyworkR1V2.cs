@@ -101,6 +101,7 @@ public partial class SkyworkR1V2<T> : VisionLanguageModelBase<T>, IReasoningVLM<
         _options = options ?? new SkyworkR1V2Options();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no optimizer values, and the repository holds evaluation code only.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

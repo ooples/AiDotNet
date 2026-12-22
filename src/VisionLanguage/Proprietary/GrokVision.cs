@@ -98,6 +98,7 @@ public partial class GrokVision<T> : VisionLanguageModelBase<T>, IProprietaryVLM
         _options = options ?? new GrokVisionOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: there is no paper, and the model is closed.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -105,6 +105,7 @@ public partial class GroundingDINO15<T> : VisionLanguageModelBase<T>, IVisualGro
         _options = options ?? new GroundingDINO15Options();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no training values, and the model is available through an API only.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

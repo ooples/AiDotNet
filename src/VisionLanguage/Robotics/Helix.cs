@@ -141,6 +141,7 @@ public partial class Helix<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
         _options = options ?? new HelixOptions();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: there is no paper, and Figure's post states no optimizer values.
         _optimizer = optimizer ?? CreateConfiguredOptimizer();
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

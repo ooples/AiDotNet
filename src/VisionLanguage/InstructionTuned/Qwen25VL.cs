@@ -122,6 +122,7 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         _options.ValidateVisualSizing();
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
+        // No PaperOptimizer: the report states no optimizer values; the released script fine-tunes the finished model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -101,6 +101,8 @@ public partial class FerretV2<T> : VisionLanguageModelBase<T>, IVisualGroundingM
         _options = options ?? new FerretV2Options();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no training values, and the released scripts are for Ferret v1 and
+        // Ferret-UI.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

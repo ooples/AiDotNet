@@ -104,6 +104,8 @@ public partial class PaLI3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         _options = options ?? new PaLI3Options();
         Options = _options;
         _useNativeMode = true;
+        // No PaperOptimizer: the paper describes the training stages without optimizer values, and no training code is
+        // published.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

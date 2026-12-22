@@ -108,6 +108,8 @@ public partial class BLIP3<T> : VisionLanguageModelBase<T>, IGenerativeVisionLan
         Options = _options;
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
+        // No PaperOptimizer: the paper states no optimizer, learning rate or batch size; the released script fine-
+        // tunes the finished model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

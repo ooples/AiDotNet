@@ -106,6 +106,7 @@ public partial class Phi4Multimodal<T> : VisionLanguageModelBase<T>, IInstructio
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: the report states learning rates for its speech training only, none for vision.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -107,6 +107,7 @@ public partial class Moondream<T> : VisionLanguageModelBase<T>, IInstructionTune
         Options = _options;
         _options.ValidateVisualSizing();
         _useNativeMode = true;
+        // No PaperOptimizer: there is no paper, and the model card and repository state no recipe for the model.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

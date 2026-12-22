@@ -118,6 +118,7 @@ public partial class PaLME<T> : VisionLanguageModelBase<T>, IVisionLanguageActio
         // constructor uses its framework defaults, which previously made both
         // LearningRate and WeightDecay ineffective unless callers supplied a complete
         // optimizer instance.
+        // No PaperOptimizer: the paper states no optimizer values, and no training code is published.
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
