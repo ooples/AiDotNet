@@ -130,6 +130,12 @@ public class HuggingFaceModelLoader<T> : IDisposable
         string revision = "main",
         IEnumerable<string>? filePatterns = null,
         CancellationToken cancellationToken = default)
+        => await DownloadFolderAsync(repoId, revision, null, filePatterns, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Downloads the matching files that lie directly in <paramref name="folder"/>, or in the root when null. The
+    /// patterns and the returned names include the folder.</summary>
+    internal async Task<Dictionary<string, string>> DownloadFolderAsync(
+        string repoId, string revision, string? folder, IEnumerable<string>? filePatterns, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(repoId))
             throw new ArgumentNullException(nameof(repoId));
@@ -143,7 +149,7 @@ public class HuggingFaceModelLoader<T> : IDisposable
         }
 
         // Get list of files in repository
-        var files = await GetRepoFilesAsync(repoId, revision, cancellationToken).ConfigureAwait(false);
+        var files = await GetRepoFilesAsync(repoId, revision, folder, cancellationToken).ConfigureAwait(false);
 
         // Filter files by patterns
         var filteredFiles = files.Where(f => (string?)f["type"] == "file" && f["path"]?.Type == JTokenType.String
@@ -167,10 +173,11 @@ public class HuggingFaceModelLoader<T> : IDisposable
     /// <summary>
     /// Gets the list of files in a HuggingFace repository.
     /// </summary>
-    private async Task<JArray> GetRepoFilesAsync(string repoId, string revision, CancellationToken cancellationToken)
+    private async Task<JArray> GetRepoFilesAsync(string repoId, string revision, string? folder, CancellationToken cancellationToken)
     {
         ValidateHubPath(repoId);
-        var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/tree/{Uri.EscapeDataString(revision)}";
+        if (folder is not null) ValidateHubPath(folder);
+        var url = $"{HF_API_URL}/api/models/{EscapeHubPath(repoId)}/tree/{Uri.EscapeDataString(revision)}{(folder is null ? string.Empty : "/" + EscapeHubPath(folder))}";
         try
         {
             using var response = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
