@@ -516,8 +516,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             if (targets is null) return PredictionType.Regression;
             var inferred = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
-            bool classifies = model is IClassifier<T> or Regression.LogisticRegression<T>
-                or Regression.MultinomialLogisticRegression<T>;
+            bool classifies = model is IClassifier<T> or Regression.LogisticRegression<T>;
             if (model is IRegression<T> && !classifies) return PredictionType.Regression;
             if (classifies) return AsClassification(inferred);
             if (model is not NeuralNetworkBase<T> network) return inferred;

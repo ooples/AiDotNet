@@ -415,7 +415,7 @@ public static class ValidationHelper<T>
             case TargetKind.Multiclass:
                 throw new ArgumentException(
                     $"{modelName} handles exactly two classes, but the target has {classes.Count} distinct " +
-                    $"labels: {DescribeTarget(y)}. Use MultinomialLogisticRegression for more than two classes.",
+                    $"labels: {DescribeTarget(y)}. Use a multi-class model such as LogisticRegression.",
                     nameof(y));
 
             default:

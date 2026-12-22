@@ -763,7 +763,7 @@ public class RemainingRegressionIntegrationTests
 
     #endregion
 
-    #region MultinomialLogisticRegression Tests
+    #region Multi-class LogisticRegression Tests
 
     /// <summary>
     /// Generates multi-class classification data for multinomial logistic regression.
@@ -789,15 +789,15 @@ public class RemainingRegressionIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MultinomialLogisticRegression_Train_MultiClassData_MakesPredictions()
+    public async Task LogisticRegression_Train_MultiClassData_MakesPredictions()
     {
         // Arrange
-        var options = new MultinomialLogisticRegressionOptions<double>
+        var options = new LogisticRegressionOptions<double>
         {
             MaxIterations = 100,
             Tolerance = 1e-6
         };
-        var multinomial = new MultinomialLogisticRegression<double>(options);
+        var multinomial = new LogisticRegression<double>(options);
         var (X, y) = GenerateMultiClassData(60, 3);
 
         // Act
@@ -815,14 +815,14 @@ public class RemainingRegressionIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MultinomialLogisticRegression_Coefficients_AreAccessible()
+    public async Task LogisticRegression_MultiClass_Coefficients_AreAccessible()
     {
         // Arrange
-        var options = new MultinomialLogisticRegressionOptions<double>
+        var options = new LogisticRegressionOptions<double>
         {
             MaxIterations = 50
         };
-        var multinomial = new MultinomialLogisticRegression<double>(options);
+        var multinomial = new LogisticRegression<double>(options);
         var (X, y) = GenerateMultiClassData(30, 3);
 
         // Act
@@ -833,11 +833,11 @@ public class RemainingRegressionIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task MultinomialLogisticRegression_GetModelMetadata_ReturnsCorrectInfo()
+    public async Task LogisticRegression_MultiClass_GetModelMetadata_ReturnsCorrectInfo()
     {
         // Arrange
-        var options = new MultinomialLogisticRegressionOptions<double>();
-        var multinomial = new MultinomialLogisticRegression<double>(options);
+        var options = new LogisticRegressionOptions<double>();
+        var multinomial = new LogisticRegression<double>(options);
         var (X, y) = GenerateMultiClassData(30, 3);
         multinomial.Train(X, y);
 

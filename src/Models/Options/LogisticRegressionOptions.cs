@@ -1,175 +1,202 @@
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for Logistic Regression, a statistical method used for binary
-/// classification problems in machine learning.
+/// Options for <see cref="AiDotNet.Regression.LogisticRegression{T}"/>. The defaults are scikit-learn's.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Logistic Regression is a supervised learning algorithm that predicts the probability of an
-/// observation belonging to a certain class. Despite its name, it's used for classification rather
-/// than regression. The algorithm applies the logistic function to a linear combination of features
-/// to transform the output to a probability value between 0 and 1. The model parameters are typically
-/// learned through an iterative optimization process like gradient descent, which aims to maximize
-/// the likelihood of the observed data.
+/// Training minimizes, for <c>n</c> rows,
+/// <c>(sum of log losses + Alpha * L1Ratio * |b|_1 + Alpha * (1 - L1Ratio) / 2 * |b|_2^2) / n</c>, where <c>b</c> are
+/// the coefficients. The intercept is not penalized. With sample or class weights each loss is multiplied by its row's
+/// weight and <c>n</c> becomes the sum of the weights.
 /// </para>
-/// <para><b>For Beginners:</b> Logistic Regression is one of the most fundamental classification
-/// algorithms in machine learning, used when you want to predict categories (like "yes/no" or "spam/not spam").
-/// 
-/// Despite having "regression" in its name, it's actually used for classification problems:
-/// - It calculates the probability that something belongs to a particular category
-/// - If the probability is above 50%, it predicts one category; otherwise, it predicts the other
-/// 
-/// Think of it like determining whether a student will pass or fail an exam:
-/// - You gather information about study hours, attendance, and previous grades
-/// - Logistic Regression learns how these factors contribute to passing probability
-/// - When a new student comes along, you can predict their outcome based on these factors
-/// 
-/// This class allows you to configure how the algorithm learns these relationships from your data.
+/// <para><b>For Beginners:</b> Logistic regression learns how strongly each feature speaks for or against a class. The
+/// most important setting is <see cref="Alpha"/>: raise it when the model does well on the training data but badly on
+/// new data.
 /// </para>
 /// </remarks>
-public class LogisticRegressionOptions<T> : RegressionOptions<T>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class LogisticRegressionOptions<T> : RegressionOptions<T>, IClassWeightOptions
 {
     /// <summary>
-    /// Gets or sets the maximum number of iterations allowed for the optimization algorithm.
+    /// Gets or sets the strength of the penalty on the coefficients.
     /// </summary>
-    /// <value>The maximum number of iterations, defaulting to 1000.</value>
+    /// <value>Zero or more, defaulting to 1.0. Zero fits without a penalty.</value>
     /// <remarks>
     /// <para>
-    /// This parameter sets an upper limit on how many iterations the optimization algorithm will perform
-    /// when fitting the model. The algorithm may terminate earlier if convergence is achieved based on
-    /// the tolerance value. Setting this too low might prevent the algorithm from converging to an optimal
-    /// solution, while setting it too high might waste computational resources if the algorithm has already
-    /// effectively converged.
+    /// This is scikit-learn's <c>alpha</c>, the inverse of its former <c>C</c>. The penalty acts on the coefficients as
+    /// they apply to your data, so features of very different size are penalized differently; scale them first if that
+    /// is not wanted.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how long the algorithm will try to improve
-    /// its predictions before giving up.
-    /// 
-    /// Think of it like practicing a skill:
-    /// - Each "iteration" is like a practice session
-    /// - The algorithm keeps practicing until it stops getting significantly better
-    /// - This parameter sets a maximum number of practice sessions
-    /// 
-    /// The default value of 1000 is sufficient for many problems. You might need to increase it if:
-    /// - You have a very large or complex dataset
-    /// - Your model isn't reaching good performance and the training logs show it was stopped early
-    /// 
-    /// You might want to decrease it if:
-    /// - Training is taking too long and you want faster results
-    /// - You're doing initial experimentation and don't need perfect results
-    /// 
-    /// Note that the algorithm might stop before reaching this maximum if it determines that
-    /// additional iterations won't significantly improve the model (based on the Tolerance setting).
+    /// <para><b>For Beginners:</b> A larger value keeps the coefficients smaller, which makes the model simpler and
+    /// less likely to memorize noise.
     /// </para>
     /// </remarks>
-    public int MaxIterations { get; set; } = 1000;
+    public double Alpha { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the learning rate that controls the step size in each iteration of the optimization.
+    /// Gets or sets the share of the penalty that is L1.
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.01.</value>
+    /// <value>Between 0 and 1, defaulting to 0 (a pure L2 penalty). 1 is a pure L1 penalty.</value>
     /// <remarks>
-    /// <para>
-    /// The learning rate determines how large of a step the optimization algorithm takes in the direction
-    /// of the gradient during each iteration. A higher learning rate means larger steps, which can lead
-    /// to faster convergence but risks overshooting the optimal solution or causing instability. A lower
-    /// learning rate means smaller steps, which provides more stability but may require more iterations
-    /// to converge and risks getting stuck in local optima.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how big of an adjustment the algorithm
-    /// makes with each practice session.
-    /// 
-    /// Imagine you're turning a dial to tune a radio station:
-    /// - A high learning rate (like 0.1) means making big turns of the dial 
-    /// - A low learning rate (like 0.001) means making tiny, precise turns
-    /// 
-    /// The default value of 0.01 works well for many problems, providing a balance between:
-    /// - Speed: Higher values help the model learn faster
-    /// - Stability: Lower values help prevent the model from "overshooting" the best answer
-    /// 
-    /// If your model's performance is fluctuating wildly during training, try decreasing this value.
-    /// If your model is learning too slowly, try increasing it.
-    /// 
-    /// Finding the right learning rate is often a matter of experimentation - it's like finding the
-    /// right temperature for cooking: too high and things burn, too low and nothing cooks.
+    /// <para><b>For Beginners:</b> An L1 penalty sets the coefficients of unhelpful features to exactly zero, so the
+    /// model also picks its features. Values between 0 and 1 mix both penalties (elastic net).
     /// </para>
     /// </remarks>
-    /// <value>
-    /// The step size of the solver <see cref="AiDotNet.Regression.LogisticRegression{T}.CreateGradientDescentSolver"/>
-    /// builds. The default L-BFGS solver chooses its own step by line search, so this has no effect unless that solver
-    /// is selected.
-    /// </value>
-    [OptionBehaviourExempt("Only the gradient descent solver LogisticRegression.CreateGradientDescentSolver builds uses it; the default L-BFGS solver chooses its step by line search.")]
+    public double L1Ratio { get; set; }
+
+    /// <summary>
+    /// Gets or sets a multiplier for the penalty of each feature, or null (the default) for 1 everywhere.
+    /// </summary>
+    /// <value>One non-negative number per feature.</value>
+    /// <remarks>
+    /// <para>
+    /// This is glmnet's <c>penalty.factor</c>, except that the factors are used as given and not rescaled.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use 0 for a feature that must stay in the model, and more than 1 for one you trust
+    /// less.
+    /// </para>
+    /// </remarks>
+    public double[]? PenaltyFactors { get; set; }
+
+    /// <summary>
+    /// Gets or sets the smallest value of each feature's coefficient, or null (the default) for no limit.
+    /// </summary>
+    /// <value>One number per feature; <see cref="double.NegativeInfinity"/> for no limit.</value>
+    /// <remarks>
+    /// <para>With more than two classes the limit applies to the feature's coefficient of every class.</para>
+    /// <para><b>For Beginners:</b> A lower limit of 0 makes sure that a feature can only raise the probability of the
+    /// second class, never lower it.
+    /// </para>
+    /// </remarks>
+    public double[]? LowerBounds { get; set; }
+
+    /// <summary>
+    /// Gets or sets the largest value of each feature's coefficient, or null (the default) for no limit.
+    /// </summary>
+    /// <value>One number per feature; <see cref="double.PositiveInfinity"/> for no limit.</value>
+    public double[]? UpperBounds { get; set; }
+
+    /// <summary>
+    /// Gets or sets how probable the second class must be to be predicted. Used for two classes only.
+    /// </summary>
+    /// <value>Between 0 and 1, defaulting to 0.5.</value>
+    /// <remarks>
+    /// <para>
+    /// The second class is the larger label. Training with more than two classes throws when this is not 0.5, because
+    /// there is then no single probability to compare with it.
+    /// </para>
+    /// <para><b>For Beginners:</b> Lower it when missing a case of the second class is worse than a false alarm.
+    /// </para>
+    /// </remarks>
+    public double DecisionThreshold { get; set; } = 0.5;
+
+    /// <inheritdoc/>
+    public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
+
+    /// <inheritdoc/>
+    public Dictionary<double, double>? ClassWeights { get; set; }
+
+    /// <summary>
+    /// Gets or sets the most iterations the solver may take.
+    /// </summary>
+    /// <value>At least 1, defaulting to 100.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Training normally stops long before this limit. A warning is written to the trace
+    /// output when it does not.
+    /// </para>
+    /// </remarks>
+    public int MaxIterations { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets the step size of <see cref="AiDotNet.Regression.LogisticRegression{T}.CreateGradientDescentSolver"/>.
+    /// </summary>
+    /// <value>Defaults to 0.01. The built-in solver chooses its own steps and does not use it.</value>
+    [OptionBehaviourExempt("Only the gradient descent solver LogisticRegression.CreateGradientDescentSolver builds uses it; the built-in solver chooses its own steps.")]
     public double LearningRate { get; set; } = 0.01;
 
     /// <summary>
-    /// Gets or sets the convergence tolerance that determines when the optimization algorithm should stop.
+    /// Gets or sets how close to the minimum training must get.
     /// </summary>
-    /// <value>The convergence tolerance, defaulting to 0.0001 (1e-4).</value>
+    /// <value>
+    /// The largest violation of the optimality conditions accepted, measured on scaled features. Defaults to 1e-4.
+    /// </value>
     /// <remarks>
-    /// <para>
-    /// This parameter defines the threshold for determining when the optimization has converged.
-    /// The algorithm will stop when the improvement in the objective function between consecutive
-    /// iterations falls below this tolerance value. A smaller tolerance requires more precision in
-    /// the solution, potentially leading to better model performance but requiring more iterations,
-    /// while a larger tolerance allows for earlier termination but might result in a less optimal model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This setting determines how much improvement is considered
-    /// "good enough" to keep training.
-    /// 
-    /// Imagine you're trying to hit a target:
-    /// - Each iteration gets you closer to the bullseye
-    /// - Eventually, your improvements become very small
-    /// - This setting decides when those improvements are small enough to stop
-    /// 
-    /// The default value of 0.0001 means:
-    /// - If an iteration improves the model by less than 0.01% of its current performance
-    /// - The algorithm will decide it's "good enough" and stop
-    /// 
-    /// You might want to decrease this value (like to 0.00001) if:
-    /// - You need very precise results
-    /// - You have enough computing resources for longer training
-    /// 
-    /// You might want to increase this value (like to 0.001) if:
-    /// - You're more concerned with training speed than perfect accuracy
-    /// - You're doing preliminary testing or exploration
-    /// 
-    /// This is like deciding when a drawing is "finished" - perfectionists will keep making tiny
-    /// improvements, while pragmatists will stop once it looks good enough.
+    /// <para><b>For Beginners:</b> Smaller values give a more exact solution for a little more time.
     /// </para>
     /// </remarks>
     public double Tolerance { get; set; } = 1e-4;
 
     /// <summary>
-    /// Gets or sets the optimizer that minimizes the logistic loss, or <c>null</c> for L-BFGS.
+    /// Gets or sets which solver finds the coefficients.
     /// </summary>
-    /// <value>
-    /// The solver, or <c>null</c> (the default) for the library's <c>LBFGSOptimizer</c>. JSON serialization excludes
-    /// this runtime object; a deserialized model keeps its fitted coefficients either way.
-    /// </value>
+    /// <value>Defaults to <see cref="LogisticSolverType.Auto"/>, which uses <see cref="Solver"/> when that is set.</value>
     /// <remarks>
     /// <para>
-    /// Every solver minimizes the same objective: the mean log loss over the training rows plus the configured
-    /// regularization penalty on the coefficients (the intercept is not penalized), on standardized features. Any
-    /// <see cref="IFunctionOptimizer{T}"/> fits, so a caller can pass any of the library's gradient-based optimizers
-    /// created for function minimization. <see cref="MaxIterations"/> and <see cref="Tolerance"/> (a bound on the
-    /// largest gradient component) are handed to whichever solver runs.
+    /// A solver that cannot handle the penalty or the bounds throws in training and names the ones that can.
+    /// <see cref="AiDotNet.Regression.LogisticRegression{T}.SolverUsed"/> tells which one ran.
     /// </para>
     /// <para>
-    /// L-BFGS is the default because it is what scikit-learn's <c>LogisticRegression</c> uses: it converges in tens of
-    /// iterations where fixed-step gradient descent needs thousands, to the same minimum. The model used to be fitted
-    /// by gradient descent alone, at <see cref="LearningRate"/>;
-    /// <see cref="AiDotNet.Regression.LogisticRegression{T}.CreateGradientDescentSolver"/> rebuilds that solver for a
-    /// caller who wants it.
+    /// Sag and Saga visit the rows in random order. They take the seed from <see cref="ModelOptions.Seed"/>; when it is
+    /// null, training draws one and stores it there, so that the run can be repeated.
     /// </para>
-    /// <para><b>For Beginners:</b> This is the method used to find the best coefficients. Leave it unset unless you
-    /// have a reason to change it; the default is fast and reliable.
+    /// </remarks>
+    [OptionBehaviourExempt("Chooses how the minimum is found; every solver reaches the same minimum, so predictions cannot show it.")]
+    public LogisticSolverType SolverType { get; set; } = LogisticSolverType.Auto;
+
+    /// <summary>
+    /// Gets or sets a solver of your own, or null (the default) for a built-in one.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It gets the objective on centred and scaled features, together with <see cref="MaxIterations"/> and
+    /// <see cref="Tolerance"/>. To be used with an L1 penalty or bounds it must also implement
+    /// <see cref="IConstrainedFunctionOptimizer{T}"/>. JSON serialization leaves it out; a loaded model keeps its fitted
+    /// coefficients.
     /// </para>
     /// </remarks>
     [JsonIgnore]
     public IFunctionOptimizer<T>? Solver { get; set; }
+
+    /// <summary>
+    /// Checks that the options are usable.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">An option is out of range.</exception>
+    public void Validate()
+    {
+        if (!(Alpha >= 0.0) || double.IsInfinity(Alpha))
+            throw new InvalidOperationException($"Alpha must be zero or more and finite, but is {Alpha}.");
+        if (!(L1Ratio >= 0.0 && L1Ratio <= 1.0))
+            throw new InvalidOperationException($"L1Ratio must be between 0 and 1, but is {L1Ratio}.");
+        if (MaxIterations < 1)
+            throw new InvalidOperationException($"MaxIterations must be at least 1, but is {MaxIterations}.");
+        if (!(Tolerance > 0.0) || double.IsInfinity(Tolerance))
+            throw new InvalidOperationException($"Tolerance must be positive and finite, but is {Tolerance}.");
+        if (!(LearningRate > 0.0) || double.IsInfinity(LearningRate))
+            throw new InvalidOperationException($"LearningRate must be positive and finite, but is {LearningRate}.");
+        if (!(DecisionThreshold >= 0.0 && DecisionThreshold <= 1.0))
+            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {DecisionThreshold}.");
+        if (PenaltyFactors is { } factors && factors.Any(f => !(f >= 0.0) || double.IsInfinity(f)))
+            throw new InvalidOperationException("PenaltyFactors must be zero or more and finite.");
+        if ((LowerBounds ?? Array.Empty<double>()).Concat(UpperBounds ?? Array.Empty<double>()).Any(double.IsNaN)
+            || (LowerBounds?.Contains(double.PositiveInfinity) ?? false) || (UpperBounds?.Contains(double.NegativeInfinity) ?? false))
+            throw new InvalidOperationException("LowerBounds and UpperBounds must leave room for a finite coefficient.");
+        if (LowerBounds is { } lower && UpperBounds is { } upper
+            && (lower.Length != upper.Length || lower.Zip(upper, (low, high) => low > high).Any(wrong => wrong)))
+            throw new InvalidOperationException("LowerBounds and UpperBounds need one entry per feature, the lower no larger than the upper.");
+        if (!Enum.IsDefined(typeof(LogisticSolverType), SolverType))
+            throw new InvalidOperationException($"Unknown SolverType {SolverType}.");
+        if (SolverType == LogisticSolverType.Custom && Solver is null)
+            throw new InvalidOperationException("SolverType.Custom needs a Solver.");
+        if (Solver is not null && SolverType is not (LogisticSolverType.Auto or LogisticSolverType.Custom))
+            throw new InvalidOperationException(
+                $"Solver is set but SolverType is {SolverType}. Set it to Custom or Auto to use your solver, or remove Solver.");
+        TrainingWeights.ValidateOptions(this);
+    }
 }
