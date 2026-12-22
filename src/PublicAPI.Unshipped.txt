@@ -24907,6 +24907,11 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticLowLeve
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticLowLevelProjections.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDimension.get -> int
 AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.SemanticHeadDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.set -> void
+AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.Backbone = 0 -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.WholeNetwork = 1 -> AiDotNet.Enums.CustomLayerRole
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.get -> string![]?
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ClassNames.set -> void
 AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.InVocabularyClassNames.get -> string![]?

@@ -126,7 +126,7 @@ public partial class ODISE<T> : ODISESegmentation<T>
         ODISEOptions? options = null)
         : base(architecture, textEncoder, optimizer, lossFunction,
             SegmentationOptions(options ??= new ODISEOptions(), architecture, textEncoder, clipImageEncoder),
-            NetworkConfiguration(options, architecture, textEncoder))
+            NetworkConfiguration(options, architecture, textEncoder), options.CustomLayerRole)
     {
         _options = options; Options = _options;
         _textEncoder = textEncoder;
@@ -210,6 +210,8 @@ public partial class ODISE<T> : ODISESegmentation<T>
         if (textEncoder is null) throw new ArgumentNullException(nameof(textEncoder));
         if (clipImageEncoder is null) throw new ArgumentNullException(nameof(clipImageEncoder));
         options.Validate();
+        if (options.CustomLayerRole is not (CustomLayerRole.Backbone or CustomLayerRole.WholeNetwork))
+            throw new ArgumentException($"CustomLayerRole {(int)options.CustomLayerRole} is not defined.", nameof(options));
         if (options.NumQueries < 1) throw new ArgumentException("NumQueries must be positive.", nameof(options));
         if (options.PixelEmbeddingDimension < 1)
             throw new ArgumentException("PixelEmbeddingDimension must be positive.", nameof(options));
@@ -265,8 +267,9 @@ public partial class ODISE<T> : ODISESegmentation<T>
         Common.Mask2FormerPrediction<T> final;
         if (_useNativeMode)
         {
-            var network = Network ?? throw new InvalidOperationException("The native ODISE network is not initialized.");
-            var predictions = network.Forward(batched, categories);
+            var heads = Heads ?? throw new NotSupportedException(
+                "The architecture's layers are the whole network (CustomLayerRole.WholeNetwork): they score a fixed set of classes and have no queries to classify by name.");
+            var predictions = heads.Forward(batched, categories);
             final = predictions[predictions.Count - 1];
         }
         else
@@ -450,8 +453,8 @@ public partial class ODISE<T> : ODISESegmentation<T>
     /// <summary>The semantic log scores of <paramref name="input"/>, with or without the CLIP image branch.</summary>
     private Tensor<T> SemanticForward(Tensor<T> input, bool fuseClip)
     {
-        // Layers supplied through the architecture form a plain sequential network.
-        if (_useNativeMode && Network is null) return base.Forward(input);
+        // Supplied layers that are the whole network run as a plain chain.
+        if (_useNativeMode && Heads is null) return base.Forward(input);
         bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
         var final = FinalPrediction(input, null);
         _closedSetText ??= EncodeNames(_classNames);
@@ -494,6 +497,7 @@ public partial class ODISE<T> : ODISESegmentation<T>
     public override PanopticSegmentationResult<T> SegmentPanoptic(Tensor<T> image)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
+        if (_useNativeMode && Heads is null) return SegmentPanopticFromSemanticPrediction(image);
         _closedSetText ??= EncodeNames(_classNames);
         var isThing = new bool[_numClasses];
         for (int c = NumStuffClasses; c < _numClasses; c++) isThing[c] = true;

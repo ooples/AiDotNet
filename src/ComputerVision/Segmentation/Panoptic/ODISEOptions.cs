@@ -44,7 +44,30 @@ public class ODISEOptions : SegmentationModelOptions
         ObjectMaskThreshold = other.ObjectMaskThreshold;
         OverlapThreshold = other.OverlapThreshold;
         ArchitectureOverride = other.ArchitectureOverride;
+        CustomLayerRole = other.CustomLayerRole;
     }
+
+    /// <summary>
+    /// Gets or sets what the layers supplied through the architecture stand for: ODISE's backbone (default), or the whole
+    /// network. Not read when the architecture supplies no layers.
+    /// </summary>
+    /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: the layers replace the diffusion feature extractor. The pixel
+    /// and query decoders, the text classifier, the CLIP fusion and the set-prediction loss are ODISE's. The layers must
+    /// output feature maps <c>[B, C, H, W]</c> of any width; every resolution they pass through is used, and one alone is
+    /// enough (missing strides are resized from it).
+    /// </para>
+    /// <para>
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers must output one channel per class,
+    /// <c>[B, NumClasses, H, W]</c>. They train as a semantic segmentation network, <c>SegmentPanoptic</c> works from their
+    /// class scores, and categories cannot be chosen at inference.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this alone to plug your own image encoder into ODISE. Choose WholeNetwork if your
+    /// layers already produce the final per-class scores.</para>
+    /// </remarks>
+    public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.Backbone;
 
     /// <summary>
     /// The whole network configuration (diffusion backbone, captioner, projections and Mask2Former), replacing the
