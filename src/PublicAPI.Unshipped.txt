@@ -28539,6 +28539,14 @@ AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.get -> AiDotNet.
 AiDotNet.Training.Memory.TrainingMemoryConfig.CheckpointingMode.set -> void
 *REMOVED*AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int horizon, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! exogenousVariables) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! historyExogenous, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! futureExogenous) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.get -> AiDotNet.Enums.MatrixDecompositionType
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.DecompositionType.set -> void
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.get -> int
+*REMOVED*AiDotNet.Models.Options.DynamicRegressionWithARIMAErrorsOptions<T>.ExternalRegressors.set -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.SARIMAModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
