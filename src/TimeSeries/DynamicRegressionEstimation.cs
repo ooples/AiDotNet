@@ -25,6 +25,9 @@ internal static class DynamicRegressionEstimation
 
         /// <summary>Whether the series was too short for an error model, so that only the regression was fitted.</summary>
         internal bool ErrorsLeftOut { get; set; }
+
+        /// <summary>The number of observations the error model needs beside these regressors.</summary>
+        internal int RowsNeeded { get; set; }
     }
 
     /// <summary>Fits the model.</summary>
@@ -49,7 +52,8 @@ internal static class DynamicRegressionEstimation
         double[][] columns = Array.ConvertAll(kept, k => regressors[k]);
         int observed = form.Difference(series).Count(value => !double.IsNaN(value));
         int unknowns = (d == 0 ? 1 : 0) + (penalty is null ? columns.Length : 0);
-        bool tooShort = form.Coefficients > 0 && observed <= unknowns + form.Coefficients + 1;
+        int needed = unknowns + form.Coefficients + 2;
+        bool tooShort = form.Coefficients > 0 && observed < needed;
         if (tooShort) form = new SarimaxForm(0, d, 0, 0, 0, 0, 0);
 
         (double mean, double[] slopes, SarimaxParameters errors) = penalty is not { } some
@@ -65,6 +69,7 @@ internal static class DynamicRegressionEstimation
             Ma = tooShort ? new double[q] : errors.Ma,
             Variance = errors.Variance,
             ErrorsLeftOut = tooShort,
+            RowsNeeded = needed + d,
         };
     }
 
@@ -94,32 +99,48 @@ internal static class DynamicRegressionEstimation
         double[] ones = Array.ConvertAll(y, value => double.IsNaN(value) ? double.NaN : 1.0);
         var stationary = new SarimaxForm(form.P, 0, form.Q, 0, 0, 0, 0);
         var errors = new SarimaxParameters(stationary) { Ar = new double[form.P], Ma = new double[form.Q], Variance = 1.0 };
-        var slopes = new double[columns.Length];
-        double mean = 0.0;
+        // The slopes and then the mean, as the error model is fitted for them and as the regression step answers it.
+        int count = columns.Length + 1;
+        var taken = new double[count];
+        double[] answer = taken, lastAnswer = taken, lastStep = taken;
         for (int round = 0; round < MaxAlternations; round++)
         {
-            var before = (double[])slopes.Clone();
             double[][] whitened = Array.ConvertAll(x, column => Whitened(errors, column));
             double[]? whiteOnes = withMean ? Whitened(errors, ones) : null;
-            Descend(Whitened(errors, y), whitened, whiteOnes, penalty, slopes, ref mean);
+            answer = Descend(Whitened(errors, y), whitened, whiteOnes, penalty, taken);
 
+            // Each step measured by how far it moves the regression line.
+            var step = new double[count];
+            for (int k = 0; k < columns.Length; k++) step[k] = (answer[k] - taken[k]) * Norm(whitened[k]);
+            if (whiteOnes is not null) step[count - 1] = (answer[count - 1] - taken[count - 1]) * Norm(whiteOnes);
+            bool settled = Norm(step) <= 1e-10 * Math.Sqrt(y.Length * Math.Max(errors.Variance, 1e-300));
+
+            // Taking turns closes in by the same factor every time, which can be close to 1. Two steps show that factor, and
+            // the point where such steps end is taken instead (Anderson's acceleration with one step of memory).
+            taken = answer;
+            if (round > 1 && !settled && Norm(step) < Norm(lastStep))
+            {
+                double[] change = step.Zip(lastStep, (now, before) => now - before).ToArray();
+                double share = Dot(step, change) / Dot(change, change);
+                double[] previous = lastAnswer;
+                taken = answer.Select((value, k) => value - share * (value - previous[k])).ToArray();
+            }
+
+            (lastAnswer, lastStep) = (answer, step);
             var rest = (double[])series.Clone();
             for (int t = 0; t < rest.Length; t++)
             {
-                rest[t] -= mean;
-                for (int k = 0; k < columns.Length; k++) rest[t] -= slopes[k] * columns[k][t];
+                rest[t] -= taken[count - 1];
+                for (int k = 0; k < columns.Length; k++) rest[t] -= taken[k] * columns[k][t];
             }
 
             SarimaxParameters fitted = SarimaxEstimation.Fit(
                 form, rest, Array.Empty<double[]>(), Array.Empty<int>(), maxIterations, tolerance, cancellation);
             errors = new SarimaxParameters(stationary) { Ar = fitted.Ar, Ma = fitted.Ma, Variance = fitted.Variance };
-            double moved = 0.0;
-            for (int k = 0; k < slopes.Length; k++) moved = Math.Max(moved, Math.Abs(slopes[k] - before[k]) * Norm(whitened[k]));
-            if (form.Coefficients == 0 || cancellation.IsCancellationRequested) break;
-            if (moved <= 1e-10 * Math.Sqrt(y.Length * Math.Max(fitted.Variance, 1e-300))) break;
+            if (form.Coefficients == 0 || settled || cancellation.IsCancellationRequested) break;
         }
 
-        return (mean, slopes, errors);
+        return (answer[count - 1], answer.Take(columns.Length).ToArray(), errors);
     }
 
     // The one-step errors of a column under the error model, each over its standard deviation; missing rows are left out.
@@ -132,10 +153,11 @@ internal static class DynamicRegressionEstimation
             .ToArray();
     }
 
-    // Coordinate descent on the penalised least squares problem, from the given slopes.
-    private static void Descend(
-        double[] y, double[][] x, double[]? ones, (double Strength, double Ratio) penalty, double[] slopes, ref double mean)
+    // Coordinate descent on the penalised least squares problem, from the given slopes and mean (the last value).
+    private static double[] Descend(
+        double[] y, double[][] x, double[]? ones, (double Strength, double Ratio) penalty, double[] from)
     {
+        var slopes = (double[])from.Clone();
         int n = y.Length;
         double absolute = n * penalty.Strength * penalty.Ratio, square = n * penalty.Strength * (1.0 - penalty.Ratio);
         var residual = (double[])y.Clone();
@@ -144,7 +166,7 @@ internal static class DynamicRegressionEstimation
             for (int t = 0; t < n; t++) residual[t] -= by * column[t];
         }
 
-        if (ones is not null) Move(ones, mean);
+        if (ones is not null) Move(ones, slopes[x.Length]);
         for (int k = 0; k < x.Length; k++) Move(x[k], slopes[k]);
         double[] squares = Array.ConvertAll(x, column => column.Sum(value => value * value));
         double onesSquare = ones is null ? 0.0 : ones.Sum(value => value * value);
@@ -156,7 +178,7 @@ internal static class DynamicRegressionEstimation
             {
                 double step = Dot(ones, residual) / onesSquare;
                 Move(ones, step);
-                mean += step;
+                slopes[x.Length] += step;
                 moved = Math.Abs(step) * Math.Sqrt(onesSquare);
             }
 
@@ -172,8 +194,10 @@ internal static class DynamicRegressionEstimation
                 moved = Math.Max(moved, Math.Abs(step) * Math.Sqrt(squares[k]));
             }
 
-            if (moved <= limit) return;
+            if (moved <= limit) break;
         }
+
+        return slopes;
     }
 
     // The columns whose slopes can be told apart. A column that is constant (zero once differenced), which the mean already
