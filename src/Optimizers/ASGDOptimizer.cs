@@ -52,6 +52,10 @@ namespace AiDotNet.Optimizers;
 [PipelineStage(PipelineStage.Training)]
 public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>, Fused.IFusedOptimizerSpec
 {
+    /// <inheritdoc/>
+    /// <remarks>This optimizer's update is not proportional to one learning rate per parameter.</remarks>
+    internal override bool SupportsLearningRatePerParameter => false;
+
     /// <summary>
     /// The options specific to the ASGD optimizer.
     /// </summary>
@@ -341,7 +345,6 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         T decayFactor = NumOps.FromDouble(1.0 - eta * _options.Lambda);
         T negEta = NumOps.FromDouble(-eta);
         T muT = NumOps.FromDouble(mu);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
 
         bool gpuState = typeof(T) == typeof(float)
             && Engine is AiDotNet.Tensors.Engines.DirectGpuTensorEngine;
@@ -359,8 +362,9 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             }
 
             // g = grad + weightDecay * theta
-            var effectiveGradient = _options.WeightDecay != 0.0
-                ? Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, weightDecay))
+            double parameterDecay = WeightDecayOf(param, _options.WeightDecay);
+            var effectiveGradient = parameterDecay != 0.0
+                ? Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, NumOps.FromDouble(parameterDecay)))
                 : grad;
 
             // theta = theta * (1 - eta * lambda) - eta * g

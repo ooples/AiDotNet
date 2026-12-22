@@ -264,7 +264,6 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         _tapeStep++;
 
         T momentum = NumOps.FromDouble(_options.Momentum);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
         T trustCoeff = NumOps.FromDouble(_options.TrustCoefficient);
         T epsilon = NumOps.FromDouble(_options.Epsilon);
         T baseLr = NumOps.FromDouble(GetWarmupLearningRate());
@@ -308,6 +307,9 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (param.Length == 0)
                 continue;
 
+            double parameterDecay = WeightDecayOf(param, _options.WeightDecay);
+            T weightDecay = NumOps.FromDouble(parameterDecay);
+
             // True sparse fast path: ‖p‖₂ via full-param read; ‖g‖₂² over touched values
             // (= dense ‖g‖₂² since untouched g = 0); scatter velocity + param updates.
             if (!_options.UseNesterov && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
@@ -316,7 +318,7 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLarsSparse(
                         param, velSp,
                         baseLrValue,
-                        _options.Momentum, _options.WeightDecay, _options.TrustCoefficient,
+                        _options.Momentum, parameterDecay, _options.TrustCoefficient,
                         _options.Epsilon))
                 {
                     continue;

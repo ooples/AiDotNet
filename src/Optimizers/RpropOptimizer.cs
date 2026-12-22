@@ -58,6 +58,10 @@ namespace AiDotNet.Optimizers;
 [PipelineStage(PipelineStage.Training)]
 public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>, Fused.IFusedOptimizerSpec
 {
+    /// <inheritdoc/>
+    /// <remarks>This optimizer's update is not proportional to one learning rate per parameter.</remarks>
+    internal override bool SupportsLearningRatePerParameter => false;
+
     /// <summary>
     /// The options specific to the Rprop optimizer.
     /// </summary>

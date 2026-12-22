@@ -27,6 +27,10 @@ namespace AiDotNet.Optimizers;
 [PipelineStage(PipelineStage.Training)]
 public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, TInput, TOutput>, Fused.IFusedOptimizerSpec
 {
+    /// <inheritdoc/>
+    /// <remarks>This optimizer's update is not proportional to one learning rate per parameter.</remarks>
+    internal override bool SupportsLearningRatePerParameter => false;
+
     /// <summary>
     /// Declines to fuse, always.
     /// </summary>

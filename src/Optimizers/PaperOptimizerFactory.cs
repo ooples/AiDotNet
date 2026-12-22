@@ -91,13 +91,16 @@ internal static class PaperOptimizerFactory
     /// <param name="learningRateSchedulerOverride">An exact native schedule, independent of the generic optimizer loop budget.</param>
     /// <param name="batchSizeOverride">The batch the model actually trains at, when its options configure one. Only then is
     /// the paper's rate rescaled to it; 0 keeps the paper's rate.</param>
+    /// <param name="layerwiseLearningRateDecayOverride">The paper's layer-wise decay for this model's size, when the paper
+    /// states one per size (SAM: 0.8 for ViT-H and ViT-L, 0.6 for ViT-B).</param>
     /// <param name="phase">The training phase whose declaration applies (a paper can state one optimizer for
     /// pre-training and another for fine-tuning, as AlignTTS and AdaSpeech do).</param>
     internal static IGradientBasedOptimizer<T, TInput, TOutput>? CreateFor<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model, string component = "", int warmupStepsOverride = 0,
         TrainingPhase phase = TrainingPhase.PreTraining, double? learningRateOverride = null,
         double? weightDecayOverride = null, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
-        ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0)
+        ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0,
+        double? layerwiseLearningRateDecayOverride = null)
     {
         if (model is null) return null;
         learningRateOverride ??= _flowLearningRate.Value;
@@ -109,7 +112,8 @@ internal static class PaperOptimizerFactory
         // A model whose own options configure a warmup (S4Options.WarmupSteps) applies it to its paper
         // recipe here, so the declared optimizer and the model's configuration agree rather than the
         // configured warmup reaching only the fallback optimizer.
-        if (recipe is not null && (warmupStepsOverride > 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue))
+        if (recipe is not null && (warmupStepsOverride > 0 || learningRateOverride.HasValue || weightDecayOverride.HasValue
+            || layerwiseLearningRateDecayOverride.HasValue))
             recipe = Merge(new PaperOptimizerAttribute(OptimizerKind.Unspecified)
             {
                 Phase = recipe.Phase,
@@ -120,6 +124,7 @@ internal static class PaperOptimizerFactory
                 WarmupSteps = warmupStepsOverride,
                 LearningRate = learningRateOverride ?? double.NaN,
                 WeightDecay = weightDecayOverride ?? double.NaN,
+                LayerwiseLearningRateDecay = layerwiseLearningRateDecayOverride ?? double.NaN,
             }, recipe);
         if (recipe is null)
         {
@@ -264,6 +269,7 @@ internal static class PaperOptimizerFactory
         {
             if (trainingStepsOverride > 0) options.MaxIterations = trainingStepsOverride;
             if (!double.IsNaN(recipe.LearningRate)) options.InitialLearningRate = recipe.LearningRate;
+            ApplyParameterGroups(options, recipe);
 
             // Adafactor normally derives its own step size. A paper that states a rate -- AudioPaLM
             // fine-tunes at a constant 5e-5 -- means that rule must stand down, or the stated rate
@@ -561,6 +567,9 @@ internal static class PaperOptimizerFactory
             }
         }
 
+        // The decay and the exemption are the paper's defaults for the optimizer the model built; a user's options win.
+        if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> grouped) ApplyParameterGroups(grouped, recipe);
+
         Record(model, new TrainingRecipeReport
         {
             Component = component,
@@ -612,6 +621,22 @@ internal static class PaperOptimizerFactory
         return (ratio, "linear scaling rule, Goyal et al. 2017; Krizhevsky 2014 Sec. 5 measured "
             + "both this and sqrt(k) and reports this one worked best");
     }
+
+    /// <summary>Records the recipe's layer-wise decay and weight-decay exemption as the paper's defaults.</summary>
+    private static void ApplyParameterGroups<T, TInput, TOutput>(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options, PaperOptimizerAttribute recipe)
+    {
+        if (!double.IsNaN(recipe.LayerwiseLearningRateDecay))
+        {
+            if (!(recipe.LayerwiseLearningRateDecay > 0.0 && recipe.LayerwiseLearningRateDecay <= 1.0))
+                throw new ArgumentOutOfRangeException(nameof(recipe), recipe.LayerwiseLearningRateDecay,
+                    "A declared layer-wise learning-rate decay must be greater than 0 and at most 1.");
+            options.PaperLayerwiseLearningRateDecay = recipe.LayerwiseLearningRateDecay;
+        }
+
+        if (recipe.ExcludeBiasAndNormFromWeightDecay) options.PaperExcludesBiasAndNormFromWeightDecay = true;
+    }
+
     /// <summary>Applies the Adam-family moments, and stops them being adapted away.</summary>
     /// <remarks>
     /// UseAdaptiveBetas defaults to true and clamps the running betas into [MinBeta1, MaxBeta1]
@@ -667,6 +692,8 @@ internal static class PaperOptimizerFactory
                 child.LayerwiseLearningRateDecay, parent.LayerwiseLearningRateDecay),
 
             UseNesterov = child.UseNesterov || parent.UseNesterov,
+            ExcludeBiasAndNormFromWeightDecay =
+                child.ExcludeBiasAndNormFromWeightDecay || parent.ExcludeBiasAndNormFromWeightDecay,
             WarmupSteps = child.WarmupSteps > 0 ? child.WarmupSteps : parent.WarmupSteps,
             StepSize = child.StepSize > 0 ? child.StepSize : parent.StepSize,
             ReferenceBatchSize = child.ReferenceBatchSize > 0
@@ -720,14 +747,6 @@ internal static class PaperOptimizerFactory
                 $"the paper keeps an exponential moving average of the weights at decay "
                 + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this library trains the "
                 + "raw weights, so the model produced here is not the one the paper reports");
-        }
-
-        if (!double.IsNaN(recipe.LayerwiseLearningRateDecay))
-        {
-            _pendingUnhonoured.Value?.Add(
-                $"the paper scales the learning rate per layer by {recipe.LayerwiseLearningRateDecay:G6}; "
-                + "a single rate is applied to every parameter here, which disturbs the pretrained "
-                + "features that schedule exists to preserve");
         }
 
         if (recipe.EarlyStoppingPatience > 0)

@@ -162,6 +162,13 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// </remarks>
     public double LayerwiseLearningRateDecay { get; set; } = double.NaN;
 
+    /// <summary>Whether the paper leaves biases and normalization parameters out of weight decay.</summary>
+    /// <remarks>
+    /// These are the parameters with at most one dimension, the grouping BEiT and MAE use. False means the paper does not
+    /// say so. A user's <c>ExcludeBiasAndNormFromWeightDecay</c> on the optimizer options wins over this.
+    /// </remarks>
+    public bool ExcludeBiasAndNormFromWeightDecay { get; set; }
+
     /// <summary>Epochs without improvement before training stops. Unset means the paper does not stop early.</summary>
     /// <remarks>
     /// For several papers this IS the stopping rule — DeepAR states early stopping and no length at
@@ -418,6 +425,7 @@ public sealed class PaperOptimizerAttribute : Attribute
         || Schedule != LearningRateSchedulerType.Constant
         || !double.IsNaN(EmaDecay)
         || !double.IsNaN(LayerwiseLearningRateDecay)
+        || ExcludeBiasAndNormFromWeightDecay
         || EarlyStoppingPatience > 0
         || GradientAccumulationSteps > 0
         || SearchedValues.Length > 0;

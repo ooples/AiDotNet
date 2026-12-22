@@ -329,7 +329,6 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         T oneMinusBeta1 = NumOps.FromDouble(1.0 - _options.Beta1);
         T oneMinusBeta2 = NumOps.FromDouble(1.0 - _options.Beta2);
         T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T weightDecay = NumOps.FromDouble(_options.WeightDecay);
         T maxTrustRatio = NumOps.FromDouble(_options.MaxTrustRatio);
         T baseLr = NumOps.FromDouble(GetWarmupLearningRate());
 
@@ -407,7 +406,9 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             // rule timm uses to build its no-decay group), and they take no decay. A segment of a sharded parameter is
             // flat, so its parameter's rank decides.
             int parameterRank = shardNorms?.ParameterRank(param) ?? param.Rank;
-            T parameterDecay = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 && !StepsJoinedParameters ? NumOps.Zero : weightDecay;
+            T parameterDecay = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 && !StepsJoinedParameters
+                ? NumOps.Zero
+                : NumOps.FromDouble(WeightDecayOf(param, _options.WeightDecay));
             var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, parameterDecay);
 
             if (shardNorms is not null && shardNorms.IsSplit(param))

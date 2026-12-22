@@ -30280,3 +30280,11 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.get -> double?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.LayerwiseLearningRateDecay.set -> void
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.get -> bool?
+AiDotNet.Models.Options.GradientBasedOptimizerOptions<T, TInput, TOutput>.ExcludeBiasAndNormFromWeightDecay.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.set -> void
+virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!

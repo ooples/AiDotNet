@@ -280,7 +280,6 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         PrepareTapeState(context);
 
-        var weightDecay = NumOps.FromDouble(_options.WeightDecay);
         var oneMinusBeta1 = NumOps.Subtract(NumOps.One, _currentBeta1);
         var oneMinusBeta2 = NumOps.Subtract(NumOps.One, _currentBeta2);
 
@@ -292,10 +291,11 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         double learningRateValue = NumOps.ToDouble(CurrentLearningRate);
         double beta1Value = NumOps.ToDouble(_currentBeta1);
         double beta2Value = NumOps.ToDouble(_currentBeta2);
-        bool hasWeightDecay = !NumOps.Equals(weightDecay, NumOps.Zero);
+        // The list step decays every parameter alike, so with exempt parameters each one is stepped by itself.
+        bool uniformDecay = _options.WeightDecay == 0.0 || context.Parameters.All(p => WeightDecayOf(p, 1.0) == 1.0);
         // One whole-parameter-list GPU step for every eligible parameter; the loop below skips the ones it
         // updated and runs every other parameter (and all of them, when the list step declines) as before.
-        var gpuListUpdated = gpuAdam
+        var gpuListUpdated = gpuAdam && uniformDecay
             ? GpuListOptimizerStep<T>.TryApply(context, Engine, "TryLionStepMultiTensor", 1,
                 p => new[]
                 {
@@ -306,16 +306,17 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         foreach (var param in context.Parameters)
         {
             if (gpuListUpdated is not null && gpuListUpdated.Contains(param)) continue;
+            double parameterDecay = WeightDecayOf(param, _options.WeightDecay);
             // True sparse scatter Lion: m + param at touched indices only.
             // Existing momentum can still move rows absent from this step; retain the full update in that case.
-            if (!_tapeMomentum.ContainsKey(param) && _options.WeightDecay == 0.0 && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
+            if (!_tapeMomentum.ContainsKey(param) && parameterDecay == 0.0 && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
                 if (!_tapeMomentum.TryGetValue(param, out var mSp)) { mSp = new Tensor<T>(param._shape); _tapeMomentum[param] = mSp; }
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLionSparse(
                         param, mSp,
                         learningRateValue,
                         beta1Value, beta2Value,
-                        _options.WeightDecay))
+                        parameterDecay))
                 {
                     continue;
                 }
@@ -328,7 +329,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             if (gpuAdam && param.Length == grad.Length
                 && AiDotNet.Tensors.Engines.Gpu.GpuOptimizer.TryLionStep((Tensor<float>)(object)param, (Tensor<float>)(object)grad, (Tensor<float>)(object)m,
-                    (float)learningRateValue, (float)beta1Value, (float)beta2Value, (float)_options.WeightDecay))
+                    (float)learningRateValue, (float)beta1Value, (float)beta2Value, (float)parameterDecay))
                 continue;
 
             // Interpolate: c = beta1 * m + (1 - beta1) * grad
@@ -338,9 +339,9 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var signUpdate = Engine.TensorSign(interpolated);
 
             // Weight decay: update += weightDecay * param
-            if (hasWeightDecay)
+            if (parameterDecay != 0.0)
             {
-                var decayTerm = Engine.TensorMultiplyScalar(param, weightDecay);
+                var decayTerm = Engine.TensorMultiplyScalar(param, NumOps.FromDouble(parameterDecay));
                 Engine.TensorAddInPlace(signUpdate, decayTerm);
             }
 

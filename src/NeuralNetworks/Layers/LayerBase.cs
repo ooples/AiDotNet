@@ -10180,6 +10180,14 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         || OwnParameterMaxLearningRates is { Count: > 0 };
 
     /// <summary>
+    /// Whether this layer declares a rate that is not one constant factor per parameter tensor: a cap (its factor follows
+    /// the schedule) or a rate for part of its parameters.
+    /// </summary>
+    internal bool DeclaresNonUniformLearningRatePolicy =>
+        _maxLearningRate.HasValue || OwnParameterLearningRateSegments is { Count: > 0 }
+        || OwnParameterMaxLearningRates is { Count: > 0 };
+
+    /// <summary>
     /// Gets the number of tensors held by this layer's base registration list.
     /// </summary>
     /// <remarks>
