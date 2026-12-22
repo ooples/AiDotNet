@@ -318,6 +318,46 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         _innovationCovariance = Matrix<T>.Empty();
     }
 
+    private protected override int MovingAverageOrder =>
+        _maCoefficients.Rows == 0 ? 0 : _maCoefficients.Columns / _maCoefficients.Rows;
+
+    private protected override Matrix<T> MovingAverageCoefficients(int lag)
+    {
+        int m = _maCoefficients.Rows;
+        var block = new Matrix<T>(m, m);
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < m; j++) block[i, j] = _maCoefficients[i, ((lag - 1) * m) + j];
+        }
+
+        return block;
+    }
+
+    // The maximum likelihood estimate of the innovations' covariance when there is one, as in statsmodels' VARMAX.
+    private protected override Matrix<T> EstimateResidualCovariance() =>
+        _innovationCovariance.Rows > 0 ? _innovationCovariance : base.EstimateResidualCovariance();
+
+    // The errors of the lagged values are not given, so they are filtered from those values alone, the oldest first.
+    private protected override T NextValue(Vector<T> lagged, int variable)
+    {
+        int p = AutoregressiveOrder;
+        if (MovingAverageOrder == 0 || p == 0) return base.NextValue(lagged, variable);
+
+        int m = lagged.Length / p;
+        var history = new double[p][];
+        for (int row = 0; row < p; row++)
+        {
+            history[row] = ArimaEstimation.ToDoubles(lagged.Slice((p - 1 - row) * m, m));
+        }
+
+        return NumOps.FromDouble(PredictRows(history, 1)[p][variable]);
+    }
+
+    private protected override string EstimatorName =>
+        _innovationCovariance.Rows > 0 ? "exact maximum likelihood"
+        : _residuals.Rows > 0 ? "Hannan-Rissanen regression"
+        : "least squares without a moving average";
+
     // The covariance of the Hannan-Rissanen regression's residuals, the likelihood search's starting covariance.
     private static double[,] ResidualCovariance(double[][] rows, double[][] design, double[] intercepts, double[][] ar, double[][] ma, int start, int m)
     {
