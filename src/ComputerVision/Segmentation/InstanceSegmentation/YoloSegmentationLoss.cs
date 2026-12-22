@@ -216,6 +216,7 @@ internal sealed class YoloSegmentationLoss<T>
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(raw.Boxes, null), 0));
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(raw.Coefficients, null), 0));
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(prototypes, null), 0));
+            if (semantic is not null) total = engine.TensorAdd(total, Scale(engine.ReduceSum(semantic, null), 0));
         }
         items = lossItems;
         return Scale(total, batch);
