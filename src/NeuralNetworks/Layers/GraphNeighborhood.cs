@@ -1,4 +1,16 @@
+using AiDotNet.Enums;
+
 namespace AiDotNet.NeuralNetworks.Layers;
+
+/// <summary>A graph layer that knows which neighbours a node collects from.</summary>
+internal interface IDirectedGraphLayer
+{
+    /// <summary>
+    /// How the layer reads the graph it is given. The graph of a training step (<see cref="GraphStepAdjacency{T}"/>) is
+    /// used as it is: the network has already turned it.
+    /// </summary>
+    GraphAggregationDirection AggregationDirection { get; }
+}
 
 /// <summary>
 /// Combines the features of a node's neighbours with operations the gradient tape records.
@@ -13,6 +25,21 @@ internal static class GraphNeighborhood<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     private static AiDotNet.Tensors.Engines.IEngine Engine => AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+
+    /// <summary>The graph whose row i lists the nodes that node i collects from.</summary>
+    /// <param name="adjacency">[nodes, nodes] or [batch, nodes, nodes], with entry [i, j] for an edge from i to j.</param>
+    /// <param name="direction">Which end of an edge collects.</param>
+    internal static Tensor<T> Directed(Tensor<T> adjacency, GraphAggregationDirection direction)
+    {
+        if (direction == GraphAggregationDirection.EdgeTargets) return adjacency;
+        var reversed = Engine.TensorPermute(adjacency, adjacency.Rank == 3 ? new[] { 0, 2, 1 } : new[] { 1, 0 }).Contiguous();
+        if (direction == GraphAggregationDirection.EdgeSources) return reversed;
+
+        // The larger weight only where both directions exist: next to a missing edge a negative weight is smaller than 0.
+        return Engine.TensorWhere(
+            Engine.TensorEquals(adjacency, NumOps.Zero), reversed,
+            Engine.TensorWhere(Engine.TensorEquals(reversed, NumOps.Zero), adjacency, Engine.TensorMax(adjacency, reversed)));
+    }
 
     /// <summary>The mean over the neighbours, weighted by the adjacency; zero for a row without any.</summary>
     internal static Tensor<T> Mean(Tensor<T> input, Tensor<T> adjacency)

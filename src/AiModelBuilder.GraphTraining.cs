@@ -101,7 +101,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var options = _graphTrainingOptions ?? new GraphTrainingOptions();
         var data = new GraphTrainingSet<T>(
             graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
-            network.PredictsWholeGraphs, graphLabels);
+            network.PredictsWholeGraphs, graphLabels, network.GraphForSampling);
         int graphBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
         long? maxSteps = ApplyTrainingLength(optimizer.GetOptions(), data.StepsPerEpoch(graphBatchSize), lengthSetElsewhere: false);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
@@ -196,7 +196,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 foreach (var batch in data.Batches(graphBatchSize, neighborsPerHop))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes);
+                    network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes, batch.IsSampled);
                     lossSum = numOps.Add(lossSum, network.GetLastLoss());
                     batches++;
                     if (++steps >= maxSteps) break;

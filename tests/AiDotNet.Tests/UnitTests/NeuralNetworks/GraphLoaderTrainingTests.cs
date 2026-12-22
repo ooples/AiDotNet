@@ -170,7 +170,7 @@ public class GraphLoaderTrainingTests
             var network = Create();
             var set = new GraphTrainingSet<double>(
                 [graph], new GraphTrainingOptions { HideHeldOutNodes = hide }, modelSeed: 1, hideHeldOutNodes: hide ?? true,
-                wholeGraphs: false, graphLabels: null);
+                wholeGraphs: false, graphLabels: null, graphForSampling: other => other);
             var (features, labels, predictions) = set.Evaluate(GraphSplit.Validation, network.Forward);
             var expected = graph.NodeLabels ?? throw new InvalidOperationException("no labels");
             for (int row = 0; row < 3; row++)

@@ -2543,6 +2543,7 @@ public static partial class LayerHelper<T>
                 useBias: options.UseBias,
                 poolingHiddenSize: options.PoolingHiddenSize,
                 lstmHiddenSize: options.LstmHiddenSize,
+                aggregationDirection: options.DirectionOfLayer(i, options.NumLayers),
                 activationFunction: isLast ? new IdentityActivation<T>() : new ReLUActivation<T>(),
                 initializationStrategy: null);
             inputWidth = width;
@@ -2672,6 +2673,7 @@ public static partial class LayerHelper<T>
                 options.NumMlpLayers,
                 options.NeighborPooling,
                 options.UseBatchNormalization,
+                options.DirectionOfLayer(i, options.NumLayers - 1),
                 activationFunction: null,
                 new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
             if (options.UseBatchNormalization)

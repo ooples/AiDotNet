@@ -40,7 +40,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
     Note = "Node features: the leading axis is the graph's nodes, sized by the installed adjacency matrix.")]
 [TensorLayout(TensorAxis.Other, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>
+public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>, IShapeContract, ICompiledBindingSource, IPrimaryWeightDeltaGraphLayer<T>, IDirectedGraphLayer
 {
     /// <inheritdoc />
     /// <remarks>
@@ -71,6 +71,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     private readonly int _numMlpLayers;
     private readonly GraphPooling _neighborPooling;
     private readonly bool _useBatchNormalization;
+    private readonly GraphAggregationDirection _aggregationDirection;
 
     private bool HasHiddenLayer => _numMlpLayers > 1;
 
@@ -140,7 +141,8 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         IActivationFunction<T>? activationFunction = null,
         IInitializationStrategy<T>? initializationStrategy = null)
         : this(inputFeatures, outputFeatures, mlpHiddenDim, learnEpsilon, epsilon, numMlpLayers: 2,
-            neighborPooling: GraphPooling.Sum, useBatchNormalization: false, activationFunction, initializationStrategy)
+            neighborPooling: GraphPooling.Sum, useBatchNormalization: false,
+            GraphAggregationDirection.EdgeTargets, activationFunction, initializationStrategy)
     {
     }
 
@@ -153,6 +155,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
     /// <param name="numMlpLayers">The number of linear maps in the MLP; 1 makes it a linear map.</param>
     /// <param name="neighborPooling">How the neighbours are combined: Sum, Mean or Max.</param>
     /// <param name="useBatchNormalization">Whether the MLP normalizes each hidden layer before its ReLU.</param>
+    /// <param name="aggregationDirection">Which neighbours a node collects from.</param>
     /// <param name="activationFunction">The activation after the MLP; null for none.</param>
     /// <param name="initializationStrategy">The weight initialization; null for the default.</param>
     internal GraphIsomorphismLayer(
@@ -164,6 +167,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         [LayerState] int numMlpLayers,
         [LayerState] GraphPooling neighborPooling,
         [LayerState] bool useBatchNormalization,
+        [LayerState] GraphAggregationDirection aggregationDirection,
         IActivationFunction<T>? activationFunction,
         IInitializationStrategy<T>? initializationStrategy)
         : base([inputFeatures], [outputFeatures], activationFunction ?? new IdentityActivation<T>())
@@ -186,6 +190,7 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
         _numMlpLayers = numMlpLayers;
         _neighborPooling = neighborPooling;
         _useBatchNormalization = useBatchNormalization;
+        _aggregationDirection = aggregationDirection;
         _epsilon = new Tensor<T>([1], new Vector<T>(new[] { NumOps.FromDouble(epsilon) }));
 
         _mlpWeights1 = new Tensor<T>([_inputFeatures, FirstWidth]);
@@ -225,6 +230,8 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
             RegisterSubLayer(_innerNorms[i]);
         }
     }
+
+    GraphAggregationDirection IDirectedGraphLayer.AggregationDirection => _aggregationDirection;
 
     /// <inheritdoc/>
     public void SetAdjacencyMatrix(Tensor<T> adjacencyMatrix)
@@ -272,6 +279,10 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
                 "Adjacency matrix must be set using SetAdjacencyMatrix before calling Forward.");
         }
 
+        var graph = GraphStepAdjacency<T>.IsStepData(_adjacencyMatrix)
+            ? _adjacencyMatrix
+            : GraphNeighborhood<T>.Directed(_adjacencyMatrix, _aggregationDirection);
+
         _originalInputShape = input._shape;
         int rank = input.Shape.Length;
 
@@ -306,23 +317,23 @@ public partial class GraphIsomorphismLayer<T> : LayerBase<T>, IGraphConvolutionL
 
         // Reshape adjacency matrix to match batch dimension if needed
         Tensor<T> adjForBatch;
-        if (_adjacencyMatrix.Shape.Length == 2 && batchSize == 1)
+        if (graph.Shape.Length == 2 && batchSize == 1)
         {
-            adjForBatch = Engine.Reshape(_adjacencyMatrix, [1, _adjacencyMatrix.Shape[0], _adjacencyMatrix.Shape[1]]);
+            adjForBatch = Engine.Reshape(graph, [1, graph.Shape[0], graph.Shape[1]]);
         }
-        else if (_adjacencyMatrix.Shape.Length == 2 && batchSize > 1)
+        else if (graph.Shape.Length == 2 && batchSize > 1)
         {
             // Tile adjacency matrix for batch
-            int adjN = _adjacencyMatrix.Shape[0];
+            int adjN = graph.Shape[0];
             // Each batch entry gets the leading [adjN, adjN] block (the whole matrix when square).
-            var square = _adjacencyMatrix.Shape[1] == adjN
-                ? _adjacencyMatrix
-                : Engine.TensorSlice(_adjacencyMatrix, new[] { 0, 0 }, new[] { adjN, adjN });
+            var square = graph.Shape[1] == adjN
+                ? graph
+                : Engine.TensorSlice(graph, new[] { 0, 0 }, new[] { adjN, adjN });
             adjForBatch = Engine.TensorTile(Engine.Reshape(square, [1, adjN, adjN]), new[] { batchSize, 1, 1 });
         }
         else
         {
-            adjForBatch = _adjacencyMatrix;
+            adjForBatch = graph;
         }
 
         var aggregated = Aggregate(processInput, adjForBatch);

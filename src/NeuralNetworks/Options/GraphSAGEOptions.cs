@@ -39,6 +39,7 @@ public class GraphSAGEOptions : GraphEncoderOptions
         Seed = other.Seed;
         AggregatorType = other.AggregatorType;
         NumLayers = other.NumLayers;
+        CopyDirectionsFrom(other);
         Normalize = other.Normalize;
         DropoutRate = other.DropoutRate;
         MaxGradNorm = other.MaxGradNorm;

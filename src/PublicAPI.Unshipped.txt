@@ -30371,3 +30371,11 @@ AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRateDecay
 AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.BatchSize.get -> int
 AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.BatchSize.set -> void
 override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.Enums.GraphAggregationDirection.Both = 0 -> AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.Enums.GraphAggregationDirection.EdgeSources = 2 -> AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.Enums.GraphAggregationDirection.EdgeTargets = 1 -> AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.Models.Options.GraphEncoderOptions.AggregationDirection.get -> AiDotNet.Enums.GraphAggregationDirection
+AiDotNet.Models.Options.GraphEncoderOptions.AggregationDirection.set -> void
+AiDotNet.Models.Options.GraphEncoderOptions.LayerAggregationDirections.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.GraphAggregationDirection>?
+AiDotNet.Models.Options.GraphEncoderOptions.LayerAggregationDirections.set -> void
