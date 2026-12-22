@@ -30289,3 +30289,51 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.Restore
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
 *REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureReportFailures(AiDotNet.Models.Options.ReportFailureOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureReportFailures(AiDotNet.Models.Options.ReportFailureOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.None = 0 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.Metrics = 1 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.ClusteringEvaluation = 2 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.FinancialEvaluation = 4 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.Drift = 8 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.ActiveLearning = 16 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.QueryStrategy = 32 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.ModelCompression = 64 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.TimeSeriesDecomposition = 128 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.Explanation = 256 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.AdversarialRobustness = 512 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.CertifiedRobustness = 1024 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.ContinualRetention = 2048 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.LossAttribution = 4096 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.QuantizationRetention = 8192 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.TrainingMonitorCheck = 16384 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.ExperimentRecord = 32768 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.BuildReport.All = 65535 -> AiDotNet.Enums.BuildReport
+AiDotNet.Enums.ReportFailureAction
+AiDotNet.Enums.ReportFailureAction.Stop = 0 -> AiDotNet.Enums.ReportFailureAction
+AiDotNet.Enums.ReportFailureAction.Continue = 1 -> AiDotNet.Enums.ReportFailureAction
+AiDotNet.Enums.ReportFailureAction.Retry = 2 -> AiDotNet.Enums.ReportFailureAction
+AiDotNet.Enums.ReportFailureAction.StopNow = 3 -> AiDotNet.Enums.ReportFailureAction
+AiDotNet.Interfaces.IReportFailureHandler
+AiDotNet.Interfaces.IReportFailureHandler.OnReportFailed(AiDotNet.Enums.BuildReport report, System.Exception! exception, int attempts) -> AiDotNet.Enums.ReportFailureAction
+AiDotNet.Models.Options.ReportFailureOptions
+AiDotNet.Models.Options.ReportFailureOptions.ReportFailureOptions() -> void
+AiDotNet.Models.Options.ReportFailureOptions.StopOn.get -> AiDotNet.Enums.BuildReport
+AiDotNet.Models.Options.ReportFailureOptions.StopOn.set -> void
+AiDotNet.Models.Options.ReportFailureOptions.Handler.get -> AiDotNet.Interfaces.IReportFailureHandler?
+AiDotNet.Models.Options.ReportFailureOptions.Handler.set -> void
+AiDotNet.Models.Options.ReportFailureOptions.MaxRetries.get -> int
+AiDotNet.Models.Options.ReportFailureOptions.MaxRetries.set -> void
+AiDotNet.Models.Options.ReportFailureOptions.MonitorCheckEveryNSteps.get -> int
+AiDotNet.Models.Options.ReportFailureOptions.MonitorCheckEveryNSteps.set -> void
+AiDotNet.Models.Options.ReportFailureOptions.AllRanksThrow.get -> bool
+AiDotNet.Models.Options.ReportFailureOptions.AllRanksThrow.set -> void
+AiDotNet.Models.Options.ReportFailureOptions.Validate() -> void
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.Report.get -> AiDotNet.Enums.BuildReport
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.Attempts.get -> int
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.Result.get -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>?
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.TrainingCompleted.get -> bool
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.HandlerException.get -> System.Exception?
+AiDotNet.Exceptions.ReportFailedException<T, TInput, TOutput>.FailedRank.get -> int?

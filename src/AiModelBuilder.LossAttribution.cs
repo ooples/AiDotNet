@@ -103,20 +103,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private LossAttributionMeasurement SafeMeasureLossAttribution(
         IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, TOutput? trainingTargets, LossAttributionRequest request)
     {
-        try
-        {
-            return ComputeLossAttribution(model, evalX, evalY, trainingTargets, request);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The loss attribution", ex);
-            return new LossAttributionMeasurement
+        string? failure = null;
+        if (TryReportPart(BuildReport.LossAttribution, "The loss attribution", null, () =>
             {
-                ModelName = model.GetType().Name,
-                EvaluationSplit = request.EvaluationSplit,
-                Error = $"{ex.GetType().Name}: {ex.Message}",
-            };
+                try
+                {
+                    return ComputeLossAttribution(model, evalX, evalY, trainingTargets, request);
+                }
+                catch (Exception ex)
+                {
+                    failure = $"{ex.GetType().Name}: {ex.Message}";
+                    throw;
+                }
+            }, out var measurement))
+        {
+            return measurement;
         }
+
+        return new LossAttributionMeasurement
+        {
+            ModelName = model.GetType().Name,
+            EvaluationSplit = request.EvaluationSplit,
+            Error = failure ?? "The measurement was skipped.",
+        };
     }
 
     // Builds the loss-attribution report that ProfilingConfig.EnableLossAttribution / EnableWeightEntropyCalorimeter /

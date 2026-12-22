@@ -29,7 +29,7 @@ namespace AiDotNetTests.IntegrationTests.Training;
 /// were set, else for the length the model's paper records, else for a general default that it reports. It used to return
 /// the last epoch, however much worse, and to train for 100 epochs without a word.
 /// </summary>
-public sealed class ReturnedEpochTests
+public sealed partial class ReturnedEpochTests
 {
     private const int Inputs = 3;
     private const int Rows = 40;

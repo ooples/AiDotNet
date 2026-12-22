@@ -60,6 +60,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// <summary>Wall-clock time elapsed since this bridge was created (training start).</summary>
         public TimeSpan Elapsed => DateTime.UtcNow - _start;
 
+        private long _steps;
+
         public EpochProgressBridge(
             AiModelBuilder<T, TInput, TOutput> owner,
             string? monitorSessionId,
@@ -111,6 +113,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             return shouldContinue;
         }
+
+        /// <summary>
+        /// Drives one completed optimizer step. Returns false when training should end here; the epoch it belongs to is
+        /// then scored and reported like any other, and <see cref="OnEpoch(int, T)"/> asks to stop.
+        /// </summary>
+        public bool OnStep() => _owner.ContinuesAfterStep(_monitorSessionId, ++_steps, 1, _owner._reportBackend);
     }
 
     /// <summary>
@@ -152,7 +160,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.Metrics, "The configured metric", result, () =>
         {
             var predicted = ConversionsHelper.ConvertToVector<T, TOutput>(testResult.Predictions);
             var actual = ConversionsHelper.ConvertToVector<T, TOutput>(testResult.Y);
@@ -196,11 +204,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     _configuredSimilarityMetric.GetType().Name,
                     _configuredSimilarityMetric.Calculate(predicted, actual));
             }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The configured metric", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -237,7 +241,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.ClusteringEvaluation, "The clustering evaluation", result, () =>
         {
             var data = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
             var labels = clustering.Labels ?? clustering.Predict(data);
@@ -273,11 +277,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             result.SetClusteringEvaluation(evaluation);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The clustering evaluation", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -306,7 +306,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.FinancialEvaluation, "The financial evaluation", result, () =>
         {
             var predicted = ConversionsHelper.ConvertToVector<T, TOutput>(testResult.Predictions);
             var actual = ConversionsHelper.ConvertToVector<T, TOutput>(testResult.Y);
@@ -315,6 +315,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (n < 3)
             {
                 // Need at least two return steps (differencing drops one) for the metrics to be defined.
+                if (_configuredFinancialMetric is not null)
+                    throw new ReportNotCoveredException("the test partition has fewer than 3 rows");
                 return;
             }
 
@@ -348,11 +350,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             result.SetFinancialEvaluation(evaluation);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The financial evaluation", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -383,7 +381,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.Drift, "The drift report", result, () =>
         {
             var trainPredicted = ConversionsHelper.ConvertToVector<T, TOutput>(optimizationResult.TrainingResult.Predictions);
             var trainActual = ConversionsHelper.ConvertToVector<T, TOutput>(optimizationResult.TrainingResult.Y);
@@ -401,11 +399,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             monitor.Prime(trainPredicted, trainActual);
             var report = monitor.Check(testPredicted, testActual);
             result.SetDriftMonitoring(report, monitor);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The drift report", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -431,7 +425,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.ActiveLearning, "The active-learning selection", result, () =>
         {
             if (_model is not IFullModel<T, Tensor<T>, Tensor<T>> tensorModel)
             {
@@ -454,11 +448,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var selection = new ActiveLearning.BatchActiveLearner<T>(_activeLearningDiversityWeight)
                 .Select(scores, representation, _activeLearningBatchSize, _configuredActiveLearningStrategy.Name, space);
             result.SetActiveLearningSelection(selection);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The active-learning selection", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -483,7 +473,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.QueryStrategy, "The query-strategy selection", result, () =>
         {
             if (_queryStrategyPool.Count == 0)
             {
@@ -502,11 +492,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var selection = new ActiveLearning.BatchActiveLearner<T>(_queryStrategyDiversityWeight)
                 .Select(scores, representation, _queryStrategyBatchSize, _configuredQueryStrategy.Name, space);
             result.SetActiveLearningSelection(selection);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The query-strategy selection", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -1093,6 +1079,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(firstEpoch + epoch);
                     AutoSaveDistillationCheckpoint(optimizer, firstEpoch + epoch, optimizerSteps, lastStepLoss);
+                    if (epochBridge is not null && !epochBridge.OnStep()) break;
                 }
                 }
                 finally
@@ -1585,31 +1572,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        if (!RunReport(BuildReport.Explanation, "The explanation faithfulness report", result, () =>
         {
             // Full-feature training inputs are the audit data; the score function reduces each row to the
             // model's selected features before predicting (perturbing a dropped feature then correctly
             // shows no effect). The test partition (TestResult.X) is not always populated for tabular
             // models, so prepared training data is the reliable source.
-            AiDotNet.Tensors.LinearAlgebra.Matrix<T>? testMatrix = null;
-            try
-            {
-                testMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ReportMissing("The explanation faithfulness report", ex, result);
-            }
-
+            var testMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
 
             // Use the TRAINED model (the optimizer's best solution), not the possibly-untrained _model.
             if (optimizationResult.BestSolution is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
-                || testMatrix is null || testMatrix.Rows == 0)
+                || testMatrix.Rows == 0)
             {
                 // Non-tabular models: surface the explainer for on-demand use; no uniform audit path.
-                ReportMissing("The explanation faithfulness report", "it covers models with a feature matrix as input only", result);
-                result.SetExplainability(_configuredModelExplainer, null);
-                return;
+                throw new ReportNotCoveredException("it covers models with a feature matrix as input only");
             }
 
             var numOps = MathHelper.GetNumericOperations<T>();
@@ -1635,9 +1611,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (width < 0)
             {
-                ReportMissing("The explanation faithfulness report", "the model accepted no number of feature columns", result);
-                result.SetExplainability(_configuredModelExplainer, null);
-                return;
+                throw new ReportNotCoveredException("the model accepted no number of feature columns");
             }
 
             int scoreWidth = width;
@@ -1677,10 +1651,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ExplainerName = _configuredModelExplainer.GetType().Name,
                 ModelImportanceFaithfulness = modelImportanceFaithfulness,
             });
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        }))
         {
-            ReportMissing("The explanation faithfulness report", ex, result);
             result.SetExplainability(_configuredModelExplainer, null);
         }
     }
@@ -1756,209 +1728,208 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.AdversarialRobustness, "The adversarial robustness report", result, () =>
         {
-            AiDotNet.Tensors.LinearAlgebra.Matrix<T>? dataMatrix = null;
-            AiDotNet.Tensors.LinearAlgebra.Vector<T>? labelVector = null;
             try
             {
-                dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
-                labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                RobustnessLogger.LogWarning(ex, "Robustness audit skipped: the data is not tabular.");
-                ReportMissing("The adversarial robustness report", ex, result);
-                dataMatrix = null;
-            }
-
-            // The audit measures the model the result predicts with: the defended model when adversarial training
-            // replaced it at build.
-            var auditedModel = result.Model ?? optimizationResult.BestSolution;
-            if (auditedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
-                || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
-                || labelVector.Length != dataMatrix.Rows)
-            {
-                ReportMissing("The adversarial robustness report", "it covers models with a feature matrix as input and one target per row only", result);
-                return;
-            }
-
-            var numOps = MathHelper.GetNumericOperations<T>();
-
-            // Probe the model's accepted input width (feature selection / intercept augmentation).
-            int width = -1;
-            var probeRow = GetRow(dataMatrix, 0);
-            for (int w = dataMatrix.Columns; w >= 1; w--)
-            {
+                AiDotNet.Tensors.LinearAlgebra.Matrix<T>? dataMatrix = null;
+                AiDotNet.Tensors.LinearAlgebra.Vector<T>? labelVector = null;
                 try
                 {
-                    var pm = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, w);
-                    for (int j = 0; j < w; j++) pm[0, j] = probeRow[j];
-                    _ = tabularModel.Predict(pm);
-                    width = w;
-                    break;
+                    dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
+                    labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    // Expected while probing: a width the model does not accept throws, and the next one is tried.
-                    System.Diagnostics.Trace.TraceInformation(
-                        $"Robustness audit: the model rejected a {w}-column probe ({ex.GetType().Name}: {ex.Message}).");
+                    RobustnessLogger.LogWarning(ex, "Robustness audit skipped: the data is not tabular.");
+                    throw new ReportNotCoveredException($"the data isn't tabular ({ex.Message})", ex);
                 }
-            }
 
-            if (width < 0)
-            {
-                ReportMissing("The adversarial robustness report", "the model accepted no number of feature columns", result);
-                return;
-            }
-
-            // Correctness band for regression: within a fraction of the label standard deviation.
-            double labelMean = 0;
-            for (int i = 0; i < labelVector.Length; i++) labelMean += numOps.ToDouble(labelVector[i]);
-            labelMean /= labelVector.Length;
-            double labelVar = 0;
-            for (int i = 0; i < labelVector.Length; i++) { double dv = numOps.ToDouble(labelVector[i]) - labelMean; labelVar += dv * dv; }
-            double tolerance = Math.Max(1e-9, 0.25 * Math.Sqrt(labelVar / Math.Max(1, labelVector.Length - 1)));
-
-            double PredictScalar(AiDotNet.Tensors.LinearAlgebra.Matrix<T> sample)
-            {
-                var reduced = FirstColumns(sample, width);
-                var outp = tabularModel.Predict(reduced);
-                return outp.Length > 0 ? numOps.ToDouble(outp[0]) : 0.0;
-            }
-
-            // Build per-sample inputs/labels in the attack's (TInput, TOutput) space (Matrix row / Vector), over the
-            // evaluation subset (RobustnessEvaluationSampleRatio).
-            var sampleIndices = RobustnessEvaluationIndices(dataMatrix.Rows);
-            int n = sampleIndices.Length;
-            var inputs = new TInput[n];
-            var labels = new TOutput[n];
-            var targets = new double[n];
-            var cleanCorrect = new bool[n];
-            for (int s = 0; s < n; s++)
-            {
-                int i = sampleIndices[s];
-                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
-                for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
-                var lbl = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
-                inputs[s] = (TInput)(object)sample;
-                labels[s] = (TOutput)(object)lbl;
-                targets[s] = numOps.ToDouble(labelVector[i]);
-                cleanCorrect[s] = Math.Abs(PredictScalar(sample) - targets[s]) <= tolerance;
-            }
-
-            double cleanAccuracy = cleanCorrect.Count(c => c) / (double)n;
-            var attackModel = (IFullModel<T, TInput, TOutput>)(object)tabularModel;
-            var baseEpsilons = attacks.Select(a => a.GetOptions().Epsilon).ToArray();
-            double baseEpsilon = baseEpsilons[0] > 0 ? baseEpsilons[0] : 0.1;
-            var budgets = RobustnessCurveBudgets(baseEpsilon);
-            double headline = budgets.OrderBy(b => Math.Abs(b - baseEpsilon)).First();
-            LogRobustnessStep("Robustness audit: {Attacks} attack(s), {Samples} samples, {Budgets} budgets.", attacks.Count, n, budgets.Length);
-
-            var curve = new List<AdversarialRobustness.RobustnessCurvePoint<T>>();
-            double robustAtBase = cleanAccuracy;
-            double successAtBase = 0;
-            double perturbSum = 0; int perturbCount = 0;
-            // Empirical robust accuracy is a worst-case measure: a sample must be correct on the clean input and
-            // remain correct for every attack tried up to the current budget. Counting adversarial correctness alone
-            // can incorrectly reward an attack that happens to repair a clean mistake.
-            var robustThroughBudget = cleanCorrect.ToArray();
-
-            try
-            {
-                foreach (double budget in budgets)
+                // The audit measures the model the result predicts with: the defended model when adversarial training
+                // replaced it at build.
+                var auditedModel = result.Model ?? optimizationResult.BestSolution;
+                if (auditedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
+                    || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
+                    || labelVector.Length != dataMatrix.Rows)
                 {
-                    bool atHeadline = Math.Abs(budget - headline) < 1e-12;
-                    var foolPerturbation = new double?[n];
-                    bool ran = false;
-                    foreach (var attack in attacks)
-                    {
-                        attack.GetOptions().Epsilon = budget;
-                        TInput[] adversarial;
-                        try { adversarial = attack.GenerateAdversarialBatch(inputs, labels, attackModel); }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            // The attack could not run (e.g. its predict contract does not fit the model).
-                            RobustnessLogger.LogWarning(ex, "Robustness audit: {Attack} failed at budget {Budget}.", attack.GetType().Name, budget);
-                            ReportMissing($"The attack {attack.GetType().Name} in the adversarial robustness report", ex, result);
-                            continue;
-                        }
+                    throw new ReportNotCoveredException("it covers models with a feature matrix as input and one target per row only");
+                }
 
-                        ran = true;
-                        for (int i = 0; i < n; i++)
+                var numOps = MathHelper.GetNumericOperations<T>();
+
+                // Probe the model's accepted input width (feature selection / intercept augmentation).
+                int width = -1;
+                var probeRow = GetRow(dataMatrix, 0);
+                for (int w = dataMatrix.Columns; w >= 1; w--)
+                {
+                    try
+                    {
+                        var pm = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, w);
+                        for (int j = 0; j < w; j++) pm[0, j] = probeRow[j];
+                        _ = tabularModel.Predict(pm);
+                        width = w;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // Expected while probing: a width the model does not accept throws, and the next one is tried.
+                        System.Diagnostics.Trace.TraceInformation(
+                            $"Robustness audit: the model rejected a {w}-column probe ({ex.GetType().Name}: {ex.Message}).");
+                    }
+                }
+
+                if (width < 0)
+                {
+                    throw new ReportNotCoveredException("the model accepted no number of feature columns");
+                }
+
+                // Correctness band for regression: within a fraction of the label standard deviation.
+                double labelMean = 0;
+                for (int i = 0; i < labelVector.Length; i++) labelMean += numOps.ToDouble(labelVector[i]);
+                labelMean /= labelVector.Length;
+                double labelVar = 0;
+                for (int i = 0; i < labelVector.Length; i++) { double dv = numOps.ToDouble(labelVector[i]) - labelMean; labelVar += dv * dv; }
+                double tolerance = Math.Max(1e-9, 0.25 * Math.Sqrt(labelVar / Math.Max(1, labelVector.Length - 1)));
+
+                double PredictScalar(AiDotNet.Tensors.LinearAlgebra.Matrix<T> sample)
+                {
+                    var reduced = FirstColumns(sample, width);
+                    var outp = tabularModel.Predict(reduced);
+                    return outp.Length > 0 ? numOps.ToDouble(outp[0]) : 0.0;
+                }
+
+                // Build per-sample inputs/labels in the attack's (TInput, TOutput) space (Matrix row / Vector), over the
+                // evaluation subset (RobustnessEvaluationSampleRatio).
+                var sampleIndices = RobustnessEvaluationIndices(dataMatrix.Rows);
+                int n = sampleIndices.Length;
+                var inputs = new TInput[n];
+                var labels = new TOutput[n];
+                var targets = new double[n];
+                var cleanCorrect = new bool[n];
+                for (int s = 0; s < n; s++)
+                {
+                    int i = sampleIndices[s];
+                    var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
+                    for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
+                    var lbl = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
+                    inputs[s] = (TInput)(object)sample;
+                    labels[s] = (TOutput)(object)lbl;
+                    targets[s] = numOps.ToDouble(labelVector[i]);
+                    cleanCorrect[s] = Math.Abs(PredictScalar(sample) - targets[s]) <= tolerance;
+                }
+
+                double cleanAccuracy = cleanCorrect.Count(c => c) / (double)n;
+                var attackModel = (IFullModel<T, TInput, TOutput>)(object)tabularModel;
+                var baseEpsilons = attacks.Select(a => a.GetOptions().Epsilon).ToArray();
+                double baseEpsilon = baseEpsilons[0] > 0 ? baseEpsilons[0] : 0.1;
+                var budgets = RobustnessCurveBudgets(baseEpsilon);
+                double headline = budgets.OrderBy(b => Math.Abs(b - baseEpsilon)).First();
+                LogRobustnessStep("Robustness audit: {Attacks} attack(s), {Samples} samples, {Budgets} budgets.", attacks.Count, n, budgets.Length);
+
+                var curve = new List<AdversarialRobustness.RobustnessCurvePoint<T>>();
+                double robustAtBase = cleanAccuracy;
+                double successAtBase = 0;
+                double perturbSum = 0; int perturbCount = 0;
+                // Empirical robust accuracy is a worst-case measure: a sample must be correct on the clean input and
+                // remain correct for every attack tried up to the current budget. Counting adversarial correctness alone
+                // can incorrectly reward an attack that happens to repair a clean mistake.
+                var robustThroughBudget = cleanCorrect.ToArray();
+
+                try
+                {
+                    foreach (double budget in budgets)
+                    {
+                        bool atHeadline = Math.Abs(budget - headline) < 1e-12;
+                        var foolPerturbation = new double?[n];
+                        bool ran = false;
+                        foreach (var attack in attacks)
                         {
-                            var advInput = adversarial[i];
-                            if (advInput is null)
+                            attack.GetOptions().Epsilon = budget;
+                            if (!TryReportPart(BuildReport.AdversarialRobustness,
+                                    $"The attack {attack.GetType().Name} in the adversarial robustness report", result,
+                                    () => attack.GenerateAdversarialBatch(inputs, labels, attackModel), out var adversarial))
                             {
-                                robustThroughBudget[i] = false;
+                                // The attack could not run (e.g. its predict contract does not fit the model).
+                                RobustnessLogger.LogWarning("Robustness audit: {Attack} failed at budget {Budget}.", attack.GetType().Name, budget);
                                 continue;
                             }
 
-                            var adv = (AiDotNet.Tensors.LinearAlgebra.Matrix<T>)(object)advInput;
-                            bool advCorrect = Math.Abs(PredictScalar(adv) - targets[i]) <= tolerance;
-                            robustThroughBudget[i] = robustThroughBudget[i] && advCorrect;
-                            if (atHeadline && cleanCorrect[i] && !advCorrect && foolPerturbation[i] is null
-                                && attack.CalculatePerturbation(inputs[i], advInput) is AiDotNet.Tensors.LinearAlgebra.Matrix<T> perturbation)
+                            ran = true;
+                            for (int i = 0; i < n; i++)
                             {
-                                foolPerturbation[i] = FrobeniusNorm(perturbation, numOps);
+                                var advInput = adversarial[i];
+                                if (advInput is null)
+                                {
+                                    robustThroughBudget[i] = false;
+                                    continue;
+                                }
+
+                                var adv = (AiDotNet.Tensors.LinearAlgebra.Matrix<T>)(object)advInput;
+                                bool advCorrect = Math.Abs(PredictScalar(adv) - targets[i]) <= tolerance;
+                                robustThroughBudget[i] = robustThroughBudget[i] && advCorrect;
+                                if (atHeadline && cleanCorrect[i] && !advCorrect && foolPerturbation[i] is null
+                                    && attack.CalculatePerturbation(inputs[i], advInput) is AiDotNet.Tensors.LinearAlgebra.Matrix<T> perturbation)
+                                {
+                                    foolPerturbation[i] = FrobeniusNorm(perturbation, numOps);
+                                }
+                            }
+                        }
+
+                        if (!ran)
+                        {
+                            break; // no attack could run at this budget: stop the sweep.
+                        }
+
+                        double robustAcc = robustThroughBudget.Count(r => r) / (double)n;
+                        curve.Add(new AdversarialRobustness.RobustnessCurvePoint<T> { Epsilon = budget, RobustAccuracy = robustAcc });
+                        if (atHeadline)
+                        {
+                            robustAtBase = robustAcc;
+                            int clean = cleanCorrect.Count(c => c);
+                            int flipped = Enumerable.Range(0, n).Count(i => cleanCorrect[i] && !robustThroughBudget[i]);
+                            successAtBase = clean > 0 ? flipped / (double)clean : 0;
+                            foreach (var p in foolPerturbation)
+                            {
+                                if (p.HasValue) { perturbSum += p.Value; perturbCount++; }
                             }
                         }
                     }
-
-                    if (!ran)
-                    {
-                        break; // no attack could run at this budget: stop the sweep.
-                    }
-
-                    double robustAcc = robustThroughBudget.Count(r => r) / (double)n;
-                    curve.Add(new AdversarialRobustness.RobustnessCurvePoint<T> { Epsilon = budget, RobustAccuracy = robustAcc });
-                    if (atHeadline)
-                    {
-                        robustAtBase = robustAcc;
-                        int clean = cleanCorrect.Count(c => c);
-                        int flipped = Enumerable.Range(0, n).Count(i => cleanCorrect[i] && !robustThroughBudget[i]);
-                        successAtBase = clean > 0 ? flipped / (double)clean : 0;
-                        foreach (var p in foolPerturbation)
-                        {
-                            if (p.HasValue) { perturbSum += p.Value; perturbCount++; }
-                        }
-                    }
                 }
-            }
-            finally
-            {
-                for (int a = 0; a < attacks.Count; a++)
+                finally
                 {
-                    attacks[a].GetOptions().Epsilon = baseEpsilons[a]; // restore
+                    for (int a = 0; a < attacks.Count; a++)
+                    {
+                        attacks[a].GetOptions().Epsilon = baseEpsilons[a]; // restore
+                    }
                 }
+
+                if (curve.Count == 0)
+                {
+                    return; // attack never ran successfully.
+                }
+
+                bool sweepAvailable = curve.Count > 1 && curve.Select(p => p.RobustAccuracy).Distinct().Count() > 1;
+                double auc = curve.Average(p => p.RobustAccuracy);
+
+                result.SetAdversarialRobustnessReport(new AdversarialRobustness.AdversarialRobustnessReport<T>
+                {
+                    AttackName = string.Join("+", attacks.Select(a => a.GetType().Name)),
+                    CleanAccuracy = cleanAccuracy,
+                    RobustAccuracy = robustAtBase,
+                    CleanVsRobustGap = cleanAccuracy - robustAtBase,
+                    AttackSuccessRate = successAtBase,
+                    MeanPerturbationToFool = perturbCount > 0 ? perturbSum / perturbCount : 0,
+                    RobustnessCurve = curve,
+                    RobustAccuracyAuc = auc,
+                    SweepAvailable = sweepAvailable,
+                });
             }
-
-            if (curve.Count == 0)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                return; // attack never ran successfully.
+                RobustnessLogger.LogWarning(ex, "Adversarial robustness could not be computed; AiModelResult.AdversarialRobustness is null.");
+                throw;
             }
-
-            bool sweepAvailable = curve.Count > 1 && curve.Select(p => p.RobustAccuracy).Distinct().Count() > 1;
-            double auc = curve.Average(p => p.RobustAccuracy);
-
-            result.SetAdversarialRobustnessReport(new AdversarialRobustness.AdversarialRobustnessReport<T>
-            {
-                AttackName = string.Join("+", attacks.Select(a => a.GetType().Name)),
-                CleanAccuracy = cleanAccuracy,
-                RobustAccuracy = robustAtBase,
-                CleanVsRobustGap = cleanAccuracy - robustAtBase,
-                AttackSuccessRate = successAtBase,
-                MeanPerturbationToFool = perturbCount > 0 ? perturbSum / perturbCount : 0,
-                RobustnessCurve = curve,
-                RobustAccuracyAuc = auc,
-                SweepAvailable = sweepAvailable,
-            });
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            RobustnessLogger.LogWarning(ex, "Adversarial robustness could not be computed; AiModelResult.AdversarialRobustness is null.");
-            ReportMissing("The adversarial robustness report", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -1986,75 +1957,76 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.CertifiedRobustness, "The certified robustness report", result, () =>
         {
-            AiDotNet.Tensors.LinearAlgebra.Matrix<T>? dataMatrix = null;
-            AiDotNet.Tensors.LinearAlgebra.Vector<T>? labelVector = null;
             try
             {
-                dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
-                labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
+                AiDotNet.Tensors.LinearAlgebra.Matrix<T>? dataMatrix = null;
+                AiDotNet.Tensors.LinearAlgebra.Vector<T>? labelVector = null;
+                try
+                {
+                    dataMatrix = ConversionsHelper.ConvertToMatrix<T, TInput>(preparedX);
+                    labelVector = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    RobustnessLogger.LogWarning(ex, "Certification skipped: the data is not tabular.");
+                    throw new ReportNotCoveredException($"the data isn't tabular ({ex.Message})", ex);
+                }
+
+                var certifiedModel = result.Model ?? optimizationResult.BestSolution;
+                if (certifiedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
+                    || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
+                    || labelVector.Length != dataMatrix.Rows)
+                {
+                    throw new ReportNotCoveredException("it covers models with a feature matrix as input and one target per row only");
+                }
+
+                var sampleIndices = RobustnessEvaluationIndices(dataMatrix.Rows);
+                int n = sampleIndices.Length;
+                var inputs = new TInput[n];
+                var labels = new TOutput[n];
+                for (int s = 0; s < n; s++)
+                {
+                    int i = sampleIndices[s];
+                    var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
+                    for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
+                    inputs[s] = (TInput)(object)sample;
+                    labels[s] = (TOutput)(object)new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
+                }
+
+                var numOps = MathHelper.GetNumericOperations<T>();
+                // Certify at the empirical attack's budget so the two bounds are comparable; else a default.
+                var auditAttack = RobustnessAuditAttacks().FirstOrDefault();
+                double radius = auditAttack is not null && auditAttack.GetOptions().Epsilon > 0
+                    ? auditAttack.GetOptions().Epsilon
+                    : 0.1;
+
+                LogRobustnessStep("Certification: {Defense} at radius {Radius} over {Samples} samples.", certifiedDefense.GetType().Name, radius, n);
+                var certModel = (IFullModel<T, TInput, TOutput>)(object)tabularModel;
+                var metrics = certifiedDefense.EvaluateCertifiedAccuracy(inputs, labels, certModel, numOps.FromDouble(radius));
+
+                // Sandwich: certified accuracy (lower bound) vs the empirical robust accuracy (upper bound) at
+                // the same budget, when the adversarial attack audit is available.
+                double? empirical = result.AdversarialRobustness?.RobustAccuracy;
+                bool sandwich = empirical.HasValue;
+
+                result.SetCertifiedRobustnessReport(new AdversarialRobustness.CertifiedRobustnessReport<T>
+                {
+                    DefenseName = certifiedDefense.GetType().Name,
+                    RadiusUsed = radius,
+                    Metrics = metrics,
+                    EmpiricalRobustAccuracy = empirical,
+                    CertifiedEmpiricalGap = empirical.HasValue ? empirical.Value - metrics.CertifiedAccuracy : (double?)null,
+                    SandwichAvailable = sandwich,
+                });
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                RobustnessLogger.LogWarning(ex, "Certification skipped: the data is not tabular.");
-                ReportMissing("The certified robustness report", ex, result);
-                dataMatrix = null;
+                RobustnessLogger.LogWarning(ex, "Certified robustness could not be computed; AiModelResult.CertifiedRobustness is null.");
+                throw;
             }
-
-            var certifiedModel = result.Model ?? optimizationResult.BestSolution;
-            if (certifiedModel is not IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>> tabularModel
-                || dataMatrix is null || labelVector is null || dataMatrix.Rows == 0
-                || labelVector.Length != dataMatrix.Rows)
-            {
-                ReportMissing("The certified robustness report", "it covers models with a feature matrix as input and one target per row only", result);
-                return;
-            }
-
-            var sampleIndices = RobustnessEvaluationIndices(dataMatrix.Rows);
-            int n = sampleIndices.Length;
-            var inputs = new TInput[n];
-            var labels = new TOutput[n];
-            for (int s = 0; s < n; s++)
-            {
-                int i = sampleIndices[s];
-                var sample = new AiDotNet.Tensors.LinearAlgebra.Matrix<T>(1, dataMatrix.Columns);
-                for (int j = 0; j < dataMatrix.Columns; j++) sample[0, j] = dataMatrix[i, j];
-                inputs[s] = (TInput)(object)sample;
-                labels[s] = (TOutput)(object)new AiDotNet.Tensors.LinearAlgebra.Vector<T>(1) { [0] = labelVector[i] };
-            }
-
-            var numOps = MathHelper.GetNumericOperations<T>();
-            // Certify at the empirical attack's budget so the two bounds are comparable; else a default.
-            var auditAttack = RobustnessAuditAttacks().FirstOrDefault();
-            double radius = auditAttack is not null && auditAttack.GetOptions().Epsilon > 0
-                ? auditAttack.GetOptions().Epsilon
-                : 0.1;
-
-            LogRobustnessStep("Certification: {Defense} at radius {Radius} over {Samples} samples.", certifiedDefense.GetType().Name, radius, n);
-            var certModel = (IFullModel<T, TInput, TOutput>)(object)tabularModel;
-            var metrics = certifiedDefense.EvaluateCertifiedAccuracy(inputs, labels, certModel, numOps.FromDouble(radius));
-
-            // Sandwich: certified accuracy (lower bound) vs the empirical robust accuracy (upper bound) at
-            // the same budget, when the adversarial attack audit is available.
-            double? empirical = result.AdversarialRobustness?.RobustAccuracy;
-            bool sandwich = empirical.HasValue;
-
-            result.SetCertifiedRobustnessReport(new AdversarialRobustness.CertifiedRobustnessReport<T>
-            {
-                DefenseName = certifiedDefense.GetType().Name,
-                RadiusUsed = radius,
-                Metrics = metrics,
-                EmpiricalRobustAccuracy = empirical,
-                CertifiedEmpiricalGap = empirical.HasValue ? empirical.Value - metrics.CertifiedAccuracy : (double?)null,
-                SandwichAvailable = sandwich,
-            });
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            RobustnessLogger.LogWarning(ex, "Certified robustness could not be computed; AiModelResult.CertifiedRobustness is null.");
-            ReportMissing("The certified robustness report", ex, result);
-        }
+        });
     }
 
     /// <summary>
@@ -2082,13 +2054,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.ModelCompression, "The model compression report", result, () =>
         {
             if (optimizationResult.BestSolution is not IFullModel<T, TInput, TOutput> model
                 || model is not IParameterizable<T, TInput, TOutput> parameterizable
                 || parameterizable.ParameterCount <= 0)
             {
-                return; // nothing to compress (e.g. trees / clustering expose no trainable weights).
+                throw new ReportNotCoveredException("the model has no trainable weights to compress");
             }
 
             var numOps = MathHelper.GetNumericOperations<T>();
@@ -2096,21 +2068,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int len = original.Length;
             if (len == 0)
             {
-                return;
+                throw new ReportNotCoveredException("the model has no trainable weights to compress");
             }
 
             // Baseline predictive loss (RMSE on the prepared data) of the uncompressed, trained model.
             var targets = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY);
             if (targets.Length == 0)
             {
-                ReportMissing("The model compression report", "there are no targets to score the compressed model on", result);
-                return;
+                throw new ReportNotCoveredException("there are no targets to score the compressed model on");
             }
 
             double baselineLoss = PredictionRmse(model, preparedX, targets, numOps);
             if (double.IsNaN(baselineLoss))
             {
-                return;
+                throw new InvalidOperationException("The model's predictions can't be compared with the targets.");
             }
 
             // Rank weights by magnitude ascending: compress the least important (smallest) first.
@@ -2140,21 +2111,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var sub = new AiDotNet.Tensors.LinearAlgebra.Vector<T>(k);
                 for (int i = 0; i < k; i++) sub[i] = original[order[i]];
 
-                (AiDotNet.Tensors.LinearAlgebra.Vector<T> compressed, ICompressionMetadata<T> meta) packed;
-                try { packed = _configuredModelCompressionStrategy.Compress(sub); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ReportMissing(point, ex, result);
-                    continue;
-                }
+                if (!TryReportPart(BuildReport.ModelCompression, point, result, () => _configuredModelCompressionStrategy.Compress(sub), out var packed)) continue;
 
-                AiDotNet.Tensors.LinearAlgebra.Vector<T> decompressed;
-                try { decompressed = _configuredModelCompressionStrategy.Decompress(packed.compressed, packed.meta); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ReportMissing(point, ex, result);
-                    continue;
-                }
+
+                if (!TryReportPart(BuildReport.ModelCompression, point, result, () => _configuredModelCompressionStrategy.Decompress(packed.compressedWeights, packed.metadata), out var decompressed)) continue;
+
                 if (decompressed.Length != k) continue;
 
                 // Scatter the decompressed weights back over the compressed positions; keep the rest exact.
@@ -2170,24 +2131,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 double reconstructionError = Math.Sqrt(sqErr / len);
 
-                long compressedBytes;
-                try { compressedBytes = _configuredModelCompressionStrategy.GetCompressedSize(packed.compressed, packed.meta); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ReportMissing(point, ex, result);
-                    continue;
-                }
+                if (!TryReportPart(BuildReport.ModelCompression, point, result, () => _configuredModelCompressionStrategy.GetCompressedSize(packed.compressedWeights, packed.metadata), out var compressedBytes)) continue;
+
                 compressedBytes += (long)(len - k) * bytesPerElement; // the exact remainder still costs bytes.
                 double ratio = _configuredModelCompressionStrategy.CalculateCompressionRatio(originalBytes, Math.Max(1, compressedBytes));
 
                 // Rebuild the model from the (partially) compressed weights and re-evaluate for real.
-                double compressedLoss;
-                try { compressedLoss = PredictionRmse(parameterizable.WithParameters(mixed), preparedX, targets, numOps); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ReportMissing(point, ex, result);
-                    continue;
-                }
+                if (!TryReportPart(BuildReport.ModelCompression, point, result, () => PredictionRmse(parameterizable.WithParameters(mixed), preparedX, targets, numOps), out var compressedLoss)) continue;
+
 
                 if (double.IsNaN(compressedLoss)) continue;
 
@@ -2281,11 +2232,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 RetentionTolerance = retentionTolerance,
                 SweepAvailable = frontier.Count > 1,
             });
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The model compression report", ex, result);
-        }
+        });
     }
 
     /// <summary>A compressed model's headline metrics at one operating point.</summary>
@@ -2336,21 +2283,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        try
+        RunReport(BuildReport.TimeSeriesDecomposition, "The time-series decomposition report", result, () =>
         {
             var numOps = MathHelper.GetNumericOperations<T>();
 
             // Prefer re-decomposing the model's own target series; fall back to the configured instance.
             var source = DecompositionMethods.TimeSeriesDecomposition.DecompositionAnalysisSource.ConfiguredInstance;
             ITimeSeriesDecomposition<T> decomposition = _configuredTimeSeriesDecomposition;
-            AiDotNet.Tensors.LinearAlgebra.Vector<T>? target = null;
-            try { target = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ReportMissing("The decomposition of the training target", ex, result);
-            }
-
-            if (target is not null && target.Length >= 8)
+            if (TryReportPart(BuildReport.TimeSeriesDecomposition, "The decomposition of the training target", result,
+                    () => ConversionsHelper.ConvertToVector<T, TOutput>(preparedY), out var target)
+                && target.Length >= 8)
             {
                 var redecomposed = TryRedecompose(_configuredTimeSeriesDecomposition, target);
                 if (redecomposed is not null)
@@ -2364,7 +2306,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             int n = series.Length;
             if (n < 4)
             {
-                return;
+                throw new ReportNotCoveredException("the series has fewer than 4 values");
             }
 
             var present = new List<DecompositionComponentType>();
@@ -2480,11 +2422,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ForecastSkill = forecastSkill,
                 ForecastEvaluated = forecastEvaluated,
             });
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The time-series decomposition report", ex, result);
-        }
+        });
     }
 
     /// <summary>Re-instantiates a decomposition of the same concrete type over a new series, or null if not possible.</summary>
@@ -2677,14 +2615,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var taskData = BuildContinualTaskDataset(xTrain, yTrain);
         _continualLearningTaskResult = learner.LearnTask(taskData);
 
-        try
-        {
-            _continualLearningRetention = learner.EvaluateAllTasks();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The continual-learning retention report", ex);
-        }
+        RunReport(BuildReport.ContinualRetention, "The continual-learning retention report", null,
+            () => _continualLearningRetention = learner.EvaluateAllTasks());
     }
 
     /// <summary>
@@ -3273,20 +3205,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // (e) Consult the monitor's NaN/divergence/stall detector.
-        if (_trainingMonitor is not null && monitorSessionId is not null)
+        if (_stepStopReason is null && _trainingMonitor is not null && monitorSessionId is not null)
         {
-            List<string> issues;
-            try { issues = _trainingMonitor.CheckForIssues(monitorSessionId); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                issues = new List<string>();
-                ReportMissing("The training monitor's check for issues", ex);
-            }
+            var issues = CheckMonitorForIssues(monitorSessionId);
             if (issues.Count > 0)
             {
                 shouldContinue = false;
                 stopReason ??= $"training monitor reported issue(s) at epoch {epoch}: {string.Join("; ", issues)}";
             }
+        }
+
+        // (f) A check between two steps, or a failed report, asked to stop.
+        if (StopsAfterEpoch(epoch, totalEpochs) is { } requested)
+        {
+            shouldContinue = false;
+            stopReason ??= requested;
         }
 
         return shouldContinue;
@@ -3393,6 +3326,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             distBackend.Initialize();
         }
+        _reportBackend = distBackend;
 
         IStreamingDataLoader<T, TInput, TOutput> rawLoader =
             (streamingLoader as Data.Loaders.DistributedStreamingDataLoader<T, TInput, TOutput>)?.InnerLoader
@@ -4436,6 +4370,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             lastCheckpointStep = globalStep;
                         }
 
+                        if (!ContinuesAfterStep(streamingMonitorSessionId, globalStep, globalStep - stepBefore, distBackend))
+                        {
+                            break;
+                        }
+
                         if (streamingOptions?.MaxSteps is long budget && globalStep >= budget)
                         {
                             stepBudgetReached = true;
@@ -4445,6 +4384,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     // Flush any partial gradient-accumulation buffer collected at the tail of the epoch.
                     if (!stepBudgetReached
+                        && _stepStopReason is null
                         && accumulatedMicroBatches > 0
                         && (microBatchBuffer is not null || distillationAccumulator is not null)
                         && _model is NeuralNetworks.NeuralNetworkBase<T> flushNn)
@@ -4500,7 +4440,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                     // The same for a model the loop steps itself: the micro-batches left at the end of the epoch make
                     // one last, smaller update, which is a step like any other.
-                    if (!stepBudgetReached && gradientStepState.MicroBatches > 0)
+                    if (!stepBudgetReached && _stepStopReason is null && gradientStepState.MicroBatches > 0)
                     {
                         T tailLoss;
                         var tailQatStep = streamingQat?.BeginStep(_model);
@@ -4821,17 +4761,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             TInput? lossAttributionX = default;
             TOutput? lossAttributionY = default;
-            string? lossAttributionReason;
-            try
+            string? lossAttributionReason = null;
+            for (int attempts = 1; ; attempts++)
             {
-                (lossAttributionX, lossAttributionY, lossAttributionReason) =
-                    await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Diagnostics never fail the build: the stream-trained model is returned without the token sections.
-                lossAttributionReason = $"Reading the streaming validation data failed ({ex.GetType().Name}: {ex.Message}); the token-level sections were not measured.";
-                ReportMissing("The token sections of the loss attribution", ex);
+                try
+                {
+                    (lossAttributionX, lossAttributionY, lossAttributionReason) =
+                        await CollectStreamingLossAttributionDataAsync().ConfigureAwait(false);
+                    break;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (RetryAfterFailure(BuildReport.LossAttribution, "The token sections of the loss attribution", ex, attempts))
+                        continue;
+
+                    lossAttributionReason = $"Reading the streaming validation data failed ({ex.GetType().Name}: {ex.Message}); the token-level sections were not measured.";
+                    break;
+                }
             }
 
             MeasureLossAttribution(
@@ -5142,6 +5088,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 lossSum = AddLossScalars(lossSum, neuralNetwork.GetLastLoss());
                 batches++;
                 iterations++;
+                if (epochBridge is not null && !epochBridge.OnStep()) break;
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
@@ -6030,6 +5977,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Use provided backend or default to InMemory for single-process
             var backend = _distributedBackend ?? new DistributedTraining.InMemoryCommunicationBackend<T>(rank: 0, worldSize: 1);
 
+            _reportBackend = backend.WorldSize > 1 ? backend : null;
+
             // Use provided configuration or create default from backend
             var shardingConfig = _distributedConfiguration ?? new DistributedTraining.ShardingConfiguration<T>(backend);
 
@@ -6509,21 +6458,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Link data version to experiment run for full traceability
             if (_dataVersionControl is not null && dataVersionHash is not null)
             {
-                try
-                {
-                    var datasetName = $"training-data-{model.GetType().Name}";
+                string linkedRunId = experimentRunId;
+                RunReport(BuildReport.ExperimentRecord, "The link from the data version to the experiment run", null, () =>
                     _dataVersionControl.LinkDatasetToRun(
-                        datasetName: datasetName,
+                        datasetName: $"training-data-{model.GetType().Name}",
                         versionHash: dataVersionHash,
-                        runId: experimentRunId,
-                        modelId: null); // Model ID will be set after registry
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ReportMissing("The link from the data version to the experiment run", ex);
-                }
+                        runId: linkedRunId,
+                        modelId: null)); // Model ID will be set after registry
             }
         }
+
+        ThrowIfStoppedBeforeTraining();
 
         // Start training monitor session
         if (_trainingMonitor is not null)
@@ -6684,7 +6629,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // training path is left completely untouched: no bridge allocated, no hook registered,
         // no callbacks invoked, and no per-epoch work — so its behaviour and timing are
         // byte-for-byte identical to a build without this feature.
-        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null;
+        // Processes that train together agree on every stop, so a process without a monitor of its own takes part too.
+        bool trainingObservabilityEnabled = _trainingCallbacks.Count > 0 || _trainingMonitor is not null
+            || (_activeReportOptions is not null && _reportBackend is not null);
         int totalPlannedEpochs = 0;
         EpochProgressBridge? epochBridge = null;
         if (trainingObservabilityEnabled)
@@ -6989,6 +6936,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (epochBridge is { EpochsObserved: 0 })
                 {
                     epochBridge.OnEpoch(0, trainErrorStats.MSE);
+                    _trainingCutShort = false; // fitted in one go: there was nothing left to stop
                 }
 
                 // trainPredOutput is already TOutput from model.Predict
@@ -7260,6 +7208,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (epochBridge is not null && finalOptimizer is OptimizerBase<T, TInput, TOutput> epochHookOptimizer)
                 {
                     epochHookOptimizer.SetEpochProgressCallback(epochBridge.OnEpoch);
+                    if (epochHookOptimizer is GradientBasedOptimizerBase<T, TInput, TOutput> stepHook)
+                        stepHook.ContinueAfterStep = epochBridge.OnStep;
                     try
                     {
                         // Zero-alloc training scope (#1804): reuse Engine-op scratch across steps.
@@ -7269,6 +7219,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     finally
                     {
                         epochHookOptimizer.SetEpochProgressCallback(null);
+                        if (epochHookOptimizer is GradientBasedOptimizerBase<T, TInput, TOutput> hooked)
+                            hooked.ContinueAfterStep = null;
                     }
                 }
                 else
@@ -7476,7 +7428,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // Build hyperparameters dictionary from optimizer options for result tracking
         var hyperparameters = new Dictionary<string, object>();
-        try
+        RunReport(BuildReport.ExperimentRecord, "Part of the hyperparameter record", null, () =>
         {
             var opts = finalOptimizer.GetOptions();
             hyperparameters["max_iterations"] = opts.MaxIterations;
@@ -7484,11 +7436,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             hyperparameters["early_stopping_patience"] = opts.EarlyStoppingPatience;
             hyperparameters["model_type"] = model.GetType().Name;
             hyperparameters["optimizer_type"] = finalOptimizer.GetType().Name;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("Part of the hyperparameter record", ex);
-        }
+        });
 
         // Build training metrics history from optimization result
         var trainingMetricsHistory = new Dictionary<string, List<double>>();

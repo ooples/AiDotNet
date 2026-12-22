@@ -1820,7 +1820,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             dropLast: GradientOptions.DropLastBatch,
             seed: GradientOptions.Seed,
             sampler: GradientOptions.DataSampler,
-            epoch: epoch);
+            epoch: epoch) { ContinueAfterStep = ContinueAfterStep };
         // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
         // training set starts a new fit, so a data-parallel total derived from it is computed again once.
         object? previousInputData = null;
@@ -1872,8 +1872,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             dropLast: GradientOptions.DropLastBatch,
             seed: GradientOptions.Seed,
             sampler: sampler,
-            epoch: epoch);
+            epoch: epoch) { ContinueAfterStep = ContinueAfterStep };
     }
+
+    /// <summary>Asked after every batch the optimizer trains on; false ends the epoch there. Set for one training run.</summary>
+    internal Func<bool>? ContinueAfterStep { get; set; }
 
     /// <summary>
     /// Notifies the sampler that a new epoch has started (for epoch-aware samplers).

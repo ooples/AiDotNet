@@ -47,6 +47,11 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
     private readonly int _epoch;
 
     /// <summary>
+    /// Asked after the caller has used each batch; false ends the epoch there. Null, the default, runs every batch.
+    /// </summary>
+    internal Func<bool>? ContinueAfterStep { get; set; }
+
+    /// <summary>
     /// Initializes a new instance of the OptimizationDataBatcher class.
     /// </summary>
     /// <param name="inputData">The optimization input data containing training, validation, and test sets.</param>
@@ -144,6 +149,7 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
             var (xBatch, yBatch) = ExtractBatch(batchIndices);
 
             yield return (xBatch, yBatch, batchIndices);
+            if (ContinueAfterStep is { } continues && !continues()) yield break;
         }
     }
 

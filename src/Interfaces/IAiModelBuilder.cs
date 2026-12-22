@@ -1592,6 +1592,18 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureProfiling(ProfilingConfig? config = null);
 
     /// <summary>
+    /// Makes a failed report stop the build. Without this call a failed report, such as the drift report, is only named in
+    /// <see cref="AiModelResult{T, TInput, TOutput}.TrainingNotices"/>.
+    /// </summary>
+    /// <param name="options">Which reports, and how; <c>null</c> stops on every configured report.</param>
+    /// <returns>The builder instance for method chaining.</returns>
+    /// <remarks>
+    /// The build then throws a <see cref="AiDotNet.Exceptions.ReportFailedException{T, TInput, TOutput}"/> that holds the
+    /// trained result. A step that changes the model or its scores always stops the build, with its own exception.
+    /// </remarks>
+    IAiModelBuilder<T, TInput, TOutput> ConfigureReportFailures(ReportFailureOptions? options = null);
+
+    /// <summary>
     /// Configures model interpretability — feature attribution and explanations — on the built result.
     /// </summary>
     /// <param name="options">The interpretability options; <c>null</c> applies the defaults.</param>

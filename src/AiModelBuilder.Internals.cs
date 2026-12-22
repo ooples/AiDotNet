@@ -1971,24 +1971,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         AiDotNet.Diagnostics.QuantizationRetentionReport? retentionReport = null;
         if (internalConfig.EnableRetentionDiagnostics)
         {
-            try
+            string? failure = null;
+            RunReport(BuildReport.QuantizationRetention, "The quantization retention report", null, () =>
             {
-                retentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
-                    referenceModel,
-                    quantizedModel,
-                    internalConfig,
-                    calibrationData);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
-            {
-                ReportMissing("The quantization retention report", ex);
-                retentionReport = new AiDotNet.Diagnostics.QuantizationRetentionReport
+                try
                 {
-                    ModelName = referenceModel.GetType().Name,
-                    MetricName = "Error",
-                    Error = $"{ex.GetType().Name}: {ex.Message}"
-                };
-            }
+                    retentionReport = Deployment.Optimization.Quantization.Calibration.QuantizationRetentionAnalyzer<T>.Analyze(
+                        referenceModel,
+                        quantizedModel,
+                        internalConfig,
+                        calibrationData);
+                }
+                catch (Exception ex)
+                {
+                    failure = $"{ex.GetType().Name}: {ex.Message}";
+                    throw;
+                }
+            });
+            retentionReport ??= new AiDotNet.Diagnostics.QuantizationRetentionReport
+            {
+                ModelName = referenceModel.GetType().Name,
+                MetricName = "Error",
+                Error = failure ?? "The report was skipped."
+            };
         }
 
         return (quantizedModel, info, retentionReport);

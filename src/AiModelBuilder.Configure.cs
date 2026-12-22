@@ -1493,7 +1493,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return BuildAndCheckReportsAsync(cancellationToken);
         }
         finally
         {
@@ -1508,6 +1508,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
         ResetTrainingReport();
         ResetPerBuildRobustnessState();
+        StartReportFailures();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
