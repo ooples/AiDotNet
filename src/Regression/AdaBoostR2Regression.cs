@@ -231,6 +231,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             sampleWeights = UpdateSampleWeights(sampleWeights, errors, beta, maxError);
         }
 
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

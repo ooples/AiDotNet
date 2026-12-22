@@ -54,9 +54,7 @@ internal sealed class BoostedTree
             bool left;
             if (node.CategorySet >= 0)
             {
-                double[]? known = categories[node.Feature];
-                int code = known is null || double.IsNaN(value) ? -1 : Array.BinarySearch(known, value);
-                left = code < 0 ? node.MissingGoesLeft : (CategorySets[node.CategorySet][code >> 6] >> (code & 63) & 1) != 0;
+                left = CategoryGoesLeft(node, categories[node.Feature], value);
             }
             else
             {
@@ -65,6 +63,31 @@ internal sealed class BoostedTree
 
             index = left ? node.Left : node.Right;
         }
+    }
+
+    /// <summary>
+    /// The leaf values weighted by the sigmoid gates on their paths. A categorical split stays hard, because categories
+    /// have no distance to a threshold.
+    /// </summary>
+    public double PredictSoft(double[][] columns, double[]?[] categories, int row, GateTemperatures gates, int index = 0)
+    {
+        Node node = Nodes[index];
+        if (node.Feature < 0) return node.Value;
+
+        double value = columns[node.Feature][row];
+        double left = node.CategorySet >= 0
+            ? CategoryGoesLeft(node, categories[node.Feature], value) ? 1.0 : 0.0
+            : SoftSplit.LeftWeight(node.Value, value, gates.Of(node.Feature), node.MissingGoesLeft);
+        double score = 0;
+        if (left > 0) score += left * PredictSoft(columns, categories, row, gates, node.Left);
+        if (left < 1) score += (1 - left) * PredictSoft(columns, categories, row, gates, node.Right);
+        return score;
+    }
+
+    private bool CategoryGoesLeft(in Node node, double[]? known, double value)
+    {
+        int code = known is null || double.IsNaN(value) ? -1 : Array.BinarySearch(known, value);
+        return code < 0 ? node.MissingGoesLeft : (CategorySets[node.CategorySet][code >> 6] >> (code & 63) & 1) != 0;
     }
 }
 
@@ -77,8 +100,11 @@ internal sealed class BoostedTreeModel
     /// <param name="initialScores">Starting score of each output.</param>
     /// <param name="trees"><c>trees[iteration][output]</c>.</param>
     /// <param name="categories">The known categories of each categorical feature; null for a numeric one.</param>
-    public BoostedTreeModel(int featureCount, double[] initialScores, List<BoostedTree[]> trees, double[]?[] categories)
+    /// <param name="spreads">The spread of each training column, for soft prediction.</param>
+    public BoostedTreeModel(int featureCount, double[] initialScores, List<BoostedTree[]> trees, double[]?[] categories,
+        ColumnSpreads spreads)
     {
+        Spreads = spreads;
         FeatureCount = featureCount;
         InitialScores = initialScores;
         Trees = trees;
@@ -93,8 +119,14 @@ internal sealed class BoostedTreeModel
 
     public double[]?[] Categories { get; }
 
+    public ColumnSpreads Spreads { get; }
+
     /// <summary>The raw scores, <c>[output][row]</c>.</summary>
-    public double[][] RawScores(double[][] columns, int rows, ParallelOptions parallel)
+    /// <param name="columns">The features, <c>columns[feature][row]</c>.</param>
+    /// <param name="rows">The number of rows.</param>
+    /// <param name="parallel">The thread limit.</param>
+    /// <param name="gates">Blends the two sides of every numeric split when given; otherwise the splits are hard.</param>
+    public double[][] RawScores(double[][] columns, int rows, ParallelOptions parallel, GateTemperatures? gates = null)
     {
         if (columns.Length != FeatureCount)
         {
@@ -115,6 +147,12 @@ internal sealed class BoostedTreeModel
                 foreach (BoostedTree[] iteration in Trees)
                 {
                     BoostedTree tree = iteration[k];
+                    if (gates is { } soft)
+                    {
+                        for (int i = from; i < to; i++) scores[i] += tree.PredictSoft(columns, Categories, i, soft);
+                        continue;
+                    }
+
                     for (int i = from; i < to; i++) scores[i] += tree.Predict(columns, Categories, i);
                 }
             }
@@ -206,7 +244,7 @@ internal sealed class BoostedTreeModel
             trees.Add(copies);
         }
 
-        return new BoostedTreeModel(FeatureCount, scores, trees, Categories);
+        return new BoostedTreeModel(FeatureCount, scores, trees, Categories, Spreads);
     }
 
     public byte[] ToBytes()
@@ -222,6 +260,7 @@ internal sealed class BoostedTreeModel
                 if (categories is not null) WriteDoubles(writer, categories);
             }
 
+            Spreads.Write(writer);
             writer.Write(Trees.Count);
             foreach (BoostedTree[] iteration in Trees)
             {
@@ -240,6 +279,7 @@ internal sealed class BoostedTreeModel
         var categories = new double[]?[featureCount];
         for (int f = 0; f < featureCount; f++) categories[f] = reader.ReadBoolean() ? ReadDoubles(reader) : null;
 
+        ColumnSpreads spreads = ColumnSpreads.Read(reader);
         int iterations = reader.ReadInt32();
         var trees = new List<BoostedTree[]>(iterations);
         for (int i = 0; i < iterations; i++)
@@ -249,7 +289,7 @@ internal sealed class BoostedTreeModel
             trees.Add(iteration);
         }
 
-        return new BoostedTreeModel(featureCount, scores, trees, categories);
+        return new BoostedTreeModel(featureCount, scores, trees, categories, spreads);
     }
 
     private static void WriteTree(BinaryWriter writer, BoostedTree tree)

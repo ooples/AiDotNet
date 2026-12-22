@@ -1,3 +1,5 @@
+using AiDotNet.TreeBoosting;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -159,7 +161,7 @@ public class DecisionTreeOptions : ModelOptions
     /// </para>
     /// <para>
     /// The temperature is in the units of the feature a split tests, so features on very different scales blend by
-    /// different amounts; scale them first if that matters. Only prediction is blended, training is not, and a missing
+    /// different amounts unless <see cref="ScaleSoftTreeTemperature"/> is set. Only prediction is blended, training is not, and a missing
     /// value goes whole to the side the split learned for it.
     /// </para>
     /// </remarks>
@@ -169,12 +171,49 @@ public class DecisionTreeOptions : ModelOptions
         get => _softTreeTemperature;
         set
         {
-            AiDotNet.Regression.SoftSplit.ValidateTemperature(value);
+            SoftSplit.ValidateTemperature(value);
             _softTreeTemperature = value;
         }
     }
 
     private double _softTreeTemperature = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => _softTreeSpread;
+        set
+        {
+            SoftSplit.ValidateSpread(value);
+            _softTreeSpread = value;
+        }
+    }
+
+    private SoftTreeSpread _softTreeSpread;
+
     /// <summary>
     /// The options of one member tree of an ensemble built from these options: every decision-tree setting
     /// (depth, split and leaf sizes, feature fraction, minimum impurity decrease, split criterion, soft-tree mode and
@@ -198,6 +237,8 @@ public class DecisionTreeOptions : ModelOptions
             SplitCriterion = SplitCriterion,
             UseSoftTree = UseSoftTree,
             SoftTreeTemperature = SoftTreeTemperature,
+            ScaleSoftTreeTemperature = ScaleSoftTreeTemperature,
+            SoftTreeSpread = SoftTreeSpread,
             Seed = seed
         };
     }

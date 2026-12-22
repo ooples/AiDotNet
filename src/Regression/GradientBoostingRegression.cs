@@ -225,6 +225,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
         }
 
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

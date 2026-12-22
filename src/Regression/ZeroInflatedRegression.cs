@@ -133,6 +133,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <inheritdoc/>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         _numFeatures = x.Columns;
         int n = x.Rows;
 

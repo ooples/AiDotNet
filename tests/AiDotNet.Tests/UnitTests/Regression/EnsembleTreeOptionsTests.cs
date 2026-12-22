@@ -371,6 +371,38 @@ public class EnsembleTreeOptionsTests
         Assert.True(plain.Trained);
     }
 
+    private sealed class PresetBeta : BetaRegression<double> { public PresetBeta() => Options.UseSoftTree = true; }
+
+    private sealed class PresetGamlss : GAMLSSRegression<double> { public PresetGamlss() => Options.UseSoftTree = true; }
+
+    private sealed class PresetZeroInflated : ZeroInflatedRegression<double> { public PresetZeroInflated() => Options.UseSoftTree = true; }
+
+    private sealed class PresetDeepHit : DeepHit<double> { public PresetDeepHit() => Options.UseSoftTree = true; }
+
+    private sealed class PresetDeepSurv : DeepSurv<double> { public PresetDeepSurv() => Options.UseSoftTree = true; }
+
+    /// <summary>The models without splits also refuse the option when <c>TrainAsync</c> is called directly.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData("Beta")]
+    [InlineData("GAMLSS")]
+    [InlineData("ZeroInflated")]
+    [InlineData("DeepHit")]
+    [InlineData("DeepSurv")]
+    public async System.Threading.Tasks.Task TrainAsync_refuses_a_preset_UseSoftTree_before_training(string name)
+    {
+        var (x, y) = Data();
+        AsyncDecisionTreeRegressionBase<double> model = name switch
+        {
+            "Beta" => new PresetBeta(),
+            "GAMLSS" => new PresetGamlss(),
+            "ZeroInflated" => new PresetZeroInflated(),
+            "DeepHit" => new PresetDeepHit(),
+            _ => new PresetDeepSurv(),
+        };
+        await Assert.ThrowsAsync<NotSupportedException>(() => model.TrainAsync(x, y));
+    }
+
     private sealed class NoSoftTreeModel : AsyncDecisionTreeRegressionBase<double>
     {
         public NoSoftTreeModel(DecisionTreeOptions options) : base(options) { }
@@ -676,10 +708,57 @@ public class EnsembleTreeOptionsTests
         Assert.Equal(0.5, loaded.SoftTreeTemperature);
         Assert.Equal(expected, loaded.Predict(x).ToArray());
 
+        // Both column spreads were saved, so a relative temperature needs no retraining, whichever spread it uses.
+        foreach (var spread in new[] { SoftTreeSpread.InterquartileRange, SoftTreeSpread.StandardDeviation })
+        {
+            model.ScaleSoftTreeTemperature = loaded.ScaleSoftTreeTemperature = true;
+            model.SoftTreeSpread = loaded.SoftTreeSpread = spread;
+            var relative = model.Predict(x).ToArray();
+            Assert.NotEqual(expected, relative);
+            Assert.Equal(relative, loaded.Predict(x).ToArray());
+            Assert.Equal(relative, model.Clone().Predict(x).ToArray());
+        }
+
+        model.ScaleSoftTreeTemperature = false;
+
         var clone = (AsyncDecisionTreeRegressionBase<double>)model.Clone();
         Assert.Equal(expected, clone.Predict(x).ToArray());
         clone.UseSoftTree = false;
         Assert.Equal(expected, model.Predict(x).ToArray());
+    }
+
+    /// <summary>With a relative temperature the units of the columns do not matter; with a plain one they do.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [MemberData(nameof(AllSoftModels))]
+    public void A_relative_temperature_does_not_depend_on_the_units(string name)
+    {
+        var (x, y) = Data();
+        var larger = new Matrix<double>(x.Rows, x.Columns);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) larger[i, j] = 1024 * x[i, j];
+        }
+
+        double[] Predictions(Matrix<double> data, bool relative, SoftTreeSpread spread)
+        {
+            var model = AnySoftModel(name, soft: true);
+            model.ScaleSoftTreeTemperature = relative;
+            model.SoftTreeSpread = spread;
+            model.Train(data, y);
+            return model.Predict(data).ToArray();
+        }
+
+        foreach (var spread in new[] { SoftTreeSpread.StandardDeviation, SoftTreeSpread.InterquartileRange })
+        {
+            var small = Predictions(x, true, spread);
+            var large = Predictions(larger, true, spread);
+            for (int i = 0; i < small.Length; i++) Assert.Equal(small[i], large[i], 6);
+        }
+
+        var plain = Predictions(x, false, SoftTreeSpread.StandardDeviation);
+        var plainLarger = Predictions(larger, false, SoftTreeSpread.StandardDeviation);
+        Assert.Contains(Enumerable.Range(0, plain.Length), i => Math.Abs(plain[i] - plainLarger[i]) > 1e-3);
     }
 
     [Fact]

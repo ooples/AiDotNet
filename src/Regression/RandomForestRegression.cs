@@ -195,6 +195,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks).ConfigureAwait(false);
 
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

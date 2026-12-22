@@ -216,6 +216,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         _scalings = new Vector<T>(scalings.Select(NumOps.FromDouble));
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

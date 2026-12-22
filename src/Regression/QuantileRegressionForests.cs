@@ -209,6 +209,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
         _trainX = x;
         _trainY = y;
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

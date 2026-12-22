@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -177,6 +178,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         _root = BuildTree(columns, target, Enumerable.Range(0, x.Rows).ToArray(), 0);
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -437,8 +439,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
+        SoftTreeSettings soft = SoftOptions;
+        GateTemperatures? gates = soft.Enabled ? soft.Gates() : null;
         var tasks = Enumerable.Range(0, input.Rows)
-            .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i))));
+            .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i), gates)));
 
         return new Vector<T>(await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false));
     }
@@ -466,11 +470,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// Think of it like following a flowchart until you reach a final result.
     /// </para>
     /// </remarks>
-    private T PredictSingle(Vector<T> input)
+    private T PredictSingle(Vector<T> input, GateTemperatures? gates)
     {
-        if (UseSoftTree)
+        if (gates is { } temperatures)
         {
-            return SoftPredict(_root, input);
+            return SoftPredict(_root, input, temperatures);
         }
 
         var node = _root;
@@ -495,7 +499,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// the leaf values are blended by the products of the gates on their paths.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
-    private T SoftPredict(DecisionTreeNode<T>? node, Vector<T> input)
+    private T SoftPredict(DecisionTreeNode<T>? node, Vector<T> input, GateTemperatures gates)
     {
         if (node == null)
         {
@@ -508,11 +512,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.Threshold), NumOps.ToDouble(input[node.FeatureIndex]),
-            Options.SoftTreeTemperature, missingGoesLeft: false);
-        if (left >= 1.0) return SoftPredict(node.Left, input);
-        if (left <= 0.0) return SoftPredict(node.Right, input);
-        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input))
-            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input)));
+            gates.Of(node.FeatureIndex), missingGoesLeft: false);
+        if (left >= 1.0) return SoftPredict(node.Left, input, gates);
+        if (left <= 0.0) return SoftPredict(node.Right, input, gates);
+        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input, gates))
+            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input, gates)));
     }
 
     /// <summary>

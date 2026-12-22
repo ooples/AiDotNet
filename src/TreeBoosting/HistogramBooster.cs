@@ -132,7 +132,7 @@ internal static class HistogramBooster
             if (HasStalled(losses, settings.EarlyStoppingRounds, settings.Tolerance)) break;
         }
 
-        return new BoostedTreeModel(columns.Length, initial, trees, categories);
+        return new BoostedTreeModel(columns.Length, initial, trees, categories, data.Spreads);
 
         double CurrentLoss() => heldOut is null
             ? objective.MeanLoss(y, weights, raw)

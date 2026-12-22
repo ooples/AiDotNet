@@ -759,7 +759,7 @@ internal sealed class TreeGrower
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double Shrink(double gradient, double l1)
+    internal static double Shrink(double gradient, double l1)
     {
         if (l1 == 0) return gradient;
         if (gradient > l1) return gradient - l1;

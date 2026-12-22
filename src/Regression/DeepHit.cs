@@ -177,6 +177,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         // The general regression interface carries one target vector and cannot express censoring or a
         // cause of failure, so every observation is treated as an observed event of cause 1. Use
         // TrainAsync(x, times, events) for censored or competing-risks data.

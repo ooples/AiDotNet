@@ -147,6 +147,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         _numFeatures = x.Columns;
 
         // Beta regression (Ferrari & Cribari-Neto 2004) models a proportion in (0,1) DIRECTLY: mu is the

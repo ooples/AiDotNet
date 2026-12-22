@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Models.Options;
 
@@ -110,6 +111,70 @@ public class HistGradientBoostingOptions : ModelOptions
     /// <value>Defaults to 1e-7.</value>
     public double Tolerance { get; set; } = 1e-7;
 
+    /// <summary>
+    /// Gets or sets whether a trained model blends the two sides of every split near its threshold when it predicts.
+    /// </summary>
+    /// <value>Default is false: hard splits.</value>
+    /// <remarks>
+    /// Each split sends a row left with weight <c>sigma((threshold - x) / temperature)</c> and right with the rest.
+    /// Training always uses hard splits, so this can be changed without training again.
+    /// </remarks>
+    public bool UseSoftTree { get; set; }
+
+    /// <summary>
+    /// Gets or sets how wide the blending around a threshold is when <see cref="UseSoftTree"/> is set. Values near 0 give
+    /// the hard splits back. A categorical split always stays hard.
+    /// </summary>
+    /// <value>Default is 1.0.</value>
+    /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
+    public double SoftTreeTemperature
+    {
+        get => _softTreeTemperature;
+        set
+        {
+            SoftSplit.ValidateTemperature(value);
+            _softTreeTemperature = value;
+        }
+    }
+
+    private double _softTreeTemperature = 1.0;
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature { get; set; }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => _softTreeSpread;
+        set
+        {
+            SoftSplit.ValidateSpread(value);
+            _softTreeSpread = value;
+        }
+    }
+
+    private SoftTreeSpread _softTreeSpread;
+
     /// <summary>Gets or sets the number of threads; a negative number counts back from the processor count.</summary>
     /// <value>Defaults to -1, every processor. The trained model does not depend on it.</value>
     public int NJobs { get; set; } = -1;
@@ -145,6 +210,10 @@ public class HistGradientBoostingOptions : ModelOptions
         EarlyStoppingRounds = other.EarlyStoppingRounds;
         Tolerance = other.Tolerance;
         NJobs = other.NJobs;
+        UseSoftTree = other.UseSoftTree;
+        SoftTreeTemperature = other.SoftTreeTemperature;
+        ScaleSoftTreeTemperature = other.ScaleSoftTreeTemperature;
+        SoftTreeSpread = other.SoftTreeSpread;
     }
 
     /// <summary>Creates a copy of these options.</summary>

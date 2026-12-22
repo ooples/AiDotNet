@@ -30208,3 +30208,42 @@ AiDotNet.Regression.GAMLSSRegression<T>.GAMLSSRegression(AiDotNet.Models.Options
 AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
+AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.DecisionTreeOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.ScaleSoftTreeTemperature.get -> bool
+AiDotNet.Models.Options.DARTOptions.ScaleSoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.DARTOptions.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.DARTOptions.UseSoftTree.get -> bool
+AiDotNet.Models.Options.DARTOptions.UseSoftTree.set -> void
+AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Enums.SoftTreeSpread.StandardDeviation = 0 -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Enums.SoftTreeSpread.InterquartileRange = 1 -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DecisionTreeOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DecisionTreeOptions.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeSpread.set -> void
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.SoftTreeSpread.set -> void
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.DARTOptions.SoftTreeSpread.get -> AiDotNet.Enums.SoftTreeSpread
+AiDotNet.Models.Options.DARTOptions.SoftTreeSpread.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseSoftTree.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.UseSoftTree.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.SoftTreeTemperature.set -> void
+AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.get -> bool
+AiDotNet.Models.Options.HistGradientBoostingOptions.UseSoftTree.set -> void

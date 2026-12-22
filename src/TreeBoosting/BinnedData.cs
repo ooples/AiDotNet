@@ -81,8 +81,9 @@ internal sealed class BinnedData
     private const int SampleRows = 200_000;
     private const double LargestEdge = 1e300;
 
-    private BinnedData(FeatureBins[] features, byte[]?[] narrow, ushort[]?[] wide, int rows)
+    private BinnedData(FeatureBins[] features, byte[]?[] narrow, ushort[]?[] wide, int rows, ColumnSpreads spreads)
     {
+        Spreads = spreads;
         Features = features;
         Narrow = narrow;
         Wide = wide;
@@ -97,6 +98,12 @@ internal sealed class BinnedData
     public ushort[]?[] Wide { get; }
 
     public int Rows { get; }
+
+    /// <summary>
+    /// The spread of each numeric column over the rows its edges came from: every row up to 200,000, a random 200,000
+    /// beyond that. A categorical column has none, because its splits are always hard.
+    /// </summary>
+    public ColumnSpreads Spreads { get; }
 
     /// <summary>Finds each feature's bins as scikit-learn does and bins the columns.</summary>
     /// <param name="columns">The features, <c>columns[feature][row]</c>.</param>
@@ -117,6 +124,7 @@ internal sealed class BinnedData
         var narrow = new byte[]?[columns.Length];
         var wide = new ushort[]?[columns.Length];
         var categoryCounts = new int[columns.Length];
+        ColumnSpreads spreads = ColumnSpreads.Empty(columns.Length);
         Parallel.For(0, columns.Length, parallel, f =>
         {
             double[] column = columns[f];
@@ -128,13 +136,14 @@ internal sealed class BinnedData
             {
                 double[] categories = Categories(column);
                 categoryCounts[f] = categories.Length;
+                spreads.SetFromSorted(f, ReadOnlySpan<double>.Empty);
                 if (categories.Length > maxBins) return;
 
                 bins = FeatureBins.Categorical(categories, hasMissing);
             }
             else
             {
-                bins = FeatureBins.Numeric(FindEdges(column, sample, edgeWeights, maxBins), hasMissing);
+                bins = FeatureBins.Numeric(FindEdges(column, sample, edgeWeights, maxBins, spreads, f), hasMissing);
             }
 
             features[f] = bins;
@@ -162,7 +171,7 @@ internal sealed class BinnedData
             }
         }
 
-        return new BinnedData(features, narrow, wide, rows);
+        return new BinnedData(features, narrow, wide, rows, spreads);
     }
 
     private static int[] DrawRows(int rows, double[]? weights, Random random)
@@ -234,7 +243,9 @@ internal sealed class BinnedData
         return distinct;
     }
 
-    private static double[] FindEdges(double[] column, int[]? sample, double[]? weights, int maxBins)
+    // Also records the column's spread, for which it already has the values in order.
+    private static double[] FindEdges(double[] column, int[]? sample, double[]? weights, int maxBins,
+        ColumnSpreads spreads, int feature)
     {
         double[] values;
         double[]? valueWeights = null;
@@ -266,6 +277,7 @@ internal sealed class BinnedData
         }
 
         int start = FirstPresent(values);
+        spreads.SetFromSorted(feature, new ReadOnlySpan<double>(values, start, values.Length - start));
         double[] distinct = Distinct(values, start);
         if (distinct.Length <= 1) return Array.Empty<double>();
 

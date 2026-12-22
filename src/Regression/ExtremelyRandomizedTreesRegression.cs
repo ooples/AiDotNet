@@ -240,6 +240,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
 
         // The averaged importances were defined but never computed, so FeatureImportances stayed empty after a fit
         // and nothing recorded how many features the ensemble reads.
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 

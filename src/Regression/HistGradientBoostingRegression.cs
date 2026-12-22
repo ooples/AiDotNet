@@ -207,7 +207,10 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     private double[][] RawScores(Matrix<T> input)
     {
         if (_model is null) throw new InvalidOperationException("Train the model before predicting.");
-        return _model.RawScores(DecisionTreeRegression<T>.ToColumns(input), input.Rows, HistogramBooster.Threads(_options.NJobs));
+        var soft = new SoftTreeSettings(_options.UseSoftTree, _options.SoftTreeTemperature, _options.ScaleSoftTreeTemperature,
+            _options.SoftTreeSpread, _model.Spreads);
+        return _model.RawScores(DecisionTreeRegression<T>.ToColumns(input), input.Rows,
+            HistogramBooster.Threads(_options.NJobs), soft.Enabled ? soft.Gates() : null);
     }
 
     private HistogramBoostingSettings Settings() => new()

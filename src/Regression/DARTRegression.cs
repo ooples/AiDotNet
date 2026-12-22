@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -71,6 +72,27 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private protected override bool SupportsSoftTree => true;
 
+    /// <inheritdoc/>
+    private protected override SoftTreeSettings SoftOptions
+    {
+        get => new(_options.UseSoftTree, _options.SoftTreeTemperature, _options.ScaleSoftTreeTemperature,
+            _options.SoftTreeSpread, TrainedSpreads);
+        set
+        {
+            _options.UseSoftTree = value.Enabled;
+            _options.SoftTreeTemperature = value.Temperature;
+            _options.ScaleSoftTreeTemperature = value.Scaled;
+            _options.SoftTreeSpread = value.Spread;
+        }
+    }
+
+    // Null for hard splits.
+    private GateTemperatures? Gates()
+    {
+        SoftTreeSettings soft = SoftOptions;
+        return soft.Enabled ? soft.Gates() : null;
+    }
+
     /// <summary>
     /// Individual tree structures.
     /// </summary>
@@ -137,7 +159,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             var (droppedIndices, keptIndices) = SelectDroppedTrees(iter);
 
             // Compute predictions from kept trees only
-            var droppedPredictions = ComputePartialPredictions(x, keptIndices, soft: false);
+            var droppedPredictions = ComputePartialPredictions(x, keptIndices, gates: null);
 
             // Compute residuals (negative gradient for MSE)
             var residuals = engine.Subtract(y, droppedPredictions);
@@ -175,6 +197,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             _treeWeights.Add(NumOps.FromDouble(newWeight));
         }
 
+        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -212,7 +235,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     {
         // Use all trees at prediction time (no dropout)
         var allIndices = Enumerable.Range(0, _trees.Count).ToArray();
-        return ComputePartialPredictions(input, allIndices, UseSoftTree);
+        return ComputePartialPredictions(input, allIndices, Gates());
     }
 
     /// <summary>
@@ -222,7 +245,8 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Array of weighted tree predictions.</returns>
     public Vector<T> GetTreePredictions(Vector<T> input)
     {
-        var rawPredictions = new Vector<T>(_trees.Select(tree => PredictTree(tree, input)));
+        GateTemperatures? gates = Gates();
+        var rawPredictions = new Vector<T>(_trees.Select(tree => PredictTree(tree, input, gates)));
         return AiDotNetEngine.Current.Multiply(rawPredictions, new Vector<T>(_treeWeights));
     }
 
@@ -308,7 +332,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Computes predictions using only specified trees.
     /// </summary>
-    private Vector<T> ComputePartialPredictions(Matrix<T> xData, int[] treeIndices, bool soft)
+    private Vector<T> ComputePartialPredictions(Matrix<T> xData, int[] treeIndices, GateTemperatures? gates)
     {
         int n = xData.Rows;
         var engine = AiDotNetEngine.Current;
@@ -318,7 +342,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
         {
             T weight = _treeWeights[t];
             var tree = _trees[t];
-            var treePredictions = new Vector<T>(Enumerable.Range(0, n).Select(i => PredictTree(tree, xData, i, soft)));
+            var treePredictions = new Vector<T>(Enumerable.Range(0, n).Select(i => PredictTree(tree, xData, i, gates)));
             predictions = engine.Add(predictions, engine.Multiply(treePredictions, weight));
         }
 
@@ -529,16 +553,16 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Makes a prediction using a single tree for a row of a matrix.
     /// </summary>
-    private T PredictTree(DARTTree tree, Matrix<T> x, int row, bool soft)
+    private T PredictTree(DARTTree tree, Matrix<T> x, int row, GateTemperatures? gates)
     {
         if (tree.IsConstant)
         {
             return tree.ConstantValue;
         }
 
-        if (soft)
+        if (gates is { } temperatures)
         {
-            return NumOps.FromDouble(SoftPredictTree(tree, feature => NumOps.ToDouble(x[row, feature]), Options.SoftTreeTemperature));
+            return NumOps.FromDouble(SoftPredictTree(tree, feature => NumOps.ToDouble(x[row, feature]), temperatures));
         }
 
         while (!tree.IsLeaf)
@@ -561,16 +585,16 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Makes a prediction using a single tree for a vector input.
     /// </summary>
-    private T PredictTree(DARTTree tree, Vector<T> x)
+    private T PredictTree(DARTTree tree, Vector<T> x, GateTemperatures? gates)
     {
         if (tree.IsConstant)
         {
             return tree.ConstantValue;
         }
 
-        if (UseSoftTree)
+        if (gates is { } temperatures)
         {
-            return NumOps.FromDouble(SoftPredictTree(tree, feature => NumOps.ToDouble(x[feature]), Options.SoftTreeTemperature));
+            return NumOps.FromDouble(SoftPredictTree(tree, feature => NumOps.ToDouble(x[feature]), temperatures));
         }
 
         while (!tree.IsLeaf)
@@ -726,7 +750,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// by the products of the gates on their paths. A missing value goes left, as the hard walk sends it.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
-    private double SoftPredictTree(DARTTree tree, Func<int, double> feature, double temperature)
+    private double SoftPredictTree(DARTTree tree, Func<int, double> feature, GateTemperatures gates)
     {
         if (tree.IsConstant)
         {
@@ -739,12 +763,12 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         double x = feature(tree.SplitFeature);
-        double left = SoftSplit.LeftWeight(NumOps.ToDouble(tree.SplitThreshold), x, temperature, missingGoesLeft: true);
+        double left = SoftSplit.LeftWeight(NumOps.ToDouble(tree.SplitThreshold), x, gates.Of(tree.SplitFeature), missingGoesLeft: true);
         double value = 0.0;
         double leftShare = tree.Left is null ? 0.0 : left;
         double rightShare = tree.Right is null ? 0.0 : 1.0 - left;
-        if (leftShare > 0 && tree.Left is not null) value += leftShare * SoftPredictTree(tree.Left, feature, temperature);
-        if (rightShare > 0 && tree.Right is not null) value += rightShare * SoftPredictTree(tree.Right, feature, temperature);
+        if (leftShare > 0 && tree.Left is not null) value += leftShare * SoftPredictTree(tree.Left, feature, gates);
+        if (rightShare > 0 && tree.Right is not null) value += rightShare * SoftPredictTree(tree.Right, feature, gates);
 
         // A split missing a child stops the hard walk at the split; it keeps the missing share at the split's value.
         double stopped = 1.0 - leftShare - rightShare;

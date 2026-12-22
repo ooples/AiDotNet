@@ -198,6 +198,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
         var events = Vector<T>.CreateDefault(y.Length, NumOps.One);
         await TrainAsync(x, y, events).ConfigureAwait(false);
     }

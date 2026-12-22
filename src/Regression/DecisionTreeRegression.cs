@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -237,9 +238,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         // a full feature vector to read the handful of features on one root-to-leaf path; inside a forest's
         // permutation-importance loop that copy was most of the prediction time.
         var predictions = new T[input.Rows];
+        GateTemperatures? gates = soft ? SoftSettings.Gates() : null;
         for (int i = 0; i < input.Rows; i++)
         {
-            predictions[i] = PredictRow(input, i, soft);
+            predictions[i] = PredictRow(input, i, gates);
         }
 
         return new Vector<T>(predictions);
@@ -526,7 +528,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     }
 
     /// <summary>The prediction for row <paramref name="row"/> of <paramref name="input"/>, as <see cref="Predict"/> makes it.</summary>
-    internal T PredictRowOf(Matrix<T> input, int row) => PredictRow(input, row, UseSoftTree);
+    internal T PredictRowOf(Matrix<T> input, int row) => PredictRow(input, row, UseSoftTree ? SoftSettings.Gates() : null);
 
     /// <summary>
     /// The leaf every row of <paramref name="input"/> reaches, as a leaf number (leaves numbered in the
@@ -578,7 +580,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and multiplies scalar gates along each path.")]
     internal List<(int Leaf, double Weight)>[] SoftLeafWeights(Matrix<T> input, Dictionary<DecisionTreeNode<T>, int> leafNumbers)
     {
-        double temperature = NumOps.ToDouble(SoftTreeTemperature);
+        GateTemperatures gates = SoftSettings.Gates();
         var result = new List<(int Leaf, double Weight)>[input.Rows];
         var stack = new Stack<(DecisionTreeNode<T> Node, double Weight)>();
         for (int row = 0; row < input.Rows; row++)
@@ -606,7 +608,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                 }
 
                 double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue),
-                    NumOps.ToDouble(features[node.FeatureIndex]), temperature, node.MissingGoesLeft);
+                    NumOps.ToDouble(features[node.FeatureIndex]), gates.Of(node.FeatureIndex), node.MissingGoesLeft);
                 if (left > 0 && node.Left != null) stack.Push((node.Left, weight * left));
                 if (left < 1 && node.Right != null) stack.Push((node.Right, weight * (1.0 - left)));
             }
@@ -623,15 +625,15 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </summary>
     /// <param name="input">The feature matrix holding the sample.</param>
     /// <param name="row">The index of the sample's row.</param>
-    /// <param name="soft">Whether to blend the leaves by sigmoid gates instead of walking to one leaf.</param>
+    /// <param name="gates">Blends the leaves by sigmoid gates when given, instead of walking to one leaf.</param>
     /// <returns>The predicted value for the sample.</returns>
     [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level, depth-many per row, against a node threshold; there is no array operation to vectorize.")]
-    private T PredictRow(Matrix<T> input, int row, bool soft)
+    private T PredictRow(Matrix<T> input, int row, GateTemperatures? gates)
     {
         var features = input.GetRowReadOnlySpan(row);
-        if (soft)
+        if (gates is { } temperatures)
         {
-            return SoftPredict(Root, features);
+            return SoftPredict(Root, features, temperatures);
         }
 
         var node = Root;

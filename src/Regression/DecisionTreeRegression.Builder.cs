@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -26,7 +27,9 @@ public partial class DecisionTreeRegression<T>
     /// <param name="target">The target of every row.</param>
     /// <param name="rows">The rows to train on. A row may appear more than once, as in a bootstrap sample.</param>
     /// <param name="weights">The weight of every row, or null when all rows count the same.</param>
-    internal void TrainOnColumns(double[][] columns, double[] target, int[] rows, double[]? weights = null)
+    /// <param name="spreads">Receives the spread of every column whose values the root sorts, when given.</param>
+    internal void TrainOnColumns(double[][] columns, double[] target, int[] rows, double[]? weights = null,
+        ColumnSpreads? spreads = null)
     {
         foreach (var column in columns)
         {
@@ -55,7 +58,10 @@ public partial class DecisionTreeRegression<T>
         }
         else
         {
-            var fit = new TreeFit(columns, target, weights, used, _options.SplitCriterion == SplitCriterion.MeanAbsoluteError);
+            var fit = new TreeFit(columns, target, weights, used, _options.SplitCriterion == SplitCriterion.MeanAbsoluteError)
+            {
+                Spreads = used.Length == target.Length ? spreads : null,
+            };
             Root = BuildNode(fit, 0, used.Length, 0);
         }
 
@@ -66,7 +72,12 @@ public partial class DecisionTreeRegression<T>
     {
         var rows = new int[x.Rows];
         for (int i = 0; i < rows.Length; i++) rows[i] = i;
-        TrainOnColumns(ToColumns(x), ToDoubles(y), rows, weights);
+        var columns = ToColumns(x);
+        var spreads = ColumnSpreads.Empty(columns.Length);
+        TrainOnColumns(columns, ToDoubles(y), rows, weights, spreads);
+        // The columns the root did not visit, because it was a leaf or drew other features.
+        spreads.MeasureRest(columns);
+        SetColumnSpreads(spreads);
     }
 
     /// <summary>The training data of one fit and the buffers its split searches share, so a node allocates none.</summary>
@@ -101,6 +112,9 @@ public partial class DecisionTreeRegression<T>
         public long[] FeatureKeys { get; }
         public int[] Features { get; }
         public AbsoluteErrorScan? Absolute { get; }
+
+        /// <summary>Where the root records the spreads of the columns it sorts; null when nobody asked.</summary>
+        public ColumnSpreads? Spreads { get; set; }
 
         public double WeightOf(int row) => Weights is null ? 1.0 : Weights[row];
     }
@@ -268,6 +282,7 @@ public partial class DecisionTreeRegression<T>
 
         if (observed == 0) return false;
         Array.Sort(fit.Keys, fit.Order, 0, observed);
+        if (rows.Length == fit.Rows.Length) fit.Spreads?.SetFromSorted(feature, new ReadOnlySpan<double>(fit.Keys, 0, observed));
         if (missing == 0 && fit.Keys[0] == fit.Keys[observed - 1]) return false;
 
         // Rows without a value go to one side together; both sides are tried, right first.

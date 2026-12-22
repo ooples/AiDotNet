@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -189,6 +190,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
 
         _leafModels = new List<Vector<T>>();
         CompileLeaves(Root, info, null, x.Columns);
+        RecordColumnSpreads(columns);
         CalculateFeatureImportancesAsync(x.Columns).GetAwaiter().GetResult();
         return Task.CompletedTask;
     }
@@ -215,10 +217,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var result = new double[rows];
         if (UseSoftTree)
         {
-            double temperature = Options.SoftTreeTemperature;
+            GateTemperatures gates = SoftOptions.Gates();
             for (int r = 0; r < rows; r++)
             {
-                result[r] = SoftPredictRow(Root, columns, r, leafNumbers, models, temperature);
+                result[r] = SoftPredictRow(Root, columns, r, leafNumbers, models, gates);
             }
 
             return result;
@@ -252,7 +254,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private double SoftPredictRow(
         DecisionTreeNode<T>? node, double[][] columns, int r, Dictionary<DecisionTreeNode<T>, int> leafNumbers,
-        double[][] models, double temperature)
+        double[][] models, GateTemperatures gates)
     {
         if (node is null)
         {
@@ -273,10 +275,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         double left = SoftSplit.LeftWeight(
-            NumOps.ToDouble(node.SplitValue), columns[node.FeatureIndex][r], temperature, node.MissingGoesLeft);
+            NumOps.ToDouble(node.SplitValue), columns[node.FeatureIndex][r], gates.Of(node.FeatureIndex), missingGoesLeft: false);
         double result = 0.0;
-        if (left > 0) result += left * SoftPredictRow(node.Left, columns, r, leafNumbers, models, temperature);
-        if (left < 1) result += (1.0 - left) * SoftPredictRow(node.Right, columns, r, leafNumbers, models, temperature);
+        if (left > 0) result += left * SoftPredictRow(node.Left, columns, r, leafNumbers, models, gates);
+        if (left < 1) result += (1.0 - left) * SoftPredictRow(node.Right, columns, r, leafNumbers, models, gates);
         return result;
     }
 

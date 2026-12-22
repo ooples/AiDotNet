@@ -1,6 +1,8 @@
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Enums;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -253,7 +255,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public void Train(Matrix<T> x, Vector<T> y)
     {
-        ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
+        ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
         Task.Run(() => TrainAsync(x, y)).GetAwaiter().GetResult();
     }
 
@@ -311,8 +313,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         writer.Write(Options.Seed.HasValue);
         writer.Write(Options.Seed ?? 0);
         writer.Write((int)Options.SplitCriterion);
-        writer.Write(Options.UseSoftTree);
-        writer.Write(Options.SoftTreeTemperature);
+        SoftOptions.Write(writer);
 
         // Serialize feature importances
         writer.Write(FeatureImportances.Length);
@@ -363,9 +364,9 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
         int seed = reader.ReadInt32();
         Options.Seed = hasSeed ? seed : null;
         Options.SplitCriterion = (SplitCriterion)reader.ReadInt32();
-        Options.UseSoftTree = reader.ReadBoolean();
-        Options.SoftTreeTemperature = reader.ReadDouble();
-        CopySoftSettingsToMemberTrees();
+        SoftTreeSettings soft = SoftTreeSettings.Read(reader);
+        _trainedSpreads = soft.Columns;
+        ChangeSoftOptions(soft);
 
         // Deserialize feature importances
         int featureCount = reader.ReadInt32();
@@ -1190,21 +1191,56 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public bool UseSoftTree
     {
-        get => Options.UseSoftTree;
+        get => SoftOptions.Enabled;
         set
         {
             ThrowIfSoftTreeUnsupported(value);
-            Options.UseSoftTree = value;
-            CopySoftSettingsToMemberTrees();
+            ChangeSoftOptions(SoftOptions.With(enabled: value));
         }
     }
 
-    // Fitted members copied both settings when they were built; they predict with their own copy.
-    private void CopySoftSettingsToMemberTrees()
+    /// <summary>
+    /// The soft-prediction options with the column spreads of the last fit. A model whose options do not derive from
+    /// <see cref="DecisionTreeOptions"/> reads and writes its own.
+    /// </summary>
+    private protected virtual SoftTreeSettings SoftOptions
     {
+        get => new(Options.UseSoftTree, Options.SoftTreeTemperature, Options.ScaleSoftTreeTemperature,
+            Options.SoftTreeSpread, TrainedSpreads);
+        set
+        {
+            Options.UseSoftTree = value.Enabled;
+            Options.SoftTreeTemperature = value.Temperature;
+            Options.ScaleSoftTreeTemperature = value.Scaled;
+            Options.SoftTreeSpread = value.Spread;
+        }
+    }
+
+    /// <summary>The spread of every training column; null before training.</summary>
+    private protected ColumnSpreads? TrainedSpreads => _trainedSpreads;
+
+    private ColumnSpreads? _trainedSpreads;
+
+    /// <summary>Records the training columns' spreads and hands them to the member trees. Called at the end of a fit.</summary>
+    private protected void RecordColumnSpreads(double[][] columns)
+    {
+        _trainedSpreads = ColumnSpreads.Measure(columns);
+        CopySoftOptionsToMemberTrees();
+    }
+
+    private void ChangeSoftOptions(SoftTreeSettings settings)
+    {
+        SoftOptions = settings;
+        CopySoftOptionsToMemberTrees();
+    }
+
+    // The members predict with their own copy.
+    private void CopySoftOptionsToMemberTrees()
+    {
+        SoftTreeSettings settings = SoftOptions;
         foreach (var tree in FittedMemberTrees)
         {
-            tree.SetSoftPrediction(Options.UseSoftTree, Options.SoftTreeTemperature);
+            tree.SetSoftPrediction(settings);
         }
     }
 
@@ -1250,12 +1286,42 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// </remarks>
     public T SoftTreeTemperature
     {
-        get => NumOps.FromDouble(Options.SoftTreeTemperature);
-        set
-        {
-            Options.SoftTreeTemperature = Convert.ToDouble(value);
-            CopySoftSettingsToMemberTrees();
-        }
+        get => NumOps.FromDouble(SoftOptions.Temperature);
+        set => ChangeSoftOptions(SoftOptions.With(temperature: Convert.ToDouble(value)));
+    }
+
+    /// <summary>
+    /// Gets or sets whether <see cref="SoftTreeTemperature"/> is relative to the spread of each column.
+    /// </summary>
+    /// <value>Default is false: the temperature is in the units of the column a split tests.</value>
+    /// <remarks>
+    /// <para>
+    /// When true, the temperature at a split is <see cref="SoftTreeTemperature"/> times the spread of that split's column
+    /// in the training data (see <see cref="SoftTreeSpread"/>), so one value suits columns on very different scales. The
+    /// spreads are saved with the model, and the setting can be changed after training.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
+    /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
+    /// </remarks>
+    public bool ScaleSoftTreeTemperature
+    {
+        get => SoftOptions.Scaled;
+        set => ChangeSoftOptions(SoftOptions.With(scaled: value));
+    }
+
+    /// <summary>
+    /// Gets or sets how the spread of a column is measured for <see cref="ScaleSoftTreeTemperature"/>.
+    /// </summary>
+    /// <value>Default is the standard deviation. It has no effect while the temperature is not relative.</value>
+    /// <remarks>
+    /// Missing and infinite values do not count. A column with extreme outliers has a large standard deviation, and so
+    /// very soft splits; the interquartile range avoids that.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    public SoftTreeSpread SoftTreeSpread
+    {
+        get => SoftOptions.Spread;
+        set => ChangeSoftOptions(SoftOptions.With(spread: value));
     }
 
     #endregion
