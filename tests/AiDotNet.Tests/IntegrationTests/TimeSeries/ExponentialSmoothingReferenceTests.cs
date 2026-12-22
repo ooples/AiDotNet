@@ -16,6 +16,21 @@ namespace AiDotNet.Tests.IntegrationTests.TimeSeries;
 /// Every form of exponential smoothing against statsmodels 0.15.0 at the optimum of its objective. The values are written
 /// by <c>scripts/reference-fixtures/exponential_smoothing.py</c>, whose header says which statsmodels class each comes from.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Two forecasts of statsmodels 0.15.0's <c>ExponentialSmoothing</c> are deliberately not reproduced, because they are not
+/// forecasts of the model it fitted:
+/// </para>
+/// <list type="bullet">
+/// <item><description>Additive season: a forecast at a multiple of the period uses the seasonal factor of one season
+/// earlier, as if the last observation had not updated it. statsmodels' own <c>ETSModel</c> uses the updated factor, and
+/// its forecasts are the reference here.</description></item>
+/// <item><description>Damped multiplicative trend: <c>forecast()</c> restarts from an initial trend of b0^phi / phi instead
+/// of the fitted b0. The reference is the same class given b0; <c>ETSModel</c> agrees where there is a season, and
+/// <see cref="Damped_multiplicative_trend_without_a_season_is_the_recursion_worked_by_hand"/> checks the case it cannot
+/// compute.</description></item>
+/// </list>
+/// </remarks>
 public class ExponentialSmoothingReferenceTests
 {
     private static readonly Lazy<Dictionary<string, JsonElement>> Cases = new(() =>
@@ -148,6 +163,30 @@ public class ExponentialSmoothingReferenceTests
         double[] forecast = Values(c, "forecast");
         double[] actual = model.Predict(Times(y.Length, forecast.Length, value => (float)value)).ToArray().Select(value => (double)value).ToArray();
         AssertClose(forecast, actual, 1e-3 * (y.Max() - y.Min()), "forecast");
+    }
+
+    [Fact]
+    public void Damped_multiplicative_trend_without_a_season_is_the_recursion_worked_by_hand()
+    {
+        // Three values, alpha 0.5, beta 0.2, phi 0.9, starting from level 100 and growth 1.1 (Hyndman et al. 2008, model
+        // (A,Md,N) in component form). The numbers are the definition written out, not a second copy of the code.
+        double[] y = { 112.0, 118.0, 132.0 };
+        var form = new HoltWintersForm(TrendComponent.Multiplicative, damped: true, period: 0, additiveSeason: true);
+        var start = new HoltWintersPoint { Alpha = 0.5, Beta = 0.2, Phi = 0.9, Level = 100.0, Trend = 1.1 };
+
+        HoltWintersEstimation.Fit fit = HoltWintersEstimation.StateFrom(y, form, start);
+        double[] forecast = HoltWintersEstimation.Forecast(form, fit.End, y.Length, 3);
+
+        double growth1 = Math.Pow(1.1, 0.9), fitted1 = 100.0 * growth1;
+        double level1 = (112.0 + fitted1) / 2.0, trend1 = 0.2 * level1 / 100.0 + 0.8 * growth1;
+        double growth2 = Math.Pow(trend1, 0.9), fitted2 = level1 * growth2;
+        double level2 = (118.0 + fitted2) / 2.0, trend2 = 0.2 * level2 / level1 + 0.8 * growth2;
+        double growth3 = Math.Pow(trend2, 0.9), fitted3 = level2 * growth3;
+        double level3 = (132.0 + fitted3) / 2.0, trend3 = 0.2 * level3 / level2 + 0.8 * growth3;
+        AssertClose(new[] { fitted1, fitted2, fitted3 }, fit.Fitted, 1e-10, "fitted");
+        AssertClose(
+            new[] { level3 * Math.Pow(trend3, 0.9), level3 * Math.Pow(trend3, 0.9 + 0.81), level3 * Math.Pow(trend3, 0.9 + 0.81 + 0.729) },
+            forecast, 1e-10, "forecast");
     }
 
     [Fact]
