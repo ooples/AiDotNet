@@ -183,6 +183,39 @@ public class SavedModelRowsTests
         Assert.Equal(labels.ToArray(), loaded.Predict(data).ToArray());
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_sparse_gaussian_process_writes_its_inducing_points_and_no_other_row(bool variational)
+    {
+        await Task.Yield();
+        var kernel = new AiDotNet.Kernels.GaussianKernel<double>(2.0);
+        AiDotNet.GaussianProcesses.GaussianProcessBase<double> Create() => variational
+            ? new AiDotNet.GaussianProcesses.SparseVariationalGaussianProcess<double>(kernel, numInducingPoints: 20, maxIterations: 5)
+            : new AiDotNet.GaussianProcesses.SparseGaussianProcess<double>(kernel);
+        var data = Blobs(classes: 5);
+        var targets = new Vector<double>(data.Rows);
+        for (int i = 0; i < data.Rows; i++) targets[i] = Math.Sin(data[i, 0]) + 0.001 * data[i, 1];
+        var model = Create();
+        model.Fit(data, targets);
+
+        byte[] file = model.Serialize();
+        var loaded = Create();
+        loaded.Deserialize(file);
+
+        Assert.InRange(RowsIn(file, data), 0, variational ? 20 : 100);
+        var asRows = new Matrix<double>(data.Rows, 1);
+        for (int i = 0; i < data.Rows; i++) asRows[i, 0] = targets[i];
+        Assert.Equal(0, RowsIn(file, asRows));
+        Assert.Equal(model.Predict(data).ToArray(), loaded.Predict(data).ToArray());
+        Assert.Contains(nameof(ModelSaveOptions.IncludeTrainingData),
+            Assert.Throws<InvalidOperationException>(() => loaded.UpdateKernel(kernel)).Message);
+        Assert.IsAssignableFrom<AiDotNet.GaussianProcesses.GaussianProcessBase<double>>(model.DeepCopy()).UpdateKernel(kernel);
+        // Fitted already: loading a file without the rows must not keep those of the earlier fit.
+        model.Deserialize(file);
+        Assert.Throws<InvalidOperationException>(() => model.UpdateKernel(kernel));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task LSTMDetector_scores_after_loading_and_forecasts_only_with_the_series()
     {

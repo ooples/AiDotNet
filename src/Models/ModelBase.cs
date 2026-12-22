@@ -441,7 +441,13 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
     {
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] state = Serialize();
+            byte[] state;
+            // A copy in memory passes nothing on, so it keeps the training rows that a file leaves out.
+            using (SavedTrainingRows.Include())
+            {
+                state = Serialize();
+            }
+
             var copy = (ModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
             PrepareCopyForStateRestore(copy);
             // Bridging fitted topology needs a count from both sides. A model whose layout is still
@@ -487,7 +493,11 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IFullModel<T, TInp
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[]? declaredState = State.Count > 0 ? WriteDeclaredState() : null;
+            byte[]? declaredState;
+            using (SavedTrainingRows.Include())
+            {
+                declaredState = State.Count > 0 ? WriteDeclaredState() : null;
+            }
 
             var copy = (ModelBase<T, TInput, TOutput>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
             PrepareCopyForStateRestore(copy);

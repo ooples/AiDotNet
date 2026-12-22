@@ -472,6 +472,11 @@ public class ModelStateGenerator : IIncrementalGenerator
                 {
                     call = $"{call} state.ResetWhenAbsent(\"{type.Name}.{member.Name}\", () => {member.Name} = null);";
                 }
+                else if (member is not IFieldSymbol { IsReadOnly: true }
+                    && memberType is INamedTypeSymbol { Name: "Matrix" or "Vector", TypeArguments.Length: 1 })
+                {
+                    call = $"{call} state.ResetWhenAbsent(\"{type.Name}.{member.Name}\", () => {member.Name} = {memberType.ToDisplayString()}.Empty());";
+                }
             }
 
             members.Add((member.Name, call));
