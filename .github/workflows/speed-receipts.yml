@@ -1,0 +1,123 @@
+name: Speed receipts
+
+# Measures models against compiled PyTorch on the RTX 3090 Ti and signs the results. A model record accepts only receipts
+# signed by this file on master (tools/ModelDone/Update-ModelRecords.ps1). Manual start only: the machine also runs other work.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Full class names from benchmarks/AiDotNet.PyTorchParity/speed_slot.py, separated by spaces
+        required: true
+        type: string
+      minutes:
+        description: Length of the slot in minutes (at most 240)
+        required: true
+        default: 240
+        type: number
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-receipts
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CUDA_DEVICE_ORDER: PCI_BUS_ID
+      AIDOTNET_CLOCK_TASKS: AiDotNetGpuClock
+      HOLD_FILE: D:/gpu-slots/hold
+      SM_CLOCK_MHZ: 1800
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $venv = Join-Path $env:RUNNER_TEMP "speed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          python -m venv $venv
+          $python = Join-Path $venv 'Scripts/python.exe'
+          & $python -m pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu126
+          & $python -m pip install psutil==7.2.2 numpy==2.5.4 triton-windows==3.9.0.post30 transformers
+          "MATRIX_PYTHON=$python" >> $env:GITHUB_ENV
+
+      - name: Measure while the machine is free
+        env:
+          MODELS: ${{ inputs.models }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          ./benchmarks/AiDotNet.PyTorchParity/run_speed_slot.ps1 -Models $env:MODELS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) `
+            -Minutes ([Math]::Min(240, [int] $env:MINUTES)) -ClockMhz $env:SM_CLOCK_MHZ -HoldFile $env:HOLD_FILE `
+            -Output (Join-Path $env:RUNNER_TEMP 'speed')
+
+      - name: Release the graphics clock
+        # The benchmark releases its own lock. This covers a cancelled or killed run.
+        if: always()
+        run: schtasks.exe /run /tn "$($env:AIDOTNET_CLOCK_TASKS)Reset"
+
+      - name: Upload the receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-receipts
+          path: ${{ runner.temp }}/speed/receipts/
+          if-no-files-found: ignore
+
+  sign:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the receipts
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v6
+        with:
+          name: unsigned-receipts
+          path: receipts
+
+      - name: Sign the receipts
+        id: sign
+        if: steps.download.outcome == 'success'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: receipts/*.json
+
+      - name: Put each signature next to its receipt
+        if: steps.download.outcome == 'success'
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          for receipt in receipts/*.json; do cp "$BUNDLE" "${receipt%.json}.sigstore.json"; done
+
+      - name: Upload the signed receipts
+        if: steps.download.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: speed-receipts
+          path: receipts/

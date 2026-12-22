@@ -3287,6 +3287,7 @@ jobs:
         shell: pwsh
         env:
           TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $checker = Join-Path $env:RUNNER_TEMP 'Update-ModelRecords.ps1'
           $rules = @(git show 'HEAD^1:tools/ModelDone/Update-ModelRecords.ps1' 2>$null)

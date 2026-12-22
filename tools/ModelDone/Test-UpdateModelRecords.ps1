@@ -22,6 +22,7 @@ function Write-File([string] $Path, [string] $Text) {
 function Invoke-TestGit { & git -C (Join-Path $root 'repo') -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c core.autocrlf=false @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "git $args failed" } }
 function Get-Hash([string] $Text) { return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
 
+$sourceText = "class Foo<T> { }`n"
 $fixtureText = "{ `"output`": [1] }`n"
 function New-Evidence {
     $hash = Get-Hash $fixtureText
@@ -62,6 +63,28 @@ function Assert-Case([string] $Name, [int] $Expected, [scriptblock] $Change, [st
     else { Write-Host "ok: $Name" }
 }
 # The run loses something and the author commits the record rebuilt from it: only the comparison with the base can object.
+# Stands in for the GitHub CLI: a signature is good when the file next to it says so.
+function Write-Speed([hashtable] $Change = @{}, [string] $Signature = 'good', [double] $Milliseconds = 1.0) {
+    $receipt = @{
+        schema = 1; model = $model; gpu = 'NVIDIA GeForce RTX 3090 Ti'; sources = @{ 'src/Foo.cs' = (Get-Hash $sourceText) }
+        measurements = @(
+            @{ row = 'foo'; operation = 'train'; batch = 64; aiDotNetMs = $Milliseconds; pytorchMs = 2.0 },
+            @{ row = 'foo'; operation = 'inference'; batch = 1; aiDotNetMs = 2.0; pytorchMs = 2.0 })
+    }
+    foreach ($key in $Change.Keys) { $receipt[$key] = $Change[$key] }
+    Write-File 'repo/verification/speed/N.A.Foo-1.json' (ConvertTo-Json -InputObject $receipt -Depth 5)
+    Write-File 'repo/verification/speed/N.A.Foo-1.sigstore.json' $Signature
+}
+function Assert-Speed([string] $Name, [bool] $Done, [scriptblock] $Change, [string] $Mentions = '') {
+    Reset-Case
+    & $Change
+    $result = Invoke-Script @('-Write')
+    $text = [IO.File]::ReadAllText((Join-Path $root $recordPath))
+    $record = $text | ConvertFrom-Json
+    $status = if ($Done) { 'VerifiedAgainstOfficialCode' } else { 'NotYetVerified' }
+    if ($result.Exit -ne 0 -or $record.done -ne $Done -or $record.status -cne $status -or -not $text.Contains($Mentions)) { $failures.Add("${Name}: $($result.Output)`n$text") }
+    else { Write-Host "ok: $Name" }
+}
 function Assert-Lost([string] $Name, [string] $Point, [scriptblock] $Lose) {
     Assert-Case $Name 1 { & $Lose; [void] (Invoke-Script @('-Write')) } "'$Point' was proven and no longer is"
 }
@@ -75,6 +98,10 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'repo') | Out-Null
     & git init -q (Join-Path $root 'repo')
     if ($LASTEXITCODE -ne 0) { throw 'git init failed' }
+    # In place of the GitHub CLI. Its exit code is all the checker reads.
+    Write-File 'bin/gh.ps1' 'if ([IO.File]::ReadAllText($args[$args.IndexOf("--bundle") + 1]) -cne "good" -or "--deny-self-hosted-runners" -notin $args -or $args[$args.IndexOf("--source-ref") + 1] -cne "refs/heads/master") { exit 1 }; exit 0'
+    $env:PATH = (Join-Path $root 'bin') + [IO.Path]::PathSeparator + $env:PATH
+    Write-File 'repo/src/Foo.cs' $sourceText
     Write-File 'repo/tests/foo.json' $fixtureText
     Write-File 'repo/src/DefectBaselines.cs' "class D {`n  // `"global::N.A.Foo<T>`"`n  `"global::N.A.FooBar<T>`",`n}`n"
     Invoke-TestGit add -A
@@ -114,6 +141,16 @@ try {
     Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
     Assert-Case 'an entry for the base class as a whole is not about this model' 0 { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>`",`n" }
     Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
+
+    Assert-Speed 'a fast model with a signed receipt is done' $true { Write-Speed }
+    Assert-Speed 'a receipt without a valid signature proves nothing' $false { Write-Speed -Signature 'forged' } 'could not be verified'
+    Assert-Speed 'a receipt without a signature proves nothing' $false { Write-Speed; Remove-Item (Join-Path $root 'repo/verification/speed/N.A.Foo-1.sigstore.json') } 'no signed speed receipt'
+    Assert-Speed 'a slower model is not done' $false { Write-Speed -Milliseconds 2.1 } 'foo train 64: 2.1 ms'
+    Assert-Speed 'the receipt of another model proves nothing' $false { Write-Speed @{ model = 'N.A.Bar`1' } } 'not a receipt for this model'
+    Assert-Speed 'another graphics card proves nothing' $false { Write-Speed @{ gpu = 'NVIDIA GeForce RTX 3080' } } 'measured on'
+    Assert-Speed 'a receipt without inference is incomplete' $false { Write-Speed @{ measurements = @(@{ row = 'foo'; operation = 'train'; batch = 1; aiDotNetMs = 1.0; pytorchMs = 2.0 }) } } 'not both measured'
+    Assert-Speed 'a changed model must be measured again' $false { Write-Speed; Write-File 'repo/src/Foo.cs' "class Foo<T> { int x; }`n" } 'changed since the measurement'
+    Assert-Speed 'a new part of the model must be measured' $false { Write-Speed; Write-File 'repo/src/Foo.More.cs' "partial class Foo<T> { }`n"; Invoke-TestGit add -A } 'src/Foo.More.cs'
 }
 finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

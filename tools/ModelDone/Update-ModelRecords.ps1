@@ -11,8 +11,10 @@
       *.jsonl  one line per measurement, written by the tests (ModelDoneEvidence.cs, PaperFidelityResultLog.cs)
       *.trx    the test results. A measurement counts only when the test that made it passed here.
 
-    The speed point needs a signed receipt from the benchmark machine. No receipt format exists yet, so the point stays
-    open and no model can be "done".
+    The speed point rests on verification/speed/<model>.json, which speed-receipts.yml measures on the benchmark machine
+    and signs (<model>.sigstore.json). The GitHub CLI checks the signature, so it needs GH_TOKEN. A receipt counts only
+    while the files that define the model are the ones it measured. A pull request cannot measure speed, so losing this
+    point does not fail the check; the model is no longer "done" until it is measured again.
 
     Exit code 0: every record equals the rebuilt one and no proven point was lost. 1: not so. 2: the check could not run.
 
@@ -37,6 +39,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $recordFolder = 'verification'
+$speedRepository = 'ooples/AiDotNet'
+$speedWorkflow = "$speedRepository/.github/workflows/speed-receipts.yml"
+$speedGpu = 'NVIDIA GeForce RTX 3090 Ti'
 $points = 'output', 'trainingStep', 'options', 'features', 'builder', 'speed', 'lists'
 # What a measurement of the point has to cover. A model without gradients compares its fitted state instead.
 $required = @{
@@ -174,6 +179,40 @@ function Get-ListPoint([string] $Model, $Inventory) {
     return New-Point $found.ToArray()
 }
 
+function Get-SpeedPoint([string] $Model) {
+    $name = "$recordFolder/speed/$($Model.Replace('`', '-'))"
+    $receiptPath = Join-Path $Repository "$name.json"
+    $signaturePath = Join-Path $Repository "$name.sigstore.json"
+    if (-not (Test-Path -LiteralPath $receiptPath) -or -not (Test-Path -LiteralPath $signaturePath)) { return New-Point @('no signed speed receipt') }
+    $output = & gh attestation verify $receiptPath --bundle $signaturePath --repo $speedRepository --signer-workflow $speedWorkflow `
+        --source-ref refs/heads/master --deny-self-hosted-runners 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $output
+        return New-Point @("$name.json: the signature could not be verified")
+    }
+    $receipt = [IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json
+    $missing = [Collections.Generic.List[string]]::new()
+    if ($receipt.schema -ne 1 -or $receipt.model -cne $Model) { $missing.Add("$name.json is not a receipt for this model") }
+    if ($receipt.gpu -cne $speedGpu) { $missing.Add("measured on $($receipt.gpu), not on $speedGpu") }
+
+    $class = $Model.Split('.')[-1].Split('`')[0]
+    $files = @(& git -C $Repository grep -lE "\bclass $class<" -- 'src/*.cs')
+    if ($LASTEXITCODE -gt 1) { throw "git grep exited $LASTEXITCODE" }
+    $measured = @($receipt.sources.PSObject.Properties | ForEach-Object { $_.Name })
+    $changed = @($files + $measured | Sort-Object -Unique | Where-Object {
+        $_ -cnotin $files -or $_ -cnotin $measured -or (Get-TextHash (Join-Path $Repository $_)) -cne $receipt.sources.$_ })
+    if ($files.Count -eq 0 -or $changed.Count -gt 0) { $missing.Add("changed since the measurement: $($changed -join ', ')") }
+
+    $rows = @($receipt.measurements)
+    if ('train' -cnotin $rows.operation -or 'inference' -cnotin $rows.operation) { $missing.Add('training and inference are not both measured') }
+    foreach ($row in $rows) {
+        if (-not ($row.aiDotNetMs -gt 0 -and $row.aiDotNetMs -le $row.pytorchMs)) {
+            $missing.Add("$($row.row) $($row.operation) $($row.batch): $($row.aiDotNetMs) ms, PyTorch $($row.pytorchMs) ms")
+        }
+    }
+    return New-Point $missing.ToArray()
+}
+
 function Get-Record([string] $Model) {
     $evidence = @($allEvidence | Where-Object { $_.model -ceq $Model })
     $inventories = @($evidence | Where-Object { $_.check -ceq 'ModelDoneInventory' -and (Test-Passed $_.test) })
@@ -184,7 +223,7 @@ function Get-Record([string] $Model) {
         options      = Get-OptionPoint $inventory $evidence
         features     = Get-FeaturePoint $inventory
         builder      = Get-MeasuredPoint 'builder' $evidence
-        speed        = New-Point @('no signed speed receipt')
+        speed        = Get-SpeedPoint $Model
         lists        = Get-ListPoint $Model $inventory
     }
     $done = @($points | Where-Object { -not $result[$_].proven }).Count -eq 0
@@ -260,7 +299,7 @@ try {
             elseif ($committed[$model] -cne $text) { $problems.Add("${path}: differs from what this run shows. Commit the rebuilt record; do not edit it by hand.") }
         }
         if ($before.ContainsKey($model)) {
-            foreach ($point in $points) {
+            foreach ($point in ($points | Where-Object { $_ -cne 'speed' })) {
                 if ($before[$model].points.$point.proven -and -not $record.points[$point].proven) {
                     $problems.Add("${model}: '$point' was proven and no longer is: $($record.points[$point].missing -join '; ')")
                 }

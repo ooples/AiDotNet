@@ -21,7 +21,19 @@ Each model that is being verified has a record in `verification/`. The record sa
 only when all seven are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
 the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
 
-Speed is not measured yet, so no model can have a status other than `NotYetVerified` today.
+## Speed
+
+A model is fast enough when training and inference take no longer than the fastest compiled PyTorch configuration on the same
+RTX 3090 Ti, with the same shapes and in 32-bit precision. `speed-receipts.yml` measures that on `master` and signs the
+result. Commit the two files it uploads for a model to `verification/speed/`; the `model-done` job checks the signature. When
+a file that defines the model changes, the receipt no longer counts and the model has to be measured again.
+
+No receipt exists yet, so every model still reports `NotYetVerified`.
+
+The workflow has no schedule. It never stops another program: it skips a model when the graphics card or the processor is
+busy, throws a result away when another program starts during the measurement, and does nothing while `D:/gpu-slots/hold`
+exists. `benchmarks/AiDotNet.PyTorchParity/Install-ClockTasks.ps1` has to be run once as administrator, because the driver
+lets nobody else lock the clock.
 
 ## Known problems and exemptions
 
