@@ -27,6 +27,8 @@ internal sealed class PreparedFold<T, TInput, TOutput>
 
     public TInput Features(TInput rows) => _features is null ? rows : _features(rows);
 
+    public bool ScalesTargets => _targets is not null;
+
     public TOutput Targets(TOutput rows) => _targets is null ? rows : _targets.Transform(rows);
 
     /// <summary>Untransformed targets in the units of <see cref="ScoredPredictions"/>.</summary>

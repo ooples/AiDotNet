@@ -5673,8 +5673,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             TInput autoMLPreparedX = x;
             TOutput autoMLPreparedY = y;
 
-            bool shuffleBeforeSplit = !(_autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
-                || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection);
+            // A time series is split and cross-validated in time order.
+            var supervisedSearch = _autoMLModel as AiDotNet.AutoML.SupervisedAutoMLModelBase<T, TInput, TOutput>;
+            bool timeSeriesTask = AiDotNet.AutoML.TrialFolds.IsTimeSeriesTask(_autoMLOptions?.TaskFamilyOverride);
+            if (supervisedSearch is not null) supervisedSearch.IsTimeSeriesTask = timeSeriesTask;
+            bool shuffleBeforeSplit = !(timeSeriesTask || supervisedSearch is { IsTimeSeriesSearch: true }
+                || supervisedSearch?.CrossValidationOptions?.ValidationType == CrossValidationType.TimeSeries
+                || searchSpace?.CandidateModels?.Any(AiDotNet.AutoML.TrialFolds.IsTimeSeriesModel) == true);
 
             var splitResult = DataSplitter.Split<T, TInput, TOutput>(
                 autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
@@ -5702,7 +5707,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 int featureCount = InputHelper<T, TInput>.GetInputSize(autoMLXTrain);
                 var resolvedTaskFamily = _autoMLOptions?.TaskFamilyOverride
-                    ?? AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain);
+                    ?? (_targetPipeline is not null
+                        ? AutoMLTaskFamily.Regression
+                        : AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain));
                 var budgetPreset = _autoMLOptions?.Budget.Preset ?? AutoMLBudgetPreset.Standard;
                 var defaultCandidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
                     resolvedTaskFamily,
@@ -5725,6 +5732,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            (autoMLYTrain, autoMLYVal) = ScaleSearchTargets(autoMLXTrain, autoMLYTrain, autoMLYVal);
+            supervisedSearch?.CheckCrossValidation(autoMLYTrain);
+
             // Wire the per-candidate hook so the user's WeightStreamingConfig
             // (force-on, force-off, or threshold override) applies to every
             // candidate the search instantiates — not just the post-search
@@ -5745,8 +5755,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
 
             // Cross-validated trials fit the same transforms on each fold instead of using the ones fitted above.
-            var foldSearch = _autoMLModel as AiDotNet.AutoML.SupervisedAutoMLModelBase<T, TInput, TOutput>;
-            if (foldSearch is not null) foldSearch.UntransformedRows = AutoMLFoldRows(splitResult.XTrain, splitResult.yTrain);
+            if (supervisedSearch is not null) supervisedSearch.UntransformedRows = AutoMLFoldRows(splitResult.XTrain, splitResult.yTrain);
 
             IFullModel<T, TInput, TOutput> bestModel;
             try
@@ -5763,7 +5772,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 _autoMLModel.OnCandidateCreated -= OnAutoMLCandidate;
-                if (foldSearch is not null) foldSearch.UntransformedRows = null;
+                if (supervisedSearch is not null) supervisedSearch.UntransformedRows = null;
             }
 
             _model = bestModel;

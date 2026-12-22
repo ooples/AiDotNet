@@ -563,7 +563,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
         return indices;
     }
 
-    private static (TInput Inputs, TOutput Targets, (int[] Rows, int Of)? Selected) CreateRungTrainingSubset(
+    private (TInput Inputs, TOutput Targets, (int[] Rows, int Of)? Selected) CreateRungTrainingSubset(
         TInput inputs,
         TOutput targets,
         Type modelType,
@@ -596,7 +596,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             return (inputs, targets, null);
         }
 
-        int[] indices = (IsTimeSeriesModel(modelType)
+        int[] indices = (IsTimeSeriesSearch || TrialFolds.IsTimeSeriesModel(modelType)
             ? Enumerable.Range(0, subsetSize)
             : shuffledRowIndices.Take(subsetSize)).ToArray();
 
@@ -604,20 +604,5 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
         var ys = y.GetElements(indices);
 
         return ((TInput)(object)xs, (TOutput)(object)ys, (indices, x.Rows));
-    }
-
-    private static bool IsTimeSeriesModel(Type modelType)
-    {
-        // Check for ModelCategory.TimeSeriesModel attribute (preferred)
-        var checkType = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
-        var categoryAttrs = checkType.GetCustomAttributes(typeof(ModelCategoryAttribute), inherit: true);
-        foreach (var attr in categoryAttrs)
-        {
-            if (attr is ModelCategoryAttribute cat && cat.Category == ModelCategory.TimeSeriesModel)
-                return true;
-        }
-
-        // No ModelCategory attribute found — not a time series model
-        return false;
     }
 }

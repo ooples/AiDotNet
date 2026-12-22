@@ -65,7 +65,7 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
             }
 
             int featureCount = InputHelper<T, TInput>.GetInputSize(inputs);
-            var taskFamily = AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(targets);
+            var taskFamily = TaskFamilyOf(targets);
             foreach (var candidate in AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(taskFamily, featureCount, BudgetPreset))
             {
                 _candidateModels.Add(candidate);

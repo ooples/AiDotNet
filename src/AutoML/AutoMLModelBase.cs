@@ -437,7 +437,7 @@ namespace AiDotNet.AutoML
             // the optimizer-evaluator P0. NeuralBatchHelper dispatches NN
             // models to PredictInBatches; everything else falls through.
             var predictions = NeuralBatchHelper.PredictMaybeBatched(model, inputs);
-            return EvaluatePredictionsDirectly(model, inputs, targets, predictions);
+            return EvaluateInOriginalUnits(model, inputs, targets, predictions);
         }
 
         /// <summary>
@@ -450,7 +450,50 @@ namespace AiDotNet.AutoML
             TOutput targets,
             TOutput predictions)
         {
-            return ExtractMetricFromEvaluation(EvaluatePredictionsDirectly(model, inputs, targets, predictions));
+            return ExtractMetricFromEvaluation(EvaluateInOriginalUnits(model, inputs, targets, predictions));
+        }
+
+        /// <summary>Scaled targets, found by the object itself, with what restores their units.</summary>
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ScaledTargets> _scaledTargets = new();
+
+        private sealed class ScaledTargets
+        {
+            public ScaledTargets(TOutput original, AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> scaling)
+            {
+                Original = original;
+                Scaling = scaling;
+            }
+
+            public TOutput Original { get; }
+
+            public AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> Scaling { get; }
+        }
+
+        /// <summary>Has models that are evaluated against scaled targets scored in the original units.</summary>
+        /// <param name="scaled">The targets that will be passed on as training or validation targets.</param>
+        /// <param name="original">The same targets before scaling.</param>
+        /// <param name="scaling">The scaling that was applied to them.</param>
+        internal void ScoreInOriginalUnits(
+            TOutput scaled, TOutput original, AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> scaling)
+        {
+            if (scaled is not object key) return;
+            lock (_scaledTargets)
+            {
+                _scaledTargets.Remove(key);
+                _scaledTargets.Add(key, new ScaledTargets(original, scaling));
+            }
+        }
+
+        /// <summary>Only numeric targets are scaled, so scaled ones make the task a regression.</summary>
+        private protected bool AreScaled(TOutput targets) => targets is object key && _scaledTargets.TryGetValue(key, out _);
+
+        private ModelEvaluationData<T, TInput, TOutput> EvaluateInOriginalUnits(
+            IFullModel<T, TInput, TOutput> model, TInput inputs, TOutput targets, TOutput predictions)
+        {
+            return targets is object key && _scaledTargets.TryGetValue(key, out var scaled)
+                ? EvaluatePredictionsDirectly(model, inputs, scaled.Scaling.ScoredTargets(scaled.Original),
+                    scaled.Scaling.ScoredPredictions(predictions), PredictionType.Regression)
+                : EvaluatePredictionsDirectly(model, inputs, targets, predictions);
         }
 
         private static ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(

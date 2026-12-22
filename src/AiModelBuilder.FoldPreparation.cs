@@ -17,13 +17,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return configured ? (x, y) => PrepareFold(x, y, privileged) : null;
     }
 
-    // AutoML trains its trials without target scaling and augmentation, so their folds go without them too.
+    // AutoML trains its trials without augmentation, so their folds go without it too.
     private AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>? AutoMLFoldRows(TInput x, TOutput y)
     {
         bool resamples = _dataPreparationPipeline is { Count: > 0 };
-        if (UnfittedLoader is null && _preprocessingPipeline is null && !resamples) return null;
+        if (UnfittedLoader is null && _preprocessingPipeline is null && _targetPipeline is null && !resamples) return null;
         return new AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>(
             x, y, !resamples, (rows, targets) => PrepareFold(rows, targets, privilegedColumns: 0, forAutoML: true));
+    }
+
+    /// <summary>
+    /// Scales the search's targets with what its training rows show, and has the search score in the original units.
+    /// </summary>
+    private (TOutput Training, TOutput Validation) ScaleSearchTargets(TInput x, TOutput training, TOutput validation)
+    {
+        if (_targetPipeline is null) return (training, validation);
+        var scaling = _targetPipeline.CopyToFit();
+        var scaledTraining = scaling.FitTransform(training);
+        var scaledValidation = scaling.Transform(validation);
+        if (_autoMLModel is AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput> search)
+        {
+            var units = new PreparedFold<T, TInput, TOutput>(x, scaledTraining, targets: scaling);
+            search.ScoreInOriginalUnits(scaledTraining, training, units);
+            search.ScoreInOriginalUnits(scaledValidation, validation, units);
+        }
+
+        return (scaledTraining, scaledValidation);
     }
 
     private PreparedFold<T, TInput, TOutput> PrepareFold(TInput x, TOutput y, int privilegedColumns, bool forAutoML = false)
@@ -45,7 +64,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         (x, y) = ResampleTrainingRows(BeforeThePipeline(x), y);
-        var targets = forAutoML ? null : _targetPipeline?.CopyToFit();
+        var targets = _targetPipeline?.CopyToFit();
         if (targets is not null) y = targets.FitTransform(y);
         var pipeline = _preprocessingPipeline?.CopyToFit();
         if (pipeline is not null) x = pipeline.FitTransform(x);

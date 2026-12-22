@@ -118,6 +118,11 @@ public class AutoMLOptions<T, TInput, TOutput>
     /// computation time by a factor of k (the number of folds).
     /// </para>
     /// <para>
+    /// The options' ValidationType decides how the folds are cut. A time series task, or a time series model among the
+    /// candidates, always gets time series folds in place of k-fold ones: every fold trains on the rows before the ones it is
+    /// scored on. GroupKFold and Nested are not supported and stop the build.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> Cross-validation splits your data into k parts ("folds"). The model
     /// is trained k times, each time using a different fold for validation. The final score is
     /// the average across all folds, giving a more reliable estimate of how well the model

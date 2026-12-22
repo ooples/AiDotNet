@@ -952,6 +952,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// implementation is resolved from the type registry and passed here.
     /// </para>
     /// <para>
+    /// With <see cref="ConfigureTargetScaling"/> the search gets scaled targets. An engine derived from AutoMLModelBase
+    /// scores in the original units; any other engine scores in the scaled units it is given.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> Most users should use the options overload and let AiDotNet pick the engine. Reach
     /// for this one only when you have a specific AutoML implementation you want to run.
     /// </para>
