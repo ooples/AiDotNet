@@ -54,8 +54,8 @@ public class PointCloudCompiledTrainingTests
     private static PointTransformerV3Options Ptv3Options()
     {
         var options = PointCloudTestOptions.SmallPtv3(Classes);
-        // The width of the other two, so that every model trains on the same clouds.
-        options.InputChannels = Width;
+        // The features beside xyz, where the other two count all columns: every model trains on the same clouds.
+        options.InputChannels = Width - 3;
         return options;
     }
 
@@ -162,6 +162,11 @@ public class PointCloudCompiledTrainingTests
         if (initial is null) initial = model.GetParameters().ToArray();
         else model.SetParameters(new Vector<double>(initial));
     }
+
+    private static double[] TrainedWeights(NeuralNetworkBase<double> model)
+        => model.GetParameterStateChunks()
+            .Where(chunk => chunk.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
+            .SelectMany(chunk => chunk.Tensor.ToArray()).ToArray();
 
     private static double[] Statistics(NeuralNetworkBase<double> model)
         => EncoderOf(model).Context.Buffers.SelectMany(buffer => buffer.Tensor.ToArray()).ToArray();
@@ -754,10 +759,13 @@ public class PointCloudCompiledTrainingTests
                     engine.ReduceMean(engine.TensorMultiply(weight, weight), Enumerable.Range(0, weight.Rank).ToArray(), keepDims: false)));
                 Assert.Equal(compile ? 1 : 0, model.CompiledStagedObjectives);
                 var parameters = model.GetParameters().ToArray();
+                var weights = TrainedWeights(model);
+                Assert.NotEmpty(weights);
                 var failure = Assert.Throws<NotSupportedException>(() => model.TrainWithCustomLoss(cloud,
                     _ => throw new NotSupportedException("from the loss")));
                 Assert.Equal("from the loss", failure.Message);
-                Assert.Equal(parameters, model.GetParameters().ToArray());
+                // The forward pass before the loss may move the running statistics, which GetParameters also holds.
+                Assert.Equal(weights, TrainedWeights(model));
                 return (model, EncoderOf(model).StepBuckets, new[] { loss }, new[] { parameters }, new[] { Statistics(model) });
             });
             initial = start;
