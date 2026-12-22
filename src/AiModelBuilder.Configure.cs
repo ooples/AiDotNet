@@ -3203,7 +3203,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var result = new AiModelResult<T, TInput, TOutput>();
             result.Model = fullModel;
             // After the model is set: the loss-attribution report measures it.
-            AttachDiagnostics(result);
+            AttachDiagnostics(result, trained: false);
 
             // Reattach Graph RAG components if configured
             if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)
