@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -97,16 +98,21 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the outlier scores for each point.
+    /// Gets the outlier score of each training row (GLOSH): 0 for the densest rows, near 1 for strong outliers.
     /// </summary>
     public T[]? OutlierScores => _outlierScores;
 
     /// <summary>
-    /// Gets the cluster membership probabilities.
+    /// Gets how strongly each training row belongs to its cluster: 1 for its densest rows, 0 for noise.
     /// </summary>
     public T[]? Probabilities => _probabilities;
 
     /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        DistanceMetricState.Declare(state, () => _options);
+    }
 
     /// <inheritdoc />
     public override bool SupportsParameterInitialization => false;
@@ -130,186 +136,162 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         int d = x.Columns;
         NumFeatures = d;
 
-        int minSamples = _options.MinSamples ?? _options.MinClusterSize;
+        int minSamples = ValidateFit(n);
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         RetainLabelledTrainingRows(x);
 
-        // Step 1: Compute distance matrix
-        var distMatrix = ComputeDistanceMatrix(x, n, metric);
-        if (_options.Alpha <= 0)
+        var distances = RowDistances.Of(x, rows, metric);
+        var coreDistances = ComputeCoreDistances(distances, n, minSamples);
+        // scikit-learn divides the core distances by alpha only when it computes a whole distance matrix.
+        if (!RowDistances.IsTreeMetric(metric))
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "HDBSCAN Alpha must be positive.");
+            for (int i = 0; i < n; i++) coreDistances[i] /= _options.Alpha;
         }
 
-        if (_options.Alpha != 1.0)
-        {
-            // Robust single linkage scaling (Chaudhuri and Dasgupta 2010): distances divided by alpha
-            distMatrix = Engine.TensorDivideScalar(distMatrix, NumOps.FromDouble(_options.Alpha));
-        }
+        var mst = BuildMinimumSpanningTree(distances, coreDistances, n);
 
-        // Step 2: Compute core distances
-        var coreDistances = ComputeCoreDistances(distMatrix, n, minSamples);
-
-        // Step 3: Compute mutual reachability distances
-        var mrdMatrix = ComputeMutualReachabilityDistances(distMatrix, coreDistances, n);
-
-        // Step 4: Build minimum spanning tree
-        var mst = BuildMinimumSpanningTree(mrdMatrix, n);
-
-        // Step 5: Build the single-linkage dendrogram of the MST and condense it top-down
-        var tree = BuildCondensedTree(SingleLinkageTree(mst, n), n, Math.Max(2, _options.MinClusterSize));
-        var treeLambdas = new Tensor<double>(tree.Select(node => node.Lambda).ToArray(), new[] { tree.Count }).Cast<T>().ToArray();
+        // The single-linkage dendrogram of the spanning tree, condensed from the top
+        var tree = BuildCondensedTree(SingleLinkageTree(mst, n), n, _options.MinClusterSize);
+        var treeLambdas = HostDoubles.ToVector<T>(tree.Select(node => node.Lambda).ToArray()).ToArray();
         _condensedTree = tree.Select((node, i) => new CondensedTreeNode(node.Parent, node.Child, treeLambdas[i], node.Size)).ToList();
 
-        var clusterLabels = ExtractClusters(tree, n);
+        var (clusterLabels, clusterNodes) = ExtractClusters(tree, n);
         RetainPredictionData(x, coreDistances, tree, clusterLabels, n);
 
-        // Compute probabilities and outlier scores
-        ComputeProbabilitiesAndOutlierScores(clusterLabels, _condensedTree, n);
+        var probabilities = Memberships(tree, clusterLabels, clusterNodes);
+        _probabilities = HostDoubles.ToVector<T>(probabilities).ToArray();
+        _outlierScores = HostDoubles.ToVector<T>(GlobalLocalOutlierScores(tree, n)).ToArray();
 
         // Set labels
         Labels = ClusteringTensorOps.FromIntArray<T>(clusterLabels);
         NumClusters = clusterLabels.Length == 0 ? 0 : Math.Max(-1, clusterLabels.Max()) + 1;
 
-        // Compute cluster centers (mean of each cluster; noise is ignored)
-        ClusterCenters = NumClusters > 0
-            ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
-            : new Matrix<T>(0, d);
+        // Each center is the mean of its cluster weighted by membership; noise is ignored
+        ClusterCenters = HostDoubles.ToMatrix<T>(WeightedCenters(rows, d, clusterLabels, probabilities), NumClusters, d);
 
         IsTrained = true;
     }
 
-    private Tensor<T> ComputeDistanceMatrix(Matrix<T> x, int n, IDistanceMetric<T> metric)
+    private int ValidateFit(int n)
     {
-        // Symmetric pairwise distances with a zero diagonal
-        return Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-    }
-
-    private Vector<T> ComputeCoreDistances(Tensor<T> distMatrix, int n, int minSamples)
-    {
-        // Core distance is the distance to the minSamples-th nearest point counting the point itself (Campello et al.
-        // 2013, scikit-learn), so the (minSamples - 1)-th nearest other point; zero when that is not positive
-        int k = Math.Min(minSamples - 1, n - 1);
-        if (k <= 0)
+        int minSamples = _options.MinSamples ?? _options.MinClusterSize;
+        if (_options.MinClusterSize < 2)
         {
-            return new Vector<T>(n);
+            throw new ArgumentException($"MinClusterSize must be 2 or more, not {_options.MinClusterSize}.");
         }
 
-        // Push the self-distance past every other one; the matrix is symmetric so column-wise sorting suffices
-        var eye = Engine.TensorEye<T>(n);
-        var others = Engine.TensorWhere(eye, Engine.TensorFullLike(distMatrix, NumOps.MaxValue), distMatrix);
-        return Engine.TensorMsort(others).ToMatrix().GetRow(k - 1);
-    }
-
-    private Matrix<T> ComputeMutualReachabilityDistances(Tensor<T> distMatrix, Vector<T> coreDistances, int n)
-    {
-        // Mutual reachability distance = max(core_dist[i], core_dist[j], dist[i,j]); zero on the diagonal
-        var shape = new[] { n, n };
-        var rowCore = Engine.TensorBroadcastTo(Tensor<T>.FromVector(coreDistances, new[] { n, 1 }), shape);
-        var columnCore = Engine.TensorBroadcastTo(Tensor<T>.FromVector(coreDistances, new[] { 1, n }), shape);
-        var mrd = Engine.TensorMax(Engine.TensorMax(rowCore, columnCore), distMatrix);
-        var eye = Engine.TensorEye<T>(n);
-        return Engine.TensorWhere(eye, Engine.TensorZerosLike(mrd), mrd).ToMatrix();
-    }
-
-    private List<MSTEdge> BuildMinimumSpanningTree(Matrix<T> mrdMatrix, int n)
-    {
-        // Prim's algorithm for MST
-        var mst = new List<MSTEdge>();
-        if (n == 0)
+        if (minSamples < 1) throw new ArgumentException($"MinSamples must be 1 or more, not {minSamples}.");
+        if (n < 2) throw new ArgumentException("HDBSCAN needs at least two rows.");
+        if (minSamples > n)
         {
-            return mst;
+            throw new ArgumentException($"MinSamples ({minSamples}) must not be larger than the number of rows ({n}).");
         }
 
-        var state = new PrimState(Engine.Fill(n, NumOps.MaxValue));
-
-        // Start from node 0
-        state.MinDist[0] = NumOps.Zero;
-
-        for (int count = 0; count < n; count++)
+        if (!(_options.Alpha > 0)) throw new ArgumentException($"Alpha must be positive, not {_options.Alpha}.");
+        if (!(_options.ClusterSelectionEpsilon >= 0))
         {
-            // Find minimum distance node not in tree
-            if (!TryAddNearestNode(state, mrdMatrix, mst))
-            {
-                break;
-            }
+            throw new ArgumentException($"ClusterSelectionEpsilon must be zero or more, not {_options.ClusterSelectionEpsilon}.");
         }
 
-        // Sort edges by weight
-        // Stable, so equal weights keep Prim's order
-        return mst.Select((edge, index) => (edge, index))
-            .OrderBy(e => e.edge.Weight, Comparer<T>.Create((a, b) => NumOps.Compare(a, b)))
-            .ThenBy(e => e.index)
-            .Select(e => e.edge)
-            .ToList();
-    }
-
-    /// <summary>Prim's working state: tentative distances, their source nodes and tree membership (1 = in tree).</summary>
-    private sealed class PrimState
-    {
-        public PrimState(Vector<T> initialDistances)
-        {
-            int n = initialDistances.Length;
-            MinDist = initialDistances;
-            InTree = new Vector<T>(n);
-            MinFrom = new int[n];
-            for (int i = 0; i < n; i++)
-            {
-                MinFrom[i] = -1;
-            }
-        }
-
-        public Vector<T> MinDist { get; set; }
-
-        public Vector<T> InTree { get; }
-
-        public int[] MinFrom { get; }
+        return minSamples;
     }
 
     /// <summary>
-    /// One Prim step: adds the closest node outside the tree (first on ties) and relaxes the remaining distances;
-    /// false when no node outside the tree is reachable.
+    /// The distance from each row to its minSamples-th nearest row, counting the row itself (Campello et al. 2013).
     /// </summary>
-    private bool TryAddNearestNode(PrimState state, Matrix<T> mrdMatrix, List<MSTEdge> mst)
+    private static double[] ComputeCoreDistances(Action<int, double[]> distances, int n, int minSamples)
     {
-        var inTree = state.InTree.AsTensor();
-        var candidates = Engine.TensorWhere(inTree, Engine.TensorFullLike(inTree, NumOps.MaxValue), state.MinDist.AsTensor()).ToVector();
-        int u = ClusteringTensorOps.ArgMin(candidates);
-        T best = candidates[u];
-        if (!NumOps.LessThan(best, NumOps.MaxValue))
+        var core = new double[n];
+        if (minSamples < 2) return core;
+        // Once on its own: a metric may prepare something on first use.
+        distances(0, new double[n]);
+        Parallel.For(0, n, () => new double[n], (row, _, buffer) =>
         {
-            return false;
-        }
+            distances(row, buffer);
+            buffer[row] = 0;
+            core[row] = Smallest(buffer, minSamples - 1);
+            return buffer;
+        }, _ => { });
+        return core;
+    }
 
-        state.InTree[u] = NumOps.One;
-        if (state.MinFrom[u] >= 0)
+    /// <summary>The value at a sorted position, by partitioning; the values are reordered.</summary>
+    private static double Smallest(double[] values, int position)
+    {
+        int low = 0, high = values.Length - 1;
+        while (low < high)
         {
-            mst.Add(new MSTEdge(state.MinFrom[u], u, best));
-        }
-
-        // Update distances of the nodes outside the tree
-        var row = mrdMatrix.GetRow(u).AsTensor();
-        var outside = Engine.ScalarMinusTensor(NumOps.One, state.InTree.AsTensor());
-        var improved = Engine.TensorMultiply(outside, Engine.TensorLessThan(row, state.MinDist.AsTensor()));
-        state.MinDist = Engine.TensorWhere(improved, row, state.MinDist.AsTensor()).ToVector();
-
-        var improvedFlags = ClusteringTensorOps.ToBoolArray(improved.ToVector());
-        for (int v = 0; v < improvedFlags.Length; v++)
-        {
-            if (improvedFlags[v])
+            double pivot = values[low + (high - low) / 2];
+            int i = low, j = high;
+            while (i <= j)
             {
-                state.MinFrom[v] = u;
+                while (values[i] < pivot) i++;
+                while (values[j] > pivot) j--;
+                if (i > j) break;
+                (values[i], values[j]) = (values[j], values[i]);
+                i++;
+                j--;
             }
+
+            if (position <= j) high = j;
+            else if (position >= i) low = i;
+            else break;
         }
 
-        return true;
+        return values[position];
+    }
+
+    /// <summary>
+    /// Prim's algorithm on the mutual reachability distance: the largest of the two core distances and the distance
+    /// divided by alpha. One row of distances is in memory at a time.
+    /// </summary>
+    private List<(int U, int V, double Weight)> BuildMinimumSpanningTree(Action<int, double[]> distances, double[] core, int n)
+    {
+        var edges = new List<(int U, int V, double Weight)>(n - 1);
+        var nearest = Enumerable.Repeat(double.PositiveInfinity, n).ToArray();
+        var source = new int[n];
+        var inTree = new bool[n];
+        var row = new double[n];
+        int current = 0;
+        for (int count = 1; count < n; count++)
+        {
+            inTree[current] = true;
+            distances(current, row);
+            int next = -1;
+            for (int j = 0; j < n; j++)
+            {
+                if (inTree[j]) continue;
+                double reach = Math.Max(Math.Max(core[current], core[j]), row[j] / _options.Alpha);
+                if (reach < nearest[j])
+                {
+                    nearest[j] = reach;
+                    source[j] = current;
+                }
+
+                if (next < 0 || nearest[j] < nearest[next]) next = j;
+            }
+
+            if (double.IsInfinity(nearest[next]))
+            {
+                throw new ArgumentException("The distance metric gives NaN or infinite distances for these rows.");
+            }
+
+            edges.Add((source[next], next, nearest[next]));
+            current = next;
+        }
+
+        // Stable, so equal weights keep Prim's order
+        return edges.OrderBy(edge => edge.Weight).ToList();
     }
 
     /// <summary>
     /// The single-linkage dendrogram of the minimum spanning tree: merge m (node n + m) joins the two components the
     /// m-th lightest edge connects, at that edge's weight.
     /// </summary>
-    private static (int Left, int Right, double Distance, int Size)[] SingleLinkageTree(List<MSTEdge> mst, int n)
+    private static (int Left, int Right, double Distance, int Size)[] SingleLinkageTree(
+        List<(int U, int V, double Weight)> mst, int n)
     {
         var merges = new (int Left, int Right, double Distance, int Size)[mst.Count];
         var parent = new int[2 * n];
@@ -334,14 +316,13 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
             return root;
         }
 
-        var weights = new Tensor<T>(mst.Select(edge => edge.Weight).ToArray(), new[] { mst.Count }).Cast<double>().ToArray();
         for (int m = 0; m < mst.Count; m++)
         {
             int left = FindRoot(mst[m].U), right = FindRoot(mst[m].V), node = n + m;
             size[node] = size[left] + size[right];
             parent[left] = node;
             parent[right] = node;
-            merges[m] = (left, right, weights[m], size[node]);
+            merges[m] = (left, right, mst[m].Weight, size[node]);
         }
 
         return merges;
@@ -441,12 +422,13 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     /// and labels each point with the selected cluster it falls out of, or -1 (scikit-learn's <c>_get_clusters</c>
     /// and <c>_do_labelling</c>).
     /// </summary>
-    private int[] ExtractClusters(List<TreeEntry> tree, int n)
+    /// <returns>The label of each point, and for each label its node in the condensed tree.</returns>
+    private (int[] Labels, List<int> Nodes) ExtractClusters(List<TreeEntry> tree, int n)
     {
         var labels = Enumerable.Repeat(-1, n).ToArray();
         if (tree.Count == 0)
         {
-            return labels;
+            return (labels, new List<int>());
         }
 
         static double LambdaOf(TreeEntry node) => node.Lambda;
@@ -557,7 +539,7 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
             }
         }
 
-        return labels;
+        return (labels, clusters);
     }
 
     /// <summary>
@@ -602,15 +584,75 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         return selected;
     }
 
-    private void ComputeProbabilitiesAndOutlierScores(int[] labels, List<CondensedTreeNode> condensedTree, int n)
+    /// <summary>The largest lambda at which a point or cluster left each cluster.</summary>
+    private static Dictionary<int, double> LargestLambdas(List<TreeEntry> tree)
     {
-        // Points labeled to a cluster get probability=1, outlier=0; noise points (label = -1) get probability=0,
-        // outlier=1. This covers points recovered via the union-find fallback (which never appear as a direct child
-        // in the condensed tree) as well as the points recorded there, which use the same {0,1} scheme.
-        // (Future work can derive richer per-point probability from the lambda at which the point left its cluster.)
-        var inCluster = Engine.TensorGreaterThan(ClusteringTensorOps.FromIntArray<T>(labels).AsTensor(), NumOps.FromDouble(-0.5));
-        _probabilities = inCluster.ToArray();
-        _outlierScores = Engine.ScalarMinusTensor(NumOps.One, inCluster).ToArray();
+        var largest = new Dictionary<int, double>();
+        foreach (var node in tree)
+        {
+            if (!largest.TryGetValue(node.Parent, out double value) || node.Lambda > value) largest[node.Parent] = node.Lambda;
+        }
+
+        return largest;
+    }
+
+    /// <summary>
+    /// How strongly each point belongs to its cluster: the lambda at which it left, divided by the largest of the
+    /// cluster. The densest points have 1, noise has 0.
+    /// </summary>
+    private static double[] Memberships(List<TreeEntry> tree, int[] labels, List<int> clusterNodes)
+    {
+        var result = new double[labels.Length];
+        var largest = LargestLambdas(tree);
+        foreach (var node in tree)
+        {
+            if (node.Child >= labels.Length || labels[node.Child] < 0) continue;
+            double limit = largest[clusterNodes[labels[node.Child]]];
+            result[node.Child] = limit == 0 || double.IsInfinity(node.Lambda) ? 1 : Math.Min(node.Lambda, limit) / limit;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// GLOSH (Campello et al. 2015, section 5): how much earlier than the densest point of its part of the tree a point
+    /// leaves its cluster. 0 is not an outlier, values near 1 are strong outliers.
+    /// </summary>
+    private static double[] GlobalLocalOutlierScores(List<TreeEntry> tree, int n)
+    {
+        var result = new double[n];
+        var largest = LargestLambdas(tree);
+        // A cluster inherits the largest lambda of the clusters inside it. Children have higher numbers than parents.
+        foreach (var node in tree.Where(node => node.Child >= n).OrderByDescending(node => node.Child))
+        {
+            if (largest.TryGetValue(node.Child, out double value) && value > largest[node.Parent]) largest[node.Parent] = value;
+        }
+
+        foreach (var node in tree)
+        {
+            if (node.Child >= n) continue;
+            double limit = largest[node.Parent];
+            // Lambda is infinite for a point with a copy at distance zero. Beside one, any other point is an outlier.
+            result[node.Child] = limit == 0 || double.IsInfinity(node.Lambda) ? 0
+                : double.IsInfinity(limit) ? 1 : (limit - node.Lambda) / limit;
+        }
+
+        return result;
+    }
+
+    private double[] WeightedCenters(double[] rows, int columns, int[] labels, double[] weights)
+    {
+        var centers = new double[NumClusters * columns];
+        var totals = new double[NumClusters];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            if (labels[i] < 0) continue;
+            totals[labels[i]] += weights[i];
+            for (int c = 0; c < columns; c++) centers[labels[i] * columns + c] += weights[i] * rows[i * columns + c];
+        }
+
+        for (int i = 0; i < centers.Length; i++) centers[i] /= totals[i / columns];
+        return centers;
     }
 
     /// <summary>
@@ -618,10 +660,10 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     /// the condensed tree, where each cluster was born, and which cluster nodes lie inside a selected cluster (a node
     /// all of whose points carry one label; hdbscan's PredictionData.cluster_map).
     /// </summary>
-    private void RetainPredictionData(Matrix<T> x, Vector<T> coreDistances, List<TreeEntry> tree, int[] labels, int n)
+    private void RetainPredictionData(Matrix<T> x, double[] coreDistances, List<TreeEntry> tree, int[] labels, int n)
     {
         _trainingRows = x.Clone();
-        _trainingCoreDistances = new Tensor<T>(coreDistances.ToArray(), new[] { n }).Cast<double>().ToArray();
+        _trainingCoreDistances = coreDistances;
         _pointExits = new Dictionary<int, (int, double)>();
         _clusterBirths = new Dictionary<int, (int, double)>();
         _clusterNodeLabels = new Dictionary<int, int>();
@@ -765,23 +807,6 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         public double Lambda { get; }
 
         public int Size { get; }
-    }
-
-    /// <summary>
-    /// Represents an edge in the minimum spanning tree.
-    /// </summary>
-    private struct MSTEdge
-    {
-        public int U { get; }
-        public int V { get; }
-        public T Weight { get; }
-
-        public MSTEdge(int u, int v, T weight)
-        {
-            U = u;
-            V = v;
-            Weight = weight;
-        }
     }
 
     /// <summary>

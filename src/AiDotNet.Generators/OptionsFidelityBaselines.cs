@@ -873,7 +873,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Clustering.Options.DenclueOptions<T>",
             "AiDotNet.Clustering.Options.FuzzyCMeansOptions<T>",
             "AiDotNet.Clustering.Options.GMeansOptions<T>",
-            "AiDotNet.Clustering.Options.HDBSCANOptions<T>",
             "AiDotNet.Clustering.Options.HierarchicalOptions<T>",
             "AiDotNet.Clustering.Options.KMedoidsOptions<T>",
             "AiDotNet.Clustering.Options.MeanShiftOptions<T>",

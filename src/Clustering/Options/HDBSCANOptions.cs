@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -41,6 +42,7 @@ public class HDBSCANOptions<T> : ClusteringOptions<T>
     /// Smaller values find more clusters; larger values find fewer, bigger clusters.
     /// </para>
     /// </remarks>
+    [PaperDefault(5, Source = "scikit-learn 1.10.0, HDBSCAN: min_cluster_size=5")]
     public int MinClusterSize { get; set; } = 5;
 
     /// <summary>
@@ -60,12 +62,14 @@ public class HDBSCANOptions<T> : ClusteringOptions<T>
     /// Gets or sets the cluster selection method.
     /// </summary>
     /// <value>Selection method. Default is EOM (Excess of Mass).</value>
+    [PaperDefault(HDBSCANClusterSelection.EOM, Source = "scikit-learn 1.10.0, HDBSCAN: cluster_selection_method='eom'")]
     public HDBSCANClusterSelection ClusterSelection { get; set; } = HDBSCANClusterSelection.EOM;
 
     /// <summary>
     /// Gets or sets whether to allow single-cluster result.
     /// </summary>
     /// <value>True to allow. Default is false.</value>
+    [PaperDefault(false, Source = "scikit-learn 1.10.0, HDBSCAN: allow_single_cluster=False")]
     public bool AllowSingleCluster { get; set; } = false;
 
     /// <summary>
@@ -75,15 +79,16 @@ public class HDBSCANOptions<T> : ClusteringOptions<T>
     /// <remarks>
     /// <para>
     /// A distance threshold below which clusters are merged.
-    /// Only used with EOM cluster selection.
     /// </para>
     /// </remarks>
+    [PaperDefault(0.0, Source = "scikit-learn 1.10.0, HDBSCAN: cluster_selection_epsilon=0.0")]
     public double ClusterSelectionEpsilon { get; set; } = 0;
 
     /// <summary>
-    /// Gets or sets the alpha value for metric.
+    /// Gets or sets the value that distances between rows are divided by, as in robust single linkage.
     /// </summary>
-    /// <value>Alpha parameter. Default is 1.0.</value>
+    /// <value>Default is 1.0. A larger value gives the core distances more influence, so clusters join later.</value>
+    [PaperDefault(1.0, Source = "scikit-learn 1.10.0, HDBSCAN: alpha=1.0")]
     public double Alpha { get; set; } = 1.0;
 }
 

@@ -1,0 +1,111 @@
+using AiDotNet.Clustering.Interfaces;
+
+namespace AiDotNet.Clustering.DistanceMetrics;
+
+/// <summary>
+/// The distances from one row to all rows in double precision, so that an algorithm that visits row after row needs no
+/// matrix with every pair. The Euclidean, Manhattan and Chebyshev distances are computed here; others by the metric.
+/// </summary>
+internal static class RowDistances
+{
+    /// <summary>
+    /// Whether scikit-learn's search trees support the metric. It takes a different path for the others, with other
+    /// conventions for equal distances and scaling.
+    /// </summary>
+    public static bool IsTreeMetric<T>(IDistanceMetric<T>? metric)
+        => metric is null or EuclideanDistance<T> or ManhattanDistance<T> or ChebyshevDistance<T> or MinkowskiDistance<T>
+            or MahalanobisDistance<T>;
+
+    /// <summary>Fills its second argument with the distances from the row in its first argument.</summary>
+    public static Action<int, double[]> Of<T>(Matrix<T> x, double[] rows, IDistanceMetric<T>? metric)
+    {
+        int n = x.Rows, columns = x.Columns;
+        switch (metric)
+        {
+            case null:
+            case EuclideanDistance<T>:
+                return (row, target) =>
+                {
+                    int origin = row * columns;
+                    for (int i = 0, at = 0; i < n; i++)
+                    {
+                        double distance = 0;
+                        for (int c = 0; c < columns; c++, at++)
+                        {
+                            double difference = rows[at] - rows[origin + c];
+                            distance += difference * difference;
+                        }
+
+                        target[i] = Math.Sqrt(distance);
+                    }
+                };
+            case ManhattanDistance<T>:
+                return (row, target) =>
+                {
+                    int origin = row * columns;
+                    for (int i = 0, at = 0; i < n; i++)
+                    {
+                        double distance = 0;
+                        for (int c = 0; c < columns; c++, at++) distance += Math.Abs(rows[at] - rows[origin + c]);
+                        target[i] = distance;
+                    }
+                };
+            case ChebyshevDistance<T>:
+                return (row, target) =>
+                {
+                    int origin = row * columns;
+                    for (int i = 0, at = 0; i < n; i++)
+                    {
+                        double distance = 0;
+                        for (int c = 0; c < columns; c++, at++) distance = Math.Max(distance, Math.Abs(rows[at] - rows[origin + c]));
+                        target[i] = distance;
+                    }
+                };
+            // In double also for float rows: one minus a similarity close to one has few correct digits otherwise.
+            case CosineDistance<T>:
+                var norms = new double[n];
+                for (int i = 0, at = 0; i < n; i++)
+                {
+                    double square = 0;
+                    for (int c = 0; c < columns; c++, at++) square += rows[at] * rows[at];
+                    norms[i] = Math.Sqrt(square);
+                }
+
+                return (row, target) =>
+                {
+                    int origin = row * columns;
+                    for (int i = 0, at = 0; i < n; i++)
+                    {
+                        double product = 0;
+                        for (int c = 0; c < columns; c++, at++) product += rows[at] * rows[origin + c];
+                        double scale = norms[i] * norms[row];
+                        target[i] = i == row ? 0 : scale == 0 ? 1 : Math.Min(2, Math.Max(0, 1 - product / scale));
+                    }
+                };
+            default:
+                return (row, target) => HostDoubles.Of(metric.ComputeToAll(x.GetRow(row), x)).CopyTo(target, 0);
+        }
+    }
+
+    /// <summary>
+    /// Finds the nearest other rows of each row, nearest first. Of equal distances, the first row counts as nearer.
+    /// </summary>
+    /// <param name="distances">Fills its second argument with the distances from the row in its first argument.</param>
+    /// <param name="n">The number of rows.</param>
+    /// <param name="count">How many rows to find.</param>
+    public static int[][] Nearest(Action<int, double[]> distances, int n, int count)
+    {
+        var nearest = new int[n][];
+        Parallel.For(0, n, () => (Row: new double[n], Order: new int[n]), (row, _, buffers) =>
+        {
+            var (values, order) = buffers;
+            distances(row, values);
+            for (int i = 0; i < n; i++) order[i] = i;
+            Array.Sort(order, (a, b) => a == b ? 0 : a == row ? 1 : b == row ? -1
+                : values[a] != values[b] ? values[a].CompareTo(values[b]) : a.CompareTo(b));
+            nearest[row] = order.Take(count).ToArray();
+            return buffers;
+        }, _ => { });
+        return nearest;
+    }
+}

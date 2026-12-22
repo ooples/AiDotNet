@@ -30500,3 +30500,4 @@ override AiDotNet.Clustering.Partitioning.FuzzyCMeans<T>.RegisterState(AiDotNet.
 override AiDotNet.Clustering.Partitioning.KMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Spectral.SpectralClustering<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Clustering.Density.HDBSCAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
