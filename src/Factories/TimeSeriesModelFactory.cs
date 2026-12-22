@@ -43,6 +43,13 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
     /// Note that you must provide options that match the model type. For example, if you specify 
     /// TimeSeriesModelType.ARIMA, you must provide ARIMAOptions&lt;T>.
     /// </para>
+    /// <para>
+    /// <b>ARIMA from base options has no drift by default.</b> Plain TimeSeriesRegressionOptions&lt;T> name no orders, so ARIMA
+    /// gets one term of each kind and reads the differencing and the season off the data. If it differences the series, the
+    /// model has no term for a steady rise or fall, as in statsmodels, and its long forecasts can level off. To add the term,
+    /// set <c>Trend = AutoRegressiveTrend.ConstantAndLinear</c>: with one difference that is the drift, without differencing
+    /// it is a straight line, and with two differences, which follow a changing slope by themselves, it adds nothing.
+    /// </para>
     /// </remarks>
     public static ITimeSeriesModel<T> CreateModel(TimeSeriesModelType modelType, TimeSeriesRegressionOptions<T> options)
     {
@@ -227,6 +234,11 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
     /// <para>
     /// This is useful when you're just getting started and don't yet know which specific settings to use. 
     /// The default options provide a reasonable starting point for most common scenarios.
+    /// </para>
+    /// <para>
+    /// The defaults of ARIMA, SARIMA and exponential smoothing are statsmodels' and very plain: ARIMA(0,0,0) forecasts the
+    /// mean of the series, SARIMA is an autoregression of order 1, and exponential smoothing has neither trend nor season.
+    /// Pass options with the orders, trend or season your data need.
     /// </para>
     /// <para>
     /// For more control over the model's behavior, use the other CreateModel method that accepts custom options.

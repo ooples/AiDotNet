@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
@@ -329,6 +330,32 @@ public class ArimaReferenceTests
         }
 
         Assert.InRange(inside / (double)(runs * steps), 0.75, 0.85);
+    }
+
+    [Fact]
+    public void Arima_from_base_options_has_a_drift_only_when_the_trend_asks_for_it()
+    {
+        // Steps between 0 and 1: one difference, whose mean of about 0.5 is the drift.
+        const int n = 200;
+        var random = new Random(8);
+        var y = new double[n];
+        for (int t = 1; t < n; t++) y[t] = y[t - 1] + random.NextDouble();
+        ITimeSeriesModel<double> Fitted(AutoRegressiveTrend trend)
+        {
+            var model = AiDotNet.Factories.TimeSeriesModelFactory<double, Matrix<double>, Vector<double>>.CreateModel(
+                TimeSeriesModelType.ARIMA, new TimeSeriesRegressionOptions<double> { Trend = trend });
+            model.Train(Times(0, n), new Vector<double>(y));
+            return model;
+        }
+
+        Vector<double> Terms(ITimeSeriesModel<double> model)
+            => Assert.IsType<Vector<double>>(model.GetModelMetadata().AdditionalInfo["RegressionCoefficients"]);
+
+        ITimeSeriesModel<double> drifting = Fitted(AutoRegressiveTrend.ConstantAndLinear);
+        Assert.InRange(Assert.Single(Terms(drifting).ToArray()), 0.4, 0.6);
+        Vector<double> forecast = drifting.Predict(Times(n, 200));
+        Assert.InRange(forecast[199] - forecast[149], 20.0, 30.0);
+        Assert.Empty(Terms(Fitted(AutoRegressiveTrend.Auto)).ToArray());
     }
 
     [Theory]
