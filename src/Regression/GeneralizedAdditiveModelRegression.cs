@@ -346,12 +346,12 @@ public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
             scaleTensor).ToVector();
         _basisFunctions = DivideColumns(_basisFunctions, _basisScales);
 
-        Matrix<T> xTx = _basisFunctions.Transpose().Multiply(_basisFunctions);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-
-        Vector<T> xTy = _basisFunctions.Transpose().Multiply(y);
-
-        _coefficients = SolveSystem(regularizedXTx, xTy);
+        // Column 0 is the intercept, which the solver fits itself and leaves out of the penalty.
+        var (l1, l2) = GetPenalty();
+        var fit = PenalizedLeastSquares.Fit(
+            _basisFunctions.GetSubMatrix(0, 1, n, p - 1), y, fitIntercept: true, l1, l2);
+        _coefficients = new Vector<T>(
+            new[] { fit.Intercept }.Concat(fit.Coefficients).Select(NumOps.FromDouble).ToArray());
     }
 
     /// <summary>

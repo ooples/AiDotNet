@@ -175,15 +175,15 @@ public class ElasticNetRegressionOptions<T> : RegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to use warm starting for cross-validation.
     /// </summary>
-    /// <value>True to use warm starting; false otherwise. Default is true.</value>
+    /// <value>True to start from the previous fit; false (the default, as in scikit-learn) to start from zero.</value>
     /// <remarks>
     /// <para>
     /// When enabled, the previous solution is used as the starting point for retraining,
     /// which can significantly speed up cross-validation.
     /// </para>
-    /// <para><b>For Beginners:</b> Keep this enabled (default) for faster training when
+    /// <para><b>For Beginners:</b> Turn this on for faster training when you refit the same model while
     /// trying different parameter values.
     /// </para>
     /// </remarks>
-    public bool WarmStart { get; set; } = true;
+    public bool WarmStart { get; set; }
 }

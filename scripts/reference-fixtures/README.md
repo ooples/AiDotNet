@@ -41,6 +41,12 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
 `TrainingWeightsTests` reads it.
 
+## Linear models
+
+`linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's
+`LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
+tiny-target data. `LinearModelReferenceTests` reads it.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:

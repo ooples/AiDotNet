@@ -162,7 +162,7 @@ public class LassoRegressionOptions<T> : RegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to use warm starting for cross-validation.
     /// </summary>
-    /// <value>True to use warm starting; false otherwise. Default is true.</value>
+    /// <value>True to start from the previous fit; false (the default, as in scikit-learn) to start from zero.</value>
     /// <remarks>
     /// <para>
     /// When warm starting is enabled and the model is retrained with a different alpha,
@@ -176,8 +176,8 @@ public class LassoRegressionOptions<T> : RegressionOptions<T>
     /// - With warm start: Each model starts from where the previous one ended
     ///
     /// This is faster because solutions for similar alpha values are similar.
-    /// Keep this enabled (default) unless you have a specific reason to disable it.
+    /// Turn it on when you refit the same model for a series of alpha values.
     /// </para>
     /// </remarks>
-    public bool WarmStart { get; set; } = true;
+    public bool WarmStart { get; set; }
 }
