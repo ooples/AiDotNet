@@ -867,7 +867,7 @@ public class PerParameterStepCountTests
                     var local = Gradient(parameters[p], p, t + 100 * rank).ToArray();
                     for (int i = 0; i < sum.Length; i++) sum[i] += local[i] / ranks;
                 }
-                if (any) gradients[parameters[p]] = Values(sum);
+                if (any) gradients[parameters[p]] = new Tensor<double>(sum, parameters[p].Shape.ToArray());
             }
             optimizer.Step(new TapeStepContext<double>(parameters, gradients, 0.0));
         }
