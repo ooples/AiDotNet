@@ -225,7 +225,7 @@ public partial class MGIE<T>
         return new LLaVANeuralNetwork<T>(architecture, llavaOptions, tokenizer);
     }
 
-    private static void ValidateEditingOptions(MGIEOptions options)
+    private static void ValidateEditingOptions(MGIEOptions<T> options)
     {
         if (options.VisionPatchSize <= 0) throw new ArgumentOutOfRangeException(nameof(options.VisionPatchSize));
         if (options.ImageSize < options.VisionPatchSize) throw new ArgumentOutOfRangeException(nameof(options.ImageSize));

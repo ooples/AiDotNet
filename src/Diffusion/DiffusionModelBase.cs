@@ -1992,11 +1992,38 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     /// <summary>
     /// The optimizer every training step uses: the configured factory's, or the DDPM default of Adam with
-    /// global gradient-norm clipping at 1.0, built once on first use.
+    /// global gradient-norm clipping at 1.0 (AdamW for a model with a weight decay), built once on first use.
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
-        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke() ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke()
+            ?? DefaultWeightDecay switch
+            {
+                > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
+                0 => CreateAdamOptimizer(),
+                _ => throw new InvalidOperationException(
+                    $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
+            };
+    }
+
+    /// <summary>The weight decay of the default optimizer; anything above 0 makes it AdamW.</summary>
+    private protected virtual double DefaultWeightDecay => 0.0;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamWOptimizer()
+        => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+            model: null,
+            options: new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(LearningRate),
+                WeightDecay = DefaultWeightDecay,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 1.0,
+            });
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamOptimizer()
+        => new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             model: null,
             options: new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
@@ -2016,7 +2043,6 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 GradientClippingMethod = GradientClippingMethod.ByNorm,
                 MaxGradientNorm = 1.0,
             });
-    }
 
     /// <summary>Runs one optimizer update against a caller-built differentiable objective.</summary>
     /// <param name="computeLoss">Builds the scalar objective from the model's live parameters.</param>

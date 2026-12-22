@@ -49,7 +49,7 @@ internal static class DiffusionModelCatalog
     /// <param name="options">The diffusion options to pass, or null for the default.</param>
     /// <param name="boundOtherOptions">
     /// Also pass generated test-scale bounds for the constructor's other options parameters, as the generated sweeps do
-    /// (SmartEdit's SmartEditOptions, MGIE's MGIEOptions).
+    /// and for a model's own settings when its options class derives from the diffusion options.
     /// </param>
     internal static DiffusionModelBase<float> Build(Type openType, DiffusionModelOptions<float>? options, bool boundOtherOptions = false)
     {
@@ -60,10 +60,10 @@ internal static class DiffusionModelCatalog
         var arguments = parameters.Select(p => p.DefaultValue).ToArray();
         if (options is not null)
         {
-            int slot = Array.FindIndex(parameters, p => p.ParameterType == typeof(DiffusionModelOptions<float>));
+            int slot = Array.FindIndex(parameters, p => TakesDiffusionOptions(p.ParameterType));
             if (slot < 0)
                 throw new InvalidOperationException($"{closed.Name} takes no DiffusionModelOptions, so its sizes cannot be set.");
-            arguments[slot] = options;
+            arguments[slot] = OptionsFor(parameters[slot].ParameterType, options, boundOtherOptions);
         }
 
         if (boundOtherOptions)
@@ -71,7 +71,7 @@ internal static class DiffusionModelCatalog
             for (int i = 0; i < parameters.Length; i++)
             {
                 var type = Nullable.GetUnderlyingType(parameters[i].ParameterType) ?? parameters[i].ParameterType;
-                if (type == typeof(DiffusionModelOptions<float>) || !type.IsClass || type == typeof(string)
+                if (TakesDiffusionOptions(type) || !type.IsClass || type == typeof(string)
                     || !type.Name.EndsWith("Options", StringComparison.Ordinal))
                     continue;
                 if (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) is { } bounded)
@@ -90,11 +90,29 @@ internal static class DiffusionModelCatalog
         }
     }
 
+    private static bool TakesDiffusionOptions(Type type) => typeof(DiffusionModelOptions<float>).IsAssignableFrom(type);
+
+    /// <summary>The model's own options class (MGIEOptions, UniVSTOptions) with the diffusion settings passed.</summary>
+    private static DiffusionModelOptions<float> OptionsFor(Type type, DiffusionModelOptions<float> passed, bool bounded)
+    {
+        if (type == typeof(DiffusionModelOptions<float>)) return passed;
+        var own = (DiffusionModelOptions<float>)((bounded ? AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(type) : null)
+            ?? Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} could not be created."));
+        var unset = new DiffusionModelOptions<float>();
+        foreach (var property in typeof(DiffusionModelOptions<float>).GetProperties().Where(p => p.CanRead && p.CanWrite))
+        {
+            object? value = property.GetValue(passed);
+            if (value is ModelOptions || !Equals(value, property.GetValue(unset))) property.SetValue(own, value);
+        }
+
+        return own;
+    }
+
     /// <summary>The all-optional constructor taking diffusion options, else the widest all-optional one.</summary>
     private static ConstructorInfo? AllOptionalConstructor(Type closed) =>
         closed.GetConstructors()
             .Where(c => c.GetParameters().All(p => p.HasDefaultValue))
-            .OrderByDescending(c => c.GetParameters().Any(p => p.ParameterType == typeof(DiffusionModelOptions<float>)))
+            .OrderByDescending(c => c.GetParameters().Any(p => TakesDiffusionOptions(p.ParameterType)))
             .ThenByDescending(c => c.GetParameters().Length)
             .FirstOrDefault();
 

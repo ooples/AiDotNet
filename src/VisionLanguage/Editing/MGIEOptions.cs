@@ -1,3 +1,6 @@
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+
 namespace AiDotNet.VisionLanguage.Editing;
 
 /// <summary>
@@ -5,18 +8,30 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// </summary>
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the MGIE model. Default values follow the original paper settings.</para>
+/// <para>
+/// The settings of the diffusion process itself, such as the noise schedule, come from
+/// <see cref="DiffusionModelOptions{T}"/>.
+/// </para>
 /// </remarks>
-public class MGIEOptions : EditingVLMOptions
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class MGIEOptions<T> : DiffusionModelOptions<T>
 {
+    /// <summary>Initializes a new instance with default values.</summary>
+    public MGIEOptions()
+    {
+        LearningRate = 1e-4;
+        TrainTimesteps = 1000;
+        BetaStart = 0.00085;
+        BetaEnd = 0.012;
+        BetaSchedule = BetaSchedule.ScaledLinear;
+    }
+
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public MGIEOptions(MGIEOptions other)
+    public MGIEOptions(MGIEOptions<T> other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
         ImageSize = other.ImageSize;
         VisionDim = other.VisionDim;
         DecoderDim = other.DecoderDim;
@@ -28,16 +43,12 @@ public class MGIEOptions : EditingVLMOptions
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ArchitectureType = other.ArchitectureType;
-        ImageMean = other.ImageMean is null ? throw new ArgumentException("ImageMean is required.", nameof(other)) : (double[])other.ImageMean.Clone();
-        ImageStd = other.ImageStd is null ? throw new ArgumentException("ImageStd is required.", nameof(other)) : (double[])other.ImageStd.Clone();
-        ModelPath = other.ModelPath;
-        OnnxOptions = other.OnnxOptions;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
+        ImageMean = (double[])other.ImageMean.Clone();
+        ImageStd = (double[])other.ImageStd.Clone();
         OutputImageSize = other.OutputImageSize;
         NumDiffusionSteps = other.NumDiffusionSteps;
         GuidanceScale = other.GuidanceScale;
+        WeightDecay = other.WeightDecay;
         EnableExpressiveInstructions = other.EnableExpressiveInstructions;
         VisionPatchSize = other.VisionPatchSize;
         EditHiddenDim = other.EditHiddenDim;
@@ -51,19 +62,63 @@ public class MGIEOptions : EditingVLMOptions
         TrainableLanguageModelScope = other.TrainableLanguageModelScope;
     }
 
-    /// <summary>Initializes a new instance with default values.</summary>
-    public MGIEOptions()
-    {
-        VisionDim = 1024;
-        DecoderDim = 4096;
-        NumVisionLayers = 24;
-        NumDecoderLayers = 32;
-        EditHeadLayers = 4;
-        NumHeads = 32;
-        ImageSize = 512;
-        VocabSize = 32000;
-        MaxSequenceLength = 2048;
-    }
+    /// <summary>Gets or sets the edge length of the input image the model reports or reads, in pixels.</summary>
+    public int ImageSize { get; set; } = 512;
+
+    /// <summary>Gets or sets the width of the vision encoder. The default is CLIP ViT-L/14.</summary>
+    public int VisionDim { get; set; } = 1024;
+
+    /// <summary>Gets or sets the width of the language model. The default is LLaMA-7B.</summary>
+    public int DecoderDim { get; set; } = 4096;
+
+    /// <summary>Gets or sets the number of vision encoder layers. The default is CLIP ViT-L/14.</summary>
+    public int NumVisionLayers { get; set; } = 24;
+
+    /// <summary>Gets or sets the number of language model layers. The default is LLaMA-7B.</summary>
+    public int NumDecoderLayers { get; set; } = 32;
+
+    /// <summary>
+    /// Gets or sets the number of layers of the edit head, which turns language features into editing guidance. The
+    /// paper uses 4 (arXiv 2309.17102, Sec. 3).
+    /// </summary>
+    public int EditHeadLayers { get; set; } = 4;
+
+    /// <summary>Gets or sets the number of attention heads.</summary>
+    public int NumHeads { get; set; } = 32;
+
+    /// <summary>Gets or sets the number of tokens the instruction vocabulary holds.</summary>
+    public int VocabSize { get; set; } = 32000;
+
+    /// <summary>Gets or sets the longest token sequence the model reads.</summary>
+    public int MaxSequenceLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the most tokens the language model writes for one instruction.</summary>
+    public int MaxGenerationLength { get; set; } = 128;
+
+    /// <summary>Gets or sets the dropout rate of the instruction layers during training.</summary>
+    public double DropoutRate { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the mean of each colour channel that the vision encoder subtracts. The default is CLIP's.</summary>
+    public double[] ImageMean { get; set; } = [0.48145466, 0.4578275, 0.40821073];
+
+    /// <summary>
+    /// Gets or sets the deviation of each colour channel that the vision encoder divides by. The default is CLIP's.
+    /// </summary>
+    public double[] ImageStd { get; set; } = [0.26862954, 0.26130258, 0.27577711];
+
+    /// <summary>Gets or sets the edge length of the edited image, in pixels.</summary>
+    public int OutputImageSize { get; set; } = 512;
+
+    /// <summary>Gets or sets the number of denoising steps of an edit.</summary>
+    public int NumDiffusionSteps { get; set; } = 50;
+
+    /// <summary>Gets or sets how strongly the instruction steers the edit (classifier-free guidance).</summary>
+    public double GuidanceScale { get; set; } = 7.5;
+
+    /// <summary>
+    /// Gets or sets the weight decay of the default optimizer, AdamW. An OptimizerFactory brings its own setting.
+    /// </summary>
+    public double WeightDecay { get; set; } = 0.01;
 
     /// <summary>
     /// Gets or sets whether string editing requests first generate an expressive continuation

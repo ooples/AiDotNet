@@ -8386,10 +8386,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumHeads = 2, VocabSize = 64, MaxSequenceLength = 64, " +
                     "EditHiddenDim = 8, EditNumHeads = 2, EditTokenCount = 2, EditQueryCount = 3, " +
                     "EditHeadLayers = 1, NumDiffusionSteps = 2, MaxGenerationLength = 2, " +
-                    "EnableExpressiveInstructions = false, DropoutRate = 0, Seed = 42 }, " +
-                    "diffusionOptions: new AiDotNet.Models.Options.DiffusionModelOptions<double> { " +
-                    "DefaultInferenceSteps = 2, TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, " +
-                    "BetaSchedule = AiDotNet.Enums.BetaSchedule.ScaledLinear, Seed = 42 }, " +
+                    "EnableExpressiveInstructions = false, DropoutRate = 0, DefaultInferenceSteps = 2, Seed = 42 }, " +
                     "unet: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(" +
                     "inputChannels: 8, outputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1 }, " +
                     "numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 768, numHeads: 2, inputHeight: 8, seed: 42), " +
