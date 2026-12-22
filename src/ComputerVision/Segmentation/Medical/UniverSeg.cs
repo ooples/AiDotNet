@@ -437,7 +437,7 @@ public partial class UniverSeg<T> : Common.MedicalSegmentationBase<T>
         if (source is null) throw new ArgumentNullException(nameof(source));
         if (!_useNativeMode || (Architecture.Layers != null && Architecture.Layers.Count > 0))
             throw new InvalidOperationException("Only the native UniverSeg network loads PyTorch weights.");
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         void Conv(int index, string prefix, int kernel)
         {
             var conv = (ConvolutionalLayer<T>)Layers[index];
