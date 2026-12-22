@@ -79,8 +79,9 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     private Tensor<T>? _covariances;
     private T _lowerBound = MathHelper.GetNumericOperations<T>().Zero;
 
-    // Draws the samples of Sample; restarted by every fit, so that UsedSeed repeats them too.
-    private Random _sampler;
+    // Draws the samples of Sample. Every fit, load and copy starts it again from UsedSeed, so that a seed repeats them too.
+    [Scratch]
+    private Random? _sampler;
 
     /// <summary>
     /// Initializes a new GaussianMixtureModel instance.
@@ -90,7 +91,6 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         : base(options ??= new GMMOptions<T>())
     {
         _options = options;
-        _sampler = RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
         NumClusters = _options.NumComponents;
     }
 
@@ -129,19 +129,6 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// the last E step, so it is that of the parameters just before the last update.
     /// </summary>
     public T LowerBound => _lowerBound;
-
-    /// <summary>
-    /// Gets the seed the last fit drew from: the configured seed, or the random one chosen when none was configured. Null
-    /// before fitting. Setting <c>Seed</c> to this value repeats the fit exactly.
-    /// </summary>
-    public int? UsedSeed { get; private set; }
-
-    /// <inheritdoc />
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
-    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -192,7 +179,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
 
         if (best is null) throw new InvalidOperationException("No run was made.");
         UsedSeed = seed;
-        _sampler = RandomHelper.CreateSeededRandom(unchecked(seed + 1));
+        _sampler = null;
         NumClusters = _options.NumComponents;
         _lowerBound = NumOps.FromDouble(bestBound);
         Publish(best, x.Columns);
@@ -547,7 +534,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Samples from the fitted mixture model. The draws continue from call to call and start again with each fit.
+    /// Samples from the fitted mixture model. The draws continue from call to call, and start again with each fit
+    /// and in a loaded or copied model.
     /// </summary>
     /// <param name="numSamples">Number of samples to generate, at least 1.</param>
     /// <returns>Generated samples, one per row, in random order of their components.</returns>
@@ -559,19 +547,20 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
             throw new ArgumentOutOfRangeException(nameof(numSamples), numSamples, "At least one sample must be drawn.");
         }
 
+        var sampler = _sampler ??= RandomHelper.CreateSeededRandom(unchecked((UsedSeed ?? 0) + 1));
         var parameters = FittedParameters();
         var components = new int[numSamples];
         var samples = new double[numSamples * NumFeatures];
         for (int i = 0; i < numSamples; i++)
         {
-            double threshold = _sampler.NextDouble() * parameters.Weights.Sum();
+            double threshold = sampler.NextDouble() * parameters.Weights.Sum();
             while (components[i] < parameters.Weights.Length - 1 && threshold >= parameters.Weights[components[i]])
             {
                 threshold -= parameters.Weights[components[i]];
                 components[i]++;
             }
 
-            for (int j = 0; j < NumFeatures; j++) samples[i * NumFeatures + j] = _sampler.NextGaussian();
+            for (int j = 0; j < NumFeatures; j++) samples[i * NumFeatures + j] = sampler.NextGaussian();
         }
 
         parameters.Shape(samples, components);

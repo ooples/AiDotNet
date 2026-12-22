@@ -92,22 +92,11 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         NumClusters = _options.NumClusters;
     }
 
-    /// <summary>
-    /// Gets the seed the last fit ran with, or null before the first fit.
-    /// </summary>
-    /// <remarks>
-    /// With <see cref="AiDotNet.Models.Options.ModelOptions.Seed"/> unset every fit draws a new seed, as scikit-learn's
-    /// random_state=None does. Setting Seed to this value repeats that fit exactly. It is saved and loaded with the
-    /// model.
-    /// </remarks>
-    public int? UsedSeed { get; private set; }
-
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
         DistanceMetricState.Declare(state, () => _options);
-        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <summary>

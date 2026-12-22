@@ -94,13 +94,6 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     }
 
     /// <summary>
-    /// Gets the seed the last <see cref="Train(Matrix{T}, Vector{T})"/>, or the first <see cref="PartialFit(Matrix{T})"/>,
-    /// drew from: the configured seed, or the random one chosen when none was configured. Null before fitting. Setting
-    /// <c>Seed</c> to this value repeats the fit exactly.
-    /// </summary>
-    public int? UsedSeed { get; private set; }
-
-    /// <summary>
     /// Gets the number of passes over the data that training drew, rounded up (scikit-learn's <c>n_iter_</c>).
     /// </summary>
     public int NumIterations => _numIterations;
@@ -110,7 +103,6 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     {
         base.RegisterState(state);
         DistanceMetricState.Declare(state, () => _options);
-        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
 
     /// <inheritdoc />

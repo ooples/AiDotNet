@@ -30201,7 +30201,6 @@ AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.get
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.NumInitializations.set -> void
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.get -> double
 AiDotNet.Clustering.Options.IterativeClusteringOptions<T>.Tolerance.set -> void
-AiDotNet.Clustering.Partitioning.KMeans<T>.UsedSeed.get -> int?
 AiDotNet.Clustering.Partitioning.KMeans<T>.Score(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> T
 *REMOVED*abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
 abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
@@ -30303,7 +30302,6 @@ AiDotNet.Clustering.Density.DBSCAN<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Clustering.Density.DBSCAN<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
 AiDotNet.Clustering.Partitioning.KMeans<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Clustering.Partitioning.KMeans<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
-AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.UsedSeed.get -> int?
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.PartialFit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
@@ -30316,6 +30314,7 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetFeatureImportances(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Clustering.Base.ClusteringBase<T>.TrainingColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, bool continues = false) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Clustering.Base.ClusteringBase<T>.SelectedColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Clustering.Base.ClusteringBase<T>.UsedSeed.get -> int?
 *REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.AllowLowWeights.get -> bool
 *REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.AllowLowWeights.set -> void
 *REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.ComputeLowerBound.get -> bool
@@ -30334,7 +30333,6 @@ AiDotNet.Clustering.Options.GMMOptions<T>.InitialPrecisions.set -> void
 AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.get -> bool
 AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.set -> void
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Precisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
-AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.UsedSeed.get -> int?
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Bic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double
 AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Aic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double

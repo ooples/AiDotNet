@@ -65,6 +65,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         RegisterGeneratedStateCore(state);
+        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
         state.Declare(
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
             () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
@@ -161,6 +162,16 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     /// <inheritdoc/>
     public T? Inertia { get; protected set; }
+
+    /// <summary>
+    /// Gets the seed of the random numbers in the last fit, or null when no fit has used any.
+    /// </summary>
+    /// <remarks>
+    /// With <see cref="AiDotNet.Models.Options.ModelOptions.Seed"/> unset, every fit draws a new seed, as scikit-learn's
+    /// random_state=None does. Setting Seed to this value repeats that fit exactly. It is saved and loaded with the
+    /// model.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
 
     /// <summary>
     /// Gets or sets whether the model has been trained.
