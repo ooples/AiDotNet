@@ -218,11 +218,17 @@ public class ObjectDetectionOptions<T> : ModelOptions
     public RcnnOptions? Rcnn { get; set; }
 
     /// <summary>
+    /// Architecture and training settings of DETR, or null for the published values. Any other detector throws a
+    /// <see cref="NotSupportedException"/> when built with them.
+    /// </summary>
+    public DetrOptions? Detr { get; set; }
+
+    /// <summary>
     /// How many of the ResNet's five layers (the stem and four residual stages) train, counted from the output: 0 to 5.
     /// Null for the published recipe: 3 once published weights are loaded, all otherwise.
     /// </summary>
     /// <remarks>
-    /// <para>Faster R-CNN reads it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
+    /// <para>Faster R-CNN and DETR read it; any other detector throws a <see cref="NotSupportedException"/> when built with it.</para>
     /// <para><b>For Beginners:</b> early layers detect edges and colours, which are the same for most pictures. Keeping them as
     /// loaded makes fine-tuning faster and safer on a small dataset; train more layers when you have many images.</para>
     /// </remarks>

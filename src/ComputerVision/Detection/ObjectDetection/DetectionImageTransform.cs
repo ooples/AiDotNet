@@ -28,6 +28,13 @@ internal sealed class DetectorDefaults
     internal static readonly DetectorDefaults Detectron2Rcnn = new(0.05, 0.5, 100, 800, 1333, ImageResizeMode.ShortestEdge,
         TorchvisionRcnn.Mean, new[] { 1.0 / 255, 1.0 / 255, 1.0 / 255 }, padsNormalizedImage: true, PixelInterpolation.Pillow);
 
+    /// <summary>
+    /// The authors' DETR (datasets/coco.py and notebooks/detr_demo.ipynb): shortest side 800, longest at most 1333, resized by
+    /// Pillow, ImageNet's mean and std, scores above 0.7, no padding and one detection per query without suppression.
+    /// </summary>
+    internal static readonly DetectorDefaults Detr = new(0.7, 1.0, int.MaxValue, 800, 1333, ImageResizeMode.ShortestEdge,
+        TorchvisionRcnn.Mean, TorchvisionRcnn.Std, padsNormalizedImage: true, PixelInterpolation.PillowUnpadded);
+
     internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize,
         double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false,
         PixelInterpolation interpolation = PixelInterpolation.Exact)
@@ -71,6 +78,9 @@ internal enum PixelInterpolation
 
     /// <summary>Pillow's antialiased resize of 8-bit images (Detectron2).</summary>
     Pillow,
+
+    /// <summary>The same resize with DETR's rounding of the sides, and no padding to a multiple of the stride.</summary>
+    PillowUnpadded,
 }
 
 /// <summary>
@@ -119,6 +129,17 @@ internal readonly struct DetectionImageTransform
         if (imageHeight <= 0 || imageWidth <= 0)
             throw new ArgumentException($"A detector needs a nonempty image; got {imageHeight}x{imageWidth}.");
 
+        if (mode == ImageResizeMode.ShortestEdge && interpolation == PixelInterpolation.PillowUnpadded)
+        {
+            // get_size_with_aspect_ratio in DETR's datasets/transforms.py: the shortest side is exact, the other rounded down.
+            int shortest = Math.Min(imageHeight, imageWidth), longest = Math.Max(imageHeight, imageWidth), side = inputHeight;
+            if ((double)longest / shortest * side > inputWidth) side = Math.Max((int)Math.Round((double)inputWidth * shortest / longest), 1);
+            int other = (int)((long)side * longest / shortest);
+            return imageWidth < imageHeight
+                ? new DetectionImageTransform(imageHeight, imageWidth, other, side, 0, 0, 0, 0, interpolation)
+                : new DetectionImageTransform(imageHeight, imageWidth, side, other, 0, 0, 0, 0, interpolation);
+        }
+
         if (mode == ImageResizeMode.ShortestEdge)
         {
             double scale = Math.Min((double)inputHeight / Math.Min(imageHeight, imageWidth),
@@ -166,7 +187,7 @@ internal readonly struct DetectionImageTransform
         => _interpolation switch
         {
             PixelInterpolation.OpenCv => CvTensorOps<T>.ResizePixels(image, ResizedHeight, ResizedWidth),
-            PixelInterpolation.Pillow => CvTensorOps<T>.ResizePillow(image, ResizedHeight, ResizedWidth),
+            PixelInterpolation.Pillow or PixelInterpolation.PillowUnpadded => CvTensorOps<T>.ResizePillow(image, ResizedHeight, ResizedWidth),
             _ => CvTensorOps<T>.ResizeBilinearHalfPixel(image, ResizedHeight, ResizedWidth),
         };
 

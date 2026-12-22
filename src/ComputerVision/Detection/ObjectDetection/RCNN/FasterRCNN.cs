@@ -120,7 +120,7 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     // torchvision's COCO models number the classes by COCO's category id, 1 to 90, ten of which name nothing.
     private const int CocoCategoryIds = 90;
 
-    private static string[] CocoNamesByCategoryId()
+    internal static string[] CocoNamesByCategoryId()
     {
         var unused = new HashSet<int> { 12, 26, 29, 30, 45, 66, 68, 69, 71, 83 };
         var names = new Queue<string>(GetCocoClassNames());

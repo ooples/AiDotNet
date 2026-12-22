@@ -30307,6 +30307,35 @@ AiDotNet.Models.Options.ModelSize.Balanced = 5 -> AiDotNet.Models.Options.ModelS
 *REMOVED*AiDotNet.Models.Options.NeckType.PANet = 1 -> AiDotNet.Models.Options.NeckType
 *REMOVED*AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Small, int numClasses = 80) -> void
 AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN<T>.FasterRCNN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.ModelSize size = AiDotNet.Models.Options.ModelSize.Medium, int numClasses = 80) -> void
+AiDotNet.Models.Options.DetrOptions
+AiDotNet.Models.Options.DetrOptions.DetrOptions() -> void
+AiDotNet.Models.Options.DetrOptions.Validate() -> void
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.get -> int?
+AiDotNet.Models.Options.DetrOptions.AttentionHeads.set -> void
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.get -> bool?
+AiDotNet.Models.Options.DetrOptions.AuxiliaryLosses.set -> void
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.get -> double?
+AiDotNet.Models.Options.DetrOptions.BackboneLearningRate.set -> void
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.DecoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.Dropout.get -> double?
+AiDotNet.Models.Options.DetrOptions.Dropout.set -> void
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.get -> int?
+AiDotNet.Models.Options.DetrOptions.EncoderLayers.set -> void
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.FeedForwardDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.get -> int?
+AiDotNet.Models.Options.DetrOptions.HiddenDimension.set -> void
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.get -> bool?
+AiDotNet.Models.Options.DetrOptions.LearnedPositionEmbedding.set -> void
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.get -> double?
+AiDotNet.Models.Options.DetrOptions.MaxGradientNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.PreNorm.get -> bool?
+AiDotNet.Models.Options.DetrOptions.PreNorm.set -> void
+AiDotNet.Models.Options.DetrOptions.Queries.get -> int?
+AiDotNet.Models.Options.DetrOptions.Queries.set -> void
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.get -> AiDotNet.Models.Options.DetrOptions?
+AiDotNet.Models.Options.ObjectDetectionOptions<T>.Detr.set -> void
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.get -> AiDotNet.Models.Options.RcnnOptions?
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.Rcnn.set -> void
 AiDotNet.Models.Options.ObjectDetectionOptions<T>.TrainableBackboneLayers.get -> int?

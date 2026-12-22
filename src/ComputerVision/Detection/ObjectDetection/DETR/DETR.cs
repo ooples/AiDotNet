@@ -44,73 +44,113 @@ namespace AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
     Authors = "Nicolas Carion, Francisco Massa, Gabriel Synnaeve, Nicolas Usunier, Alexander Kirillov, Sergey Zagoruyko")]
 public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
 {
-    private readonly DETREncoder<T> _encoder;
-    private readonly DETRDecoder<T> _decoder;
-    private readonly Conv2D<T> _inputProj;
-    private readonly int _hiddenDim;
+    private const int WeightFileMagic = 0x44455452; // "DETR" in ASCII
+    private const int WeightFileVersion = 2;
+
+    // The width of COCO's category ids, 0 to 90, which the published models predict.
+    private const int CocoCategoryIds = 91;
+
+    private readonly DetrSettings _settings;
+    private readonly DetrNetwork<T> _network;
     private readonly DETRSetLoss<T> _detectionLoss;
 
-    /// <summary>
-    /// The paper's optimizer (Carion et al. 2020, Section 4): AdamW at learning rate 1e-4 with weight decay 1e-4.
-    /// The paper gives the backbone 1e-5; this single optimizer applies the transformer's rate to every parameter.
-    /// </summary>
-    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
-        => PaperAdamW(1e-4, 1e-4);
-    private readonly int _trainingClassCount;
-    private readonly int _trainingQueryCount;
+    // Set once published weights are loaded and saved with the model: the authors start from a pretrained ResNet whose stem,
+    // first stage and batch norms stay fixed.
+    private bool _publishedBackbone;
 
     /// <inheritdoc/>
     public override string Name => $"DETR-{Options.Size}";
 
-    /// <summary>
-    /// Creates a new DETR detector.
-    /// </summary>
-    /// <param name="options">Detection options.</param>
+    /// <summary>Creates a new DETR detector.</summary>
+    /// <param name="options">
+    /// Detection options. <see cref="ModelSize.Medium"/> is the published ResNet-50 model and <see cref="ModelSize.Large"/> the
+    /// ResNet-101 one; other sizes need the dimensions in <see cref="ObjectDetectionOptions{T}.Detr"/>.
+    /// </param>
     public DETR(ObjectDetectionOptions<T> options) : base(options)
     {
-        var (hiddenDim, numHeads, numEncoderLayers, numDecoderLayers, numQueries) = GetSizeConfig(options.Size);
-        _hiddenDim = hiddenDim;
-        _trainingClassCount = options.NumClasses;
-        _trainingQueryCount = numQueries;
+        _settings = DetrSettings.Create(options);
         var lossOptions = options.SetPredictionLoss ?? DetrSetLossOptions.ForDetr();
         if (lossOptions.ClassificationLoss != SetPredictionClassificationLoss.SoftmaxCrossEntropy)
             throw new ArgumentException("DETR's class head is a softmax with a no-object class; use a softmax cross-entropy set loss.", nameof(options));
         _detectionLoss = new DETRSetLoss<T>(checked(options.NumClasses + 1), lossOptions);
-
-        // The paper's ResNet-50 unless the options name another ResNet (DETR also reports ResNet-101).
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "DETR") });
-
-        // Project backbone features to hidden dimension
-        int backboneChannels = Backbone.OutputChannels[^1];
-        _inputProj = new Conv2D<T>(backboneChannels, hiddenDim, kernelSize: 1);
-
-        // Transformer encoder
-        _encoder = new DETREncoder<T>(hiddenDim, numHeads, numEncoderLayers);
-
-        // Transformer decoder
-        _decoder = new DETRDecoder<T>(hiddenDim, numHeads, numDecoderLayers, numQueries, options.NumClasses);
-
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = _settings.Backbone });
+        _network = new DetrNetwork<T>(_settings, Backbone.OutputChannels[^1], options.NumClasses);
+        if (options.ClassNames is null && options.NumClasses == CocoCategoryIds)
+            ClassNames = new[] { "N/A" }.Concat(RCNN.FasterRCNN<T>.CocoNamesByCategoryId()).ToArray();
     }
 
     /// <summary>
-    /// Gets configuration based on model size.
+    /// The authors' optimizer (main.py): AdamW at learning rate 1e-4 and weight decay 1e-4, the backbone at its own rate, with
+    /// the gradient norm over all parameters limited to 0.1. The decay of the rate after 200 epochs belongs to a schedule and
+    /// is not applied to single steps.
     /// </summary>
-    private static (int hiddenDim, int numHeads, int numEncoderLayers, int numDecoderLayers, int numQueries) GetSizeConfig(ModelSize size) => size switch
+    protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
     {
-        ModelSize.Nano => (128, 4, 3, 3, 50),
-        ModelSize.Small => (192, 6, 4, 4, 100),
-        ModelSize.Medium => (256, 8, 6, 6, 100),
-        ModelSize.Large => (384, 8, 6, 6, 300),
-        ModelSize.XLarge => (512, 8, 6, 6, 500),
-        _ => (256, 8, 6, 6, 100)
-    };
+        const double learningRate = 1e-4;
+        EnsureDeferredShapesResolved();
+        var backbone = TensorModelTrainer<T>.TrainableTensors((AiDotNet.Models.Parameters.IParameterChunkSource<T>)EnsureBackbone).ToList();
+        var transformer = TensorModelTrainer<T>.TrainableTensors(_network).ToList();
+        double backboneRate = _settings.BackboneLearningRate / learningRate;
+        var rates = backbone.SelectMany(p => Enumerable.Repeat(NumOps.FromDouble(backboneRate), p.Length))
+            .Concat(transformer.SelectMany(p => Enumerable.Repeat(NumOps.One, p.Length))).ToArray();
+        return new AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = learningRate,
+                WeightDecay = 1e-4,
+                UseAMSGrad = false,
+                UseAdaptiveBetas = false,
+                UseAdaptiveLearningRate = false,
+                EnableGradientClipping = _settings.MaxGradientNorm > 0,
+                MaxGradientNorm = _settings.MaxGradientNorm > 0 ? _settings.MaxGradientNorm : 1.0,
+                LearningRateMask = new Vector<T>(rates),
+                MaskParameters = backbone.Concat(transformer).ToList(),
+            });
+    }
 
-    /// <summary>Trains the final DETR heads with exact assignment, no-object CE, L1 and GIoU.</summary>
+    /// <inheritdoc/>
+    private protected override DetectionArchitecture PublishedArchitecture => DetectionArchitecture.DETR;
+
+    /// <inheritdoc/>
+    private protected override DetectorDefaults Published => DetectorDefaults.Detr;
+
+    /// <inheritdoc/>
+    private protected override bool MapsBoxesThroughTransform => true;
+
+    /// <inheritdoc/>
+    private protected override (int Height, int Width)? ProbeSize => (64, 64);
+
+    /// <inheritdoc/>
+    private protected override bool SupportsDetrOptions => true;
+
+    /// <inheritdoc/>
+    private protected override bool SupportsTrainableBackboneLayers => true;
+
+    /// <inheritdoc/>
+    private protected override bool KeepsBackboneStatistics => _publishedBackbone || _settings.BackboneLearningRate == 0;
+
+    /// <inheritdoc/>
+    private protected override void SetHeadTrainingMode(bool training) => _network.SetTrainingMode(training);
+
+    /// <inheritdoc/>
     /// <remarks>
-    /// Inputs are model-ready NCHW tensors, as for Predict; this method does not implicitly resize
-    /// or normalize them. Targets use normalized center-format boxes. An image with more targets
-    /// than this model has queries is rejected before initialization or update. Intermediate decoder
-    /// outputs are not exposed by this architecture, so no auxiliary decoder objective is claimed.
+    /// From published weights the last three stages of the backbone train and its batch norms stay fixed
+    /// (<c>models/backbone.py</c>); from random weights everything trains. A backbone learning rate of 0 fixes all of it.
+    /// </remarks>
+    internal override IEnumerable<Tensor<T>> FrozenTensors()
+    {
+        if (Options.FreezeBackbone) return base.FrozenTensors();
+        int trainable = _settings.BackboneLearningRate == 0 ? 0 : TrainableBackboneLayers
+            ?? (_publishedBackbone ? RCNN.TorchvisionRcnnCheckpoint.PublishedTrainableLayers : RCNN.TorchvisionRcnnCheckpoint.BackboneLayers);
+        return RCNN.TorchvisionRcnnCheckpoint.FrozenTensors(((ResNet<T>)EnsureBackbone).Trunk, trainable, normsFixed: _publishedBackbone);
+    }
+
+    /// <summary>Trains with the set loss of Carion et al. on the output of every decoder layer.</summary>
+    /// <remarks>
+    /// Each layer's queries are matched to the objects on their own and take the no-object cross-entropy, L1 and GIoU losses;
+    /// the losses are summed (<see cref="DetrOptions.AuxiliaryLosses"/> leaves only the last layer's). Inputs are model-ready
+    /// NCHW tensors, as for Predict. Targets use normalized center-format boxes. An image with more targets than the model has
+    /// queries is rejected before any update.
     /// </remarks>
     public void TrainDetections(Tensor<T> input, DetectionTrainingBatch<T> targets)
     {
@@ -118,67 +158,52 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         if (targets is null) throw new ArgumentNullException(nameof(targets));
         if (input.Rank != 4 || input.Shape[0] <= 0 || input.Shape[1] != 3 || input.Shape[2] <= 0 || input.Shape[3] <= 0)
             throw new ArgumentException("DETR training requires a nonempty NCHW three-channel image batch.", nameof(input));
-        targets.ValidateForModel(input.Shape[0], _trainingClassCount, _trainingQueryCount);
-        TrainWithTargets(input, targets, ComputeDetectionLoss);
+        targets.ValidateForModel(input.Shape[0], Options.NumClasses, _settings.Queries);
+        TrainWithTargets(input, targets, ForwardTrainingLayers, DetectionLoss);
     }
 
-    private Tensor<T> ComputeDetectionLoss(List<Tensor<T>> heads, DetectionTrainingBatch<T> targets)
+    /// <summary>The class logits and raw boxes of every decoder layer the loss reads, the last layer first.</summary>
+    internal virtual List<Tensor<T>> ForwardTrainingLayers(Tensor<T> input)
+        => _network.Forward(EnsureBackbone.ExtractFeatures(input)[^1], everyLayer: _settings.AuxiliaryLosses);
+
+    /// <summary>The training objective of <see cref="ForwardTrainingLayers"/>'s outputs.</summary>
+    internal Tensor<T> DetectionLoss(List<Tensor<T>> heads, DetectionTrainingBatch<T> targets)
     {
-        if (heads.Count != 2)
-            throw new InvalidOperationException("DETR training requires the actual final class and box heads.");
-        // Forward/Predict intentionally expose raw box logits; DecodeOutputs applies sigmoid for
-        // inference. Apply that same transformation on the tape for semantic training only, keeping
-        // both the normalized-box loss contract and raw-output regression API unchanged.
-        return _detectionLoss.ComputeTapeLoss(heads[0], Engine.Sigmoid(heads[1]), targets);
+        Tensor<T>? total = null;
+        for (int i = 0; i < heads.Count; i += 2)
+        {
+            var loss = _detectionLoss.ComputeTapeLoss(heads[i], Engine.Sigmoid(heads[i + 1]), targets);
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
+        }
+        return total ?? throw new InvalidOperationException("DETR training needs the output of at least one decoder layer.");
     }
 
     /// <inheritdoc/>
     public override DetectionResult<T> Detect(Tensor<T> image, double confidenceThreshold, double nmsThreshold)
     {
         var startTime = DateTime.UtcNow;
-
-        int originalHeight = image.Shape[2];
-        int originalWidth = image.Shape[3];
-
-        var input = Preprocess(image);
-        var outputs = Forward(input);
-        var detections = PostProcess(outputs, originalWidth, originalHeight, confidenceThreshold, nmsThreshold);
-
+        int height = image.Shape[2], width = image.Shape[3];
+        var detections = PostProcess(Forward(Preprocess(image)), width, height, confidenceThreshold, nmsThreshold);
         return new DetectionResult<T>
         {
             Detections = detections,
             InferenceTime = DateTime.UtcNow - startTime,
-            ImageWidth = originalWidth,
-            ImageHeight = originalHeight
+            ImageWidth = width,
+            ImageHeight = height
         };
     }
 
     /// <inheritdoc/>
+    /// <remarks>Class logits <c>[batch, queries, classes + 1]</c>, no-object last, and the boxes before their sigmoid.</remarks>
     protected override List<Tensor<T>> Forward(Tensor<T> input)
-    {
-        // Extract backbone features (use the last feature map)
-        var backboneFeatures = EnsureBackbone.ExtractFeatures(input);
-        var features = backboneFeatures[^1]; // C5 features
-
-        // Project to hidden dimension
-        var projected = _inputProj.Forward(features);
-
-        // Flatten spatial dimensions for transformer: [B, C, H, W] -> [B, H*W, C]
-        var flattened = FlattenForTransformer(projected);
-
-        // Generate positional encoding
-        var posEncoding = GeneratePositionalEncoding(flattened._shape);
-
-        // Encode features
-        var memory = _encoder.Forward(flattened, posEncoding);
-
-        // Decode to get predictions
-        var (classLogits, boxPreds) = _decoder.Forward(memory, posEncoding);
-
-        return new List<Tensor<T>> { classLogits, boxPreds };
-    }
+        => _network.Forward(EnsureBackbone.ExtractFeatures(input)[^1], everyLayer: false);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Every query gives its best class other than no-object, best score first. As in the authors' <c>PostProcess</c> the boxes
+    /// are not clipped to the image. Overlapping boxes are suppressed only when
+    /// <see cref="ObjectDetectionOptions{T}.NmsThreshold"/> is set.
+    /// </remarks>
     protected override List<Detection<T>> PostProcess(
         List<Tensor<T>> outputs,
         int imageWidth,
@@ -186,486 +211,108 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         double confidenceThreshold,
         double nmsThreshold)
     {
-        var classLogits = outputs[0];
-        var boxPreds = outputs[1];
+        if (outputs[0].Shape[0] != 1)
+            throw new ArgumentException($"PostProcess expects one image, got {outputs[0].Shape[0]}. Use DetectBatch for more.");
+        int queries = outputs[0].Shape[1], classes = outputs[0].Shape[2];
+        var probabilities = Engine.Softmax(outputs[0], -1).Contiguous().Cast<double>().ToArray();
+        var boxes = Engine.Sigmoid(outputs[1]).Contiguous().Cast<double>().ToArray();
+        var transform = TransformFor(imageHeight, imageWidth);
+        double inputWidth = transform.Left + transform.ResizedWidth + transform.Right;
+        double inputHeight = transform.Top + transform.ResizedHeight + transform.Bottom;
+        double scaleX = (double)imageWidth / transform.ResizedWidth, scaleY = (double)imageHeight / transform.ResizedHeight;
 
-        // Validate single-image input (batch processing handled by ObjectDetectorBase.DetectBatch)
-        int batchSize = classLogits.Shape[0];
-        if (batchSize != 1)
+        var found = new List<(double Score, Detection<T> Detection)>();
+        for (int q = 0; q < queries; q++)
         {
-            throw new ArgumentException(
-                $"PostProcess expects single-image input (batch size 1), got batch size {batchSize}. " +
-                "Use DetectBatch for multi-image processing.");
+            int best = 0;
+            for (int c = 1; c < classes - 1; c++)
+                if (probabilities[(q * classes) + c] > probabilities[(q * classes) + best]) best = c;
+            double score = probabilities[(q * classes) + best];
+            if (score < confidenceThreshold) continue;
+            double centerX = ((boxes[4 * q] * inputWidth) - transform.Left) * scaleX, width = boxes[(4 * q) + 2] * inputWidth * scaleX;
+            double centerY = ((boxes[(4 * q) + 1] * inputHeight) - transform.Top) * scaleY, height = boxes[(4 * q) + 3] * inputHeight * scaleY;
+            var box = new BoundingBox<T>(NumOps.FromDouble(centerX - (width / 2)), NumOps.FromDouble(centerY - (height / 2)),
+                NumOps.FromDouble(centerX + (width / 2)), NumOps.FromDouble(centerY + (height / 2)));
+            found.Add((score, new Detection<T>(box, best, NumOps.FromDouble(score), best < ClassNames.Length ? ClassNames[best] : null)));
         }
 
-        // Decode outputs
-        var decoded = _decoder.DecodeOutputs(classLogits, boxPreds, imageHeight, imageWidth);
-
-        float[] boxes = decoded[0].boxes;
-        float[] scores = decoded[0].scores;
-        int[] classIds = decoded[0].classIds;
-
-        // Build detection list with confidence filtering
-        var candidateDetections = new List<Detection<T>>();
-
-        for (int i = 0; i < scores.Length; i++)
-        {
-            if (scores[i] >= confidenceThreshold)
-            {
-                var box = new BoundingBox<T>(
-                    NumOps.FromDouble(boxes[i * 4]),
-                    NumOps.FromDouble(boxes[i * 4 + 1]),
-                    NumOps.FromDouble(boxes[i * 4 + 2]),
-                    NumOps.FromDouble(boxes[i * 4 + 3]));
-
-                int classId = classIds[i];
-                candidateDetections.Add(new Detection<T>(
-                    box,
-                    classId,
-                    NumOps.FromDouble(scores[i]),
-                    classId < ClassNames.Length ? ClassNames[classId] : null));
-            }
-        }
-
-        // Note: DETR is designed to not need NMS, but we apply it for safety
-        // with a very high IoU threshold
-        var nmsResults = ApplyNms(candidateDetections, EffectiveNmsThreshold(nmsThreshold));
-
-        // Limit to max detections
-        if (nmsResults.Count > MaxDetections)
-        {
-            return nmsResults.Take(MaxDetections).ToList();
-        }
-
-        return nmsResults;
+        var detections = found.OrderByDescending(f => f.Score).Select(f => f.Detection).ToList();
+        if (Options.NmsThreshold is not null) detections = ApplyNms(detections, nmsThreshold);
+        return detections.Take(MaxDetections).ToList();
     }
 
     /// <inheritdoc/>
-    protected override long GetHeadParameterCount()
-    {
-        long count = _inputProj.GetParameterCount();
-        count += _encoder.GetParameterCount();
-        count += _decoder.GetParameterCount();
-        return count;
-    }
+    protected override long GetHeadParameterCount() => _network.ParameterCount;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Reads this library's own files and the authors' checkpoints (detr-r50, detr-r101). Those number the classes by COCO
+    /// category id and need <see cref="ObjectDetectionOptions{T}.NumClasses"/> = 91.
+    /// </remarks>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        byte[] data;
-        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        string path = await ResolveWeightsFileAsync(pathOrUrl, cancellationToken).ConfigureAwait(false);
+        if (DetectorCheckpoint.IsTorch(path))
         {
-            using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
-        }
-        else
-        {
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
+            DetectorCheckpoint.Load(path, Name, "query_embed.weight", LoadTorchWeights,
+                name => name.EndsWith("num_batches_tracked", StringComparison.Ordinal));
+            return;
         }
 
-        using var stream = new MemoryStream(data);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
-
-        // Read and verify magic number and version
-        int magic = reader.ReadInt32();
-        if (magic != 0x44455452) // "DETR" in ASCII
-        {
+        if (reader.ReadInt32() != WeightFileMagic)
             throw new InvalidDataException("Invalid weight file format: incorrect magic number.");
-        }
-
+        // Version 1 held a network with other positions, heads and layers, whose weights cannot be converted.
         int version = reader.ReadInt32();
-        if (version != 1)
-        {
-            throw new InvalidDataException($"Unsupported weight file version: {version}.");
-        }
-
-        // Read model configuration
+        if (version != WeightFileVersion)
+            throw new InvalidDataException($"Unsupported DETR weight file version: {version}; this build reads version {WeightFileVersion}. "
+                + "Version 1 files hold a different network; train again or load the published weights.");
         string modelName = reader.ReadString();
-        if (!modelName.StartsWith("DETR"))
-        {
+        if (!modelName.StartsWith("DETR-", StringComparison.Ordinal))
             throw new InvalidDataException($"Weight file is for {modelName}, not DETR.");
-        }
+        string shape = reader.ReadString();
+        if (shape != WeightFileShape)
+            throw new InvalidDataException($"The weight file holds a DETR with {shape}, but this model has {WeightFileShape}.");
+        bool published = reader.ReadBoolean();
+        EnsureDeferredShapesResolved();
+        EnsureBackbone.ReadParameters(reader);
+        _network.Read(reader);
+        _publishedBackbone = published;
+    }
 
-        // Read backbone parameters
-        if (Backbone is not null)
-        {
-            Backbone.ReadParameters(reader);
-        }
+    // Everything that decides the shape or the meaning of the weights.
+    private string WeightFileShape => FormattableString.Invariant(
+        $"{_settings.Backbone}, width {_settings.HiddenDimension}, {_settings.AttentionHeads} heads, {_settings.EncoderLayers}+{_settings.DecoderLayers} layers, feed-forward {_settings.FeedForwardDimension}, {_settings.Queries} queries, {Options.NumClasses} classes, pre-norm {_settings.PreNorm}, learned positions {_settings.LearnedPositionEmbedding}");
 
-        // Read input projection
-        _inputProj.ReadParameters(reader);
-
-        // Read encoder parameters
-        _encoder.ReadParameters(reader);
-
-        // Read decoder parameters
-        _decoder.ReadParameters(reader);
+    /// <summary>Loads the authors' state dict.</summary>
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
+    {
+        if (source.ShapeOf("class_embed.weight") is { Length: 2 } shape && shape[0] != Options.NumClasses + 1)
+            throw new InvalidDataException($"The checkpoint predicts {shape[0] - 1} classes and this model {Options.NumClasses}; "
+                + $"build the model with NumClasses = {shape[0] - 1}.");
+        EnsureDeferredShapesResolved();
+        ((ResNet<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("backbone.0.body."));
+        _network.LoadTorchWeights(source);
+        _publishedBackbone = true;
     }
 
     /// <inheritdoc/>
     public override void SaveWeights(string path)
     {
+        EnsureDeferredShapesResolved();
         using var stream = File.Create(path);
         using var writer = new BinaryWriter(stream);
-
-        // Write magic number and version
-        writer.Write(0x44455452); // "DETR" in ASCII
-        writer.Write(1); // Version 1
-
-        // Write model configuration
+        writer.Write(WeightFileMagic);
+        writer.Write(WeightFileVersion);
         writer.Write(Name);
-
-        // Write backbone parameters
+        writer.Write(WeightFileShape);
+        writer.Write(_publishedBackbone);
         EnsureBackbone.WriteParameters(writer);
-
-        // Write input projection
-        _inputProj.WriteParameters(writer);
-
-        // Write encoder parameters
-        _encoder.WriteParameters(writer);
-
-        // Write decoder parameters
-        _decoder.WriteParameters(writer);
-    }
-
-    private Tensor<T> FlattenForTransformer(Tensor<T> x) => CvTensorOps<T>.FlattenSpatial(x);
-
-    private Tensor<T> GeneratePositionalEncoding(int[] shape)
-    {
-        int batch = shape[0];
-        int seqLen = shape[1];
-        int hiddenDim = shape[2];
-
-        var encoding = new Tensor<T>(shape);
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int pos = 0; pos < seqLen; pos++)
-            {
-                for (int i = 0; i < hiddenDim; i++)
-                {
-                    double angle = pos / Math.Pow(10000.0, (2.0 * Math.Floor(i / 2.0)) / hiddenDim);
-                    double value = (i % 2 == 0) ? Math.Sin(angle) : Math.Cos(angle);
-                    encoding[b, pos, i] = NumOps.FromDouble(value);
-                }
-            }
-        }
-
-        return encoding;
+        _network.Write(writer);
     }
 
     /// <inheritdoc />
-    /// <remarks>
-    /// One query per object means duplicates are rare, so NMS runs only as a safety net at IoU 0.9
-    /// (or the requested value, if that is higher) instead of the caller's threshold.
-    /// </remarks>
-    public override double EffectiveNmsThreshold(double requested) => Math.Max(0.9, requested);
+    /// <remarks>DETR has no suppression of its own: it applies the threshold only when the options set one.</remarks>
+    public override double EffectiveNmsThreshold(double requested) => Options.NmsThreshold is null ? 1.0 : requested;
 }
-
-/// <summary>
-/// Transformer encoder for DETR.
-/// </summary>
-internal class DETREncoder<T> : CvParameterModule<T>
-{
-    private readonly INumericOperations<T> _numOps;
-    private readonly int _hiddenDim;
-    private readonly int _numHeads;
-    private readonly int _numLayers;
-    private readonly List<EncoderLayer<T>> _layers;
-
-    /// <summary>
-    /// Gets the encoder layers for weight loading.
-    /// </summary>
-    public IReadOnlyList<EncoderLayer<T>> Layers => _layers;
-
-    public DETREncoder(int hiddenDim, int numHeads, int numLayers)
-    {
-        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        _hiddenDim = hiddenDim;
-        _numHeads = numHeads;
-        _numLayers = numLayers;
-
-        _layers = new List<EncoderLayer<T>>();
-        for (int i = 0; i < numLayers; i++)
-        {
-            _layers.Add(new EncoderLayer<T>(hiddenDim, numHeads));
-        }
-    }
-
-    public Tensor<T> Forward(Tensor<T> x, Tensor<T> posEncoding)
-    {
-        var output = AiDotNetEngine.Current.TensorAdd(x, posEncoding);
-        foreach (var layer in _layers)
-        {
-            output = layer.Forward(output);
-        }
-
-        return output;
-    }
-
-    public long GetParameterCount()
-    {
-        long count = 0;
-        foreach (var layer in _layers)
-        {
-            count += layer.GetParameterCount();
-        }
-        return count;
-    }
-
-    /// <summary>
-    /// Writes all parameters to a binary writer for serialization.
-    /// </summary>
-    public void WriteParameters(BinaryWriter writer)
-    {
-        writer.Write(_hiddenDim);
-        writer.Write(_numHeads);
-        writer.Write(_numLayers);
-
-        foreach (var layer in _layers)
-        {
-            layer.WriteParameters(writer);
-        }
-    }
-
-    /// <summary>
-    /// Reads parameters from a binary reader for deserialization.
-    /// </summary>
-    public void ReadParameters(BinaryReader reader)
-    {
-        int hiddenDim = reader.ReadInt32();
-        int numHeads = reader.ReadInt32();
-        int numLayers = reader.ReadInt32();
-
-        if (hiddenDim != _hiddenDim || numHeads != _numHeads || numLayers != _numLayers)
-        {
-            throw new InvalidOperationException(
-                $"DETREncoder configuration mismatch: expected hiddenDim={_hiddenDim}, numHeads={_numHeads}, numLayers={_numLayers}.");
-        }
-
-        foreach (var layer in _layers)
-        {
-            layer.ReadParameters(reader);
-        }
-    }
-
-    /// <inheritdoc />
-    protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
-    {
-        foreach (var child in _layers) yield return child;
-    }
-}
-
-/// <summary>
-/// Single encoder layer in DETR.
-/// </summary>
-internal class EncoderLayer<T> : CvParameterModule<T>
-{
-    private readonly INumericOperations<T> _numOps;
-    private readonly MultiHeadSelfAttention<T> _selfAttn;
-    private readonly Dense<T> _ffn1;
-    private readonly Dense<T> _ffn2;
-    private readonly LayerNorm<T> _norm1;
-    private readonly LayerNorm<T> _norm2;
-    private readonly int _hiddenDim;
-
-    // Public properties for weight loading
-    public MultiHeadSelfAttention<T> SelfAttn => _selfAttn;
-    public Dense<T> FFN1 => _ffn1;
-    public Dense<T> FFN2 => _ffn2;
-    public LayerNorm<T> Norm1 => _norm1;
-    public LayerNorm<T> Norm2 => _norm2;
-
-    public EncoderLayer(int hiddenDim, int numHeads)
-    {
-        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        _hiddenDim = hiddenDim;
-
-        _selfAttn = new MultiHeadSelfAttention<T>(hiddenDim, numHeads);
-        _ffn1 = new Dense<T>(hiddenDim, hiddenDim * 4);
-        _ffn2 = new Dense<T>(hiddenDim * 4, hiddenDim);
-        _norm1 = new LayerNorm<T>(hiddenDim);
-        _norm2 = new LayerNorm<T>(hiddenDim);
-    }
-
-    public Tensor<T> Forward(Tensor<T> x)
-    {
-        // Self-attention with residual and layer norm
-        var attnOut = _selfAttn.Forward(x);
-        var x1 = AddTensors(x, attnOut);
-        x1 = _norm1.Forward(x1);
-
-        // FFN with residual and layer norm
-        var ffnOut = ApplyFFN(x1);
-        var output = AddTensors(x1, ffnOut);
-        output = _norm2.Forward(output);
-
-        return output;
-    }
-
-    public long GetParameterCount()
-    {
-        return _selfAttn.GetParameterCount() +
-               _ffn1.GetParameterCount() +
-               _ffn2.GetParameterCount() +
-               _norm1.GetParameterCount() +
-               _norm2.GetParameterCount();
-    }
-
-    /// <summary>
-    /// Writes all parameters to a binary writer for serialization.
-    /// </summary>
-    public void WriteParameters(BinaryWriter writer)
-    {
-        writer.Write(_hiddenDim);
-
-        _selfAttn.WriteParameters(writer);
-        _ffn1.WriteParameters(writer);
-        _ffn2.WriteParameters(writer);
-        _norm1.WriteParameters(writer);
-        _norm2.WriteParameters(writer);
-    }
-
-    /// <summary>
-    /// Reads parameters from a binary reader for deserialization.
-    /// </summary>
-    public void ReadParameters(BinaryReader reader)
-    {
-        int hiddenDim = reader.ReadInt32();
-
-        if (hiddenDim != _hiddenDim)
-        {
-            throw new InvalidOperationException(
-                $"EncoderLayer configuration mismatch: expected hiddenDim={_hiddenDim}, got {hiddenDim}.");
-        }
-
-        _selfAttn.ReadParameters(reader);
-        _ffn1.ReadParameters(reader);
-        _ffn2.ReadParameters(reader);
-        _norm1.ReadParameters(reader);
-        _norm2.ReadParameters(reader);
-    }
-
-    private Tensor<T> ApplyFFN(Tensor<T> x)
-        => _ffn2.ForwardTokens(AiDotNetEngine.Current.GELU(_ffn1.ForwardTokens(x)));
-
-    private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
-    {
-        return AiDotNetEngine.Current.TensorAdd(a, b);
-    }
-
-    /// <inheritdoc />
-    protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
-    {
-        yield return _selfAttn;
-        yield return _ffn1;
-        yield return _ffn2;
-        yield return _norm1;
-        yield return _norm2;
-    }
-}
-
-/// <summary>
-/// Layer normalization with learnable affine parameters (gamma and beta).
-/// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
-internal class LayerNorm<T> : CvParameterModule<T>
-{
-    private readonly INumericOperations<T> _numOps;
-    private readonly int _hiddenDim;
-    private readonly Tensor<T> _gamma; // Scale parameter
-    private readonly Tensor<T> _beta;  // Shift parameter
-    private readonly double _eps;
-
-    /// <summary>
-    /// Gets the gamma (scale) parameter for weight loading.
-    /// </summary>
-    public Tensor<T> Gamma => _gamma;
-
-    /// <summary>
-    /// Gets the beta (shift) parameter for weight loading.
-    /// </summary>
-    public Tensor<T> Beta => _beta;
-
-    public LayerNorm(int hiddenDim, double eps = 1e-6)
-    {
-        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
-        _hiddenDim = hiddenDim;
-        _eps = eps;
-
-        // Initialize gamma to 1 and beta to 0 (standard initialization)
-        _gamma = CvTensorOps<T>.Fill(new[] { hiddenDim }, 1.0);
-        _beta = CvTensorOps<T>.Fill(new[] { hiddenDim }, 0.0);
-    }
-
-    public Tensor<T> Forward(Tensor<T> x) => CvTensorOps<T>.LayerNormLastAxis(x, _gamma, _beta, _eps);
-
-    public long GetParameterCount()
-    {
-        return 2 * _hiddenDim; // gamma + beta
-    }
-
-    /// <summary>
-    /// Writes all parameters to a binary writer for serialization.
-    /// </summary>
-    public void WriteParameters(BinaryWriter writer)
-    {
-        writer.Write(_hiddenDim);
-        writer.Write(_eps);
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            writer.Write(_numOps.ToDouble(_gamma[i]));
-        }
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            writer.Write(_numOps.ToDouble(_beta[i]));
-        }
-    }
-
-    /// <summary>
-    /// Reads parameters from a binary reader for deserialization.
-    /// </summary>
-    public void ReadParameters(BinaryReader reader)
-    {
-        int hiddenDim = reader.ReadInt32();
-        double eps = reader.ReadDouble();
-
-        if (hiddenDim != _hiddenDim)
-        {
-            throw new InvalidOperationException(
-                $"LayerNorm configuration mismatch: expected hiddenDim={_hiddenDim}, got {hiddenDim}.");
-        }
-
-        // Validate eps matches within a small tolerance for floating point comparison
-        const double tolerance = 1e-12;
-        if (Math.Abs(eps - _eps) > tolerance)
-        {
-            throw new InvalidOperationException(
-                $"LayerNorm configuration mismatch: expected eps={_eps}, got {eps}.");
-        }
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            _gamma[i] = _numOps.FromDouble(reader.ReadDouble());
-        }
-
-        for (int i = 0; i < _hiddenDim; i++)
-        {
-            _beta[i] = _numOps.FromDouble(reader.ReadDouble());
-        }
-    }
-
-    /// <inheritdoc />
-    protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => Array.Empty<IParameterSource<T>?>();
-
-    /// <inheritdoc />
-    protected override IEnumerable<Tensor<T>> OwnParameterTensors()
-    {
-        yield return _gamma;
-        yield return _beta;
-    }
-}
-

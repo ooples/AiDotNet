@@ -751,10 +751,11 @@ internal static class CvTensorOps<T>
     /// <param name="causal">When true, query <c>i</c> attends only to keys <c>j &lt;= i</c>.</param>
     /// <param name="scoreBias">Optional additive bias on the scaled scores, broadcastable to
     /// <c>[N, H, Lq, Lk]</c> - for example <see cref="RelativePositionBias"/>.</param>
+    /// <param name="weightTransform">Applied to the attention weights after the softmax, such as dropout.</param>
     /// <returns>The attended values <c>[N, Lq, D]</c>.</returns>
     public static Tensor<T> MultiHeadAttention(
         Tensor<T> query, Tensor<T> key, Tensor<T> value, int numHeads, double scale, bool causal = false,
-        Tensor<T>? scoreBias = null)
+        Tensor<T>? scoreBias = null, Func<Tensor<T>, Tensor<T>>? weightTransform = null)
     {
         int n = query.Shape[0], lq = query.Shape[1], d = query.Shape[2], lk = key.Shape[1];
         int headDim = d / numHeads;
@@ -777,6 +778,7 @@ internal static class CvTensorOps<T>
         }
 
         var weights = Engine.Softmax(scores, -1);
+        if (weightTransform is not null) weights = weightTransform(weights);
         var attended = Engine.TensorMatMul(weights, v); // [N, H, Lq, hd]
         return Engine.Reshape(Engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { n, lq, d });
     }

@@ -38,10 +38,11 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
     public Tensor<T> Bias { get; }
 
     /// <summary>Xavier-uniform weight and zero bias (the reference's attention and projection init).</summary>
-    public void XavierUniformZeroBias()
+    /// <param name="fanOut">The outputs of the matrix this one is a part of, or 0 for its own.</param>
+    public void XavierUniformZeroBias(int fanOut = 0)
     {
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-        double bound = Math.Sqrt(6.0 / (InFeatures + OutFeatures));
+        double bound = Math.Sqrt(6.0 / (InFeatures + (fanOut > 0 ? fanOut : OutFeatures)));
         for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
         Bias.Fill(_numOps.Zero);
     }
@@ -56,6 +57,15 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
         double bound = Math.Sqrt(6.0 / (InFeatures + OutFeatures));
         for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
     }
+
+    /// <summary>Loads a PyTorch <c>nn.Linear</c>, or with <paramref name="convolution"/> a 1x1 <c>nn.Conv2d</c>.</summary>
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, bool convolution = false)
+    {
+        source.CopyTransposedTo(prefix + ".weight",
+            convolution ? new[] { OutFeatures, InFeatures, 1, 1 } : new[] { OutFeatures, InFeatures }, OutFeatures, InFeatures, Weight);
+        source.CopyTo(prefix + ".bias", new[] { OutFeatures }, Bias);
+    }
+
     /// <summary>Zero weight and bias.</summary>
     public void Zero()
     {
@@ -491,5 +501,115 @@ internal static class DetrHeads<T>
             detections.Add(new Detection<T>(box, c, NumOps.FromDouble((float)score), c < classNames.Count ? classNames[c] : null));
         }
         return detections;
+    }
+}
+
+/// <summary>
+/// Layer normalization with learnable affine parameters (gamma and beta).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+internal class LayerNorm<T> : CvParameterModule<T>
+{
+    private readonly INumericOperations<T> _numOps;
+    private readonly int _hiddenDim;
+    private readonly Tensor<T> _gamma; // Scale parameter
+    private readonly Tensor<T> _beta;  // Shift parameter
+    private readonly double _eps;
+
+    /// <summary>
+    /// Gets the gamma (scale) parameter for weight loading.
+    /// </summary>
+    public Tensor<T> Gamma => _gamma;
+
+    /// <summary>
+    /// Gets the beta (shift) parameter for weight loading.
+    /// </summary>
+    public Tensor<T> Beta => _beta;
+
+    public LayerNorm(int hiddenDim, double eps = 1e-6)
+    {
+        _numOps = Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        _hiddenDim = hiddenDim;
+        _eps = eps;
+
+        // Initialize gamma to 1 and beta to 0 (standard initialization)
+        _gamma = CvTensorOps<T>.Fill(new[] { hiddenDim }, 1.0);
+        _beta = CvTensorOps<T>.Fill(new[] { hiddenDim }, 0.0);
+    }
+
+    /// <summary>Loads a PyTorch <c>nn.LayerNorm</c>.</summary>
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        source.CopyTo(prefix + ".weight", new[] { _hiddenDim }, _gamma);
+        source.CopyTo(prefix + ".bias", new[] { _hiddenDim }, _beta);
+    }
+
+    public Tensor<T> Forward(Tensor<T> x) => CvTensorOps<T>.LayerNormLastAxis(x, _gamma, _beta, _eps);
+
+    public long GetParameterCount()
+    {
+        return 2 * _hiddenDim; // gamma + beta
+    }
+
+    /// <summary>
+    /// Writes all parameters to a binary writer for serialization.
+    /// </summary>
+    public void WriteParameters(BinaryWriter writer)
+    {
+        writer.Write(_hiddenDim);
+        writer.Write(_eps);
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            writer.Write(_numOps.ToDouble(_gamma[i]));
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            writer.Write(_numOps.ToDouble(_beta[i]));
+        }
+    }
+
+    /// <summary>
+    /// Reads parameters from a binary reader for deserialization.
+    /// </summary>
+    public void ReadParameters(BinaryReader reader)
+    {
+        int hiddenDim = reader.ReadInt32();
+        double eps = reader.ReadDouble();
+
+        if (hiddenDim != _hiddenDim)
+        {
+            throw new InvalidOperationException(
+                $"LayerNorm configuration mismatch: expected hiddenDim={_hiddenDim}, got {hiddenDim}.");
+        }
+
+        // Validate eps matches within a small tolerance for floating point comparison
+        const double tolerance = 1e-12;
+        if (Math.Abs(eps - _eps) > tolerance)
+        {
+            throw new InvalidOperationException(
+                $"LayerNorm configuration mismatch: expected eps={_eps}, got {eps}.");
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            _gamma[i] = _numOps.FromDouble(reader.ReadDouble());
+        }
+
+        for (int i = 0; i < _hiddenDim; i++)
+        {
+            _beta[i] = _numOps.FromDouble(reader.ReadDouble());
+        }
+    }
+
+    /// <inheritdoc />
+    protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => Array.Empty<IParameterSource<T>?>();
+
+    /// <inheritdoc />
+    protected override IEnumerable<Tensor<T>> OwnParameterTensors()
+    {
+        yield return _gamma;
+        yield return _beta;
     }
 }

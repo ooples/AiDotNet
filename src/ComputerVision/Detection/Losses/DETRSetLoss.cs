@@ -25,8 +25,8 @@ namespace AiDotNet.ComputerVision.Detection.Losses;
 /// of Deformable DETR's reference matcher.
 /// </para>
 /// <para>
-/// Only the supplied final prediction heads are supervised; intermediate decoder, query-selection
-/// and denoising losses are not fabricated. More targets than queries in an image are rejected
+/// Only the supplied prediction heads are supervised; a model with auxiliary decoder, query-selection
+/// or denoising outputs calls the loss once for each. More targets than queries in an image are rejected
 /// rather than silently dropped.
 /// </para>
 /// </remarks>

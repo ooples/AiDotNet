@@ -152,6 +152,8 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
         if (options.Rcnn is not null && !SupportsRcnnOptions)
             throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Rcnn; leave it null.");
+        if (options.Detr is not null && !SupportsDetrOptions)
+            throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.Detr; leave it null.");
         if (options.TrainableBackboneLayers is not null && !SupportsTrainableBackboneLayers)
             throw new NotSupportedException($"{GetType().Name} does not read ObjectDetectionOptions.TrainableBackboneLayers; leave it null.");
         _ = TrainableBackboneLayers;
@@ -159,6 +161,9 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
 
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Rcnn"/>.</summary>
     private protected virtual bool SupportsRcnnOptions => false;
+
+    /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.Detr"/>.</summary>
+    private protected virtual bool SupportsDetrOptions => false;
 
     /// <summary>Whether the detector reads <see cref="ObjectDetectionOptions{T}.TrainableBackboneLayers"/>.</summary>
     private protected virtual bool SupportsTrainableBackboneLayers => false;
