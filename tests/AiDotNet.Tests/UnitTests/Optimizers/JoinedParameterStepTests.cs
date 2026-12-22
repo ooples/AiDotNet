@@ -3,14 +3,20 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.KnowledgeDistillation;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.IntegrationTests.MetaLearning;
+using AiDotNet.Tests.UnitTests.MetaLearning.Helpers;
 using AiDotNet.TimeSeries;
 using Xunit;
 
@@ -287,4 +293,152 @@ public class JoinedParameterStepTests
         Assert.Contains(optimizers, optimizer => optimizer.TapeStepCount > 0);
         Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
     }
+
+    /// <summary>A linear classifier that is not a neural network: logits = x * W, W joined row by row.</summary>
+    private sealed class LinearStudent : SimpleMockModel, IFullModel<double, Tensor<double>, Tensor<double>>,
+        IParameterizable<double, Tensor<double>, Tensor<double>>,
+        IGradientComputable<double, Tensor<double>, Tensor<double>>
+    {
+        private readonly int _inputs, _classes;
+
+        public LinearStudent(int inputs, int classes) : base(inputs * classes)
+        {
+            _inputs = inputs;
+            _classes = classes;
+        }
+
+        private Tensor<double> Weights() => new(GetParameters().ToArray(), new[] { _inputs, _classes });
+
+        public new Tensor<double> Predict(Tensor<double> input)
+        {
+            var rows = input.Rank == 1 ? input.Reshape(new[] { 1, _inputs }) : input;
+            return AiDotNetEngine.Current.TensorMatMul(rows, Weights());
+        }
+
+        public new Vector<double> ComputeGradients(
+            Tensor<double> input, Tensor<double> target, ILossFunction<double>? lossFunction = null)
+        {
+            var loss = lossFunction as LossFunctionBase<double>
+                ?? throw new ArgumentException("A tape loss is required.", nameof(lossFunction));
+            var weights = Weights();
+            using var tape = new GradientTape<double>();
+            var value = loss.ComputeTapeLoss(AiDotNetEngine.Current.TensorMatMul(input, weights), target);
+            return new Vector<double>(tape.ComputeGradients(value, new[] { weights })[weights].ToArray());
+        }
+
+        public new IFullModel<double, Tensor<double>, Tensor<double>> WithParameters(Vector<double> parameters)
+        {
+            var copy = new LinearStudent(_inputs, _classes);
+            copy.SetParameters(parameters);
+            return copy;
+        }
+
+        public new IFullModel<double, Tensor<double>, Tensor<double>> DeepCopy() => WithParameters(GetParameters());
+
+        public new IFullModel<double, Tensor<double>, Tensor<double>> Clone() => DeepCopy();
+    }
+
+    /// <summary>
+    /// Distillation keeps every step of a student that is not a neural network. The builder used to drop the model each
+    /// step returned, so such a student never changed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Builder_DistillsIntoAStudentThatIsNotANeuralNetwork(bool streaming)
+    {
+        const int inputs = 4, classes = 3, rows = 24;
+        var x = new Tensor<double>(new[] { rows, inputs });
+        var y = new Tensor<double>(new[] { rows, classes });
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < inputs; c++) x[r, c] = Math.Sin((r * inputs + c) * 0.7);
+            y[r, r % classes] = 1.0;
+        }
+
+        var teacher = new LinearStudent(inputs, classes);
+        teacher.SetParameters(new Vector<double>(
+            Enumerable.Range(0, inputs * classes).Select(i => 2 * Math.Cos(1.3 * i)).ToArray()));
+        var student = new LinearStudent(inputs, classes);
+        var strategy = DistillationStrategyFactory<double>.CreateResponseBasedStrategy(2.0, 0.0);
+        double Distance(Func<Tensor<double>, Tensor<double>> predict)
+        {
+            Tensor<double> actual = predict(x), expected = teacher.Predict(x);
+            var actualRows = new Matrix<double>(rows, classes);
+            var expectedRows = new Matrix<double>(rows, classes);
+            for (int r = 0; r < rows; r++)
+                for (int c = 0; c < classes; c++)
+                {
+                    actualRows[r, c] = actual[r, c];
+                    expectedRows[r, c] = expected[r, c];
+                }
+            return strategy.ComputeLoss(actualRows, expectedRows, null);
+        }
+
+        double before = Distance(student.Predict);
+        var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.05, MaxIterations = 20 });
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(student)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureKnowledgeDistillation(new KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>
+            {
+                TeacherForward = teacher.Predict,
+                Temperature = 2.0,
+                Alpha = 0.0,
+                BatchSize = 8,
+                Epochs = 20,
+            });
+        if (streaming)
+        {
+            Tensor<double> Row(Tensor<double> table, int row)
+                => new(Enumerable.Range(0, table.Shape[1]).Select(c => table[row, c]).ToArray(), new[] { table.Shape[1] });
+            await builder.ConfigureDataLoader(new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
+                sampleCount: rows,
+                sampleReader: (index, _) => Task.FromResult((Row(x, index), Row(y, index))),
+                batchSize: 8,
+                prefetchCount: 1,
+                numWorkers: 1)).BuildAsync();
+        }
+        else
+        {
+            await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+        }
+
+        Assert.True(optimizer.TapeStepCount > 0, "Distillation took no optimizer step.");
+        double after = Distance(student.Predict);
+        Assert.True(after < before * 0.5, $"The student did not move toward the teacher: {before:R} before, {after:R} after.");
+    }
+
+    private sealed class SgdProbe : StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>
+    {
+        public SgdProbe(IFullModel<float, Tensor<float>, Tensor<float>> model)
+            : base(model, new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>()) { }
+
+        public float[] GradientOf(IFullModel<float, Tensor<float>, Tensor<float>> model, Tensor<float> x, Tensor<float> y)
+            => CalculateGradient(model, x, y).ToArray();
+    }
+
+    /// <summary>
+    /// With mixed precision on, the gradient an optimizer computes is the one it steps on. It used to be multiplied by
+    /// the loss scale (65536), and nothing divided it again before the step.
+    /// </summary>
+    [Fact]
+    public void MixedPrecision_LeavesTheComputedGradientUnscaled() => OnCpu(() =>
+    {
+        var network = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1,
+            layers: new List<ILayer<float>> { new DenseLayer<float>(1) }));
+        var x = new Tensor<float>(new[] { 1f, 2f, 3f, -1f, 0.5f, 2f }, new[] { 2, 3 });
+        var y = new Tensor<float>(new[] { 1f, -1f }, new[] { 2, 1 });
+        network.Predict(x);
+
+        var plain = new SgdProbe(network);
+        var mixed = new SgdProbe(network);
+        mixed.EnableMixedPrecision();
+
+        float[] expected = plain.GradientOf(network, x, y);
+        Assert.Contains(expected, value => value != 0f);
+        Assert.Equal(expected, mixed.GradientOf(network, x, y));
+    });
 }

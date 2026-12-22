@@ -16,7 +16,8 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput>
     /// reduced element per parameter. Null when the model does not report them.
     /// </summary>
     /// <exception cref="InvalidOperationException">The set differs from the previous step's.</exception>
-    private protected IReadOnlyList<(int Length, bool HasGradient)>? AgreeOnGradientPresence(object model)
+    private protected IReadOnlyList<(int Length, bool HasGradient)>? AgreeOnGradientPresence(
+        object model, Action<Vector<T>>? reduceFlags = null)
     {
         while (model is IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
         if (model is not IGradientPresenceSource { LastGradientRuns: { Count: > 0 } runs }) return null;
@@ -28,7 +29,8 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput>
             Span<T> local = flags.AsWritableSpan();
             T one = NumOps.One, zero = NumOps.Zero;
             for (int i = 0; i < local.Length; i++) local[i] = runs[i].HasGradient ? one : zero;
-            Config.CommunicationBackend.AllReduce(flags, ReductionOperation.Max);
+            if (reduceFlags is null) Config.CommunicationBackend.AllReduce(flags, ReductionOperation.Max);
+            else reduceFlags(flags);
             ReadOnlySpan<T> anyRank = flags.AsSpan();
             var comparer = EqualityComparer<T>.Default;
             for (int i = 0; i < present.Length; i++) present[i] = !comparer.Equals(anyRank[i], zero);

@@ -2,6 +2,8 @@ using AiDotNet.DistributedTraining;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 using Xunit;
 using System;
@@ -1117,8 +1119,9 @@ public class DistributedTrainingDeepMathIntegrationTests
         refBackend.Initialize();
         var refConfig = new ShardingConfiguration<double>(refBackend) { AutoSyncGradients = true };
         var refModel = NewZeroModel(1.5);
-        makeOptimizer(refConfig).Optimize(ZeroInput(refModel));
-        var single = refModel.GetParameters();
+        var start = refModel.GetParameters();
+        var single = ParametersOf(makeOptimizer(refConfig).Optimize(ZeroInput(refModel)));
+        Assert.NotEqual(start.ToArray(), single.ToArray());
         refBackend.Shutdown();
 
         var envId = Guid.NewGuid().ToString();
@@ -1133,13 +1136,54 @@ public class DistributedTrainingDeepMathIntegrationTests
                 backend.Initialize();
                 var config = new ShardingConfiguration<double>(backend) { AutoSyncGradients = true };
                 var model = NewZeroModel(rank + 1);   // rank 0 -> scale 1, rank 1 -> scale 2
-                makeOptimizer(config).Optimize(ZeroInput(model));
-                results[rank] = model.GetParameters();
+                results[rank] = ParametersOf(makeOptimizer(config).Optimize(ZeroInput(model)));
                 backend.Shutdown();
             }));
         }
         await Task.WhenAll(tasks);
         return (single, results);
+    }
+
+    // The step returns a new model; the one passed in keeps its parameters.
+    private static Vector<double> ParametersOf(OptimizationResult<double, Vector<double>, Vector<double>> result)
+        => ((IParameterizable<double, Vector<double>, Vector<double>>)(result.BestSolution
+            ?? throw new InvalidOperationException("The step returned no model."))).GetParameters();
+
+    // Adam's first step is the learning rate times the sign of the gradient, so it would hide a missing reduction.
+    private static IGradientBasedOptimizer<double, Vector<double>, Vector<double>> NewSgd()
+        => new StochasticGradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
+            new StochasticGradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
+
+    /// <summary>
+    /// The hybrid optimizer takes one step on the reduced gradient of the step's own parameters, as DDP does: it used to
+    /// run the wrapped optimizer's local loop first and then step again with that loop's last gradient.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Hybrid_TwoDataParallelRanks_TakeTheSameSingleStepAsDDP()
+    {
+        await Task.Yield();
+        var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new HybridShardedOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
+        AssertTwoRankReconstructsSingle(single, ranks);
+        var (ddp, _) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
+        for (int i = 0; i < ZeroN; i++) Assert.Equal(ddp[i], single[i], ZeroTol);
+    }
+
+    /// <summary>Tensor-parallel ranks hold partial gradients, which add up: scales 1 and 2 step as one rank at scale 3.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Hybrid_TwoTensorParallelRanks_StepOnTheSumOfTheirGradients()
+    {
+        await Task.Yield();
+        var (atMean, ranks) = await RunTwoRankVsSingleAtMeanGradient(
+            cfg => new HybridShardedOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg,
+                pipelineParallelSize: 1, tensorParallelSize: cfg.CommunicationBackend.WorldSize, dataParallelSize: 1));
+        var start = NewZeroModel().GetParameters();
+        for (int i = 0; i < ZeroN; i++)
+        {
+            Assert.Equal(ranks[0][i], ranks[1][i], ZeroTol);
+            Assert.Equal(2 * (atMean[i] - start[i]), ranks[0][i] - start[i], ZeroTol);
+        }
     }
 
     private static void AssertTwoRankReconstructsSingle(Vector<double> single, Vector<double>[] ranks)
@@ -1160,7 +1204,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg));
+            cfg => new DDPOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1175,7 +1219,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new AsyncSGDOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg, allowStaleness: 0));
+            cfg => new AsyncSGDOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg, allowStaleness: 0));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1188,7 +1232,7 @@ public class DistributedTrainingDeepMathIntegrationTests
     {
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
-            cfg => new ElasticOptimizer<double, Vector<double>, Vector<double>>(NewAdam(), cfg, minWorkers: 1, maxWorkers: 8));
+            cfg => new ElasticOptimizer<double, Vector<double>, Vector<double>>(NewSgd(), cfg, minWorkers: 1, maxWorkers: 8));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
@@ -1204,7 +1248,7 @@ public class DistributedTrainingDeepMathIntegrationTests
         await Task.Yield();
         var (single, ranks) = await RunTwoRankVsSingleAtMeanGradient(
             cfg => new GradientCompressionOptimizer<double, Vector<double>, Vector<double>>(
-                NewAdam(), cfg, compressionRatio: 1.0, useQuantization: false, useSparsification: false));
+                NewSgd(), cfg, compressionRatio: 1.0, useQuantization: false, useSparsification: false));
         AssertTwoRankReconstructsSingle(single, ranks);
     }
 
