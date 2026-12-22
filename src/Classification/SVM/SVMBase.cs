@@ -67,7 +67,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     private double _fitGamma;
     private double _fitCoef0;
     private int _fitDegree;
-    private protected bool _fitOneVsRest;
+    private bool _fitOneVsRest;
     private bool _fitBreakTies;
     private double _fitThreshold = 0.5;
 
@@ -145,7 +145,6 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// <param name="nu">The nu of the nu formulation, or null for the C formulation.</param>
     private protected void TrainKernelMachines(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights, double? nu)
     {
-        ValidationHelper<T>.ValidateInputData(x, y);
         Options.Validate();
         bool precomputed = Options.CustomKernel is null && Options.Kernel == KernelType.Precomputed;
         if (precomputed && x.Rows != x.Columns)
@@ -154,31 +153,12 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 $"A precomputed kernel must be a square matrix of the training rows, but is {x.Rows} by {x.Columns}.", nameof(x));
         }
 
-        double[] values = FiniteValues(x, nameof(x));
-        double[] targets = DoubleArrays.From(y);
-        if (!targets.All(IsFinite)) throw new ArgumentException("The labels must not be NaN or infinite.", nameof(y));
-
-        var labels = ExtractClassLabels(y);
-        double[] labelValues = DoubleArrays.From(labels);
-        int classes = labels.Length;
-        if (classes < 2) throw new ArgumentException("A support vector classifier needs at least two classes.", nameof(y));
+        var data = SvmTrainingRows.Create(x, y, sampleWeights, Options, balanceBySampleWeight: false);
+        int classes = data.Labels.Length;
         if (classes > 2 && Options.DecisionThreshold != 0.5)
         {
             throw new InvalidOperationException(
                 $"DecisionThreshold applies to two classes, but the target has {classes}. Leave it at 0.5.");
-        }
-
-        // "Balanced" counts rows, not their weights, as scikit-learn does for kernel machines.
-        int[] classOfRow = Array.ConvertAll(targets, value => Array.BinarySearch(labelValues, value));
-        double[]? given = sampleWeights is null ? null : TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false);
-        double[]? weights = TrainingWeights.ForRows(
-            given, TrainingWeights.ForClasses(Options, labelValues, classOfRow, null), classOfRow, allowNegative: false);
-        for (int c = 0; c < classes && weights is not null; c++)
-        {
-            if (!classOfRow.Where((label, row) => label == c && weights[row] > 0.0).Any())
-            {
-                throw new ArgumentException($"Every row of class {labelValues[c]} has weight zero.", nameof(sampleWeights));
-            }
         }
 
         Random? random = null;
@@ -188,9 +168,9 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             random = RandomHelper.CreateSeededRandom(Options.Seed.Value);
         }
 
-        double gamma = Options.Gamma ?? KernelMap.ScaleGamma(values, x.Columns);
+        double gamma = Options.Gamma ?? KernelMap.ScaleGamma(data.Values, x.Columns);
         var fit = KernelClassifierFit.Fit(
-            values, x.Columns, classOfRow, classes, weights,
+            data.Values, x.Columns, data.ClassOfRow, classes, data.Weights,
             new KernelMap(Options.Kernel, gamma, Options.Coef0, Options.Degree, CustomKernel()),
             new KernelClassifierSettings
             {
@@ -207,7 +187,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             });
 
         NumFeatures = x.Columns;
-        ClassLabels = labels;
+        ClassLabels = DoubleArrays.ToVector<T>(data.Labels);
         NumClasses = classes;
         TaskType = InferTaskType(y);
         _fitKernel = (int)Options.Kernel;
@@ -251,15 +231,6 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             round, 0, NumOps.FromDouble(objective), metrics: null, elapsed: watch.Elapsed));
     }
 
-    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
-
-    private static double[] FiniteValues(Matrix<T> matrix, string name)
-    {
-        double[] values = DoubleArrays.From(matrix);
-        if (!values.All(IsFinite)) throw new ArgumentException("The input must not contain NaN or infinite values.", name);
-        return values;
-    }
-
     private Func<double[], double[], double>? CustomKernel()
     {
         if (Options.CustomKernel is not { } kernel) return null;
@@ -295,7 +266,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
             ? kernel.Points(DoubleArrays.From(vectors), NumFeatures, Enumerable.Range(0, size).ToArray())
             : kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
         return KernelClassifierFit.Decide(
-            FiniteValues(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
+            SvmTrainingRows.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
             DoubleArrays.From(_dualCoef), DoubleArrays.From(_intercept));
     }
 
@@ -440,64 +411,6 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     /// Gets a row from a matrix as a raw array.
     /// </summary>
     protected T[] GetRowArray(Matrix<T> matrix, int row) => matrix.GetRow(row).ToArray();
-
-    private protected static double[] AddIntercepts(Tensor<T> sums, Vector<T> intercepts, int rows)
-    {
-        double[] decisions = sums.Contiguous().Cast<double>().ToArray();
-        double[] bias = intercepts.AsTensor().Contiguous().Cast<double>().ToArray();
-        int count = bias.Length;
-        for (int i = 0; i < rows; i++)
-        {
-            for (int m = 0; m < count; m++) decisions[i * count + m] += bias[m];
-        }
-
-        return decisions;
-    }
-
-    /// <summary>The scores as probabilities: a softmax over each row, so the likeliest class is the predicted one.</summary>
-    private protected static double[] SoftmaxRows(double[] scores, int rows, int classes)
-    {
-        var probabilities = new double[scores.Length];
-        for (int i = 0; i < rows; i++)
-        {
-            double largest = double.NegativeInfinity;
-            for (int c = 0; c < classes; c++) largest = Math.Max(largest, scores[i * classes + c]);
-            double total = 0.0;
-            for (int c = 0; c < classes; c++)
-            {
-                probabilities[i * classes + c] = Math.Exp(scores[i * classes + c] - largest);
-                total += probabilities[i * classes + c];
-            }
-
-            for (int c = 0; c < classes; c++) probabilities[i * classes + c] /= total;
-        }
-
-        return probabilities;
-    }
-
-    private protected static Matrix<T> ToMatrix(double[] values, int rows, int columns)
-    {
-        return rows == 0 || columns == 0
-            ? new Matrix<T>(rows, columns)
-            : new Vector<double>(values).AsTensor().Cast<T>().Reshape(rows, columns).ToMatrix();
-    }
-
-    /// <summary>The class label of the largest score in each row.</summary>
-    private protected Vector<T> LabelsOfLargest(Matrix<T> scores)
-    {
-        if (ClassLabels is null)
-        {
-            throw new InvalidOperationException("Model has not been trained.");
-        }
-
-        if (scores.Rows == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        var indices = ArgMaxRows(scores);
-        return Engine.TensorGather(ClassLabels.AsTensor(), indices.Reshape(indices.Length), 0).AsVector();
-    }
 
     /// <inheritdoc/>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)

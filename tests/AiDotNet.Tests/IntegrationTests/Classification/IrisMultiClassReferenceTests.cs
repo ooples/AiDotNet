@@ -104,7 +104,7 @@ public class IrisMultiClassReferenceTests
     [Fact]
     public void Linear_support_vector_classifier_learns_every_class()
     {
-        // scikit-learn's LinearSVC scores 0.933 here; a different solver, so the bar is the accuracy.
+        // scikit-learn's LinearSVC scores 0.933 here.
         var (trainX, trainY, testX, testY) = Split();
         var model = new LinearSupportVectorClassifier<double>();
         model.Train(trainX, trainY);
@@ -129,7 +129,6 @@ public class IrisMultiClassReferenceTests
     [Theory]
     [InlineData("svc")]
     [InlineData("nu")]
-    [InlineData("linear")]
     public void Probabilities_cover_every_class_and_sum_to_one(string name)
     {
         var (trainX, trainY, testX, testY) = Split();
@@ -210,14 +209,14 @@ public class IrisMultiClassReferenceTests
         Assert.Equal(fresh.Predict(testX).ToArray(), reused.Predict(testX).ToArray());
     }
 
-    private static SVMBase<double> Create(string name, bool oneVsRest)
+    private static ClassifierBase<double> Create(string name, bool oneVsRest)
     {
         var options = new SVMOptions<double> { OneVsRest = oneVsRest, Probability = true, Seed = 1 };
         return name switch
         {
             "svc" => new SupportVectorClassifier<double>(options),
             "nu" => new NuSupportVectorClassifier<double>(options),
-            "linear" => new LinearSupportVectorClassifier<double>(options),
+            "linear" => new LinearSupportVectorClassifier<double>(),
             _ => throw new ArgumentException($"Unknown model '{name}'.", nameof(name)),
         };
     }

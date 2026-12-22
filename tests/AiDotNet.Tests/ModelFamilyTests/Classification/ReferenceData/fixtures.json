@@ -10292,7 +10292,7 @@
   "LinearSupportVectorClassifier": {
    "fixture": "LinearSupportVectorClassifier",
    "aidotnet_type": "AiDotNet.Classification.SVM.LinearSupportVectorClassifier`1",
-   "reference": "sklearn.svm.LinearSVC(C=1.0, loss='hinge', dual=True, max_iter=100000, tol=1e-06)",
+   "reference": "sklearn.svm.LinearSVC(C=1.0, max_iter=100000, tol=1e-06)",
    "dataset": "wine_std",
    "generator": "scripts/reference-fixtures/classification.py",
    "versions": {
@@ -10306,7 +10306,7 @@
     "lightgbm": "4.7.0",
     "ngboost": "0.6.1",
     "interpret-core": "0.7.8",
-    "python": "3.12.10"
+    "python": "3.14.6"
    },
    "labels": {
     "mode": "exact",

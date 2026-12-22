@@ -64,6 +64,13 @@ The probabilities depend on random folds, so the file holds their mean and sprea
 and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
 package and what that version predicted, for the tests that load older files.
 
+## Linear support vector classifier
+
+`linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
+both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
+loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
+`LinearSupportVectorClassifierPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

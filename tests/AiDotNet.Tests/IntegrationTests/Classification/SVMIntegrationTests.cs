@@ -324,7 +324,7 @@ public class SVMIntegrationTests
             }
         }
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -360,7 +360,7 @@ public class SVMIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -393,45 +393,6 @@ public class SVMIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task LinearSVC_PredictProbabilities_SigmoidTransform()
-    {
-        // Arrange
-        var x = new Matrix<double>(6, 2);
-        var y = new Vector<double>(6);
-
-        x[0, 0] = -2; x[0, 1] = 0; y[0] = 0;
-        x[1, 0] = -1; x[1, 1] = 0; y[1] = 0;
-        x[2, 0] = -0.5; x[2, 1] = 0; y[2] = 0;
-        x[3, 0] = 2; x[3, 1] = 0; y[3] = 1;
-        x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
-        x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
-
-        var options = new SVMOptions<double>
-        {
-            C = 1.0,
-            MaxIterations = 500,
-            Seed = 42
-        };
-        var linearSvc = new LinearSupportVectorClassifier<double>(options);
-        linearSvc.Train(x, y);
-
-        // Act
-        var probs = linearSvc.PredictProbabilities(x);
-
-        // Assert: Probabilities should be valid
-        for (int i = 0; i < 6; i++)
-        {
-            double sum = probs[i, 0] + probs[i, 1];
-            Assert.True(Math.Abs(sum - 1.0) < Tolerance,
-                $"Probabilities at row {i} should sum to 1, got {sum}");
-            Assert.True(probs[i, 0] >= 0 && probs[i, 0] <= 1,
-                $"P(class 0) should be in [0,1], got {probs[i, 0]}");
-            Assert.True(probs[i, 1] >= 0 && probs[i, 1] <= 1,
-                $"P(class 1) should be in [0,1], got {probs[i, 1]}");
-        }
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task LinearSVC_HigherC_MoreAggressive()
     {
         // Arrange
@@ -444,8 +405,8 @@ public class SVMIntegrationTests
             x[5 + i, 0] = 0.5 + 0.1 * i; x[5 + i, 1] = 0; y[5 + i] = 1;
         }
 
-        var optionsLow = new SVMOptions<double> { C = 0.01, MaxIterations = 300, Seed = 42 };
-        var optionsHigh = new SVMOptions<double> { C = 100.0, MaxIterations = 300, Seed = 42 };
+        var optionsLow = new LinearSupportVectorClassifierOptions<double> { C = 0.01, MaxIterations = 300, Seed = 42 };
+        var optionsHigh = new LinearSupportVectorClassifierOptions<double> { C = 100.0, MaxIterations = 300, Seed = 42 };
 
         var svcLow = new LinearSupportVectorClassifier<double>(optionsLow);
         var svcHigh = new LinearSupportVectorClassifier<double>(optionsHigh);
@@ -623,7 +584,7 @@ public class SVMIntegrationTests
         x[4, 0] = 1; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 0.5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 300,
@@ -751,7 +712,7 @@ public class SVMIntegrationTests
         x[4, 0] = 2e-5; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 3e-5; x[5, 1] = 0; y[5] = 1;
 
-        var options = new SVMOptions<double>
+        var options = new LinearSupportVectorClassifierOptions<double>
         {
             C = 1.0,
             MaxIterations = 500,
@@ -1169,7 +1130,7 @@ public class SVMIntegrationTests
         x[2, 0] = 1; x[2, 1] = 0; y[2] = 1;
         x[3, 0] = 2; x[3, 1] = 0; y[3] = 1;
 
-        var options = new SVMOptions<double> { C = 1.0, Seed = 42 };
+        var options = new LinearSupportVectorClassifierOptions<double> { C = 1.0, Seed = 42 };
         var svc = new LinearSupportVectorClassifier<double>(options);
         svc.Train(x, y);
 
@@ -1177,8 +1138,8 @@ public class SVMIntegrationTests
         var metadata = svc.GetModelMetadata();
 
         // Assert
-        Assert.True(metadata.AdditionalInfo.ContainsKey("Algorithm"));
-        Assert.Equal("SGD", metadata.AdditionalInfo["Algorithm"]);
+        Assert.True(metadata.AdditionalInfo.ContainsKey("Loss"));
+        Assert.Equal("SquaredHinge", metadata.AdditionalInfo["Loss"]);
     }
 
     #endregion
