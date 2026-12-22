@@ -2464,7 +2464,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            RefuseTransformsThatFoldsLeaveOut();
+            RefuseAugmentation();
             result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
                 _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation());
         }
