@@ -334,8 +334,8 @@ public class DistanceBasedAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task SOS_OutlierGetsHighestScore()
     {
-        // 30 points cannot reach the default perplexity 30 (at most 29 other points), which only worked while
-        // ScoreAnomalies scored [X; X] (#2833); perplexity 10 is reachable
+        // A perplexity cannot exceed the number of other points (29 here); 30 only worked while
+        // ScoreAnomalies scored [X; X] (#2833)
         var detector = new SOSDetector<double>(perplexity: 10);
         var data = CreateTestData();
         detector.Fit(data);

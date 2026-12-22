@@ -184,7 +184,7 @@ internal sealed class NeighborSearch
             int j = 0;
             if (_metric != DistanceMetricType.Euclidean)
             {
-                sum = Distance(query, queryOffset, points, offset);
+                sum = Distance(_metric, query, queryOffset, points, offset, _d);
                 j = _d;
             }
             else if (_d > MaxTreeDimensions)
@@ -221,20 +221,32 @@ internal sealed class NeighborSearch
         }
     }
 
-    // scikit-learn's pairwise formulas for the metrics other than Euclidean.
-    private double Distance(double[] a, int aOffset, double[] b, int bOffset)
+    /// <summary>
+    /// The distance between two rows of d values, by scikit-learn's pairwise formulas. Mahalanobis is Euclidean on
+    /// whitened rows and is not accepted here.
+    /// </summary>
+    internal static double Distance(DistanceMetricType metric, double[] a, int aOffset, double[] b, int bOffset, int d)
     {
         double first = 0.0;
         double second = 0.0;
         double third = 0.0;
-        switch (_metric)
+        switch (metric)
         {
+            case DistanceMetricType.Euclidean:
+                for (int j = 0; j < d; j++)
+                {
+                    double difference = a[aOffset + j] - b[bOffset + j];
+                    first += difference * difference;
+                }
+
+                return Math.Sqrt(first);
+
             case DistanceMetricType.Manhattan:
-                for (int j = 0; j < _d; j++) first += Math.Abs(a[aOffset + j] - b[bOffset + j]);
+                for (int j = 0; j < d; j++) first += Math.Abs(a[aOffset + j] - b[bOffset + j]);
                 return first;
 
             case DistanceMetricType.Cosine:
-                for (int j = 0; j < _d; j++)
+                for (int j = 0; j < d; j++)
                 {
                     first += a[aOffset + j] * b[bOffset + j];
                     second += a[aOffset + j] * a[aOffset + j];
@@ -246,11 +258,11 @@ internal sealed class NeighborSearch
                 return Math.Max(0.0, Math.Min(2.0, 1.0 - first / (Math.Sqrt(second) * Math.Sqrt(third))));
 
             case DistanceMetricType.Hamming:
-                for (int j = 0; j < _d; j++) if (a[aOffset + j] != b[bOffset + j]) first++;
-                return first / _d;
+                for (int j = 0; j < d; j++) if (a[aOffset + j] != b[bOffset + j]) first++;
+                return first / d;
 
             case DistanceMetricType.Jaccard:
-                for (int j = 0; j < _d; j++)
+                for (int j = 0; j < d; j++)
                 {
                     bool inA = a[aOffset + j] != 0.0;
                     bool inB = b[bOffset + j] != 0.0;
@@ -261,7 +273,7 @@ internal sealed class NeighborSearch
                 return second > 0.0 ? first / second : 0.0;
 
             default:
-                throw new NotSupportedException($"The {_metric} distance is not supported by this search.");
+                throw new NotSupportedException($"The {metric} distance is not supported by this search.");
         }
     }
 

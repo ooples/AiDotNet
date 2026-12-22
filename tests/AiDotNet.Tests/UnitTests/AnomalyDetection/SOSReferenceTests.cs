@@ -24,8 +24,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// </code>
 /// A query q joins the training set on its own, every training row keeping its precision:
 /// <c>a = np.exp(-((X - q) ** 2).sum(1) * beta); score = np.prod(1 - a / (S + a))</c>. A query equal to a
-/// training row takes that row's place, which gives back its fit-time score. AiDotNet computes
-/// log(1 - b + 1e-10) to stay finite when b = 1, a relative shift of about 2e-8 here, hence the 1e-7 tolerance.
+/// training row takes that row's place, which gives back its fit-time score.
 /// </remarks>
 public class SOSReferenceTests
 {
@@ -42,11 +41,11 @@ public class SOSReferenceTests
     {
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new SOSDetector<double>();
+        var detector = new SOSDetector<double>(perplexity: 30, tolerance: 1e-12);
         detector.Fit(x);
 
-        AssertRelative(FitScores, Rows, detector.ScoreAnomalies(x), 1e-7, "SOS training score");
-        AssertRelative(new[] { 0.5703176275375735 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-7, "SOS threshold");
+        AssertRelative(FitScores, Rows, detector.ScoreAnomalies(x), 1e-9, "SOS training score");
+        AssertRelative(new[] { 0.5703176275375735 }, new[] { 0 }, new Vector<double>(new[] { detector.Threshold }), 1e-9, "SOS threshold");
     }
 
     [Fact(Timeout = 120000)]
@@ -54,7 +53,7 @@ public class SOSReferenceTests
     {
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new SOSDetector<double>();
+        var detector = new SOSDetector<double>(perplexity: 30, tolerance: 1e-12);
         detector.Fit(x);
 
         // Row 113 alone, then the query rows alone and in one batch with training rows
@@ -64,7 +63,7 @@ public class SOSReferenceTests
             row113[0, c] = x[113, c];
         }
 
-        AssertRelative(new[] { 0.6977879232855551 }, new[] { 0 }, detector.ScoreAnomalies(row113), 1e-7, "SOS row 113 alone");
+        AssertRelative(new[] { 0.6977879232855551 }, new[] { 0 }, detector.ScoreAnomalies(row113), 1e-9, "SOS row 113 alone");
 
         var batch = new Matrix<double>(new[,]
         {
@@ -73,7 +72,7 @@ public class SOSReferenceTests
         });
         var batchScores = detector.ScoreAnomalies(batch);
         var alone = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 } }));
-        AssertRelative(new[] { 0.9477656160585979, FitScores[0] }, new[] { 0, 1 }, batchScores, 1e-7, "SOS batch score");
+        AssertRelative(new[] { 0.9477656160585979, FitScores[0] }, new[] { 0, 1 }, batchScores, 1e-9, "SOS batch score");
         Assert.Equal(alone[0], batchScores[0], 15);
     }
 

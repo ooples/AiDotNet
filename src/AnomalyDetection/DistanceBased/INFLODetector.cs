@@ -1,4 +1,3 @@
-using AiDotNet.Tensors.Engines;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -47,17 +46,16 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("Mining Top-n Local Outliers in Large Databases", "https://doi.org/10.1145/1150402.1150438", Year = 2006, Authors = "Wen Jin, Anthony K. H. Tung, Jiawei Han, Wei Wang")]
 public partial class INFLODetector<T> : AnomalyDetectorBase<T>
 {
-    // Version 1: scores of duplicated rows changed.
-    private protected override int ScoringVersion => 1;
+    // Version 1: scores of duplicated rows changed. Version 2: the fitted distances are kept in double precision.
+    private protected override int ScoringVersion => 2;
 
     private readonly int _k;
+    private readonly DistanceMetricType _metric;
     [Buffer]
     private Matrix<T>? _trainingData;
     // k-distance of every training point (itself excluded): den(o) = 1 / k-distance(o), and o is in the
     // reverse neighbourhood RkNN(q) of a query q when d(o, q) <= k-distance(o)
-    [Buffer]
-    private Vector<T>? _kDistances;
-    private int _nFeatures;
+    private double[]? _kDistances;
 
     /// <summary>
     /// Gets the number of neighbors used for detection.
@@ -65,12 +63,21 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     public int K => _k;
 
     /// <summary>
+    /// Gets the distance between rows.
+    /// </summary>
+    public DistanceMetricType Metric => _metric;
+
+    /// <summary>
     /// Creates a new INFLO anomaly detector.
     /// </summary>
     /// <param name="k">Number of nearest neighbors to consider. Default is 10.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
+    /// </param>
+    public INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean)
         : base(contamination, randomSeed)
     {
         if (k < 1)
@@ -80,6 +87,7 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
         }
 
         _k = k;
+        _metric = RowDistances.Checked(metric);
     }
 
     /// <inheritdoc/>
@@ -94,20 +102,20 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
+        // k-distance of every training point, itself excluded by index
+        int n = X.Rows;
+        var rows = RowDistances.Create(X, _metric);
+        var nearest = rows.Nearest(rows.Fitted, _k, true, out _);
+        var kDistances = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = i * _k; j < (i + 1) * _k; j++) kDistances[i] = Math.Max(kDistances[i], nearest[j]);
+        }
+
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
-        _nFeatures = X.Columns;
-
-        // k-distance of every training point, itself excluded by index
-        var engine = Engine;
-        var data = AnomalyTensorOps.ToTensor(X);
-        var distances = AnomalyTensorOps.NearestNeighbors(data, data, _k, true, out _);
-        _kDistances = engine.ReduceMax(distances, new[] { 1 }, false).ToVector();
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        _kDistances = kDistances;
+        SetThresholdFromContamination(Score(rows, rows.Fitted, kDistances));
         _isFitted = true;
     }
 
@@ -115,73 +123,36 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
-
-        if (X.Columns != _nFeatures)
-        {
-            throw new ArgumentException(
-                $"Input has {X.Columns} features, but model was fitted with {_nFeatures} features.",
-                nameof(X));
-        }
-
-        var kDistances = _kDistances;
-        var trainingData = _trainingData;
-        if (kDistances == null || trainingData == null)
-        {
-            throw new InvalidOperationException("Model not properly fitted.");
-        }
-
-        // Query rows are scored in bounded blocks (only [block, nTraining] tensors are live)
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-        var trainingKDistances = kDistances.AsTensor();
-        var densities = Densities(trainingKDistances);
-        return AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), trainingData.Rows,
-            query => ScoreBlock(query, training, trainingKDistances, densities)).ToVector();
+        var rows = RowDistances.Create(
+            _trainingData ?? throw new InvalidOperationException("Model not properly fitted."), _metric);
+        return Score(rows, rows.Prepare(X), _kDistances ?? throw new InvalidOperationException("Model not properly fitted."));
     }
 
-    // INFLO (Jin et al. 2006) of one block of query rows against the training points:
-    // den(p) = 1 / k-distance(p), IS(q) = kNN(q) union RkNN(q), INFLO(q) = mean of den over IS(q) / den(q).
-    // kNN(q) holds the training points within k-distance(q) (ties included, as the paper's N_k), RkNN(q) the
-    // training points o with d(o, q) <= k-distance(o). The first training row equal to q is left out, so a
-    // training row passed back in gets exactly its fit-time influence space and score.
-    private Tensor<T> ScoreBlock(Tensor<T> query, Tensor<T> training, Tensor<T> trainingKDistances, Tensor<T> densities)
-    {
-        var engine = Engine;
-        int m = query.Shape[0];
-        int nTraining = training.Shape[0];
+    // INFLO (Jin et al. 2006): den(p) = 1 / k-distance(p), IS(q) = kNN(q) union RkNN(q), and
+    // INFLO(q) = mean of den over IS(q) / den(q). kNN(q) holds the training points within k-distance(q) (ties included, as
+    // the paper's N_k), RkNN(q) the training points o with d(o, q) <= k-distance(o). The first training row equal to q is
+    // left out, so a training row passed back in gets exactly its fit-time influence space and score.
+    private Vector<T> Score(RowDistances rows, RowDistances.Query query, double[] kDistances)
+        => RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
+        {
+            int skip = rows.FirstEqual(query, q);
+            double kDistance = distances[RowDistances.Smallest(distances, rows.Count, _k, skip)[_k - 1]];
+            int count = 0;
+            double sum = 0.0;
+            for (int o = 0; o < rows.Count; o++)
+            {
+                if (o != skip && (distances[o] <= kDistance || distances[o] <= kDistances[o]))
+                {
+                    count++;
+                    sum += Density(kDistances[o]);
+                }
+            }
 
-        var distances = AnomalyTensorOps.PairwiseDistances(query, training);
-        var equal = engine.TensorEquals(distances, Tensor<T>.CreateZeros(new[] { m, nTraining }));
-        var leftOut = engine.TensorMultiply(equal,
-            engine.TensorEquals(engine.TensorCumSum(equal, 1), Tensor<T>.CreateOnes(new[] { m, nTraining })));
-        distances = engine.TensorWhere(leftOut, engine.Reshape(engine.Fill(m * nTraining, NumOps.MaxValue).AsTensor(), new[] { m, nTraining }), distances);
-
-        // k-distance of each query: its k-th smallest distance
-        var (sorted, _) = AnomalyTensorOps.StableSortRows(distances, descending: false);
-        var kDistance = engine.Reshape(engine.TensorSlice(sorted, new[] { 0, _k - 1 }, new[] { m, 1 }), new[] { m });
-
-        // Influence space kNN(q) union RkNN(q)
-        var inKnn = engine.ScalarMinusTensor(NumOps.One,
-            engine.TensorGreaterThan(distances, AnomalyTensorOps.BroadcastColumn(kDistance, nTraining)));
-        var inReverse = engine.ScalarMinusTensor(NumOps.One,
-            engine.TensorGreaterThan(distances, AnomalyTensorOps.BroadcastRow(trainingKDistances, m)));
-        var membership = engine.TensorClamp(engine.TensorAdd(inKnn, inReverse), NumOps.Zero, NumOps.One);
-        var influenceCount = engine.ReduceSum(membership, new[] { 1 }, false);
-        var influenceSum = engine.Reshape(
-            engine.TensorMatMul(membership, engine.Reshape(densities, new[] { nTraining, 1 })), new[] { m });
-        var average = engine.TensorDivide(influenceSum, influenceCount);
-
-        // INFLO = average influence density / den(q)
-        return engine.TensorDivide(average, Densities(kDistance));
-    }
+            return sum / count / Density(kDistance);
+        }));
 
     // den(o) = 1 / k-distance(o). A point with k duplicates has k-distance 0; the floor of 1e-10 (the constant
     // scikit-learn's LOF uses) keeps its density finite, so a point next to duplicates scores very high, not infinite.
-    private Tensor<T> Densities(Tensor<T> kDistances)
-        => Engine.TensorReciprocal(Engine.TensorMax(kDistances, NumOps.FromDouble(1e-10)));
+    private static double Density(double kDistance) => 1.0 / Math.Max(kDistance, 1e-10);
 }

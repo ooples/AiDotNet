@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection.AngleBased;
@@ -20,7 +21,8 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// The algorithm works by:
 /// 1. For each point p and each pair of other points (a, b), compute
 ///    &lt;a - p, b - p&gt; / (|a - p|^2 |b - p|^2), the cosine of the angle scaled down by the distances
-/// 2. The angle-based outlier factor (ABOF) is the variance of these values (unweighted, as PyOD computes it)
+/// 2. The angle-based outlier factor (ABOF) is the variance of these values: unweighted, as PyOD computes it, or
+///    with DistanceWeighted the paper's, in which distant pairs count less
 /// 3. Low variance indicates the point is an outlier; the anomaly score is -ABOF, as in PyOD
 /// </para>
 /// <para>
@@ -46,17 +48,31 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 [ResearchPaper("Angle-Based Outlier Detection in High-dimensional Data", "https://doi.org/10.1145/1401890.1401946", Year = 2008, Authors = "Hans-Peter Kriegel, Matthias Schubert, Arthur Zimek")]
 public partial class ABODDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: a row on a pile of duplicates scores lowest instead of highest.
+    private protected override int ScoringVersion => 1;
+
+    private readonly bool _distanceWeighted;
     [Buffer]
     private Matrix<T>? _trainingData;
+
+    /// <summary>
+    /// Gets whether pairs of distant points count less, as in the paper.
+    /// </summary>
+    public bool DistanceWeighted => _distanceWeighted;
 
     /// <summary>
     /// Creates a new ABOD anomaly detector.
     /// </summary>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public ABODDetector(double contamination = 0.1, int randomSeed = 42)
+    /// <param name="distanceWeighted">
+    /// Whether each pair of points weighs 1 over the product of their distances, as in the paper. Default is false:
+    /// all pairs weigh the same, as in PyOD.
+    /// </param>
+    public ABODDetector(double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false)
         : base(contamination, randomSeed)
     {
+        _distanceWeighted = distanceWeighted;
     }
 
     /// <inheritdoc/>
@@ -71,107 +87,36 @@ public partial class ABODDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
+        var rows = RowDistances.Create(X);
+        var scores = Score(rows, rows.Fitted);
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
+        SetThresholdFromContamination(scores);
         _isFitted = true;
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Training points equal to the scored row form no angle and are left out, so a training row gets the score it had in
+    /// training.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
-
-        var trainingData = _trainingData;
-        if (trainingData == null)
-        {
-            throw new InvalidOperationException("Model not properly fitted.");
-        }
-
-        var engine = Engine;
-        int n = trainingData.Rows;
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-        var queries = AnomalyTensorOps.ToTensor(X);
-
-        // Pairs (A, B) of training points with A before B
-        var ones = Tensor<T>.CreateOnes(new[] { n, n });
-        var pairs = engine.TensorTranspose(engine.TensorTril(ones, -1));
-
-        // Constant tensors shared by every query
-        var constants = new AbofConstants
-        {
-            Pairs = pairs,
-            PairZeros = Tensor<T>.CreateZeros(new[] { n, n }),
-            PointOnes = Tensor<T>.CreateOnes(new[] { n })
-        };
-
-        // ABOF (Angle-Based Outlier Factor) of every query point
-        var abofs = new Tensor<T>[X.Rows];
-        for (int p = 0; p < X.Rows; p++)
-        {
-            abofs[p] = ComputeABOF(
-                AnomalyTensorOps.SubtractRow(training, engine.TensorSliceAxis(queries, 0, p)), constants);
-        }
-
-        // A low ABOF marks an outlier; the score is -ABOF, as PyOD's decision_scores_ and decision_function,
-        // so higher scores are more anomalous
-        return engine.TensorNegate(engine.TensorConcatenate(abofs, 0)).ToVector();
+        var rows = RowDistances.Create(_trainingData ?? throw new InvalidOperationException("Model not properly fitted."));
+        return Score(rows, rows.Prepare(X));
     }
 
-    // ABOF of a point P from the difference vectors PA = A - P to every training point A ([n, d]), over the
-    // pairs (A, B) marked in pairs ([n, n] 0/1): the variance of <PA, PB> / (|PA|^2 |PB|^2) (Kriegel et al.
-    // 2008, eq. 1, with the plain unweighted variance PyOD's abod.py takes). Training points equal to P form
-    // no angle and are skipped (PyOD's np.array_equal check), so a training row is scored leave-one-out.
-    // Returns a [1] tensor; 0 (the variance of an empty set) when no pair is left.
-    private Tensor<T> ComputeABOF(Tensor<T> differences, AbofConstants constants)
+    // A low angle variance marks an outlier; the score is minus the variance, as in PyOD, so higher is more anomalous.
+    private Vector<T> Score(RowDistances rows, RowDistances.Query query)
     {
-        var engine = Engine;
-        int n = differences.Shape[0];
-        var zeros = constants.PairZeros;
-
-        // |PA|^2; points equal to P (|PA|^2 = 0) do not take part
-        var normSq = engine.ReduceSum(engine.TensorSquare(differences), new[] { 1 }, false);
-        var valid = engine.TensorGreaterThan(normSq, NumOps.Zero);
-        var safeNormSq = engine.TensorWhere(valid, normSq, constants.PointOnes);
-        var mask = engine.TensorMultiply(constants.Pairs, engine.TensorMultiply(
-            AnomalyTensorOps.BroadcastColumn(valid, n), AnomalyTensorOps.BroadcastRow(valid, n)));
-
-        // value(A, B) = <PA, PB> / (|PA|^2 |PB|^2)
-        var dots = engine.TensorMatMul(differences, engine.TensorTranspose(differences));
-        var values = engine.TensorWhere(mask, engine.TensorDivide(dots,
-            AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.BroadcastColumn(safeNormSq, n), safeNormSq)), zeros);
-
-        // Population variance of the values over the pairs (two-pass)
-        var pairCount = SumAll(mask);
-        var hasPairs = engine.TensorGreaterThan(pairCount, NumOps.Zero);
-        var safeCount = engine.TensorWhere(hasPairs, pairCount, Tensor<T>.CreateOnes(new[] { 1 }));
-        var mean = engine.TensorDivide(SumAll(values), safeCount);
-        var diff = engine.TensorSubtract(values, engine.TensorBroadcastTo(engine.Reshape(mean, new[] { 1, 1 }), new[] { n, n }));
-        var variance = engine.TensorDivide(SumAll(engine.TensorWhere(mask, engine.TensorSquare(diff), zeros)), safeCount);
-        return engine.TensorWhere(hasPairs, variance, Tensor<T>.CreateZeros(new[] { 1 }));
-    }
-
-    // Tensors and scalars that do not change between the queries of one scoring call.
-    private sealed class AbofConstants
-    {
-        public required Tensor<T> Pairs { get; init; }
-        public required Tensor<T> PairZeros { get; init; }
-        public required Tensor<T> PointOnes { get; init; }
-    }
-
-    // Sum of all entries of a [n, n] tensor as a [1] tensor.
-    private Tensor<T> SumAll(Tensor<T> values)
-    {
-        var engine = Engine;
-        return engine.ReduceSum(engine.ReduceSum(values, new[] { 1 }, false), new[] { 0 }, true);
+        int d = rows.Columns;
+        var training = rows.Fitted.Values;
+        var scores = new double[query.Count];
+        CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * rows.Count * d * d, i =>
+            scores[i] = -AngleVariance.Compute(training, null, 0, rows.Count, d, query.Values, i * d, _distanceWeighted));
+        return RowDistances.ToVector<T>(scores);
     }
 }

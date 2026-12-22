@@ -30150,3 +30150,30 @@ AiDotNet.AnomalyDetection.Statistical.MADDetector<T>.MADs.get -> AiDotNet.Tensor
 AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.CriticalValue.get -> T
 *REMOVED*AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int
 AiDotNet.AnomalyDetection.Statistical.GESDDetector<T>.MaxOutliersCount.get -> int?
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.COFDetector(int k = 20, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.COFDetector(int k = 20, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, bool greedyPath = true) -> void
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.COFDetector<T>.GreedyPath.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.INFLODetector(int k = 10, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.INFLODetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.LoOPDetector(int k = 10, double lambda = 3, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.LoOPDetector(int k = 10, double lambda = 3, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LoOPDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SOSDetector(double perplexity = 30, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SOSDetector(double perplexity = 4.5, double contamination = 0.1, int randomSeed = 42, AiDotNet.Enums.DistanceMetricType metric = AiDotNet.Enums.DistanceMetricType.Euclidean, double tolerance = 1E-05, bool squaredDistances = true) -> void
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.Metric.get -> AiDotNet.Enums.DistanceMetricType
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.SOSDetector<T>.SquaredDistances.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.LOCIDetector(double alpha = 0.5, int kMax = 20, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.LOCIDetector(double alpha = 0.5, int minNeighbors = 20, double? contamination = null, int randomSeed = 42, double deviations = 3, bool allRadii = true) -> void
+*REMOVED*AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.KMax.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.MinNeighbors.get -> int
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.Deviations.get -> double
+AiDotNet.AnomalyDetection.DistanceBased.LOCIDetector<T>.AllRadii.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.FastABODDetector(int k = 10, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.FastABODDetector(int k = 5, double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false) -> void
+AiDotNet.AnomalyDetection.AngleBased.FastABODDetector<T>.DistanceWeighted.get -> bool
+*REMOVED*AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.ABODDetector(double contamination = 0.1, int randomSeed = 42, bool distanceWeighted = false) -> void
+AiDotNet.AnomalyDetection.AngleBased.ABODDetector<T>.DistanceWeighted.get -> bool

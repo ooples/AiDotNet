@@ -134,7 +134,8 @@ reference or exemption, and when a stored case is checked by no test.
 ## Anomaly detection: `anomaly_detectors.py`
 
 Writes `tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/anomaly_detector_reference.json`: thresholds,
-scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy, on plain, constant-column,
+scores and labels of the tabular detectors from scikit-learn, PyOD, SciPy and numpy (the papers' definitions where no
+library follows them: COF, SOS, LOCI, INFLO, LoOP and the weighted ABOD), on plain, constant-column,
 duplicated, high-dimensional and missing-value data. The isolation forest is stored as the mean and standard deviation of
 each row's score over 50 seeds. `AnomalyDetectorLibraryReferenceTests` compares every case.
 

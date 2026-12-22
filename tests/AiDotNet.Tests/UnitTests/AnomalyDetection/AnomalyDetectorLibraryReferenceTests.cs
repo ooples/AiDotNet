@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.Linear;
@@ -69,16 +71,31 @@ public class AnomalyDetectorLibraryReferenceTests
         bool iterative = Text(c, "detector") == "GMMDetector" && c.GetProperty("k").GetInt32() > 1;
         double tolerance = nearSingular ? 1e-7 : iterative ? 1e-5 : 1e-9;
 
+        // Angle variances can be far below 1, so they are compared relative to their size
+        bool relative = Text(c, "detector").EndsWith("ABODDetector", StringComparison.Ordinal);
+        void Compare(double wanted, double actual, string what)
+        {
+            if (relative && wanted != 0.0) AssertClose(1.0, actual / wanted, tolerance, what);
+            else AssertClose(wanted, actual, tolerance, what);
+        }
+
         var (_, query) = Data<double>(Text(c, "data"));
-        AssertClose(c.GetProperty("threshold").GetDouble(), detector.Threshold, tolerance, $"{name} threshold");
+        Compare(c.GetProperty("threshold").GetDouble(), detector.Threshold, $"{name} threshold");
         var training = detector.TrainingLabels ?? throw new InvalidOperationException("No training labels.");
         Assert.Equal(c.GetProperty("trainFlagged").GetInt32(), training.ToArray().Count(v => v == -1.0));
+
+        if (c.TryGetProperty("trainScores", out var stored))
+        {
+            var wanted = Numbers(stored);
+            var trainingScores = detector.TrainingScores ?? throw new InvalidOperationException("No training scores.");
+            for (int i = 0; i < wanted.Length; i++) Compare(wanted[i], trainingScores[i], $"{name} training score {i}");
+        }
 
         var expected = Numbers(c.GetProperty("queryScores"));
         var scores = detector.ScoreAnomalies(query);
         for (int i = 0; i < expected.Length; i++)
         {
-            AssertClose(expected[i], scores[i], tolerance, $"{name} score {i}");
+            Compare(expected[i], scores[i], $"{name} score {i}");
         }
 
         Assert.Equal(c.GetProperty("queryLabels").EnumerateArray().Select(v => v.GetDouble()), detector.Predict(query).ToArray());
@@ -99,6 +116,12 @@ public class AnomalyDetectorLibraryReferenceTests
             if (expected[i] > float.MaxValue)
             {
                 Assert.Equal(float.MaxValue, scores[i]);
+                continue;
+            }
+
+            if (expected[i] < -float.MaxValue)
+            {
+                Assert.Equal(-float.MaxValue, scores[i]);
                 continue;
             }
 
@@ -343,8 +366,7 @@ public class AnomalyDetectorLibraryReferenceTests
             var scores = detector.ScoreAnomalies(data);
             for (int i = 0; i < expected.Length; i++)
             {
-                // The engine's erf is accurate to about 1e-7
-                AssertClose(expected[i], scores[i], detector is LoOPDetector<double> ? 1e-6 : 1e-9, $"{detector.GetType().Name} row {i}");
+                AssertClose(expected[i], scores[i], 1e-9, $"{detector.GetType().Name} row {i}");
             }
 
             Assert.False(double.IsNaN(detector.Threshold) || double.IsInfinity(detector.Threshold));
@@ -405,6 +427,80 @@ public class AnomalyDetectorLibraryReferenceTests
         }
 
         Assert.Throws<ArgumentException>(() => plain.Fit(Rows(constant, constant)));
+    }
+
+    public static IEnumerable<object[]> NeighbourDetectors()
+        => Configured().Where(d => d.Value() is COFDetector<double> or INFLODetector<double> or LoOPDetector<double>
+            or SOSDetector<double> or LOCIDetector<double> or ABODDetector<double> or FastABODDetector<double>)
+            .Select(d => new object[] { d.Key });
+
+    /// <summary>
+    /// A row's score depends on its values alone: not on the other rows it is scored with, and not on what the caller
+    /// does to the training matrix afterwards.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(NeighbourDetectors))]
+    public async Task NeighbourDetectors_ScoreEachRowOnItsOwn_AndRefuseUnusableInput(string name)
+    {
+        await Task.Yield();
+        var (train, query) = Data<double>("plain");
+        var detector = Configured()[name]();
+        detector.Fit(train);
+        var together = detector.ScoreAnomalies(query).ToArray();
+        for (int i = 0; i < train.Rows; i++) train[i, 0] = 1000.0;
+        for (int i = 0; i < query.Rows; i++)
+        {
+            var row = Rows(Enumerable.Range(0, query.Columns).Select(j => new[] { query[i, j] }).ToArray());
+            Assert.Equal(together[i], detector.ScoreAnomalies(row)[0]);
+        }
+
+        Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(new Matrix<double>(new double[2, 5])));
+        Assert.Throws<ArgumentException>(() => detector.Fit(Data<double>("missing").Train));
+        Assert.Throws<ArgumentException>(() => detector.Fit(new Matrix<double>(new double[1, 3])));
+    }
+
+    /// <summary>
+    /// The densest place there is must not look like the emptiest: a row on a pile of duplicates forms no angle, and
+    /// its variance used to count as 0, the most anomalous value. A row away from the pile is the outlier.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task DuplicatedRows_AreNotOutliers()
+    {
+        await Task.Yield();
+        var data = Rows(Enumerable.Range(0, 30).Select(i => i < 20 ? 0.0 : i == 29 ? 40.0 : i * 0.1).ToArray(),
+            Enumerable.Range(0, 30).Select(i => i < 20 ? 0.0 : i == 29 ? 40.0 : (i * 7 % 5) * 0.2).ToArray());
+        foreach (AnomalyDetectorBase<double> detector in new AnomalyDetectorBase<double>[]
+        {
+            new FastABODDetector<double>(), new COFDetector<double>(5), new SOSDetector<double>(), new LOCIDetector<double>(),
+        })
+        {
+            detector.Fit(data);
+            var scores = detector.ScoreAnomalies(data).ToArray();
+            Assert.All(scores, score => Assert.False(double.IsNaN(score) || double.IsInfinity(score)));
+            Assert.True(scores[29] > scores[0], $"{detector.GetType().Name}: {scores[29]} and {scores[0]}");
+            Assert.Equal(1.0, detector.Predict(data)[0]);
+        }
+
+        // Five neighbours that are all duplicates: no chain among them, so a row beside them is infinitely less connected
+        var beside = new COFDetector<double>(5);
+        beside.Fit(data);
+        Assert.Equal(double.MaxValue, beside.ScoreAnomalies(Rows(new[] { 0.01 }, new[] { 0.0 }))[0]);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task NeighbourDetectors_RefuseOptionsOutOfRange()
+    {
+        await Task.Yield();
+        var unknown = (DistanceMetricType)99;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new COFDetector<double>(metric: unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new INFLODetector<double>(metric: unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LoOPDetector<double>(metric: unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SOSDetector<double>(metric: unknown));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SOSDetector<double>(tolerance: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SOSDetector<double>(perplexity: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LOCIDetector<double>(deviations: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LOCIDetector<double>(minNeighbors: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FastABODDetector<double>(k: 1));
     }
 
     [Fact(Timeout = 120000)]
@@ -482,6 +578,13 @@ public class AnomalyDetectorLibraryReferenceTests
         ["EllipticEnvelopeDetector"] = () => new EllipticEnvelopeDetector<double>(assumeCentered: true),
         ["GMMDetector"] = () => new GMMDetector<double>(2, covarianceType: CovarianceType.Tied, nInit: 2),
         ["HBOSDetector"] = () => new HBOSDetector<double>(nBins: null, alpha: 0.2, tolerance: 0.3),
+        ["COFDetector"] = () => new COFDetector<double>(7, metric: DistanceMetricType.Mahalanobis, greedyPath: false),
+        ["INFLODetector"] = () => new INFLODetector<double>(7, metric: DistanceMetricType.Manhattan),
+        ["LoOPDetector"] = () => new LoOPDetector<double>(7, 2, metric: DistanceMetricType.Cosine),
+        ["SOSDetector"] = () => new SOSDetector<double>(6, metric: DistanceMetricType.Manhattan, tolerance: 1e-3, squaredDistances: false),
+        ["LOCIDetector"] = () => new LOCIDetector<double>(0.4, 15, deviations: 2.5, allRadii: false),
+        ["ABODDetector"] = () => new ABODDetector<double>(distanceWeighted: true),
+        ["FastABODDetector"] = () => new FastABODDetector<double>(8, distanceWeighted: true),
         ["COPODDetector"] = () => new COPODDetector<double>(),
         ["ECODDetector"] = () => new ECODDetector<double>(),
         ["ZScoreDetector"] = () => new ZScoreDetector<double>(2.5),
@@ -524,6 +627,24 @@ public class AnomalyDetectorLibraryReferenceTests
             "LocalOutlierFactor" => new LocalOutlierFactor<T>(k, option == "auto" ? null : Contamination, metric: metric),
             "KNNDetector" => new KNNDetector<T>(k, Contamination,
                 method: (KNNScoreMethod)Enum.Parse(typeof(KNNScoreMethod), option, ignoreCase: true), metric: metric),
+            "COFDetector" => new COFDetector<T>(k, metric: metric, greedyPath: option == "greedy"),
+            "INFLODetector" => new INFLODetector<T>(k, metric: metric),
+            "LoOPDetector" => new LoOPDetector<T>(k, double.Parse(option, CultureInfo.InvariantCulture), metric: metric),
+            // k holds the perplexity, 0 the defaults
+            "SOSDetector" => k == 0
+                ? new SOSDetector<T>(metric: metric, squaredDistances: option == "squared")
+                : new SOSDetector<T>(k, metric: metric, tolerance: 1e-9, squaredDistances: option == "squared"),
+            "LOCIDetector" => option switch
+            {
+                "default" => new LOCIDetector<T>(),
+                "share" => new LOCIDetector<T>(contamination: 0.1),
+                "quarter" => new LOCIDetector<T>(0.25, k, deviations: 2),
+                "pyod" => new LOCIDetector<T>(contamination: 0.1, allRadii: false),
+                "pyod-quarter" => new LOCIDetector<T>(0.25, contamination: 0.1, deviations: 1.5, allRadii: false),
+                _ => throw new ArgumentOutOfRangeException(nameof(c), option, "Unknown LOCI case."),
+            },
+            "ABODDetector" => new ABODDetector<T>(distanceWeighted: option == "weighted"),
+            "FastABODDetector" => new FastABODDetector<T>(k, distanceWeighted: option == "weighted"),
             "COPODDetector" => new COPODDetector<T>(),
             "ECODDetector" => new ECODDetector<T>(),
             "HBOSDetector" => new HBOSDetector<T>(option == "auto" ? null : int.Parse(option)),

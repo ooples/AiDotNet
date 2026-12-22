@@ -31,11 +31,15 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>
-/// - Perplexity: 30 (similar to t-SNE)
+/// - Perplexity: 4.5
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
 /// Reference: Janssens, J.H.M., et al. (2012). "Stochastic Outlier Selection." Technical Report.
+/// </para>
+/// <para>
+/// The affinity uses the squared distance, as in the paper. The authors' package and PyOD use the distance itself; set
+/// squaredDistances to false for that.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -46,18 +50,24 @@ namespace AiDotNet.AnomalyDetection.DistanceBased;
 [ResearchPaper("Stochastic Outlier Selection", "https://jmlr.org/papers/v14/janssens13a.html")]
 public partial class SOSDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1: the bandwidth search and the score of near-certain bindings changed.
+    private protected override int ScoringVersion => 1;
+
     private readonly double _perplexity;
+    private readonly DistanceMetricType _metric;
+    private readonly double _tolerance;
+    private readonly bool _squaredDistances;
     [Buffer]
     private Matrix<T>? _trainingData;
-    [Buffer]
-    private Vector<T>? _trainingBindingProbs;
-    [Buffer]
-    private Vector<T>? _sigmas;
-    [Buffer]
-    private Vector<T>? _affinitySums;
 
-    // Bisection steps of the bandwidth search
-    private const int MaxSearchSteps = 200;
+    // Per training row i: a_ij = exp(-precision_i * (D_ij - nearest_i)), D the dissimilarity, and the sum of a_ij over the other rows.
+    // Measuring from the nearest row changes no probability and keeps the sum at 1 or more.
+    private double[]? _precisions;
+    private double[]? _nearest;
+    private double[]? _affinitySums;
+
+    // The limit of PyOD's and the authors' bandwidth search
+    private const int MaxSearchSteps = 5000;
 
     /// <summary>
     /// Gets the perplexity parameter.
@@ -65,24 +75,58 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
     public double Perplexity => _perplexity;
 
     /// <summary>
+    /// Gets the distance between rows.
+    /// </summary>
+    public DistanceMetricType Metric => _metric;
+
+    /// <summary>
+    /// Gets how close the bandwidth search gets to the logarithm of the perplexity.
+    /// </summary>
+    public double Tolerance => _tolerance;
+
+    /// <summary>
+    /// Gets whether the affinity uses the squared distance, as in the paper.
+    /// </summary>
+    public bool SquaredDistances => _squaredDistances;
+
+    /// <summary>
     /// Creates a new SOS anomaly detector.
     /// </summary>
     /// <param name="perplexity">
     /// Perplexity parameter (similar to t-SNE). Controls the effective number of neighbors.
-    /// Default is 30.
+    /// Default is 4.5, as in PyOD and the authors' package.
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public SOSDetector(double perplexity = 30, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="metric">
+    /// The distance between rows. Default is Euclidean. Mahalanobis uses the covariance of the training rows.
+    /// </param>
+    /// <param name="tolerance">
+    /// How close the search for each row's bandwidth gets to the logarithm of the perplexity. Default is 1e-5.
+    /// </param>
+    /// <param name="squaredDistances">
+    /// Default is true: the affinity uses the squared distance, as in the paper. False uses the distance itself, which
+    /// gives the scores of the authors' package and PyOD.
+    /// </param>
+    public SOSDetector(double perplexity = 4.5, double contamination = 0.1, int randomSeed = 42,
+        DistanceMetricType metric = DistanceMetricType.Euclidean, double tolerance = 1e-5, bool squaredDistances = true)
         : base(contamination, randomSeed)
     {
-        if (perplexity < 1)
+        if (!(perplexity >= 1) || double.IsInfinity(perplexity))
         {
             throw new ArgumentOutOfRangeException(nameof(perplexity),
-                "Perplexity must be at least 1. Recommended is 30.");
+                "Perplexity must be at least 1. Recommended is 4.5.");
+        }
+
+        if (!(tolerance > 0) || double.IsInfinity(tolerance))
+        {
+            throw new ArgumentOutOfRangeException(nameof(tolerance), "Tolerance must be positive. Recommended is 1e-5.");
         }
 
         _perplexity = perplexity;
+        _metric = RowDistances.Checked(metric);
+        _tolerance = tolerance;
+        _squaredDistances = squaredDistances;
     }
 
     /// <inheritdoc/>
@@ -99,154 +143,137 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        _trainingData = X;
-        var engine = Engine;
-        var training = AnomalyTensorOps.ToTensor(X);
+        var rows = RowDistances.Create(X, _metric);
+        var precisions = new double[n];
+        var nearest = new double[n];
+        var sums = rows.Score(rows.Fitted, (i, distances) =>
+        {
+            for (int j = 0; j < n; j++)
+            {
+                distances[j] = Dissimilarity(distances[j]);
+            }
 
-        // Per-row bandwidths for the target perplexity, the training affinities (zero diagonal) and their row sums
-        var sqDistances = AnomalyTensorOps.PairwiseSquaredDistances(training, training);
-        var offDiagonal = engine.ScalarMinusTensor(NumOps.One, engine.TensorEye<T>(n));
-        var sigma = SearchSigmas(sqDistances, offDiagonal);
-        var affinities = Affinities(sqDistances, offDiagonal, sigma);
-        _sigmas = sigma.ToVector();
-        _affinitySums = engine.ReduceSum(affinities, new[] { 1 }, false).ToVector();
+            double least = double.PositiveInfinity;
+            for (int j = 0; j < n; j++)
+            {
+                if (j != i) least = Math.Min(least, distances[j]);
+            }
 
-        // Fit-time scores: SOS on the training set (Janssens et al. 2012)
-        var trainingScores = BindingProbabilities(affinities, _affinitySums.AsTensor(), offDiagonal);
-        _trainingBindingProbs = trainingScores.ToVector();
-        SetThresholdFromContamination(_trainingBindingProbs);
+            nearest[i] = least;
+            precisions[i] = FindPrecision(distances, n, i, least, out double sum);
+            return sum;
+        });
 
+        // The score of row j: the probability that no other row binds to it (Janssens et al. 2012)
+        var scores = rows.Score(rows.Fitted, (j, distances) =>
+        {
+            double unbound = 1.0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i != j) unbound *= 1.0 - Affinity(distances[i], precisions[i], nearest[i]) / sums[i];
+            }
+
+            return Math.Max(0.0, unbound);
+        });
+
+        // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _trainingData = X.Clone();
+        _precisions = precisions;
+        _nearest = nearest;
+        _affinitySums = sums;
+        SetThresholdFromContamination(RowDistances.ToVector<T>(scores));
         _isFitted = true;
     }
 
-    // Binary search, for every row at once, for the sigma whose affinity distribution has entropy log(perplexity)
-    // (to 1e-12, or until the bracket can no longer shrink).
-    private Tensor<T> SearchSigmas(Tensor<T> sqDistances, Tensor<T> offDiagonal)
-    {
-        int n = sqDistances.Shape[0];
-        var engine = Engine;
-        T targetEntropy = NumOps.Log(NumOps.FromDouble(_perplexity));
-        T eps10 = NumOps.FromDouble(1e-10);
-        T tolerance = NumOps.FromDouble(1e-12);
-        T two = NumOps.FromDouble(2);
-        T sigmaMaxInit = NumOps.FromDouble(1e20);
-        var zeros = Tensor<T>.CreateZeros(new[] { n });
-        var ones = Tensor<T>.CreateOnes(new[] { n });
-        var sigmaMin = engine.TensorAddScalar(zeros, NumOps.FromDouble(1e-20));
-        var sigmaMax = engine.TensorAddScalar(zeros, sigmaMaxInit);
-        var sigma = ones;
-        var evaluatedSigma = ones;
-        var active = ones;
+    private double Dissimilarity(double distance) => _squaredDistances ? distance * distance : distance;
 
-        for (int iter = 0; iter < MaxSearchSteps; iter++)
+    private double Affinity(double distance, double precision, double nearest)
+        => Math.Exp(-precision * (Dissimilarity(distance) - nearest));
+
+    // The authors' search: double or halve the precision until the target is bracketed, then bisect. When more rows
+    // tie for nearest than the perplexity asks for, no precision reaches it, and the rows that tie share the binding.
+    private double FindPrecision(double[] dissimilarities, int n, int self, double nearest, out double sum)
+    {
+        double target = Math.Log(_perplexity);
+        double low = double.NegativeInfinity;
+        double high = double.PositiveInfinity;
+        double precision = 1.0;
+        for (int step = 0; ; step++)
         {
-            // Affinities and entropy with the current sigma (rows that converged keep their last sigma)
-            evaluatedSigma = engine.TensorWhere(active, sigma, evaluatedSigma);
-            var affinities = Affinities(sqDistances, offDiagonal, sigma);
-            var sumAff = engine.ReduceSum(affinities, new[] { 1 }, false);
-            var normalizable = engine.TensorGreaterThan(sumAff, eps10);
-            var p = AnomalyTensorOps.DivideColumn(affinities, engine.TensorWhere(normalizable, sumAff, ones));
-            var significant = engine.TensorGreaterThan(p, eps10);
-            var pLogP = engine.TensorMultiply(significant,
-                engine.TensorMultiply(p, engine.TensorLog(engine.TensorWhere(significant, p, engine.TensorAddScalar(engine.TensorMultiplyScalar(p, NumOps.Zero), NumOps.One)))));
-            var entropy = engine.TensorWhere(normalizable,
-                engine.TensorNegate(engine.ReduceSum(pLogP, new[] { 1 }, false)), zeros);
+            sum = 0.0;
+            double weighted = 0.0;
+            for (int j = 0; j < n; j++)
+            {
+                if (j == self) continue;
+                double excess = dissimilarities[j] - nearest;
+                double affinity = Math.Exp(-precision * excess);
+                sum += affinity;
+                weighted += excess * affinity;
+            }
 
-            // Converged rows stop; the others move their bracket
-            var converged = engine.TensorLessThan(engine.TensorAbs(engine.TensorSubtractScalar(entropy, targetEntropy)), tolerance);
-            active = engine.TensorMultiply(active, engine.ScalarMinusTensor(NumOps.One, converged));
-            var raise = engine.TensorMultiply(active, engine.TensorLessThan(entropy, targetEntropy));
-            var lower = engine.TensorSubtract(active, raise);
-            var unbounded = engine.TensorEquals(sigmaMax, engine.TensorAddScalar(zeros, sigmaMaxInit));
-            var raised = engine.TensorWhere(unbounded,
-                engine.TensorMultiplyScalar(sigma, two),
-                engine.TensorDivideScalar(engine.TensorAdd(sigma, sigmaMax), two));
-            var lowered = engine.TensorDivideScalar(engine.TensorAdd(sigma, sigmaMin), two);
-            sigmaMin = engine.TensorWhere(raise, sigma, sigmaMin);
-            sigmaMax = engine.TensorWhere(lower, sigma, sigmaMax);
-            sigma = engine.TensorWhere(raise, raised, engine.TensorWhere(lower, lowered, sigma));
+            double difference = Math.Log(sum) + precision * weighted / sum - target;
+            if (Math.Abs(difference) <= _tolerance || step == MaxSearchSteps)
+            {
+                return precision;
+            }
+
+            double next;
+            if (difference > 0.0)
+            {
+                low = precision;
+                next = double.IsPositiveInfinity(high) ? precision * 2.0 : (precision + high) / 2.0;
+            }
+            else
+            {
+                high = precision;
+                next = double.IsNegativeInfinity(low) ? precision / 2.0 : (precision + low) / 2.0;
+            }
+
+            if (next == precision || next == 0.0 || double.IsInfinity(next))
+            {
+                return precision;
+            }
+
+            precision = next;
         }
-
-        return evaluatedSigma;
-    }
-
-    // Binding probabilities b_ij = a_ij / sum_j a_ij (rows whose sum is at most 1e-10 left unnormalized) and the
-    // SOS outlier probability of every column j: prod over i != j of (1 - b_ij), in log space.
-    private Tensor<T> BindingProbabilities(Tensor<T> affinities, Tensor<T> sums, Tensor<T> offDiagonal)
-    {
-        var engine = Engine;
-        T eps10 = NumOps.FromDouble(1e-10);
-        var ones = Tensor<T>.CreateOnes(new[] { sums.Length });
-        var binding = AnomalyTensorOps.DivideColumn(affinities, engine.TensorWhere(engine.TensorGreaterThan(sums, eps10), sums, ones));
-        var logTerms = engine.TensorMultiply(offDiagonal,
-            engine.TensorLog(engine.TensorAddScalar(engine.ScalarMinusTensor(NumOps.One, binding), eps10)));
-        return engine.TensorExp(engine.ReduceSum(logTerms, new[] { 0 }, false));
-    }
-
-    // a_ij = exp(-d_ij^2 / (2 sigma_i^2)) off the diagonal, 0 on it.
-    private Tensor<T> Affinities(Tensor<T> sqDistances, Tensor<T> offDiagonal, Tensor<T> sigma)
-        => Engine.TensorMultiply(QueryAffinities(sqDistances, sigma), offDiagonal);
-
-    // a_iq = exp(-d_iq^2 / (2 sigma_i^2)) for training rows i and columns q.
-    private Tensor<T> QueryAffinities(Tensor<T> sqDistances, Tensor<T> sigma)
-    {
-        var engine = Engine;
-        var twoSigmaSq = engine.TensorMultiplyScalar(engine.TensorMultiply(sigma, sigma), NumOps.FromDouble(2));
-        return engine.TensorExp(engine.TensorNegate(AnomalyTensorOps.DivideColumn(sqDistances, twoSigmaSq)));
     }
 
     /// <inheritdoc/>
     /// <remarks>
     /// Each row is scored on its own against the fitted training set: it joins the training points as one more
     /// point, each training point keeping its fitted bandwidth, and its score is the probability that no
-    /// training point binds to it. A row equal to a training row takes that row's place (leave-one-out), so the
-    /// training rows get back exactly the scores Fit thresholded. The score of a row does not depend on the
-    /// other rows of X.
+    /// training point binds to it. A row equal to a training row gets the score that row had in training. The score
+    /// of a row does not depend on the other rows of X; PyOD's does, because it only compares them with each other.
     /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
         ValidateInput(X);
 
-        var trainingData = _trainingData;
-        var sigmas = _sigmas;
-        var affinitySums = _affinitySums;
-        if (trainingData == null || sigmas == null || affinitySums == null)
+        if (_trainingData is not { } trainingData || _precisions is not { } precisions || _nearest is not { } nearest
+            || _affinitySums is not { } sums || TrainingScores is not { } trainingScores)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        if (trainingData.Columns != X.Columns)
+        var rows = RowDistances.Create(trainingData, _metric);
+        var query = rows.Prepare(X);
+        return RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
         {
-            throw new ArgumentException($"Training data has {trainingData.Columns} features but test data has {X.Columns}.", nameof(X));
-        }
+            int same = rows.FirstEqual(query, q);
+            if (same >= 0)
+            {
+                return NumOps.ToDouble(trainingScores[same]);
+            }
 
-        var engine = Engine;
-        int n = trainingData.Rows;
-        int m = X.Rows;
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-        var sigma = sigmas.AsTensor();
+            // b_iq = a_iq / (sum_i + a_iq), so 1 - b_iq = sum_i / (sum_i + a_iq)
+            double unbound = 1.0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                unbound *= sums[i] / (sums[i] + Affinity(distances[i], precisions[i], nearest[i]));
+            }
 
-        // a_iq for every training row i and query q
-        var sqDistances = AnomalyTensorOps.PairwiseSquaredDistances(training, AnomalyTensorOps.ToTensor(X));
-        var queryAffinities = QueryAffinities(sqDistances, sigma);
-
-        // The first training row equal to each query (if any) is left out: replaced[k, q] = 1
-        var equal = engine.TensorEquals(sqDistances, Tensor<T>.CreateZeros(new[] { n, m }));
-        var replaced = engine.TensorMultiply(equal,
-            engine.TensorEquals(engine.TensorCumSum(equal, 0), Tensor<T>.CreateOnes(new[] { n, m })));
-
-        // b_iq = a_iq / (sum_j a_ij - a_ik + a_iq), with k the left-out row, over the training rows i other than k
-        var training2 = AnomalyTensorOps.PairwiseSquaredDistances(training, training);
-        var offDiagonal = engine.ScalarMinusTensor(NumOps.One, engine.TensorEye<T>(n));
-        var leftOut = engine.TensorMatMul(Affinities(training2, offDiagonal, sigma), replaced);
-        var sums = engine.TensorAdd(engine.TensorSubtract(
-            engine.TensorBroadcastTo(engine.Reshape(affinitySums.AsTensor(), new[] { n, 1 }), new[] { n, m }), leftOut), queryAffinities);
-        T eps10 = NumOps.FromDouble(1e-10);
-        var binding = engine.TensorDivide(queryAffinities,
-            engine.TensorWhere(engine.TensorGreaterThan(sums, eps10), sums, Tensor<T>.CreateOnes(new[] { n, m })));
-        var logTerms = engine.TensorMultiply(engine.ScalarMinusTensor(NumOps.One, replaced),
-            engine.TensorLog(engine.TensorAddScalar(engine.ScalarMinusTensor(NumOps.One, binding), eps10)));
-        return engine.TensorExp(engine.ReduceSum(logTerms, new[] { 0 }, false)).ToVector();
+            return unbound;
+        }));
     }
 }

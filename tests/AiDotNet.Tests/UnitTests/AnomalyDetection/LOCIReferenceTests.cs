@@ -13,20 +13,16 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 /// the paper's LOCI (Papadimitriou et al. 2003), which flags 2 points with MDEF &gt; 3 sigma_MDEF.
 /// </summary>
 /// <remarks>
-/// Expected values from NumPy / SciPy on ReferenceData/seeds.csv, alpha = 0.5, n_min = 20, radii
-/// r = maxDistance * i / 60 (i = 1..60):
+/// Expected values from NumPy / SciPy on ReferenceData/seeds.csv, alpha = 0.5, n_min = 20, by the function loci in
+/// scripts/reference-fixtures/anomaly_detectors.py, which evaluates the definition at every critical radius of a point:
 /// <code>
-/// D = cdist(Z, Z); radii = rmax * np.arange(1, 61) / 60
-/// for r in radii:
-///     cnt = (D &lt;= alpha * r).sum(1)                      # n(q, alpha r), q itself included
-///     for p in range(len(Z)):
-///         N = D[p] &lt;= r                                  # sampling neighbourhood N(p, r), p included
-///         if N.sum() &lt; 20: continue
-///         c = cnt[N]; mdef = 1 - cnt[p] / c.mean(); sig = c.std() / c.mean()
-///         best[p] = max(best[p], mdef / sig if sig &gt; 0 else 0)
+/// for r, a in [(v, alpha * v) for v in own] + [(v / alpha, v) for v in own]:   # own: the distances from p
+///     within = d[p] &lt;= r                                 # sampling neighbourhood N(p, r), p included
+///     if within.sum() &lt; 20: continue
+///     c = (d[within] &lt;= a).sum(1)                        # n(q, alpha r), q itself included
+///     best = max(best, (c.mean() - (d[p] &lt;= a).sum()) / c.std())
 /// </code>
-/// with Z = X and rmax = cdist(X, X).max() for the training rows, and Z = X plus the query and rmax = cdist(Z, Z).max()
-/// for a query that is not a training row.
+/// A query that is not a training row joins the training rows as one more point.
 /// </remarks>
 public class LOCIReferenceTests
 {
@@ -35,14 +31,14 @@ public class LOCIReferenceTests
     {
         await Task.Yield();
         var x = ScikitLearnDefaultsParityTests.ReferenceDataset.Load("seeds.csv").TrainX;
-        var detector = new LOCIDetector<double>(alpha: 0.5, kMax: 20);
+        var detector = new LOCIDetector<double>(alpha: 0.5, minNeighbors: 20, contamination: 0.1);
         detector.Fit(x);
 
         int[] rows = { 0, 7, 50, 100, 113, 150, 203, 209 };
         double[] expected =
         {
-            0.1687187688284885, -0.6134712996890274, 0.9787323407859201, 0.8480288128037475,
-            2.5749527869155435, 0.2798930891350614, 3.60084916804946, 0.9621898504323955,
+            0.27988108040517784, -0.5132833712592725, 0.9896056613357731, 0.8816070471271089,
+            2.6331649826077625, 0.5013484619725326, 3.590333007822225, 1.2052712181409573,
         };
         var scores = detector.ScoreAnomalies(x);
         for (int i = 0; i < rows.Length; i++)
@@ -51,7 +47,7 @@ public class LOCIReferenceTests
                 $"LOCI row {rows[i]}: expected {expected[i]:R}, got {scores[rows[i]]:R}");
         }
 
-        // The paper's rule MDEF > 3 sigma_MDEF flags rows 203 and 207 only
+        // The paper's rule MDEF > 3 sigma_MDEF flags these ten rows
         var flagged = new System.Collections.Generic.List<int>();
         for (int i = 0; i < scores.Length; i++)
         {
@@ -61,14 +57,18 @@ public class LOCIReferenceTests
             }
         }
 
-        Assert.Equal(new[] { 203, 207 }, flagged.ToArray());
-        Assert.True(Math.Abs(detector.Threshold - 2.3149960944225154) <= 1e-12 * 2.33, $"threshold {detector.Threshold:R}");
+        Assert.Equal(new[] { 77, 88, 89, 90, 114, 120, 128, 189, 203, 207 }, flagged.ToArray());
+        Assert.True(Math.Abs(detector.Threshold - 2.5291092003738713) <= 1e-12 * 2.33, $"threshold {detector.Threshold:R}");
+
+        var own = new LOCIDetector<double>();
+        own.Fit(x);
+        Assert.Equal(3.0, own.Threshold);
+        Assert.Equal(10, own.Predict(x).ToArray().Count(label => label == -1.0));
 
         var query = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 17.0, 15.5, 0.87, 6.0, 3.6, 8.0, 5.5 } }));
-        Assert.True(Math.Abs(query[0] - 3.0621000272350813) <= 1e-12 * 3.07, $"query {query[0]:R}");
+        Assert.True(Math.Abs(query[0] - 3.068337340522709) <= 1e-12 * 3.07, $"query {query[0]:R}");
 
-        // A query beyond the training extent (11.93) widens it to its own largest distance, 24.9998:
-        // Z = X plus the query and rmax = cdist(Z, Z).max()
+        // A query far beyond the training rows
         var far = detector.ScoreAnomalies(new Matrix<double>(new[,] { { 30.0, 25.0, 0.9, 8.0, 5.0, 12.0, 8.0 } }));
         Assert.True(Math.Abs(far[0] - 14.491376746189438) <= 1e-12 * 14.5, $"far query {far[0]:R}");
     }
