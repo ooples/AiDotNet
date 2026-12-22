@@ -616,7 +616,8 @@ public class PointCloudCompiledTrainingTests
     }
 
     [Theory(Timeout = 120000)]
-    // A normal step after the unmatched one: it also reads the velocity the unmatched step must have left alone.
+    // Plans have no momentum update for double weights, so this run declines its first plan and must then train every
+    // scene, the unmatched one included, exactly as the eager run does.
     [InlineData(true, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
     [InlineData(false, true)]
@@ -628,8 +629,8 @@ public class PointCloudCompiledTrainingTests
         var eager = PretrainSonataWithAnUnmatchedScene(false, endsUnmatched, momentum);
         var compiled = PretrainSonataWithAnUnmatchedScene(true, endsUnmatched, momentum);
         Assert.Equal(0, eager.Fused + eager.Hybrid);
-        Assert.Equal(1, compiled.Hybrid);
-        Assert.Equal(endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(momentum ? 0 : 1, compiled.Hybrid);
+        Assert.Equal(momentum ? 0 : endsUnmatched ? 1 : 2, compiled.Fused);
         AssertSameLoss("Sonata", eager.Run.Losses[0], compiled.Run.Losses[0], SinglePrecisionLossTolerance);
         AssertSameValues("student", eager.Run.Parameters[0], compiled.Run.Parameters[0], LaterLossTolerance);
         AssertSameValues("teacher", eager.Run.RunningStatistics[0], compiled.Run.RunningStatistics[0], LaterLossTolerance);

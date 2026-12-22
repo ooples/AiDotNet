@@ -11442,7 +11442,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (Layers.Count < 2 || Layers[^1] is not IFusedReadoutLossLayer<T> head) return null;
         if (!allowUninitialized && Layers[^1] is Layers.LayerBase<T> { IsInitialized: false }) return null;
-        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput)
+        // A staged step compiles the model's own forward and loss, so a readout taken out of them would keep every step on
+        // the eager tape. Its head scores a few classes per point: there is no vocabulary-sized output to avoid.
+        if (_weightLifetimeConfigured || this is ICompositeLoss<T> || AdaptsTrainingOutput || StagesCompiledTrainingStep)
             return null;
         if (_forwardForTrainingOverridden < 0)
         {
