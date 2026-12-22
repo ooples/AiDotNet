@@ -2712,7 +2712,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
         TInput preparedX, TOutput preparedY,
-        IOptimizer<T, TInput, TOutput>? optimizer)
+        IOptimizer<T, TInput, TOutput>? optimizer,
+        TrainingRowData<T, TInput, TOutput>? rowData)
     {
         if (_crossValidator is null || _model is null || optimizer is null)
         {
@@ -2721,7 +2722,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
+            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer, rowData);
         }
         catch (Exception ex)
         {
@@ -2912,16 +2913,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        // A multi-fold splitter yields one train/test partition on this path. That is a real
-        // reduction of what was asked for, so say so instead of quietly using fold 0 — k-fold
-        // training belongs to ConfigureCrossValidation, which drives the folds properly.
-        if (splitter.NumSplits > 1)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Splitter '{splitter.Description}' defines {splitter.NumSplits} folds, but the " +
-                "supervised build trains once and uses the first split only. Use " +
-                "ConfigureCrossValidation to train across every fold.");
-        }
+        WarnIfOnlyTheFirstFoldIsUsed(splitter);
 
         if (preparedX is Matrix<T> x)
         {
@@ -5407,6 +5399,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (xSamples != ySamples)
             throw new ArgumentException("Number of rows in features must match length of actual values", nameof(x));
 
+        var rowData = ConfiguredRowData();
+        if (rowData is not null) ValidateRowData(rowData, xSamples);
+
         // Convert inputs to Matrix/Vector for internal processing
         var convertedX = ConversionsHelper.ConvertToMatrix<T, TInput>(x);
         var convertedY = ConversionsHelper.ConvertToVector<T, TOutput>(y);
@@ -5887,6 +5882,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TInput? XTest = default;
         TOutput? yTest = default;
 
+        // The row data as the model sees it: for the training rows, and for models that train on every row.
+        int[] trainRows = Array.Empty<int>();
+        TrainingRowData<T, TInput, TOutput>? trainRowData = null;
+        TrainingRowData<T, TInput, TOutput>? fullRowData = null;
+
         if (usePartitionedFederatedData)
         {
             // Federated path: all data is training data — FitResample on everything is correct.
@@ -5957,17 +5957,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
-            // ConfigureTrainingGroups indices are defined by the CALLER against original row order
-            // (e.g. one trading date's cross-section per group). A shuffled split would make it
-            // impossible to know which original rows landed in the training partition, so groups
-            // force an order-preserving split: training rows = the first floor(0.7·n) rows.
-            bool shuffleBeforeSplit = !isTimeSeriesModel && _trainingGroups is null;
+            bool shuffleBeforeSplit = !isTimeSeriesModel;
 
             // An explicitly configured splitter wins over the built-in ratio split. Without this,
             // ConfigureDataSplitter silently dropped its argument — which also left every splitter
             // under Preprocessing/DataPreparation/Splitting (walk-forward, purged k-fold,
             // combinatorial purged, ...) unreachable from the facade despite being implemented.
-            if (TrySplitWithConfiguredSplitter(preparedX, preparedY,
+            if (rowData is not null)
+            {
+                // The row data has to follow its rows, so this path decides the rows first and then selects them.
+                var split = SplitRows(
+                    preparedX, preparedY, rowData, shuffleBeforeSplit, DefaultChronologicalEmbargo(isTimeSeriesModel));
+                trainRows = split.Train;
+                (XTrain, yTrain) = (SelectRows(preparedX, split.Train), SelectRows(preparedY, split.Train));
+
+                // A given validation set takes the place of held-out rows, and goes through the same transforms below.
+                (XVal, yVal) = rowData.ValidationFeatures is { } givenX && rowData.ValidationLabels is { } givenY
+                    ? (givenX, givenY)
+                    : (SelectRows(preparedX, split.Validation), SelectRows(preparedY, split.Validation));
+                (XTest, yTest) = (SelectRows(preparedX, split.Test), SelectRows(preparedY, split.Test));
+            }
+            else if (TrySplitWithConfiguredSplitter(preparedX, preparedY,
                     out var splitXTrain, out var splitYTrain, out var splitXVal, out var splitYVal,
                     out var splitXTest, out var splitYTest))
             {
@@ -6062,6 +6072,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     preprocessingInfo = new PreprocessingInfo<T, TInput, TOutput> { TargetPipeline = _targetPipeline };
                 }
             }
+        }
+
+        if (rowData is not null)
+        {
+            fullRowData = TrainingRows.Copy(rowData);
+            if (rowData.ValidationFeatures is not null)
+            {
+                (fullRowData.ValidationFeatures, fullRowData.ValidationLabels) = (XVal, yVal);
+            }
+
+            trainRowData = TrainingRows.Select(fullRowData, trainRows);
         }
 
         // Resolve the effective augmenter: explicit CustomAugmenter wins,
@@ -6714,7 +6735,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
-                    model.Train(directX, directY);
+                    TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
                 }
                 finally
                 {
@@ -6923,78 +6944,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Trained above; the standard-supervised branches are skipped.
                     optimizationResult = imageSpaceResult;
                 }
-                else if (_trainingGroups is not null
+                else if (trainRowData?.QueryGroups is { } queryGroups
+                    && TrainsInGroups(model)
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
                     && XTrain is Tensor<T> groupedX && yTrain is Tensor<T> groupedY)
                 {
-                    // GROUPED training (ConfigureTrainingGroups): one fit per QUERY GROUP per epoch — the
-                    // shape pairwise/listwise ranking losses require (pooled fits give the loss conflicting
-                    // targets across groups and the net collapses to a constant). Epoch budget comes from the
-                    // configured optimizer's MaxIterations, matching the facade's standard epoch source.
-                    int groupedEpochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    foreach (var group in _trainingGroups)
-                    {
-                        foreach (var idx in group)
-                        {
-                            if (idx < 0 || idx >= groupedX.Shape[0])
-                            {
-                                throw new ArgumentOutOfRangeException(nameof(_trainingGroups),
-                                    $"Training-group row index {idx} is outside the training partition (0..{groupedX.Shape[0] - 1}). " +
-                                    "With training groups configured the split is ORDER-PRESERVING (no shuffle): the training " +
-                                    "partition is the first floor(0.7·n) rows of the loaded data in their original order, so " +
-                                    "group indices must reference rows inside that leading block. Rows beyond it form the " +
-                                    "validation/test partitions (for date-grouped data, sort rows by date ascending so the " +
-                                    "held-out partitions are the most RECENT dates — a leak-free temporal split).");
-                            }
-                        }
-                    }
-
-                    bool tracksGroupLoss = finalOptimizer.GetOptions()?.UseEarlyStopping == true;
-                    var groupLossOps = MathHelper.GetNumericOperations<T>();
-                    for (int epoch = 0; epoch < groupedEpochs; epoch++)
-                    {
-                        T groupLossSum = groupLossOps.Zero;
-                        int trainedGroups = 0;
-                        foreach (var group in _trainingGroups)
-                        {
-                            if (group.Count == 0)
-                            {
-                                continue;
-                            }
-
-                            var groupX = GatherRows(groupedX, group);
-                            var groupY = GatherRows(groupedY, group);
-                            if (groupY.Rank == 1)
-                            {
-                                // Batch training produces [B, outputSize] predictions — promote rank-1
-                                // targets to a column [B, 1], exactly as TryStackTensorBatch does for
-                                // the streaming path's per-sample [1] targets.
-                                groupY = groupY.Reshape(new[] { groupY.Shape[0], 1 });
-                            }
-
-                            groupedNet.Train(groupX, groupY);
-                            if (tracksGroupLoss)
-                            {
-                                groupLossSum = AddLossScalars(groupLossSum, groupedNet.GetLastLoss());
-                                trainedGroups++;
-                            }
-                        }
-
-                        // The training loss, not the validation rows: a ranking objective is defined within a group,
-                        // and the held-out rows have no groups to score it on.
-                        if (trainedGroups > 0
-                            && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
-                                finalOptimizer, epoch,
-                                () => groupLossOps.Divide(groupLossSum, groupLossOps.FromDouble(trainedGroups))))
-                        {
-                            break;
-                        }
-                    }
-
+                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer);
                     optimizationResult = new OptimizationResult<T, TInput, TOutput>
                     {
                         BestSolution = model,
                     };
+                }
+                else if (trainRowData is not null)
+                {
+                    optimizationResult = TrainWithRowData(
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is INeuralNetwork<T> neuralNetwork
@@ -7412,7 +7376,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer);
+        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer, rowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);

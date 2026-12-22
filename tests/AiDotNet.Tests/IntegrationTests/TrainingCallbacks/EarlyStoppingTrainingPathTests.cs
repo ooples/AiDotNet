@@ -467,14 +467,16 @@ public class EarlyStoppingTrainingPathTests
         var y = new Tensor<float>(new[] { Rows, 1 }, new Vector<float>(rowsY.SelectMany(r => r.ToArray()).ToArray()));
         var network = new ScriptedNetwork(lossOfEpoch);
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
-        builder.ConfigureTrainingGroups(new IReadOnlyList<int>[]
+
+        // Four equal groups: the first two train, the others validate and test.
+        var groups = new AiDotNet.Models.Inputs.TrainingRowData<float, Tensor<float>, Tensor<float>>
         {
-            Enumerable.Range(0, 10).ToArray(), Enumerable.Range(10, 10).ToArray(),
-        });
+            QueryGroups = Enumerable.Range(0, Rows).Select(row => row * 4 / Rows).ToArray(),
+        };
         await builder
             .ConfigureModel(network)
             .ConfigureOptimizer(Optimizer(earlyStopping))
-            .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y))
+            .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(x, y, groups))
             .BuildAsync();
         Assert.Equal(0, network.TrainCalls % 2);
         return network.TrainCalls / 2;

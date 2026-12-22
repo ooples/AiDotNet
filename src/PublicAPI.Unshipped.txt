@@ -30362,6 +30362,19 @@ AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.get
 AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.set -> void
 AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>
 AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IInputOutputDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+virtual AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.StatefulDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+override AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.InMemoryDataLoader(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
 override AiDotNet.Regression.MultipleRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.MultipleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 override AiDotNet.Regression.MultivariateRegression<T>.SupportsSampleWeights.get -> bool

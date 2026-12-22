@@ -53,6 +53,11 @@ public interface IInputOutputDataLoader<T, TInput, TOutput> :
     TOutput Labels { get; }
 
     /// <summary>
+    /// Gets the sample weights and other per-row training data, in the row order of <see cref="Features"/>, or null.
+    /// </summary>
+    AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? RowData { get; }
+
+    /// <summary>
     /// Gets the number of features per sample.
     /// </summary>
     int FeatureCount { get; }
