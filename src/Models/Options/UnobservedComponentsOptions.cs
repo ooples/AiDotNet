@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -178,6 +180,7 @@ public class UnobservedComponentsOptions<T, TInput, TOutput> : TimeSeriesRegress
     /// you would set this to true to capture these irregular cycles.
     /// </para>
     /// </remarks>
+    [PaperDefault(false, Source = "statsmodels 0.15.0, tsa.statespace.structural.UnobservedComponents: cycle=False")]
     public bool IncludeCycle { get; set; } = false;
 
     /// <summary>

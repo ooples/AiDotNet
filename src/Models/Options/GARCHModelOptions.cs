@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -39,6 +41,7 @@ public class GARCHModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// surprises from multiple previous days, which might be more accurate but makes the model more complex. For most
     /// applications, a value of 1 or 2 works well, capturing the idea that recent surprises affect current volatility.</para>
     /// </remarks>
+    [PaperDefault(1, Source = "Python arch package, arch_model: p=1, o=0, q=1")]
     public int ARCHOrder { get; set; } = 1;
 
     /// <summary>
@@ -59,6 +62,7 @@ public class GARCHModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// helps the model predict whether things will be stable or unstable in the near future. A GARCH(1,1) model
     /// (both orders set to 1) is often sufficient for many applications.</para>
     /// </remarks>
+    [PaperDefault(1, Source = "Python arch package, arch_model: p=1, o=0, q=1")]
     public int GARCHOrder { get; set; } = 1;
 
     /// <summary>

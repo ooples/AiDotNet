@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -114,6 +116,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// over time, a value of 1 would better capture this evolution.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_deg=1")]
     public int SeasonalDegree { get; set; } = 1;
 
     /// <summary>
@@ -151,6 +154,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// and recoveries, a value of 1 would better capture these turning points.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_deg=1")]
     public int TrendDegree { get; set; } = 1;
 
     /// <summary>
@@ -189,6 +193,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal_jump=1")]
     public int SeasonalJump { get; set; } = 1;
 
     /// <summary>
@@ -227,6 +232,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// might significantly speed up computation with minimal loss in quality.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "statsmodels 0.15.0, tsa.seasonal.STL: trend_jump=1")]
     public int TrendJump { get; set; } = 1;
 
     /// <summary>
@@ -247,6 +253,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Each pass gives points with large residuals less weight in the next one, so that a
     /// few odd values do not bend the trend or the season. The Standard and Fast algorithms make no robust passes.</para>
     /// </remarks>
+    [PaperDefault(15, Source = "statsmodels 0.15.0, tsa.seasonal.STL.fit: outer_iter=None, 15 for a robust fit")]
     public int RobustIterations { get; set; } = 15;
 
     /// <summary>
@@ -306,6 +313,7 @@ public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> The values of one phase, such as all the Januaries, are smoothed over this many years. A
     /// small window lets the seasonal pattern change quickly; a large one keeps it nearly fixed.</para>
     /// </remarks>
+    [PaperDefault(7, Source = "statsmodels 0.15.0, tsa.seasonal.STL: seasonal=7")]
     public int SeasonalLoessWindow { get; set; } = 7;
 
     /// <summary>
