@@ -3,6 +3,7 @@ using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.Basic;
 using AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation;
 using AiDotNet.Tensors.LinearAlgebra;
