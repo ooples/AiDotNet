@@ -422,7 +422,9 @@ its own objective (mean squared error, the mu-law classes' cross-entropy, the Ka
 A `wavenet` forecast draws 100 paths of 24 steps. The twins have 438,040, 87,796, 35,216, 23,067 and 1,296,061 trainable
 parameters. `deepstate` in inference and `tft` use the fused `nn.LSTM`, which runs outside the compiled graphs; in training
 `deepstate` changes the LSTM state between steps (zoneout), so its LSTM is written out and compiled.
-`test_forecaster_twins.py` checks the twins. These rows have not been measured yet.
+`test_forecaster_twins.py` checks the twins, and `ForecasterPyTorchParityTests.cs` checks that each C# model with the same
+weights gives the twin's forecast, loss and training step (double precision, no dropout). After changing a twin, run
+`pytorch/export_forecaster_reference.py` again. These rows have not been measured yet.
 
 **The `gru` row is a timing comparison, not a parity row.** Both sides apply the reset gate after the recurrent
 product, `n = tanh(W_in x + b_in + r * (W_hn h + b_hn))` (AiDotNet's `GRULayer` default `resetAfter: true`), with the

@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 
 import benchmark
+import export_forecaster_reference as exporter
 
 # Counted from the layers AiDotNet's Finance forecasters create at the rows' settings.
 PARAMETERS = {"patchtst": 438_040, "tsmixer": 87_796, "wavenet": 35_216, "deepstate": 23_067, "tft": 1_296_061}
@@ -74,6 +75,24 @@ class ForecasterTwinTests(unittest.TestCase):
                 expected = torch.distributions.MultivariateNormal(
                     emission @ mean[row] + residual[row, :30, 0], covariance).log_prob(z[row])
                 torch.testing.assert_close(nll[row, 0], -expected)
+
+    def test_committed_reference_is_what_the_twins_compute(self):
+        """ForecasterPyTorchParityTests.cs compares AiDotNet with this file: re-export it after changing a twin."""
+        lines = exporter.OUTPUT.read_text(encoding="utf-8").splitlines()
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float64)
+        for name in exporter.MODELS:
+            with self.subTest(name):
+                first = lines.index(f"model {name}") + 1
+                stored = {}
+                for line in lines[first:]:
+                    key, *values = line.split(" ")
+                    if key == "model":
+                        break
+                    stored.setdefault(key, []).append([float(v) for v in values])
+                for key, rows in exporter.reference(name).items():
+                    actual = [list(row) if isinstance(row, tuple) else [row] for row in rows]
+                    torch.testing.assert_close(torch.tensor(actual), torch.tensor(stored[key]), rtol=1e-6, atol=1e-8, msg=key)
 
 
 if __name__ == "__main__":

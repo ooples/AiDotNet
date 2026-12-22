@@ -1282,6 +1282,7 @@ class WaveNetForecaster(nn.Module):
     def __init__(self, residual: int = 24, skip: int = 32, depth: int = 7, classes: int = 256, samples: int = 100) -> None:
         super().__init__()
         self.classes, self.samples, self.dilations = classes, samples, [2 ** i for i in range(depth)]
+        self.uniforms: torch.Tensor | None = None  # [steps, paths]: the draws to use, for a reproducible forecast
         self.project = nn.Conv1d(1, residual, 1)
         self.blocks = nn.ModuleList(nn.ModuleDict({
             "filter": nn.Conv1d(residual, residual, 2, dilation=d), "gate": nn.Conv1d(residual, residual, 2, dilation=d),
@@ -1328,7 +1329,8 @@ class WaveNetForecaster(nn.Module):
         draws = []
         for step in range(TS_HORIZON):
             cumulative = torch.softmax(logits[:, :, 0], dim=1).cumsum(dim=1)                          # [R*S, classes]
-            uniform = torch.rand(cumulative.shape[0], 1, device=x.device) * cumulative[:, -1:]
+            drawn = torch.rand(cumulative.shape[0], device=x.device) if self.uniforms is None else self.uniforms[step]
+            uniform = drawn.unsqueeze(1) * cumulative[:, -1:]
             index = (cumulative <= uniform).sum(dim=1).clamp(max=self.classes - 1)
             value = 2.0 * index / (self.classes - 1) - 1                                          # the class's companded value
             draws.append(torch.sign(value) * (torch.pow(float(self.classes), value.abs()) - 1) / (self.classes - 1))
@@ -1521,7 +1523,7 @@ class TftForecaster(nn.Module):
         self.output_gate = TftGate(h, h, 0.0)
         self.output = nn.Linear(h, TS_CHANNELS * len(levels))
         steps = TS_LOOKBACK + TS_HORIZON
-        self.register_buffer("time", (torch.arange(steps) - TS_LOOKBACK).float().view(1, steps, 1) / TS_LOOKBACK, persistent=False)
+        self.register_buffer("time", (torch.arange(steps) - TS_LOOKBACK).to(torch.get_default_dtype()).view(1, steps, 1) / TS_LOOKBACK, persistent=False)
         self.register_buffer("levels", torch.tensor(levels), persistent=False)
 
     @torch.compiler.disable
