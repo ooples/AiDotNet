@@ -38,3 +38,18 @@ internal interface ITrainingObjectiveProvider<T>
     /// <param name="target">The target returned by <see cref="ResolveTrainingTarget"/>.</param>
     T EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target);
 }
+
+/// <summary>
+/// Declares whether a model's training inputs, in its current configuration, are inputs to <c>Predict</c>.
+/// </summary>
+/// <remarks>
+/// Some training stages consume samples that are not what inference takes (a video model trained on frame pairs
+/// <c>[N, 2, C, H, W]</c> whose <c>Predict</c> takes single frames). Prediction-based statistics on such data are
+/// undefined, so the optimizer scores the model through <see cref="ITrainingObjectiveProvider{T}.EvaluateTrainingObjective"/>
+/// instead. A model implementing this must also implement <see cref="ITrainingObjectiveProvider{T}"/>.
+/// </remarks>
+internal interface ITrainingInputContract
+{
+    /// <summary>Whether the samples Train consumes can be passed to <c>Predict</c>.</summary>
+    bool TrainsOnPredictInputs { get; }
+}

@@ -85,7 +85,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
                 Phase = TrainingPhase.FineTuning,
                 Source = "Cheng et al. 2023, Sec. 4: main training uses a learning rate of 1e-5 for "
                         + "150,000 iterations.")]
-public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>
+public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjectiveProvider<T>, ITrainingInputContract
 {
     private readonly DEVAOptions _options;
 
@@ -278,6 +278,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
     /// <summary>The model trains a supervised objective: the set-prediction loss against the semantic target.</summary>
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <summary>The temporal propagation stage trains on frame pairs <c>[N, 2, C, H, W]</c>, which Predict (single
+    /// frames) does not take; the optimizer then scores it by the propagation objective.</summary>
+    bool ITrainingInputContract.TrainsOnPredictInputs => !TrainsPropagation;
 
     /// <inheritdoc/>
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
