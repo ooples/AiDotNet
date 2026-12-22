@@ -1158,7 +1158,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ExpectedSARSAOptions<T>",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>",
             "AiDotNet.Models.Options.ExplainableBoostingMachineOptions",
-            "AiDotNet.Models.Options.ExponentialSmoothingOptions<T>",
             "AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>",
             "AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions",
             "AiDotNet.Models.Options.FEDformerOptions<T>",

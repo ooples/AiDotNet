@@ -10,7 +10,12 @@ namespace AiDotNet.TimeSeries;
 /// <para>
 /// Exponential smoothing is a time series forecasting method that assigns exponentially decreasing weights
 /// to past observations, giving more importance to recent data while still considering older observations.
-/// This model supports simple, double (with trend), and triple (with trend and seasonality) exponential smoothing.
+/// This model supports simple, double (with trend), and triple (with trend and seasonality) exponential smoothing, with
+/// additive or multiplicative trend and season, an optional damped trend and an optional Box-Cox transform.
+/// </para>
+/// <para>
+/// The recursion, the squared-error objective, the range of the smoothing factors and the defaults are those of
+/// statsmodels' <c>ExponentialSmoothing</c> (<c>initialization_method="estimated"</c>).
 /// </para>
 /// <para><b>For Beginners:</b> Exponential smoothing helps predict future values based on past data.
 /// 
@@ -30,18 +35,25 @@ namespace AiDotNet.TimeSeries;
 /// </remarks>
 /// <example>
 /// <code>
-/// var inputMatrix = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
-/// var trainingLabels = new Vector&lt;double&gt;(new double[] { 0.0, 1.0, 0.0, 1.0 });
-/// var trainingMatrix = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
-/// // Create a Holt-Winters exponential smoothing model for seasonal data
-/// var options = new ExponentialSmoothingOptions&lt;double&gt;
+/// // 48 months of sales; the first column numbers the months
+/// var months = new Matrix&lt;double&gt;(48, 1);
+/// var sales = new Vector&lt;double&gt;(48);
+/// for (int t = 0; t &lt; 48; t++)
 /// {
+///     months[t, 0] = t;
+///     sales[t] = 100 + 2 * t + 15 * Math.Sin(2 * Math.PI * t / 12);
+/// }
+///
+/// var model = new ExponentialSmoothingModel&lt;double&gt;(new ExponentialSmoothingOptions&lt;double&gt;
+/// {
+///     TrendComponent = TrendComponent.Additive,
+///     Seasonality = SeasonalComponent.Additive,
 ///     SeasonalPeriod = 12
-/// };
-/// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new ExponentialSmoothingModel&lt;double&gt;(options))
-///     .Build(trainingMatrix, trainingLabels);
-/// Vector&lt;double&gt; forecast = result.Predict(inputMatrix);
+/// });
+/// model.Train(months, sales);
+///
+/// var next = new Matrix&lt;double&gt;(new double[,] { { 48 }, { 49 }, { 50 } });
+/// var (forecast, lower, upper) = model.PredictWithIntervals(next, confidence: 0.95);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations, typically float or double.</typeparam>
@@ -55,145 +67,46 @@ namespace AiDotNet.TimeSeries;
 public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
 {
     /// <summary>
-    /// Initializes a new instance with default settings.
+    /// Initializes a new instance with default settings: simple exponential smoothing.
     /// </summary>
     public ExponentialSmoothingModel()
         : this(new ExponentialSmoothingOptions<T>())
     {
     }
 
-    /// <summary>
-    /// The smoothing factor for the level component (alpha).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Alpha controls how much weight is given to recent observations versus historical level values.
-    /// Values range from 0 to 1, where higher values give more weight to recent observations.
-    /// </para>
-    /// <para><b>For Beginners:</b> Think of alpha as a "sensitivity dial" for your forecast.
-    /// 
-    /// - A high alpha (close to 1) means the model responds quickly to changes in your data.
-    ///   It's like saying "what happened yesterday matters a lot more than what happened last month."
-    /// 
-    /// - A low alpha (close to 0) makes the model more stable and less reactive to sudden changes.
-    ///   It's like saying "let's look at the long-term average and not overreact to yesterday's data."
-    /// 
-    /// For example, if you're forecasting ice cream sales:
-    /// - High alpha (0.9): If yesterday was unusually hot and sales spiked, your forecast will predict high sales today too
-    /// - Low alpha (0.1): Even if yesterday was unusually hot, your forecast will only adjust slightly upward
-    /// </para>
-    /// </remarks>
-    private T _alpha; // Smoothing factor for level
+    /// <summary>The smoothing factor of the level: the weight of the newest observation, between 0 and 1.</summary>
+    [FittedParameter]
+    private T _alpha;
 
-    /// <summary>
-    /// The smoothing factor for the trend component (beta).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Beta controls how much weight is given to recent trend changes versus historical trend values.
-    /// This is only used when trend analysis is enabled in the model options.
-    /// Values range from 0 to 1, where higher values make the trend more responsive to recent changes.
-    /// </para>
-    /// <para><b>For Beginners:</b> Beta controls how quickly your model adapts to changing trends.
-    /// 
-    /// - A high beta (close to 1) means the model quickly adjusts its trend estimates when the data direction changes.
-    ///   For example, if sales have been growing by 5 units per day but suddenly start growing by 10 units per day,
-    ///   the model will quickly adjust to the new growth rate.
-    /// 
-    /// - A low beta (close to 0) means the model is slower to adjust its trend estimates.
-    ///   It will hold onto the established trend and only gradually change if new data consistently shows a different trend.
-    /// 
-    /// Think of it like steering a ship:
-    /// - High beta: Responsive steering that quickly changes direction
-    /// - Low beta: Steady steering that maintains course with only gradual adjustments
-    /// </para>
-    /// </remarks>
-    private T _beta;  // Smoothing factor for trend (if applicable)
+    /// <summary>The smoothing factor of the trend, between 0 and the level's; 0 without a trend.</summary>
+    [FittedParameter]
+    private T _beta;
 
-    /// <summary>
-    /// The smoothing factor for the seasonal component (gamma).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Gamma controls how much weight is given to recent seasonal observations versus historical seasonal patterns.
-    /// This is only used when seasonal analysis is enabled in the model options.
-    /// Values range from 0 to 1, where higher values make the seasonal pattern more responsive to recent observations.
-    /// </para>
-    /// <para><b>For Beginners:</b> Gamma determines how quickly your model updates its understanding of seasonal patterns.
-    /// 
-    /// - A high gamma (close to 1) means the model quickly adjusts its seasonal estimates based on recent observations.
-    ///   If this December's holiday sales are much higher than previous Decembers, the model will quickly adapt.
-    /// 
-    /// - A low gamma (close to 0) means the model sticks more closely to established seasonal patterns.
-    ///   It assumes that this December will be similar to previous Decembers, even if early sales figures suggest otherwise.
-    /// 
-    /// For example, in retail sales forecasting:
-    /// - High gamma: "This holiday season seems different from past years, let's adjust our expectations"
-    /// - Low gamma: "Holiday patterns are pretty consistent year to year, let's not overreact to early signals"
-    /// </para>
-    /// </remarks>
-    private T _gamma; // Smoothing factor for seasonality (if applicable)
+    /// <summary>The smoothing factor of the season, between 0 and 1 minus the level's; 0 without a season.</summary>
+    [FittedParameter]
+    private T _gamma;
 
-    /// <summary>
-    /// The initial values for level, trend, and seasonal components.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector stores the starting values for the exponential smoothing algorithm:
-    /// - Index 0: Initial level value
-    /// - Index 1: Initial trend value (if trend is enabled)
-    /// - Index 2 and above: Initial seasonal factors (if seasonality is enabled)
-    /// 
-    /// These values are estimated from the training data and provide the foundation for the forecasting process.
-    /// </para>
-    /// <para><b>For Beginners:</b> These are the starting points for your forecasting model.
-    /// 
-    /// Think of these as the "first day" values that the model needs to get started:
-    /// 
-    /// - Initial level: The baseline value of your time series (like average daily sales)
-    /// - Initial trend: How much your values are typically increasing or decreasing per period
-    /// - Initial seasonal factors: How each season typically differs from the average
-    /// 
-    /// For example, if forecasting monthly ice cream sales, your initial values might include:
-    /// - A base level of 1000 sales per month
-    /// - An upward trend of +50 sales per month
-    /// - Seasonal factors showing summer months at 150% of average and winter months at 50% of average
-    /// 
-    /// The model uses these as starting points and then updates them as it processes more data.
-    /// </para>
-    /// </remarks>
-    [AiDotNet.Attributes.FittedParameter]
+    /// <summary>The damping of the trend; 1 when it is not damped.</summary>
+    [FittedParameter]
+    private T _phi;
+
+    /// <summary>The state before the first observation: the level, the trend, then one factor per seasonal position.</summary>
+    [FittedParameter]
     private Vector<T> _initialValues;
 
     /// <summary>
-    /// The level value at the end of training, used as the starting point for forecasting.
+    /// The series the model was fitted on. The forecasts start from the state the smoothing factors leave it in, which is
+    /// recomputed from these, so a changed factor changes the forecasts consistently.
     /// </summary>
-    private T _trainedLevel;
-
-    /// <summary>
-    /// The trend value at the end of training, used as the starting point for forecasting.
-    /// </summary>
-    private T _trainedTrend;
-
-    /// <summary>
-    /// The seasonal factors at the end of training, used as the starting point for forecasting.
-    /// </summary>
-    private Vector<T> _trainedSeasonalFactors;
-    [Buffer]
-    private Vector<T> _fittedValues = Vector<T>.Empty();
-
-    /// <summary>
-    /// The number of observations seen during training, used to correctly align
-    /// the seasonal index when forecasting.
-    /// </summary>
-    private int _trainingLength;
+    [FittedParameter(InputSized = true)]
+    private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // Whether the fitted seasonal effect is added to the level (true) or multiplies it (false).
     private bool _additiveSeasonal;
 
-    /// <summary>
-    /// Gets the typed options for this model, providing access to ExponentialSmoothing-specific settings.
-    /// </summary>
+    // The Box-Cox exponent of the fit; used only with UseBoxCox.
+    private double _boxCoxLambda = 1.0;
+
     private ExponentialSmoothingOptions<T> EsOptions => (ExponentialSmoothingOptions<T>)Options;
 
     /// <summary>
@@ -201,402 +114,314 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     /// <param name="options">The configuration options for the exponential smoothing model.</param>
     /// <remarks>
-    /// <para>
-    /// This constructor initializes the exponential smoothing model with the provided configuration options.
-    /// The options specify parameters such as smoothing factors, whether to include trend and seasonality
-    /// components, and the seasonal period if applicable.
-    /// </para>
-    /// <para><b>For Beginners:</b> This sets up your forecasting model with your chosen settings.
-    /// 
-    /// When creating the model, you can specify:
-    /// - Alpha: How much weight to give to recent data vs. older data (0-1)
-    /// - Beta: How much to consider trends in your data (0-1)
-    /// - Gamma: How much to consider seasonal patterns (0-1)
-    /// - Whether to include trend analysis
-    /// - Whether to include seasonal analysis
-    /// 
-    /// Higher values (closer to 1) make the model respond quickly to changes.
-    /// Lower values (closer to 0) make the model more stable and less reactive to short-term fluctuations.
-    /// </para>
+    /// <para><b>For Beginners:</b> The options choose whether the model has a trend and a season and how they combine with
+    /// the level. How strongly recent values count is learned from your data when the model is trained.</para>
     /// </remarks>
     public ExponentialSmoothingModel(ExponentialSmoothingOptions<T> options) : base(options)
     {
         _alpha = NumOps.FromDouble(options.InitialAlpha);
-        _beta = options.UseTrend ? NumOps.FromDouble(options.InitialBeta) : NumOps.Zero;
-        _gamma = options.UseSeasonal ? NumOps.FromDouble(options.InitialGamma) : NumOps.Zero;
+        _beta = options.TrendComponent != TrendComponent.None ? NumOps.FromDouble(options.InitialBeta) : NumOps.Zero;
+        _gamma = options.Seasonality is not null ? NumOps.FromDouble(options.InitialGamma) : NumOps.Zero;
+        _phi = NumOps.One;
         _initialValues = Vector<T>.Empty();
-        _trainedLevel = NumOps.Zero;
-        _trainedTrend = NumOps.Zero;
-        _trainedSeasonalFactors = Vector<T>.Empty();
-        _trainingLength = 0;
     }
 
+    // The length of the season; 0 for a model without one.
+    private int Period => EsOptions.Seasonality is null ? 0 : EsOptions.SeasonalPeriod;
+
+    private HoltWintersForm Form(bool additiveSeason)
+        => new(EsOptions.TrendComponent, EsOptions.DampedTrend, Period, additiveSeason);
+
+    /// <inheritdoc/>
+    /// <exception cref="ArgumentException">
+    /// The series has a missing or infinite value, or the chosen components do not suit it: a multiplicative trend or
+    /// season and the Box-Cox transform need values above zero, and a season needs a period.
+    /// </exception>
+    protected override void ValidateTrainingInputs(Matrix<T> x, Vector<T> y)
+    {
+        base.ValidateTrainingInputs(x, y);
+        if (EsOptions.Seasonality is not null && EsOptions.SeasonalPeriod < 2)
+        {
+            throw new ArgumentException(
+                $"Seasonality is set but SeasonalPeriod is {EsOptions.SeasonalPeriod}. Set SeasonalPeriod to the number of steps in one season, at least 2.");
+        }
+
+        if (EsOptions.DampedTrend && EsOptions.TrendComponent == TrendComponent.None)
+        {
+            throw new ArgumentException("DampedTrend needs a trend: set TrendComponent to Additive or Multiplicative.");
+        }
+
+        double[] series = ArimaEstimation.ToDoubles(y);
+        EnsureFinite(series, nameof(y));
+        if (EsOptions.TrendComponent == TrendComponent.Multiplicative) EnsurePositive(series, "A multiplicative trend", nameof(y));
+        if (EsOptions.Seasonality == SeasonalComponent.Multiplicative) EnsurePositive(series, "A multiplicative season", nameof(y));
+        if (EsOptions.UseBoxCox) EnsurePositive(series, "The Box-Cox transform", nameof(y));
+    }
+
+    private static void EnsureFinite(double[] series, string name)
+    {
+        int index = Array.FindIndex(series, value => double.IsNaN(value) || double.IsInfinity(value));
+        if (index >= 0)
+        {
+            throw new ArgumentException(
+                $"The value at index {index} is missing or infinite. Exponential smoothing needs every value of the series: " +
+                "fill the gap first (for example by interpolation), or use an ARIMA or Prophet model, which accept missing values.",
+                name);
+        }
+    }
+
+    private static void EnsurePositive(double[] series, string what, string name)
+    {
+        int index = Array.FindIndex(series, value => !(value > 0.0));
+        if (index >= 0)
+        {
+            throw new ArgumentException($"{what} needs a series that stays above zero; the value at index {index} is {series[index]}.", name);
+        }
+    }
+
+    /// <inheritdoc/>
+    protected override void TrainCore(Matrix<T> x, Vector<T> y)
+    {
+        double[] series = ArimaEstimation.ToDoubles(y);
+        if (EsOptions.UseBoxCox)
+        {
+            _boxCoxLambda = EsOptions.BoxCoxLambda ?? BoxCoxTransform.EstimateLambda(series);
+            series = BoxCoxTransform.Forward(series, _boxCoxLambda);
+        }
+
+        // The smoothing factors and the starting level, trend and seasonal factors are chosen together to
+        // minimise the squared forecast error over the series.
+        HoltWintersEstimation.Fit FitWith(bool additive) => HoltWintersEstimation.Estimate(
+            series, Form(additive), EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta,
+            EsOptions.InitialGamma, EsOptions.FitHorizon);
+
+        HoltWintersEstimation.Fit fit = FitWith(EsOptions.Seasonality != SeasonalComponent.Multiplicative);
+        if (EsOptions.Seasonality == SeasonalComponent.Auto && Array.TrueForAll(series, value => value > 0.0))
+        {
+            HoltWintersEstimation.Fit multiplicative = FitWith(false);
+            if (multiplicative.Score < fit.Score) fit = multiplicative;
+        }
+
+        _additiveSeasonal = fit.Form.AdditiveSeason;
+        _alpha = NumOps.FromDouble(fit.Start.Alpha);
+        _beta = NumOps.FromDouble(fit.Start.Beta);
+        _gamma = NumOps.FromDouble(fit.Start.Gamma);
+        _phi = NumOps.FromDouble(fit.Start.Phi);
+        _initialValues = ArimaEstimation.ToVector<T>(
+            new[] { fit.Start.Level, fit.Start.Trend }.Concat(fit.Start.Seasonal).ToArray());
+        _trainingSeries = y.Clone();
+    }
+
+    // The smoothing factors and the state before training, as the forecasts read them.
+    private HoltWintersPoint Start()
+    {
+        double[] initial = ArimaEstimation.ToDoubles(_initialValues);
+        return new HoltWintersPoint
+        {
+            Alpha = NumOps.ToDouble(_alpha),
+            Beta = NumOps.ToDouble(_beta),
+            Gamma = NumOps.ToDouble(_gamma),
+            Phi = NumOps.ToDouble(_phi),
+            Level = initial[0],
+            Trend = initial[1],
+            Seasonal = initial.Skip(2).ToArray(),
+        };
+    }
+
+    // The walk of the fitted model over its training series, on the scale it was fitted on.
+    private HoltWintersEstimation.Fit Trained()
+    {
+        if (!IsTrained)
+        {
+            throw new InvalidOperationException("The model must be trained before making predictions.");
+        }
+
+        if (_trainingSeries.Length == 0 || _initialValues.Length < 2)
+        {
+            throw new InvalidOperationException(
+                "This model has no training series to forecast from. A file saved by an earlier version does not carry it: " +
+                "train the model again and save it.");
+        }
+
+        return HoltWintersEstimation.StateFrom(Transformed(ArimaEstimation.ToDoubles(_trainingSeries)), Form(_additiveSeasonal), Start());
+    }
+
+    private double[] Transformed(double[] values) => EsOptions.UseBoxCox ? BoxCoxTransform.Forward(values, _boxCoxLambda) : values;
+
+    private Vector<T> Restored(double[] values)
+        => ArimaEstimation.ToVector<T>(EsOptions.UseBoxCox ? BoxCoxTransform.Inverse(values, _boxCoxLambda) : values);
+
+    // How many steps after training each row asks about; 0 and below are times inside training. Without a time index
+    // to go by, as many rows as the training series had are the training series itself, and any other number of rows
+    // are the steps that follow it.
+    private int[] StepsAfterTraining(Matrix<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int trained = _trainingSeries.Length;
+        if (HasTimeAxis) return StepsAhead(input);
+        int first = input.Rows == trained ? 1 - trained : 1;
+        return Enumerable.Range(first, input.Rows).ToArray();
+    }
+
+    // For each asked step, the value of `ahead` that many steps after training, or of `inside` at that time in it.
+    private double[] Pick(int[] steps, double[] ahead, double[] inside)
+        => Array.ConvertAll(steps, step => step >= 1 ? ahead[step - 1] : inside[inside.Length - 1 + step]);
+
     /// <summary>
-    /// Generates predictions for the given input data.
+    /// Forecasts the times the rows of the input ask for.
     /// </summary>
-    /// <param name="input">The input features matrix.</param>
-    /// <returns>A vector containing the predicted values.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method generates forecasts for future time periods based on the trained model parameters.
-    /// It applies the exponential smoothing algorithm using the optimized smoothing parameters (alpha, beta, gamma)
-    /// and the initial values for level, trend, and seasonal components.
-    /// </para>
-    /// <para><b>For Beginners:</b> This makes predictions for future time periods.
-    /// 
-    /// After the model is trained:
-    /// - It uses the best alpha, beta, and gamma values it found
-    /// - It starts with the established level, trend, and seasonal patterns
-    /// - It calculates predictions for each requested future time period
-    /// - It updates its components after each prediction to stay accurate
-    /// 
-    /// This is like a weather forecast that uses current conditions and patterns
-    /// to predict what will happen in the coming days.
-    /// </para>
-    /// </remarks>
+    /// <param name="input">
+    /// One row per time. When the first training column numbered the observations, each row's first column is the time it
+    /// asks about; otherwise the rows are the steps that follow the training series, in order.
+    /// </param>
+    /// <returns>One value per row: a forecast, or for a time inside training the one-step prediction made for it.</returns>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        int rows = input.Rows;
-        if (rows <= 0)
-        {
-            return new Vector<T>(Math.Max(rows, 0));
-        }
-
-        // Without a time index to go by, as many rows as the training series had are the training series itself.
-        if (!HasTimeAxis && _fittedValues.Length > 0 && rows == _fittedValues.Length)
-        {
-            return new Vector<T>(_fittedValues);
-        }
-
-        // Each row asks about a time: its own time index when training was given one, otherwise the steps after
-        // training in order. A time inside training gets the one-step prediction made for it during the fit; a
-        // time past the end gets the forecast that many steps ahead of the trained state,
-        // (level + h * trend) combined with the effect of the season the step falls in.
-        // Without a time index the rows are the steps that follow training, in order.
-        int[] ahead = HasTimeAxis ? StepsAhead(input) : Enumerable.Range(1, rows).ToArray();
-        int furthest = 0;
-        foreach (int h in ahead) furthest = Math.Max(furthest, h);
-        double[] state = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _trainedLevel, EsOptions.UseTrend ? _trainedTrend : NumOps.Zero }));
+        HoltWintersEstimation.Fit fit = Trained();
+        int[] steps = StepsAfterTraining(input);
+        if (steps.Length == 0) return Vector<T>.Empty();
         double[] forecast = HoltWintersEstimation.Forecast(
-            state[0], state[1], ArimaEstimation.ToDoubles(_trainedSeasonalFactors), _trainingLength, furthest, _additiveSeasonal);
-        double[] fitted = ArimaEstimation.ToDoubles(_fittedValues);
-        var values = new double[rows];
-        for (int i = 0; i < rows; i++)
-        {
-            int position = _trainingLength - 1 + ahead[i];
-            values[i] = ahead[i] >= 1 ? forecast[ahead[i] - 1]
-                : position >= 0 && position < fitted.Length ? fitted[position]
-                : double.NaN;
-        }
-
-        return ArimaEstimation.ToVector<T>(values);
+            fit.Form, fit.End, _trainingSeries.Length, ArimaEstimation.EnsureHorizon(steps.Max()));
+        return Restored(Pick(steps, forecast, fit.Fitted));
     }
 
     /// <summary>
-    /// Evaluates the model's performance on test data.
+    /// Forecasts the times the rows of the input ask for, with the range each value should fall in.
     /// </summary>
-    /// <param name="xTest">The test input features matrix.</param>
-    /// <param name="yTest">The test target values vector.</param>
-    /// <returns>A dictionary containing various evaluation metrics.</returns>
+    /// <param name="input">One row per time, as for <see cref="Predict"/>.</param>
+    /// <param name="confidence">The share of future values the range should contain, between 0 and 1. Default is 0.95.</param>
+    /// <returns>The forecasts and the lower and upper end of each range.</returns>
     /// <remarks>
     /// <para>
-    /// This method evaluates the model's performance on test data by generating predictions and
-    /// calculating various error metrics. The returned metrics include Mean Squared Error (MSE),
-    /// Root Mean Squared Error (RMSE), and Mean Absolute Percentage Error (MAPE).
+    /// The errors are taken as normal with the variance of the training errors. Without a multiplicative component the
+    /// variance of an error h steps ahead has a closed form (Hyndman et al. 2008, table 6.1), the one statsmodels'
+    /// <c>ETSModel</c> uses; with one, the range is read from 5000 simulated futures, repeatable through the Seed option.
     /// </para>
-    /// <para><b>For Beginners:</b> This measures how accurate the model's predictions are.
-    /// 
-    /// The evaluation:
-    /// - Makes predictions for data the model hasn't seen before
-    /// - Compares these predictions to the actual values
-    /// - Calculates different types of error measurements:
-    ///   - MSE (Mean Squared Error): Average of squared differences
-    ///   - RMSE (Root Mean Squared Error): Square root of MSE, in the same units as your data
-    ///   - MAPE (Mean Absolute Percentage Error): Average percentage difference
-    /// 
-    /// Lower values indicate better performance. For example, a MAPE of 5% means
-    /// predictions are off by 5% on average.
+    /// <para><b>For Beginners:</b> A forecast is never exact. The range says how far off it may be: with 0.95, about 95 of
+    /// 100 future values should fall inside. It widens the further ahead you look.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The confidence is not between 0 and 1.</exception>
+    public (Vector<T> Predictions, Vector<T> LowerBound, Vector<T> UpperBound) PredictWithIntervals(Matrix<T> input, double confidence = 0.95)
+    {
+        double z = NormalDistribution.TwoSidedQuantile(confidence);
+        HoltWintersEstimation.Fit fit = Trained();
+        int[] steps = StepsAfterTraining(input);
+        if (steps.Length == 0) return (Vector<T>.Empty(), Vector<T>.Empty(), Vector<T>.Empty());
+
+        int observed = _trainingSeries.Length;
+        int horizon = ArimaEstimation.EnsureHorizon(steps.Max());
+        double sigma = Math.Sqrt(fit.SumOfSquares / observed);
+        double[] forecast = HoltWintersEstimation.Forecast(fit.Form, fit.End, observed, horizon);
+        double[] below, above;
+        if (fit.Form.IsLinear)
+        {
+            double[] half = Array.ConvertAll(
+                HoltWintersEstimation.RelativeForecastVariance(fit.Form, fit.End, horizon), variance => z * sigma * Math.Sqrt(variance));
+            below = forecast.Zip(half, (value, width) => value - width).ToArray();
+            above = forecast.Zip(half, (value, width) => value + width).ToArray();
+        }
+        else
+        {
+            (below, above) = HoltWintersEstimation.SimulateIntervals(
+                fit.Form, fit.End, observed, horizon, sigma, confidence, SeedOr(0));
+        }
+
+        return (
+            Restored(Pick(steps, forecast, fit.Fitted)),
+            Restored(Pick(steps, below, Array.ConvertAll(fit.Fitted, value => value - z * sigma))),
+            Restored(Pick(steps, above, Array.ConvertAll(fit.Fitted, value => value + z * sigma))));
+    }
+
+    /// <summary>
+    /// Reports how well the model fits its training series: the log-likelihood and the information criteria.
+    /// </summary>
+    /// <returns>The statistics of the fit.</returns>
+    /// <remarks>
+    /// <para>
+    /// The criteria are statsmodels' for the same model: n log(SSE / n) plus the penalty, which leaves out the constant
+    /// n (log 2π + 1) that <see cref="TimeSeriesFitStatistics.LogLikelihood"/> includes. The errors are those on the
+    /// original scale of the series. Compare them between smoothing models only.
     /// </para>
     /// </remarks>
+    public TimeSeriesFitStatistics GetFitStatistics()
+    {
+        HoltWintersEstimation.Fit fit = Trained();
+        double sumOfSquares = fit.SumOfSquares;
+        if (EsOptions.UseBoxCox)
+        {
+            double[] fitted = BoxCoxTransform.Inverse(fit.Fitted, _boxCoxLambda);
+            sumOfSquares = ArimaEstimation.ToDoubles(_trainingSeries).Zip(fitted, (value, predicted) => (value - predicted) * (value - predicted)).Sum();
+        }
+
+        // The smoothing factors and the starting state: a pair for the level, a pair for the trend, one per season, damping.
+        int n = _trainingSeries.Length;
+        int k = 2 + (fit.Form.HasTrend ? 2 : 0) + fit.Form.Period + (fit.Form.DampedTrend ? 1 : 0);
+        double deviance = n * Math.Log(sumOfSquares / n);
+        double aic = deviance + 2.0 * k;
+        double left = n - k - 3.0;
+        return new TimeSeriesFitStatistics(
+            logLikelihood: -0.5 * (deviance + n * (Math.Log(2.0 * Math.PI) + 1.0)),
+            aic: aic,
+            aicc: left > 0.0 ? aic + 2.0 * (k + 2.0) * (k + 3.0) / left : double.PositiveInfinity,
+            bic: deviance + k * Math.Log(n),
+            hqic: double.NaN);
+    }
+
+    /// <inheritdoc/>
     public override Dictionary<string, T> EvaluateModel(Matrix<T> xTest, Vector<T> yTest)
     {
         Vector<T> predictions = Predict(xTest);
-        Dictionary<string, T> metrics = new Dictionary<string, T>();
-
-        // Calculate MSE
         T mse = StatisticsHelper<T>.CalculateMeanSquaredError(predictions, yTest);
-        metrics["MSE"] = mse;
-
-        // Calculate RMSE
-        T rmse = NumOps.Sqrt(mse);
-        metrics["RMSE"] = rmse;
-
-        // Calculate MAPE
-        T mape = StatisticsHelper<T>.CalculateMeanAbsolutePercentageError(predictions, yTest);
-        metrics["MAPE"] = mape;
-
-        return metrics;
+        return new Dictionary<string, T>
+        {
+            ["MSE"] = mse,
+            ["RMSE"] = NumOps.Sqrt(mse),
+            ["MAPE"] = StatisticsHelper<T>.CalculateMeanAbsolutePercentageError(predictions, yTest),
+        };
     }
 
-    /// <summary>
-    /// Serializes the model's core parameters to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <remarks>
-    /// <para>
-    /// This method writes the model's essential parameters to a binary stream, allowing the model
-    /// to be saved to a file or database. The serialized parameters include the smoothing factors
-    /// (alpha, beta, gamma) and the initial values for level, trend, and seasonal components.
-    /// </para>
-    /// <para><b>For Beginners:</b> This saves the model so you can use it later.
-    /// 
-    /// The method:
-    /// - Converts the model's parameters to a format that can be saved
-    /// - Writes these values to a file or database
-    /// - Includes all the information needed to recreate the model exactly
-    /// 
-    /// This is like saving a document so you can open it again later without
-    /// having to start from scratch.
-    /// </para>
-    /// </remarks>
-    private const byte SerializationVersion = 2;
-
-
-
-    /// <summary>
-    /// Deserializes the model's core parameters from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader to read from.</param>
-    /// <remarks>
-    /// <para>
-    /// This method reads the model's essential parameters from a binary stream, allowing a previously
-    /// saved model to be loaded from a file or database. The deserialized parameters include the smoothing
-    /// factors (alpha, beta, gamma) and the initial values for level, trend, and seasonal components.
-    /// </para>
-    /// <para><b>For Beginners:</b> This loads a previously saved model.
-    /// 
-    /// The method:
-    /// - Reads the saved model data from a file or database
-    /// - Converts this data back into the model's parameters
-    /// - Reconstructs the model exactly as it was when saved
-    /// 
-    /// This is like opening a document you previously saved, allowing you
-    /// to continue using the model without having to train it again.
-    /// </para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Resets the model to its initial state.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method resets the exponential smoothing model to its initial state, clearing any learned
-    /// parameters and returning to the initial smoothing factors provided in the options.
-    /// </para>
-    /// <para><b>For Beginners:</b> This resets the model to start fresh.
-    /// 
-    /// Resetting the model:
-    /// - Clears any learning that has happened
-    /// - Returns to the initial settings you provided
-    /// - Allows you to train the model again from scratch
-    /// 
-    /// This is useful if you want to re-train the model with different data
-    /// or if you want to compare different training approaches.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override void Reset()
     {
         base.Reset();
         _alpha = NumOps.Zero;
         _beta = NumOps.Zero;
         _gamma = NumOps.Zero;
+        _phi = NumOps.One;
         _initialValues = Vector<T>.Empty();
-        _trainedLevel = NumOps.Zero;
-        _trainedTrend = NumOps.Zero;
-        _trainedSeasonalFactors = Vector<T>.Empty();
-        _trainingLength = 0;
+        _trainingSeries = Vector<T>.Empty();
+        _boxCoxLambda = 1.0;
     }
 
-    /// <summary>
-    /// Creates a new instance of the exponential smoothing model with the same options.
-    /// </summary>
-    /// <returns>A new instance of the exponential smoothing model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method creates a new instance of the exponential smoothing model with the same configuration
-    /// options as the current instance. This is useful for creating copies or clones of the model.
-    /// </para>
-    /// <para><b>For Beginners:</b> This creates a new copy of the model with the same settings.
-    ///
-    /// Creating a new instance:
-    /// - Makes a fresh copy of the model with the same configuration
-    /// - The new copy hasn't been trained yet
-    /// - You can train and use the copy independently from the original
-    ///
-    /// This is helpful when you want to experiment with different training data
-    /// while preserving your original model.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
-    {
-        return new ExponentialSmoothingModel<T>((ExponentialSmoothingOptions<T>)Options);
-    }
+        => new ExponentialSmoothingModel<T>((ExponentialSmoothingOptions<T>)Options);
 
-    /// <summary>
-    /// Returns metadata about the model, including its type, parameters, and configuration.
-    /// </summary>
-    /// <returns>A ModelMetaData object containing information about the model.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method returns detailed metadata about the exponential smoothing model, including its type,
-    /// current parameters (alpha, beta, gamma, initial values), and configuration options. This metadata
-    /// can be used for model selection, comparison, and documentation purposes.
-    /// </para>
-    /// <para><b>For Beginners:</b> This provides information about your model's settings and state.
-    /// 
-    /// The metadata includes:
-    /// - The type of model (Exponential Smoothing)
-    /// - Current smoothing parameters (alpha, beta, gamma)
-    /// - Initial values for level, trend, and seasonal components
-    /// - Configuration settings from when you created the model
-    /// - A serialized version of the entire model
-    /// 
-    /// This information is useful for:
-    /// - Keeping track of different models you've created
-    /// - Comparing model configurations
-    /// - Documenting which settings worked best
-    /// - Sharing model information with others
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
-        var metadata = new ModelMetadata<T>
+        var info = new Dictionary<string, object>
         {
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                // Include the actual model state variables
-                { "Alpha", Convert.ToDouble(_alpha) },
-                { "Beta", Convert.ToDouble(_beta) },
-                { "Gamma", Convert.ToDouble(_gamma) },
-                { "InitialValues", _initialValues },
-
-                // Include model configuration as well
-                { "InitialAlpha", EsOptions.InitialAlpha },
-                { "InitialBeta", EsOptions.InitialBeta },
-                { "InitialGamma", EsOptions.InitialGamma },
-                { "UseTrend", EsOptions.UseTrend },
-                { "UseSeasonal", EsOptions.UseSeasonal },
-                { "SeasonalPeriod", EsOptions.SeasonalPeriod }
-            },
-            ModelDataProvider = () => SerializeForMetadata()
+            { "Alpha", NumOps.ToDouble(_alpha) },
+            { "Beta", NumOps.ToDouble(_beta) },
+            { "Gamma", NumOps.ToDouble(_gamma) },
+            { "Phi", NumOps.ToDouble(_phi) },
+            { "InitialValues", _initialValues.Clone() },
+            { "TrendComponent", EsOptions.TrendComponent.ToString() },
+            { "DampedTrend", EsOptions.DampedTrend },
+            { "Seasonality", Period == 0 ? "None" : _additiveSeasonal ? "Additive" : "Multiplicative" },
+            { "SeasonalPeriod", Period },
         };
-
-        return metadata;
-    }
-
-    /// <summary>
-    /// Implements the core training logic for the exponential smoothing model.
-    /// </summary>
-    /// <param name="x">The input features matrix (typically time indicators or related variables).</param>
-    /// <param name="y">The target values vector (the time series data to forecast).</param>
-    /// <remarks>
-    /// <para>
-    /// This method contains the implementation details of the training process for the exponential
-    /// smoothing model. It estimates the optimal smoothing parameters and initial values using the
-    /// provided time series data.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is the engine that powers the training process.
-    /// 
-    /// While the public Train method handles input validation and high-level logic,
-    /// this method does the actual work of:
-    /// - Finding the best alpha, beta, and gamma values through grid search
-    /// - Calculating the initial level, trend, and seasonal components
-    /// 
-    /// It's like the detailed work that happens in a car engine when you press
-    /// the accelerator pedal.
-    /// </para>
-    /// </remarks>
-    // How many steps ahead the fitted error looks: the configured horizon, or one season for a seasonal model and
-    // one step otherwise.
-    private int FitHorizon()
-    {
-        if (EsOptions.FitHorizon is int configured)
+        if (IsTrained && _trainingSeries.Length > 0)
         {
-            if (configured < 1)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(ExponentialSmoothingOptions<T>.FitHorizon), configured, "The fit horizon must be at least 1.");
-            }
-
-            return configured;
+            TimeSeriesFitStatistics statistics = GetFitStatistics();
+            info["LogLikelihood"] = statistics.LogLikelihood;
+            info["AIC"] = statistics.Aic;
+            info["AICc"] = statistics.Aicc;
+            info["BIC"] = statistics.Bic;
         }
 
-        return Math.Max(Options.SeasonalPeriod, 1);
-    }
-
-    protected override void TrainCore(Matrix<T> x, Vector<T> y)
-    {
-        // The smoothing factors and the starting level, trend and seasonal factors are chosen together to
-        // minimise the squared forecast error over the series.
-        double[] series = ArimaEstimation.ToDoubles(y);
-        int period = Math.Max(Options.SeasonalPeriod, 0);
-        HoltWintersEstimation.Fit FitWith(bool additive) => HoltWintersEstimation.Estimate(
-            series, EsOptions.UseTrend, period,
-            EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta, EsOptions.InitialGamma,
-            FitHorizon(), additive);
-
-        // A multiplicative season is a share of the level, which has no meaning on a series that reaches zero.
-        bool positive = series.Length > 0;
-        foreach (double value in series) positive &= value > 0.0;
-        HoltWintersEstimation.Fit fit;
-        switch (period > 0 ? EsOptions.Seasonality : AiDotNet.Enums.SeasonalComponent.Multiplicative)
-        {
-            case AiDotNet.Enums.SeasonalComponent.Additive:
-                fit = FitWith(true);
-                break;
-            case AiDotNet.Enums.SeasonalComponent.Multiplicative:
-                if (period > 0 && !positive)
-                {
-                    throw new InvalidOperationException(
-                        "A multiplicative seasonal effect needs a series that stays above zero; this one does not. " +
-                        "Use SeasonalComponent.Additive or SeasonalComponent.Auto.");
-                }
-
-                fit = FitWith(false);
-                break;
-            default:
-                fit = FitWith(true);
-                if (positive)
-                {
-                    var multiplicative = FitWith(false);
-                    if (multiplicative.Score < fit.Score) fit = multiplicative;
-                }
-
-                break;
-        }
-
-        _additiveSeasonal = fit.Additive;
-
-        _alpha = NumOps.FromDouble(fit.Alpha);
-        _beta = NumOps.FromDouble(fit.Beta);
-        _gamma = NumOps.FromDouble(fit.Gamma);
-
-        // [level, trend, seasonal factors...] before the first observation
-        _initialValues = Vector<T>.Concatenate(
-            ArimaEstimation.ToVector<T>(new[] { fit.InitialLevel, fit.InitialTrend }),
-            ArimaEstimation.ToVector<T>(fit.InitialSeasonal));
-        _trainedLevel = NumOps.FromDouble(fit.Level);
-        _trainedTrend = NumOps.FromDouble(fit.Trend);
-        _trainedSeasonalFactors = ArimaEstimation.ToVector<T>(fit.Seasonal);
-        _fittedValues = ArimaEstimation.ToVector<T>(fit.Fitted);
-        _trainingLength = y.Length;
-
-        // Store learned parameters as ModelParameters for GetParameters() / serialization
-        // Layout: [alpha, beta, gamma, level, trend, seasonal_0, seasonal_1, ...]
-        ModelParameters = Vector<T>.Concatenate(
-            new Vector<T>(new[] { _alpha, _beta, _gamma, _trainedLevel, _trainedTrend }),
-            _trainedSeasonalFactors);
+        return new ModelMetadata<T> { AdditionalInfo = info, ModelDataProvider = () => SerializeForMetadata() };
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
@@ -604,52 +429,25 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     private protected override bool LookbackPredictIsForecast => true;
 
     /// <summary>
-    /// Predicts a single value based on the input features vector.
+    /// Predicts one value: the row is read as a single-row input to <see cref="Predict"/>.
     /// </summary>
-    /// <param name="input">One row of the feature matrix <c>Predict</c> takes, with as many values as the training feature matrix had columns (for a model trained on a time index, the one time to predict). It is not a history of values: use <c>Forecast(history, steps)</c> for the values after a history.</param>
+    /// <param name="input">One feature row; its first value is the time when training had a time index.</param>
     /// <returns>The predicted value.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method generates a single forecast value based on the provided input features.
-    /// It uses the trained model parameters (alpha, beta, gamma) and the established level,
-    /// trend, and seasonal components to make the prediction.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is a shortcut for getting just one prediction.
-    /// 
-    /// Instead of making multiple predictions at once, this method:
-    /// - Takes a single set of input features
-    /// - Uses the model's learned patterns
-    /// - Returns a single predicted value
-    /// 
-    /// It's like asking for tomorrow's forecast specifically, rather than
-    /// getting the forecast for the whole week ahead.
-    /// </para>
-    /// </remarks>
     public override T PredictSingle(Vector<T> input)
     {
         ValidateFeatureRow(input);
-        // Create a single-row matrix from the input vector
-        Matrix<T> singleRowMatrix = Matrix<T>.CreateFromVector(input);
-
-        // Use the existing Predict method
-        Vector<T> predictions = Predict(singleRowMatrix);
-
-        // Return the first (and only) prediction
-        if (predictions.Length > 0)
-        {
-            return predictions[0];
-        }
-
-        return NumOps.Zero;
+        return Predict(Matrix<T>.CreateFromVector(input))[0];
     }
 
     /// <summary>
-    /// Forecasts future values by first replaying smoothing updates over the provided
-    /// history to align state, then projecting forward for the requested number of steps.
+    /// Forecasts the values that follow a history, with the fitted smoothing factors.
     /// </summary>
-    /// <param name="history">The historical time series values to align state from.</param>
-    /// <param name="steps">The number of future steps to forecast.</param>
-    /// <returns>A vector of forecasted values.</returns>
+    /// <param name="history">
+    /// The observed values, oldest first. A history that begins with the training series continues from the fitted starting
+    /// state; for any other, the starting level and trend are estimated on it and the fitted seasonal factors are kept.
+    /// </param>
+    /// <param name="steps">The number of values to forecast.</param>
+    /// <returns>The forecasts, 1 to <paramref name="steps"/> steps after the history.</returns>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
         if (!IsTrained)
@@ -667,24 +465,16 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
         }
 
-        // The fitted smoothing factors are kept; the level, trend and seasonal state are the ones this history
-        // leaves, whether or not it is the series the model was fitted on. The forecast then extends that state:
-        // the level moves by the trend each step. (Feeding each forecast back as if it had been observed, as this
-        // did, lets the trend drift away from the fitted one.)
-        // A history as long as the training series starts where training started, so it starts from the fitted
-        // initial state (on the training series itself this is the trained state, and the forecast equals Predict
-        // on the steps after training). Any other history has its starting level and trend estimated afresh.
-        double[] factors = ArimaEstimation.ToDoubles(new Vector<T>(new[] { _alpha, _beta, _gamma }));
-        double[] initial = ArimaEstimation.ToDoubles(_initialValues);
-        double[] fittedSeasonal = initial.Length > 2 ? initial.Skip(2).ToArray() : Array.Empty<double>();
-        var state = history.Length == _trainingLength && initial.Length >= 2
-            ? HoltWintersEstimation.StateFrom(
-                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
-                initial[0], initial[1], fittedSeasonal, _additiveSeasonal)
-            : HoltWintersEstimation.StateAfter(
-                ArimaEstimation.ToDoubles(history), factors[0], factors[1], factors[2], EsOptions.UseTrend,
-                Math.Max(Options.SeasonalPeriod, 0), fittedSeasonal, FitHorizon(), _additiveSeasonal);
-        return ArimaEstimation.ToVector<T>(
-            HoltWintersEstimation.Forecast(state.Level, state.Trend, state.Seasonal, history.Length, steps, _additiveSeasonal));
+        double[] values = ArimaEstimation.ToDoubles(history);
+        EnsureFinite(values, nameof(history));
+        if (EsOptions.UseBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
+        HoltWintersForm form = Form(_additiveSeasonal);
+        double[] transformed = Transformed(values);
+        bool continues = _trainingSeries.Length > 0 && values.Length >= _trainingSeries.Length
+            && values.Take(_trainingSeries.Length).SequenceEqual(ArimaEstimation.ToDoubles(_trainingSeries));
+        HoltWintersEstimation.Fit fit = continues
+            ? HoltWintersEstimation.StateFrom(transformed, form, Start())
+            : HoltWintersEstimation.StateAfter(transformed, form, Start(), EsOptions.FitHorizon);
+        return Restored(HoltWintersEstimation.Forecast(form, fit.End, values.Length, steps));
     }
 }

@@ -77,8 +77,7 @@ public class AirlinePassengersForecastTests
         var (x, y) = TrainingData();
         var model = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>
         {
-            UseTrend = true,
-            UseSeasonal = false,
+            TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
         });
         model.Train(x, y);
 

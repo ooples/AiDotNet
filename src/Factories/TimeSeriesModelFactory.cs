@@ -171,28 +171,27 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.ExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
                 SeasonalPeriod = options.SeasonalPeriod,
-                UseTrend = options.IncludeTrend
+                Seasonality = options.SeasonalPeriod >= 2 ? AiDotNet.Enums.SeasonalComponent.Auto : null,
+                TrendComponent = options.IncludeTrend ? AiDotNet.Enums.TrendComponent.Additive : AiDotNet.Enums.TrendComponent.None
             },
 
             TimeSeriesModelType.SimpleExponentialSmoothing when options is ExponentialSmoothingOptions<T> => options,
             TimeSeriesModelType.SimpleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = false,
-                UseSeasonal = false
+                TrendComponent = AiDotNet.Enums.TrendComponent.None,
             },
 
             TimeSeriesModelType.DoubleExponentialSmoothing when options is ExponentialSmoothingOptions<T> => options,
             TimeSeriesModelType.DoubleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = true,
-                UseSeasonal = false
+                TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             },
 
             TimeSeriesModelType.TripleExponentialSmoothing when options is ExponentialSmoothingOptions<T> => options,
             TimeSeriesModelType.TripleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = true,
-                UseSeasonal = true,
+                TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
+                Seasonality = AiDotNet.Enums.SeasonalComponent.Auto,
                 SeasonalPeriod = options.SeasonalPeriod > 0 ? options.SeasonalPeriod : 12
             },
 
@@ -232,18 +231,16 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.ExponentialSmoothing => new ExponentialSmoothingOptions<T>(),
             TimeSeriesModelType.SimpleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = false,
-                UseSeasonal = false
+                TrendComponent = AiDotNet.Enums.TrendComponent.None,
             },
             TimeSeriesModelType.DoubleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = true,
-                UseSeasonal = false
+                TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
             },
             TimeSeriesModelType.TripleExponentialSmoothing => new ExponentialSmoothingOptions<T>
             {
-                UseTrend = true,
-                UseSeasonal = true,
+                TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
+                Seasonality = AiDotNet.Enums.SeasonalComponent.Auto,
                 SeasonalPeriod = 12  // Default to monthly seasonality
             },
             TimeSeriesModelType.StateSpace => new StateSpaceModelOptions<T>(),

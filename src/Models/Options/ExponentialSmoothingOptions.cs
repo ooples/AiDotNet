@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -56,7 +58,7 @@ public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
     /// For example, if your sales data has been increasing by 5% each month but suddenly starts increasing
     /// by 10% each month, a higher beta value would make the model recognize and adapt to this change in
     /// trend more quickly. Lower values create more stable trend estimates that don't change dramatically
-    /// with short-term fluctuations. This is only used when <see cref="UseTrend"/> is set to true.</para>
+    /// with short-term fluctuations. This is only used when <see cref="TrendComponent"/> is set.</para>
     /// </remarks>
     public double InitialBeta { get; set; } = 0.1;
 
@@ -75,46 +77,35 @@ public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
     /// effects. For example, if your retail business always had a December sales spike of 50% but this year
     /// it's 70%, a higher gamma value would make the model adjust its seasonal expectations more quickly.
     /// Lower values create more stable seasonal estimates that don't change dramatically with one unusual
-    /// season. This is only used when <see cref="UseSeasonal"/> is set to true.</para>
+    /// season. This is only used when <see cref="Seasonality"/> is set.</para>
     /// </remarks>
     public double InitialGamma { get; set; } = 0.1;
 
     /// <summary>
-    /// Gets or sets whether to include a trend component in the exponential smoothing model.
+    /// Gets or sets whether the model has a trend, and how the trend combines with the level.
     /// </summary>
-    /// <value>True to include a trend component, defaulting to true.</value>
+    /// <value>
+    /// <see cref="AiDotNet.Enums.TrendComponent.None"/> by default, as statsmodels' <c>ExponentialSmoothing(trend=None)</c>.
+    /// </value>
     /// <remarks>
-    /// <para>
-    /// When enabled, the model will account for trends in the data (consistent upward or downward movement).
-    /// This corresponds to using either Simple Exponential Smoothing (when false) or Holt's Linear Method
-    /// (when true).
-    /// </para>
-    /// <para><b>For Beginners:</b> This determines whether the model should look for and predict continuing
-    /// upward or downward movement in your data. With the default value of true, the model will identify
-    /// trends (like steadily increasing sales or gradually decreasing costs) and use them in predictions.
-    /// If your data doesn't show clear directional movement over time, or if you want simpler predictions
-    /// that don't assume trends will continue, you might set this to false.</para>
+    /// <para><b>For Beginners:</b> Without a trend the forecast is flat. An additive trend rises or falls by a fixed
+    /// amount each step (Holt's method); a multiplicative one grows by a fixed percentage and needs a series that stays
+    /// above zero.</para>
     /// </remarks>
-    public bool UseTrend { get; set; } = true;
+    [PaperDefault(AiDotNet.Enums.TrendComponent.None, Source = "statsmodels 0.15.0, holtwinters.ExponentialSmoothing: trend=None")]
+    public AiDotNet.Enums.TrendComponent TrendComponent { get; set; } = AiDotNet.Enums.TrendComponent.None;
 
     /// <summary>
-    /// Gets or sets whether to include a seasonal component in the exponential smoothing model.
+    /// Gets or sets whether the trend fades out as the forecast looks further ahead.
     /// </summary>
-    /// <value>True to include a seasonal component, defaulting to false.</value>
+    /// <value>False by default, as statsmodels' <c>damped_trend</c>.</value>
     /// <remarks>
-    /// <para>
-    /// When enabled, the model will account for seasonal patterns in the data (regular fluctuations that
-    /// repeat at fixed intervals). This corresponds to using Holt-Winters' Method when both trend and
-    /// seasonality are enabled.
-    /// </para>
-    /// <para><b>For Beginners:</b> This determines whether the model should look for and predict repeating
-    /// patterns in your data. With the default value of false, the model ignores potential seasonal effects.
-    /// If your data has regular patterns that repeat (like higher sales every December, or higher website
-    /// traffic every weekend), you should set this to true. You'll also need to specify the seasonal period
-    /// in the base <see cref="TimeSeriesRegressionOptions{T}.SeasonalPeriod"/> property (like 12 for monthly
-    /// data with yearly patterns, or 7 for daily data with weekly patterns).</para>
+    /// <para>The damping factor is estimated with the smoothing factors, between 0.8 and 0.995. Needs a trend.</para>
+    /// <para><b>For Beginners:</b> Growth rarely continues for ever. A damped trend flattens out over time, which often
+    /// makes long forecasts more accurate.</para>
     /// </remarks>
-    public bool UseSeasonal { get; set; } = false;
+    [PaperDefault(false, Source = "statsmodels 0.15.0, holtwinters.ExponentialSmoothing: damped_trend=False")]
+    public bool DampedTrend { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the step size for grid search when optimizing smoothing parameters.
@@ -138,45 +129,58 @@ public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets how many steps ahead the forecast error that the fit minimises looks.
     /// </summary>
-    /// <value>
-    /// The number of steps, at least 1; or null to choose from the model: one full season when a seasonal period
-    /// is set, one step otherwise. Default is null.
-    /// </value>
+    /// <value>The number of steps, at least 1. Default is 1, the criterion statsmodels minimises.</value>
     /// <remarks>
     /// <para>
     /// The smoothing factors and the starting state are chosen to minimise the squared error of the forecasts 1
-    /// to this many steps ahead, made from every point of the training series. At 1 this is the classical
-    /// one-step-ahead criterion.
+    /// to this many steps ahead, made from every point of the training series.
     /// </para>
     /// <para>
     /// A seasonal model has two very different ways to predict the next observation well: a smooth level with a
     /// seasonal shape, or a level that jumps to each new observation. One step ahead they fit almost equally;
-    /// the second forecasts a season ahead far worse. Scoring a whole season tells them apart. On the monthly
-    /// airline passengers series the one-step fit has a 24-month error of 10.0% and the one-season fit 6.8%.
+    /// the second can forecast a season ahead far worse. Setting this to one season tells them apart.
     /// </para>
-    /// <para><b>For Beginners:</b> This decides what "a good fit" means while the model learns.
-    ///
-    /// - 1: the model is tuned to predict the very next value
-    /// - 12 (for monthly data with a yearly pattern): the model is tuned to predict the whole next year
-    ///
-    /// Leave it unset unless you know the horizon you care about; set it to that horizon if you do.
-    /// </para>
+    /// <para><b>For Beginners:</b> This decides what "a good fit" means while the model learns: 1 tunes it to predict the
+    /// very next value, 12 (for monthly data) to predict the whole next year.</para>
     /// <para><b>Reference:</b> Hyndman, Koehler, Ord and Snyder, "Forecasting with Exponential Smoothing"
     /// (2008), section 5.2 (the average mean squared error criterion).</para>
     /// </remarks>
-    public int? FitHorizon { get; set; }
+    [PaperDefault(1, Source = "statsmodels 0.15.0, holtwinters.ExponentialSmoothing: fit() minimises the one-step squared error")]
+    public int FitHorizon { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets how the seasonal effect combines with the level when <see cref="UseSeasonal"/> is set.
+    /// Gets or sets whether the model has a season of <see cref="TimeSeriesRegressionOptions{T}.SeasonalPeriod"/> steps, and
+    /// how it combines with the level.
     /// </summary>
     /// <value>
-    /// <see cref="AiDotNet.Enums.SeasonalComponent.Auto"/> by default: both forms are fitted where the series
-    /// stays above zero and the one with the smaller forecast error is kept; a series that touches zero or goes
-    /// below it is fitted with an additive effect.
+    /// Null by default: no season, as statsmodels' <c>seasonal=None</c>.
+    /// <see cref="AiDotNet.Enums.SeasonalComponent.Auto"/> fits both forms where the series stays above zero and keeps the
+    /// one with the smaller forecast error.
     /// </value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Leave this on Auto unless you know the pattern: a seasonal swing of a fixed
-    /// size is additive, one that grows with the series is multiplicative.</para>
+    /// <para><b>For Beginners:</b> Set this, and the seasonal period, when your data has a pattern that repeats: 12 for
+    /// monthly data with a yearly pattern, 7 for daily data with a weekly one. A seasonal swing of a fixed size is
+    /// additive; one that grows with the series is multiplicative.</para>
     /// </remarks>
-    public AiDotNet.Enums.SeasonalComponent Seasonality { get; set; } = AiDotNet.Enums.SeasonalComponent.Auto;
+    public AiDotNet.Enums.SeasonalComponent? Seasonality { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the series is Box-Cox transformed before the fit and the forecasts transformed back.
+    /// </summary>
+    /// <value>False by default, as statsmodels' <c>use_boxcox</c>. Needs a series that stays above zero.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> When the ups and downs of a series grow with its size, this evens them out first, which
+    /// makes the series easier to model.</para>
+    /// </remarks>
+    [PaperDefault(false, Source = "statsmodels 0.15.0, holtwinters.ExponentialSmoothing: use_boxcox=False")]
+    public bool UseBoxCox { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets the Box-Cox exponent used when <see cref="UseBoxCox"/> is set.
+    /// </summary>
+    /// <value>
+    /// Null by default: the exponent is estimated by maximum likelihood, as <c>scipy.stats.boxcox</c> does for statsmodels.
+    /// 0 is the logarithm and 1 leaves the shape of the series unchanged.
+    /// </value>
+    public double? BoxCoxLambda { get; set; }
 }
