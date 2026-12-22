@@ -103,14 +103,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var data = new GraphTrainingSet<T>(
             graphs, options, network.ModelSeed, options.HideHeldOutNodes ?? network.HidesHeldOutNodes,
             network.PredictsWholeGraphs, graphLabels, network.GraphForSampling);
-        int graphBatchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
-        long? maxSteps = ApplyTrainingLength(optimizer.GetOptions(), data.StepsPerEpoch(graphBatchSize), lengthSetElsewhere: false);
+        long? maxSteps = ApplyTrainingLength(
+            optimizer.GetOptions(), data.StepsPerEpoch(GraphBatchSize), lengthSetElsewhere: SearchesTrainingLength);
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
             options.NeighborSampleSizes ?? network.DefaultNeighborSampleSizes ?? [-1], network.GraphLayerCount);
+        // A layer without a seed of its own gets one here, so that its dropout can be repeated too.
+        ConfigureStochasticStreams(distBackend: null, data.Seed);
 
-        var optimizationResult = TrainOnGraphs(
-            model, network, data, optimizer, graphBatchSize, neighborsPerHop, maxSteps, cancellationToken,
-            out bool stoppedEarly, out string? stopReason);
+        var training = new GraphTraining(model, network, data, optimizer, gradientOptimizer, neighborsPerHop, maxSteps, cancellationToken);
+        var record = new GraphTrainingRecord(_experimentTracker, training, options);
+        OptimizationResult<T, TInput, TOutput> optimizationResult;
+        HyperparameterOptimizationResult<T>? search;
+        try
+        {
+            search = SearchGraphHyperparameters(training, record);
+            optimizationResult = TrainOnGraphs(training, record);
+            record.Complete(optimizationResult);
+        }
+        catch (Exception ex)
+        {
+            record.Fail(ex);
+            throw;
+        }
 
         var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(new AiModelResultOptions<T, TInput, TOutput>
         {
@@ -137,8 +151,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             HybridGraphRetriever = _hybridGraphRetriever,
             MemoryConfig = _memoryConfig,
             TrainingMonitor = _trainingMonitor,
-            EarlyStopTriggered = stoppedEarly,
-            StopReason = stopReason,
+            EarlyStopTriggered = record.StoppedEarly,
+            StopReason = record.StopReason,
+            ExperimentId = record.ExperimentId,
+            ExperimentRunId = record.RunId,
+            CheckpointManager = _checkpointManager,
+            CheckpointPath = record.CheckpointId,
+            TrainingMetricsHistory = record.History,
+            HyperparameterOptimizationResult = search,
+            HyperparameterTrialId = search?.BestTrial?.TrialNumber,
+            Hyperparameters = search?.BestParameters,
             WeightStreamingReport = BuildWeightStreamingReport(),
             ProfilingReport = profilerSession?.GetReport(),
         }));
@@ -149,65 +171,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return result;
     }
 
-    private OptimizationResult<T, TInput, TOutput> TrainOnGraphs(
-        IFullModel<T, TInput, TOutput> model,
-        IGraphTrainable<T> network,
-        GraphTrainingSet<T> data,
-        IOptimizer<T, TInput, TOutput> optimizer,
-        int graphBatchSize,
-        int[] neighborsPerHop,
-        long? maxSteps,
-        CancellationToken cancellationToken,
-        out bool stoppedEarly,
-        out string? stopReason)
+    // Graphs per step when there are several. Read again for every run, because a search can change it.
+    private int GraphBatchSize => ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
+
+    private OptimizationResult<T, TInput, TOutput> TrainOnGraphs(GraphTraining training, GraphTrainingRecord record)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int epochs = optimizer.GetOptions().MaxIterations;
-
-        Tensor<T> Predict(Tensor<T> features, Tensor<T> graph)
-        {
-            network.UseGraph(graph);
-            return network.Predict(features);
-        }
-
-        T ValidationLoss()
-        {
-            var (_, labels, predictions) = data.Evaluate(GraphSplit.Validation, Predict);
-            return network.LossOf(predictions, labels);
-        }
-
+        var data = training.Data;
+        int epochs = training.Epochs(GraphBatchSize);
         string? monitorSession = null;
         EpochProgressBridge? bridge = null;
-        int steps = 0;
+        int steps;
         try
         {
             if (_trainingCallbacks.Count > 0 || _trainingMonitor is not null || _configuredStoppingCriterion is not null)
             {
-                monitorSession = _trainingMonitor?.StartSession($"{ModelName(model)}-graph-training");
-                bridge = new EpochProgressBridge(this, monitorSession, cancellationToken, epochs, numOps.Zero);
+                monitorSession = _trainingMonitor?.StartSession($"{ModelName(training.Model)}-graph-training");
+                bridge = new EpochProgressBridge(
+                    this, monitorSession, training.CancellationToken, epochs, MathHelper.GetNumericOperations<T>().Zero);
                 InvokeTrainingCallbacksBegin(epochs);
             }
 
-            var run = new DirectTrainingRun(
-                this, model, network, optimizer, evaluationData: null, bridge, data.HasValidation ? ValidationLoss : null);
-            for (int epoch = 0; epoch < epochs && !(steps >= maxSteps); epoch++)
-            {
-                T lossSum = numOps.Zero;
-                int batches = 0;
-                foreach (var batch in data.Batches(graphBatchSize, neighborsPerHop))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes, batch.IsSampled);
-                    lossSum = numOps.Add(lossSum, network.GetLastLoss());
-                    batches++;
-                    if (++steps >= maxSteps) break;
-                }
-
-                T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
-                if (!run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
-            }
-
-            run.Finish();
+            record.LogOptimizer(training.Optimizer.GetOptions(), epochs);
+            steps = RunGraphEpochs(training, epochs, bridge, record);
         }
         finally
         {
@@ -221,17 +206,271 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        stoppedEarly = bridge?.EarlyStopTriggered ?? false;
-        stopReason = bridge?.StopReason;
+        record.StoppedEarly = bridge?.EarlyStopTriggered ?? false;
+        record.StopReason = bridge?.StopReason;
 
-        var result = new OptimizationResult<T, TInput, TOutput> { BestSolution = model, Iterations = steps };
-        result.TrainingResult = ScoreSplit(data.Evaluate(GraphSplit.Training, Predict));
-        if (data.HasValidation) result.ValidationResult = ScoreSplit(data.Evaluate(GraphSplit.Validation, Predict));
-        if (data.HasTest) result.TestResult = ScoreSplit(data.Evaluate(GraphSplit.Test, Predict));
+        var result = new OptimizationResult<T, TInput, TOutput> { BestSolution = training.Model, Iterations = steps };
+        result.TrainingResult = ScoreSplit(data.Evaluate(GraphSplit.Training, training.Predict));
+        if (data.HasValidation) result.ValidationResult = ScoreSplit(data.Evaluate(GraphSplit.Validation, training.Predict));
+        if (data.HasTest) result.TestResult = ScoreSplit(data.Evaluate(GraphSplit.Test, training.Predict));
 
         // Predictions continue on the training graph. After several graphs there is none to continue on.
-        network.UseGraph(data.SingleGraph);
+        training.Network.UseGraph(data.SingleGraph);
         return result;
+    }
+
+    /// <summary>Trains for up to <paramref name="epochs"/> epochs and leaves the model at the epoch the build returns.</summary>
+    /// <param name="training">What to train.</param>
+    /// <param name="epochs">The most epochs to train for.</param>
+    /// <param name="bridge">Reports epochs to the callbacks and the monitor, or null without any.</param>
+    /// <param name="record">Tracks the run and its checkpoints, or null for a trial of a search.</param>
+    /// <returns>The number of optimizer steps.</returns>
+    private int RunGraphEpochs(GraphTraining training, int epochs, EpochProgressBridge? bridge, GraphTrainingRecord? record)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var network = training.Network;
+        int graphBatchSize = GraphBatchSize;
+        int steps = 0;
+        int savedAtStep = -1;
+
+        // The run's scoring, the tracker and the checkpoints share one validation pass per epoch.
+        T validationLoss = numOps.Zero;
+        bool validated = false;
+        T ValidationLoss()
+        {
+            if (!validated) validationLoss = training.ValidationLoss();
+            validated = true;
+            return validationLoss;
+        }
+
+        var run = new DirectTrainingRun(
+            this, training.Model, network, training.Optimizer, evaluationData: null, bridge,
+            training.Data.HasValidation ? ValidationLoss : null);
+        bool records = record is not null && (record.IsTracked || _checkpointManager is not null);
+        // The manager counts steps since its last save, which may have been in an earlier build.
+        if (record is not null) _checkpointManager?.UpdateAutoSaveState(0);
+        var metrics = new Dictionary<string, T>();
+        int epoch = 0;
+        for (bool goesOn = true; goesOn && epoch < epochs && !(steps >= training.MaxSteps); epoch++)
+        {
+            T lossSum = numOps.Zero;
+            int batches = 0;
+            foreach (var batch in training.Data.Batches(epoch, graphBatchSize, training.NeighborsPerHop))
+            {
+                training.CancellationToken.ThrowIfCancellationRequested();
+                network.TrainOnGraphStep(batch.Features, batch.Graph, batch.Labels, batch.LabelledRows, batch.Sizes, batch.IsSampled);
+                lossSum = numOps.Add(lossSum, network.GetLastLoss());
+                batches++;
+                if (++steps >= training.MaxSteps) break;
+            }
+
+            T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
+            validated = false;
+            goesOn = run.EndEpoch(epoch, meanLoss, () => meanLoss);
+            if (!records || record is null) continue;
+
+            metrics = StreamingCheckpointMetrics(
+                meanLoss, training.Data.HasValidation, training.Data.HasValidation ? ValidationLoss() : default);
+            record.LogEpoch(epoch, metrics);
+            if (SaveGraphCheckpoint(training, epoch + 1, steps, metrics, always: false) is { } saved)
+            {
+                record.CheckpointId = saved;
+                savedAtStep = steps;
+            }
+        }
+
+        // The last state, before the best epoch's weights come back, so that the weights and the optimizer's state match.
+        if (record is not null && savedAtStep != steps)
+            record.CheckpointId = SaveGraphCheckpoint(training, epoch, steps, metrics, always: true) ?? record.CheckpointId;
+        run.Finish();
+        return steps;
+    }
+
+    /// <summary>
+    /// Saves the state after an epoch when the checkpoint manager's own rules ask for it, or always.
+    /// </summary>
+    /// <returns>The checkpoint's id, or null when nothing was saved.</returns>
+    private string? SaveGraphCheckpoint(
+        GraphTraining training, int epochsDone, int steps, Dictionary<string, T> metrics, bool always)
+    {
+        if (_checkpointManager is not { } manager) return null;
+        var (metricValue, minimizeMetric) = ResolveAutoCheckpointMetric(metrics);
+        if (!always && !manager.ShouldAutoSaveCheckpoint(steps, metricValue, minimizeMetric)) return null;
+
+        var metadata = new Dictionary<string, object>
+        {
+            ["graph_epochs_done"] = epochsDone,
+            ["graph_steps_done"] = steps,
+            ["graph_data_seed"] = training.Data.Seed,
+        };
+        AddStochasticCheckpointState(metadata, distBackend: null);
+        string id = manager.SaveCheckpoint(training.Model, training.Optimizer, epochsDone, steps, metrics, metadata);
+        manager.UpdateAutoSaveState(steps, metricValue, minimizeMetric);
+        return id;
+    }
+
+    /// <summary>What a run on graphs trains, with which data and optimizer.</summary>
+    private sealed class GraphTraining(
+        IFullModel<T, TInput, TOutput> model,
+        IGraphTrainable<T> network,
+        GraphTrainingSet<T> data,
+        IOptimizer<T, TInput, TOutput> optimizer,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gradientOptimizer,
+        int[] neighborsPerHop,
+        long? maxSteps,
+        CancellationToken cancellationToken)
+    {
+        internal IFullModel<T, TInput, TOutput> Model { get; } = model;
+
+        /// <summary>The same model, as its steps are called.</summary>
+        internal IGraphTrainable<T> Network { get; } = network;
+
+        internal GraphTrainingSet<T> Data { get; } = data;
+
+        internal IOptimizer<T, TInput, TOutput> Optimizer { get; } = optimizer;
+
+        /// <summary>The same optimizer, as the network takes it.</summary>
+        internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GradientOptimizer { get; } = gradientOptimizer;
+
+        internal int[] NeighborsPerHop { get; } = neighborsPerHop;
+
+        /// <summary>The steps the model's paper trains for, or null when epochs decide.</summary>
+        internal long? MaxSteps { get; } = maxSteps;
+
+        internal CancellationToken CancellationToken { get; } = cancellationToken;
+
+        /// <summary>The epochs of a run: the optimizer's, or enough for the steps of the paper.</summary>
+        internal int Epochs(int graphBatchSize)
+        {
+            if (MaxSteps is not long steps) return Optimizer.GetOptions().MaxIterations;
+            long perEpoch = Math.Max(1, Data.StepsPerEpoch(graphBatchSize));
+            return (int)Math.Min(int.MaxValue, (steps + perEpoch - 1) / perEpoch);
+        }
+
+        internal Tensor<T> Predict(Tensor<T> features, Tensor<T> graph)
+        {
+            Network.UseGraph(graph);
+            return Network.Predict(features);
+        }
+
+        internal T ValidationLoss()
+        {
+            var (_, labels, predictions) = Data.Evaluate(GraphSplit.Validation, Predict);
+            return Network.LossOf(predictions, labels);
+        }
+    }
+
+    /// <summary>What a build reports about a run on graphs, and the tracked experiment it logs to when there is a tracker.</summary>
+    private sealed class GraphTrainingRecord
+    {
+        private readonly IExperimentRun<T>? _run;
+
+        internal GraphTrainingRecord(IExperimentTracker<T>? tracker, GraphTraining training, GraphTrainingOptions options)
+        {
+            if (tracker is null) return;
+            string model = ModelName(training.Model);
+            string optimizer = ModelName(training.Optimizer);
+            var started = DateTime.UtcNow;
+            ExperimentId = tracker.CreateExperiment(
+                name: "graph-training",
+                description: $"Training {model} on graphs",
+                tags: new Dictionary<string, string>
+                {
+                    ["model_type"] = model, ["optimizer_type"] = optimizer, ["framework"] = "AiDotNet",
+                });
+            _run = tracker.StartRun(
+                experimentId: ExperimentId,
+                runName: $"run-{started:yyyyMMdd-HHmmss}",
+                tags: new Dictionary<string, string> { ["start_time"] = started.ToString("O") });
+            RunId = _run.RunId;
+
+            var data = training.Data;
+            var (trainingSize, validationSize, testSize) = data.SplitSizes;
+            string items = data.HasSeveralGraphs ? "graphs" : "nodes";
+            _run.LogParameters(new Dictionary<string, object>
+            {
+                ["model_type"] = model,
+                ["optimizer_type"] = optimizer,
+                [$"training_{items}"] = trainingSize,
+                [$"validation_{items}"] = validationSize,
+                [$"test_{items}"] = testSize,
+                ["feature_count"] = data.FeatureCount,
+                ["output_count"] = data.OutputCount,
+                ["seed"] = data.Seed,
+                ["shuffle"] = options.Shuffle != false,
+                ["hide_held_out_nodes"] = options.HideHeldOutNodes ?? training.Network.HidesHeldOutNodes,
+            });
+            if (options.NodeBatchSize is not int nodeBatchSize) return;
+            _run.LogParameter("node_batch_size", nodeBatchSize);
+            _run.LogParameter("neighbor_sample_sizes", string.Join(",", training.NeighborsPerHop));
+        }
+
+        internal bool IsTracked => _run is not null;
+
+        internal string? ExperimentId { get; }
+
+        internal string? RunId { get; }
+
+        internal string? CheckpointId { get; set; }
+
+        internal bool StoppedEarly { get; set; }
+
+        internal string? StopReason { get; set; }
+
+        /// <summary>The losses of each epoch, or null when nothing asked for them.</summary>
+        internal Dictionary<string, List<double>>? History { get; private set; }
+
+        internal void LogEpoch(int epoch, Dictionary<string, T> metrics)
+        {
+            _run?.LogMetrics(metrics, step: epoch + 1);
+            History ??= metrics.Keys.ToDictionary(name => name, _ => new List<double>());
+            var numOps = MathHelper.GetNumericOperations<T>();
+            foreach (var metric in metrics) History[metric.Key].Add(numOps.ToDouble(metric.Value));
+        }
+
+        internal void LogTrial(int trial, Dictionary<string, object> values, T validationLoss)
+        {
+            if (_run is null) return;
+            foreach (var value in values) _run.LogParameter($"hpo_trial_{trial}_{value.Key}", value.Value);
+            _run.LogMetric("hpo_validation_loss", validationLoss, step: trial);
+        }
+
+        internal void LogBest(int trial, Dictionary<string, object> values)
+        {
+            if (_run is null) return;
+            _run.LogParameter("best_trial", trial);
+            foreach (var value in values) _run.LogParameter($"best_{value.Key}", value.Value);
+        }
+
+        internal void LogOptimizer(OptimizationAlgorithmOptions<T, TInput, TOutput> options, int epochs)
+            => _run?.LogParameters(new Dictionary<string, object>
+            {
+                ["max_iterations"] = epochs,
+                ["initial_learning_rate"] = options.InitialLearningRate,
+                ["use_early_stopping"] = options.UseEarlyStopping,
+                ["early_stopping_patience"] = options.EarlyStoppingPatience,
+            });
+
+        internal void Complete(OptimizationResult<T, TInput, TOutput> result)
+        {
+            if (_run is null) return;
+            var scores = new Dictionary<string, T>();
+            void Add(string split, ErrorStats<T>? errors)
+            {
+                if (errors is null) return;
+                scores[$"{split}_rmse"] = errors.RMSE;
+                scores[$"{split}_mae"] = errors.MAE;
+                scores[$"{split}_mse"] = errors.MSE;
+            }
+
+            Add("training", result.TrainingResult.ErrorStats);
+            Add("validation", result.ValidationResult.ErrorStats);
+            Add("test", result.TestResult.ErrorStats);
+            _run.LogMetrics(scores, step: result.Iterations);
+            _run.Complete();
+        }
+
+        internal void Fail(Exception error) => _run?.Fail(error.Message);
     }
 
     private static OptimizationResult<T, TInput, TOutput>.DatasetResult ScoreSplit(
@@ -277,7 +516,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Refuse(_continualLearningEnabled, nameof(ConfigureContinualLearning));
         Refuse(_configuredActiveLearningStrategy is not null, nameof(ConfigureActiveLearning));
         Refuse(_configuredQueryStrategy is not null, nameof(ConfigureQueryStrategy));
-        Refuse(_hyperparameterOptimizer is not null, nameof(ConfigureHyperparameterOptimizer));
         Refuse(_autoMLModel is not null || _autoMLOptions is not null, nameof(ConfigureAutoML));
 
         Refuse(_preprocessingPipeline is not null, nameof(ConfigurePreprocessing) + " (transform the node features before creating the loader)");
@@ -301,8 +539,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Refuse(_configuredAdversarialAttack is not null, nameof(ConfigureAdversarialAttack));
         Refuse(_configuredCertifiedDefense is not null, nameof(ConfigureCertifiedDefense));
 
-        Refuse(_checkpointManager is not null, nameof(ConfigureCheckpointManager));
-        Refuse(_experimentTracker is not null, nameof(ConfigureExperimentTracker));
         Refuse(_modelRegistry is not null, nameof(ConfigureModelRegistry));
         Refuse(_dataVersionControl is not null, nameof(ConfigureDataVersionControl));
         Refuse(IsLossAttributionRequested, nameof(ConfigureProfiling) + " with loss attribution");
