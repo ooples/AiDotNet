@@ -661,8 +661,20 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 continue;
             }
 
-            // Create quantile-based bin edges
             var edges = new List<T>();
+            if (numUnique <= numBins)
+            {
+                // Room for a bin per distinct value, as in InterpretML. Quantiles would merge the rarer ones.
+                for (int i = 1; i < values.Count; i++)
+                {
+                    if (values[i] != values[i - 1]) edges.Add(NumOps.FromDouble(values[i]));
+                }
+
+                _binEdges.Add(new Vector<T>(edges));
+                continue;
+            }
+
+            // Create quantile-based bin edges
             for (int b = 1; b < numBins; b++)
             {
                 int idx = (int)((double)b / numBins * values.Count);
