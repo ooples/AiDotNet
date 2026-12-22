@@ -6,6 +6,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -40,14 +41,20 @@ public class DistillationOptionTechniqueTests
 
         public int OutputDimension => _logits.Length;
 
-        public Tensor<double> GetLogits(Tensor<double> input) => Repeat(_logits, input.Rank > 1 ? input.Shape[0] : 1);
+        public int Calls { get; private set; }
+
+        public Tensor<double> GetLogits(Tensor<double> input)
+        {
+            Calls++;
+            return Repeat(_logits, input.Rank > 1 ? input.Shape[0] : 1);
+        }
     }
 
-    private static Tensor<double> Repeat(double[] row, int rows)
+    private static Tensor<double> Repeat(double[] row, int rows, int[]? shape = null)
     {
         var values = new double[rows * row.Length];
         for (int i = 0; i < rows; i++) Array.Copy(row, 0, values, i * row.Length, row.Length);
-        return new Tensor<double>(values, new[] { rows, row.Length });
+        return new Tensor<double>(values, new[] { rows }.Concat(shape ?? new[] { row.Length }).ToArray());
     }
 
     private static KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Options(double alpha) => new()
@@ -58,13 +65,27 @@ public class DistillationOptionTechniqueTests
         UseEarlyStopping = false,
     };
 
-    /// <summary>Distills a fresh, identically initialized student and returns the loss of each epoch.</summary>
+    /// <summary>Distills a fresh, identically initialized student for every epoch and returns the loss of each.</summary>
     private static async Task<double[]> EpochLosses(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label)
     {
-        var losses = new List<double>();
-        kd.OnEpochComplete = (_, loss) => losses.Add(loss);
-        var student = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+        var run = await Distill(streaming, kd, label);
+        Assert.Equal(Epochs, run.Losses.Count);
+        return run.Losses.ToArray();
+    }
+
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(
+        double[] label, double[] row, int[] shape) => new(
+        sampleCount: Rows,
+        sampleReader: (_, _) => Task.FromResult((
+            new Tensor<double>((double[])row.Clone(), shape),
+            new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
+        batchSize: Rows,
+        prefetchCount: 1,
+        numWorkers: 1);
+
+    private static NeuralNetwork<double> Student() => new(
+        new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputSize: InDim, outputSize: Classes,
             layers: new List<ILayer<double>>
@@ -74,7 +95,28 @@ public class DistillationOptionTechniqueTests
             })
         {
             RandomSeed = 11,
-        });
+        },
+        lossFunction: new CrossEntropyWithLogitsLoss<double>());
+
+    /// <summary>
+    /// Distills a fresh, identically initialized student (or the given one, on the given sample): each epoch is one
+    /// optimizer step. Returns every epoch's loss
+    /// and the weights it ended with, and the weights the build left in the student.
+    /// </summary>
+    private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
+        bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
+        bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null)
+    {
+        var row = sample ?? Row;
+        var shape = sampleShape ?? new[] { row.Length };
+        var losses = new List<double>();
+        var weights = new List<double[]>();
+        var student = given ?? Student();
+        kd.OnEpochComplete = (_, loss) =>
+        {
+            losses.Add(loss);
+            weights.Add(student.GetParameters().ToArray());
+        };
         var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(student)
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
@@ -90,23 +132,25 @@ public class DistillationOptionTechniqueTests
         if (streaming)
         {
             await builder
-                .ConfigureDataLoader(new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
-                    sampleCount: Rows,
-                    sampleReader: (_, _) => Task.FromResult((
-                        new Tensor<double>((double[])Row.Clone(), new[] { InDim }),
-                        new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
-                    batchSize: Rows,
-                    prefetchCount: 1,
-                    numWorkers: 1))
+                .ConfigureDataLoader(Loader(label, row, shape), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    ValidationLoader = validate ? Loader(label, row, shape) : null,
+                    ValidateEveryNSteps = validate ? 1 : 0,
+                })
                 .BuildAsync();
         }
         else
         {
-            await builder.BuildAsync(Repeat(Row, Rows), Repeat(label, Rows));
+            if (validate)
+            {
+                kd.ValidationInputs = new[] { Repeat(row, 2, shape) };
+                kd.ValidationLabels = new[] { Repeat(label, 2) };
+            }
+
+            await builder.BuildAsync(Repeat(row, Rows, shape), Repeat(label, Rows));
         }
 
-        Assert.Equal(Epochs, losses.Count);
-        return losses.ToArray();
+        return (losses, weights, student.GetParameters().ToArray());
     }
 
     private static void AssertTrainAlike(double[] expected, double[] actual)
@@ -204,5 +248,228 @@ public class DistillationOptionTechniqueTests
 
         // With no weight on the hard labels, only the teacher's targets are left, and those are not smoothed.
         AssertTrainAlike(await Run(alpha: 0.0, smooth: false, label), await Run(alpha: 0.0, smooth: true, label));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Ema_ReturnsTheAverageOfTheWeights_AndLeavesTrainingAlone(bool streaming, bool validate)
+    {
+        await Task.Yield();
+        const double decay = 0.6;
+
+        async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Run(bool average)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.Teacher = new ConstantTeacher(FirstLogits);
+            kd.UseEMA = average;
+            kd.EMADecay = decay;
+            return await Distill(streaming, kd, OneHot, validate);
+        }
+
+        var plain = await Run(average: false);
+        var averaged = await Run(average: true);
+
+        // Neither the averaging nor validating the average changes a single optimizer step.
+        Assert.Equal(Epochs, averaged.Losses.Count);
+        AssertTrainAlike(plain.Losses.ToArray(), averaged.Losses.ToArray());
+        for (int epoch = 0; epoch < Epochs; epoch++) AssertTrainAlike(plain.Weights[epoch], averaged.Weights[epoch]);
+
+        var expected = averaged.Weights[0];
+        foreach (var weights in averaged.Weights.Skip(1))
+            expected = expected.Zip(weights, (mean, weight) => decay * mean + (1.0 - decay) * weight).ToArray();
+        AssertTrainAlike(expected, averaged.Final);
+        AssertTrainAlike(plain.Weights[Epochs - 1], plain.Final);
+        Assert.True(plain.Final.Zip(averaged.Final, (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ema_IsWhatValidationJudges(bool streaming)
+    {
+        await Task.Yield();
+        const int patience = 2;
+
+        async Task<int> EpochsRun(double decay)
+        {
+            var kd = Options(alpha: 1.0);
+            kd.Teacher = new ConstantTeacher(FirstLogits);
+            kd.UseEMA = true;
+            kd.EMADecay = decay;
+            kd.UseEarlyStopping = true;
+            kd.EarlyStoppingPatience = patience;
+            kd.EarlyStoppingMinDelta = 0.0;
+            return (await Distill(streaming, kd, OneHot, validate: true)).Losses.Count;
+        }
+
+        // A decay of 0 averages nothing: the validation loss follows training down, and every epoch runs. A decay of 1
+        // keeps the first step's weights, whose validation loss never improves, though training goes on improving.
+        Assert.Equal(Epochs, await EpochsRun(decay: 0.0));
+        Assert.Equal(1 + patience, await EpochsRun(decay: 1.0));
+    }
+
+    private const int Side = 4;
+    private static readonly int[] ImageShape = { 1, Side, Side };
+    private static readonly double[] Image =
+        Enumerable.Range(0, Side * Side).Select(i => Math.Sin(1.7 * i) + 0.3 * i / Side).ToArray();
+
+    private static readonly string ConvolutionName = $"Layer_0_{typeof(ConvolutionalLayer<double>).Name}";
+
+    private static ConvolutionalNeuralNetwork<double> Convolutional(int channels, int seed) => new(
+        new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputHeight: Side, inputWidth: Side, inputDepth: 1, outputSize: Classes,
+            layers: new List<ILayer<double>>
+            {
+                new ConvolutionalLayer<double>(outputDepth: channels, kernelSize: 3, stride: 1, padding: 1,
+                    activationFunction: new IdentityActivation<double>()),
+                new FlattenLayer<double>(),
+                new DenseLayer<double>(Classes, (IActivationFunction<double>)new IdentityActivation<double>()),
+            })
+        {
+            RandomSeed = seed,
+        });
+
+    /// <summary>The first sample's attention map of the convolution, computed from the paper: squares summed over the
+    /// channels, scaled to unit length.</summary>
+    private static double[] AttentionMap(NeuralNetworkBase<double> network)
+    {
+        var output = network.GetNamedLayerActivations(Repeat(Image, 1, ImageShape))[ConvolutionName];
+        int positions = Side * Side, channels = output.Length / positions;
+        var values = output.ToArray();
+        var map = Enumerable.Range(0, positions)
+            .Select(p => Enumerable.Range(0, channels).Sum(c => values[c * positions + p] * values[c * positions + p]))
+            .ToArray();
+        double norm = Math.Sqrt(map.Sum(q => q * q));
+        return map.Select(q => q / norm).ToArray();
+    }
+
+    private static double MapDistance(double[] a, double[] b) => a.Zip(b, (x, y) => (x - y) * (x - y)).Sum();
+
+    private static KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> AttentionOptions(
+        NeuralNetworkBase<double> teacher, string layer, double weight)
+    {
+        var kd = Options(alpha: 0.0);
+        kd.TeacherModel = teacher;
+        kd.AttentionLayers = new Vector<string>(new[] { layer });
+        kd.AttentionWeight = weight;
+        return kd;
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionLayers_PullTheStudentsAttentionMapsTowardTheTeachers(bool streaming)
+    {
+        await Task.Yield();
+        // The two convolutions have different channel counts, which attention maps do not depend on.
+        var teacher = Convolutional(channels: 6, seed: 3);
+        var student = Convolutional(channels: 4, seed: 8);
+        var wanted = AttentionMap(teacher);
+        double before = MapDistance(AttentionMap(student), wanted);
+
+        var run = await Distill(streaming, AttentionOptions(teacher, ConvolutionName, weight: 1.0), OneHot,
+            given: student, sample: Image, sampleShape: ImageShape);
+
+        // With all the weight on the attention maps, the first step's loss is their distance.
+        Assert.Equal(before, run.Losses[0], 6);
+        double after = MapDistance(AttentionMap(student), wanted);
+        Assert.True(after < 0.9 * before, $"The attention-map distance went from {before} to {after}.");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttentionLayers_NeedAKnownLayerWithPositions(bool streaming)
+    {
+        await Task.Yield();
+
+        Task Run(string layer) => Distill(streaming, AttentionOptions(Convolutional(6, 3), layer, weight: 0.5), OneHot,
+            given: Convolutional(4, 8), sample: Image, sampleShape: ImageShape);
+
+        await Assert.ThrowsAnyAsync<NotSupportedException>(() => Run($"Layer_2_{typeof(DenseLayer<double>).Name}"));
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => Run("no_such_layer"));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_TeachANewlyInitializedStudentWithThePreviousOne(bool streaming)
+    {
+        await Task.Yield();
+
+        KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Kd(int generations)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.SelfDistillationGenerations = generations;
+            return kd;
+        }
+
+        // By hand: train one student, then a newly initialized one with a new optimizer and the first as its teacher.
+        var first = Student();
+        var firstKd = Kd(generations: 1);
+        var firstTeacher = new ConstantTeacher(FirstLogits);
+        firstKd.Teacher = firstTeacher;
+        var firstRun = await Distill(streaming, firstKd, OneHot, given: first);
+
+        var second = Student();
+        var sample = Repeat(Row, 1);
+        _ = second.Predict(sample);
+        var initial = second.GetParameters().ToArray();
+        second.ReinitializeParameters(sample, generation: 1);
+        Assert.True(initial.Zip(second.GetParameters().ToArray(), (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+        var secondKd = Kd(generations: 1);
+        secondKd.TeacherModel = first;
+        var secondRun = await Distill(streaming, secondKd, OneHot, given: second);
+
+        var teacher = new ConstantTeacher(FirstLogits);
+        var bornAgainKd = Kd(generations: 2);
+        bornAgainKd.Teacher = teacher;
+        var bornAgain = await Distill(streaming, bornAgainKd, OneHot);
+
+        Assert.Equal(2 * Epochs, bornAgain.Losses.Count);
+        AssertTrainAlike(firstRun.Losses.Concat(secondRun.Losses).ToArray(), bornAgain.Losses.ToArray());
+        AssertTrainAlike(secondRun.Final, bornAgain.Final);
+        // The configured teacher taught the first generation only.
+        Assert.Equal(firstTeacher.Calls, teacher.Calls);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_WithoutATeacher_StartFromTheLabels(bool streaming)
+    {
+        await Task.Yield();
+        var labelsOnly = Options(alpha: 1.0);
+        labelsOnly.Teacher = new ConstantTeacher(FirstLogits);
+        var expected = await EpochLosses(streaming, labelsOnly, OneHot);
+
+        var kd = Options(alpha: 0.5);
+        kd.SelfDistillationGenerations = 2;
+        var losses = (await Distill(streaming, kd, OneHot)).Losses;
+
+        Assert.Equal(2 * Epochs, losses.Count);
+        AssertTrainAlike(expected, losses.Take(Epochs).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Generations_StopEarlyOneAtATime(bool streaming)
+    {
+        await Task.Yield();
+        const int patience = 2;
+        var kd = Options(alpha: 0.5);
+        kd.Teacher = new ConstantTeacher(FirstLogits);
+        kd.SelfDistillationGenerations = 2;
+        kd.UseEarlyStopping = true;
+        kd.EarlyStoppingPatience = patience;
+        kd.EarlyStoppingMinDelta = 1e6;
+
+        // No loss improves by that much, so each generation runs its first epoch and then its patience out.
+        Assert.Equal(2 * (1 + patience), (await Distill(streaming, kd, OneHot)).Losses.Count);
     }
 }

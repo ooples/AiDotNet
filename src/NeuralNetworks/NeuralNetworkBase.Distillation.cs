@@ -287,6 +287,53 @@ public abstract partial class NeuralNetworkBase<T>
     }
 
     /// <summary>
+    /// Draws this network's weights again, as a new instance of it with another seed would: the start of a born-again
+    /// generation (Furlanello et al. 2018). The layers and their tensors stay; layer state is reset.
+    /// </summary>
+    /// <param name="sampleInput">A batch of the training input, which sizes the new instance's lazily shaped layers.</param>
+    /// <param name="generation">
+    /// The generation about to train. A seeded network derives the new seed from its own and this number; an unseeded one
+    /// draws fresh randomness.
+    /// </param>
+    internal void ReinitializeParameters(Tensor<T> sampleInput, int generation)
+    {
+        if (sampleInput is null) throw new ArgumentNullException(nameof(sampleInput));
+        var architecture = Architecture;
+        bool ownSeed = architecture.HasExplicitRandomSeed;
+        int? seed = architecture.RandomSeed;
+        IFullModel<T, Tensor<T>, Tensor<T>> fresh;
+        try
+        {
+            // The new instance copies the architecture, seed included.
+            if (EffectiveRandomSeed is int current)
+                architecture.RandomSeed = unchecked(current + generation * 1_000_003);
+            fresh = CreateNewInstance();
+        }
+        finally
+        {
+            architecture.RandomSeed = ownSeed ? seed : null;
+        }
+
+        try
+        {
+            if (fresh is NeuralNetworkBase<T> network)
+            {
+                network.DisableAutoStreaming();
+                network.SetTrainingMode(false);
+            }
+
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                _ = fresh.Predict(sampleInput);
+            SetParameters(AiDotNet.Helpers.InterfaceGuard.Parameterizable(fresh).GetParameters());
+            ResetState();
+        }
+        finally
+        {
+            (fresh as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Releases any compiled training plan bound to a temporary <see cref="DistillationLossAdapter{T}"/> once a distillation
     /// training run finishes, ensuring subsequent standard <see cref="Train"/> calls trace against the model's primary loss function.
     /// </summary>

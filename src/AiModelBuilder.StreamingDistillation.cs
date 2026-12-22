@@ -52,31 +52,34 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// The feature distillation objective <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/>
-    /// asks for, or <c>null</c> when no pairs are set. Shared by the in-memory and streaming distillation loops; the
+    /// The objective <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.FeatureLayerPairs"/> and
+    /// <see cref="KnowledgeDistillationOptions{T, TInput, TOutput}.AttentionLayers"/> ask for, or <c>null</c> when neither
+    /// is set. Shared by the in-memory and streaming distillation loops; the
     /// student's <see cref="NeuralNetworks.NeuralNetworkBase{T}"/> distillation step runs it on every step.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> is outside [0, 1].</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><c>FeatureWeight</c> or <c>AttentionWeight</c> is outside [0, 1].</exception>
     /// <exception cref="NotSupportedException">The student or the teacher cannot provide features.</exception>
     private static FeatureDistillationObjective<T>? AttachFeatureDistillation(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
         object student,
         bool tapeStepAvailable)
     {
-        if (kd.FeatureLayerPairs is not { Length: > 0 } pairs)
+        var pairs = kd.FeatureLayerPairs?.ToArray() ?? Array.Empty<string>();
+        var attentionLayers = kd.AttentionLayers?.ToArray() ?? Array.Empty<string>();
+        if (pairs.Length == 0 && attentionLayers.Length == 0)
             return null;
 
         if (student is not NeuralNetworks.NeuralNetworkBase<T> network || !tapeStepAvailable)
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs matches the student's intermediate features on its gradient "
-                + "tape, which needs a neural-network student and a gradient-based optimizer over Tensor<T>.");
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers match the student's intermediate features on "
+                + "its gradient tape, which needs a neural-network student and a gradient-based optimizer over Tensor<T>.");
         }
 
         if (typeof(TInput) != typeof(Tensor<T>) || typeof(TOutput) != typeof(Tensor<T>))
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs needs tensor-shaped training data (Tensor<T> inputs and outputs).");
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers need tensor-shaped training data (Tensor<T> inputs and outputs).");
         }
 
         // The same teacher the response loss reads (ResolveRawTeacherForward): TeacherForward, then TeacherModel, then
@@ -102,11 +105,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         else
         {
             throw new NotSupportedException(
-                "KnowledgeDistillationOptions.FeatureLayerPairs needs one teacher to read features from: set TeacherModel, "
+                "KnowledgeDistillationOptions.FeatureLayerPairs and AttentionLayers need one teacher to read features from: set TeacherModel, "
                 + "Teacher or TeacherForward (an ensemble of Teachers or a sparse teacher has no single set of features).");
         }
 
-        return new FeatureDistillationObjective<T>(network, teacher, teacherNetwork, pairs.ToArray(), kd.FeatureWeight);
+        return new FeatureDistillationObjective<T>(
+            network, teacher, teacherNetwork, pairs, kd.FeatureWeight, attentionLayers, kd.AttentionWeight);
     }
 
     /// <summary>
@@ -137,6 +141,56 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return new ComputerVision.Segmentation.Foundation.PromptInTheLoopObjective<T>(samStudent, samTeacher, strategy.Options);
     }
 
+    /// <summary>The student as the network that several generations of distillation need.</summary>
+    private NeuralNetworks.NeuralNetworkBase<T> GenerationStudent(object student)
+    {
+        if (student is not NeuralNetworks.NeuralNetworkBase<T> network || typeof(TInput) != typeof(Tensor<T>)
+            || typeof(TOutput) != typeof(Tensor<T>))
+        {
+            throw new NotSupportedException(
+                "SelfDistillationGenerations above 1 draws the student's weights again for each generation, which needs a "
+                + $"neural-network student over Tensor<T>; got '{student.GetType().Name}'.");
+        }
+
+        if (_loraConfiguration is not null)
+        {
+            throw new NotSupportedException(
+                "SelfDistillationGenerations above 1 is not supported with LoRA: each generation starts from newly drawn "
+                + "weights, which would discard the base model the adapters extend.");
+        }
+
+        return network;
+    }
+
+    /// <summary>
+    /// Copies the trained student as the next generation's teacher, then draws the student's weights again and starts the
+    /// optimizer over. Returns the teacher.
+    /// </summary>
+    private static IFullModel<T, TInput, TOutput> BeginNextGeneration(
+        NeuralNetworks.NeuralNetworkBase<T> student, IOptimizer<T, TInput, TOutput>? optimizer, Tensor<T> sampleInput, int generation)
+    {
+        var teacher = (IFullModel<T, TInput, TOutput>)(object)student.DeepCopy();
+        student.ReinitializeParameters(sampleInput, generation);
+        optimizer?.Reset();
+        return teacher;
+    }
+
+    /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>
+    private VisionLanguage.EmaTeacher<T>? _studentWeightAverage;
+
+    /// <summary>The average of the student's weights that <c>UseEMA</c> asks for, or null when it is off.</summary>
+    private static VisionLanguage.EmaTeacher<T>? CreateStudentWeightAverage(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd, IFullModel<T, TInput, TOutput>? student)
+    {
+        if (!kd.UseEMA) return null;
+        if (InterfaceGuard.TryParameterizable(student) is not { } parameters)
+            throw new NotSupportedException("UseEMA averages the student's weights; this student does not expose them.");
+        return new VisionLanguage.EmaTeacher<T>(
+            AiDotNetEngine.Current,
+            new (Func<Vector<T>> Read, Action<Vector<T>> Write)[] { (parameters.GetParameters, parameters.SetParameters) },
+            kd.EMADecay);
+    }
+
     /// <summary>
     /// Builds the per-batch training step for a streaming run configured with
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
@@ -148,10 +202,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         out StreamingDistillationAccumulator? accumulator,
         int? rolloutSeed = null,
         long rolloutStartBatch = 0,
-        StreamingQatSession? streamingQat = null)
+        StreamingQatSession? streamingQat = null,
+        KnowledgeDistillationOptions<T, TInput, TOutput>? generationOptions = null)
     {
         endDistillationSession = null;
         accumulator = null;
+        _studentWeightAverage = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -160,7 +216,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             };
         }
 
-        var kd = _knowledgeDistillationOptions;
+        var kd = generationOptions ?? _knowledgeDistillationOptions;
         if (kd is null)
         {
             return null;
@@ -229,6 +285,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     UseAMSGrad = false,
                 });
         }
+
+        var weightAverage = CreateStudentWeightAverage(kd, model);
+        _studentWeightAverage = weightAverage;
 
         // Every check that can refuse the configuration runs before the multi-token heads are attached: attaching them
         // adds layers and forward taps to the caller's student, which only the session's end removes again.
@@ -410,9 +469,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Each micro-batch's forward rebinds the auxiliary objective to that micro-batch's inputs.
                         adapter.AuxiliaryObjective = auxiliaryObjective;
                         // The accumulated step is one optimizer update: under QAT it runs on fake-quantized weights.
-                        return streamingQat is null
+                        T loss = streamingQat is null
                             ? nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer)
                             : streamingQat.RunUpdate(model, () => nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer));
+                        weightAverage?.Update();
+                        return loss;
                     }
                     finally
                     {
@@ -447,6 +508,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     streamingQat?.CommitStep(model, qatStep);
                 }
+
+                weightAverage?.Update();
             }, maxUpdates);
 
             return (lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero, updates);

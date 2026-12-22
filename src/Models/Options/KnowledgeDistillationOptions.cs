@@ -365,46 +365,88 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double FeatureWeight { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets attention layer names (if using attention-based distillation).
+    /// Gets or sets the layers whose attention maps the student learns to match (attention transfer, Zagoruyko and
+    /// Komodakis 2017).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Attention-Based Distillation:</b> Specify attention layers to match.
-    /// Example: ["attention1", "attention2"]</para>
+    /// <para>
+    /// A layer's attention map is where it is active: the mean of its squared activations over the channels, one value per
+    /// position, scaled to unit length. Each step adds the squared distance between the student's and the teacher's maps,
+    /// averaged over the batch and the layers. This compares layer outputs, not a transformer's attention weights.
+    /// </para>
+    /// <para>
+    /// Name a layer as in <see cref="FeatureLayerPairs"/>: one name for both models, or <c>"teacher:student"</c> when they
+    /// differ. Its output is <c>[batch, positions, features]</c> or <c>[batch, channels, height, width]</c>; the two models may
+    /// have different channel counts but need the same positions. The student and teacher requirements are also those of
+    /// <see cref="FeatureLayerPairs"/>, and both options can be used together.
+    /// </para>
+    /// <para><b>For Beginners:</b> The student learns to look where the teacher looks, without having to copy what the
+    /// teacher computes there.</para>
     /// </remarks>
     public Vector<string>? AttentionLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets weight for attention loss (if using attention-based distillation).
+    /// Gets or sets the weight of the attention loss when <see cref="AttentionLayers"/> is set, in [0, 1] (default 0.3).
     /// </summary>
     /// <remarks>
-    /// <para>Controls how much to weight attention matching.
-    /// Typical values: 0.2-0.4</para>
+    /// <para>The step's loss is <c>(1 − AttentionWeight) · strategy loss + AttentionWeight · attention loss</c>, so 1 trains on
+    /// the attention maps alone.</para>
     /// </remarks>
     public double AttentionWeight { get; set; } = 0.3;
 
     /// <summary>
-    /// Gets or sets whether to use exponential moving average for teacher predictions (self-distillation).
+    /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
+    /// returned (default false).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> EMA smooths teacher predictions over time,
-    /// improving stability.</para>
+    /// <para>
+    /// After every optimizer step, <c>average = EMADecay * average + (1 - EMADecay) * weights</c>; the first step copies
+    /// the weights, as PyTorch's <c>AveragedModel</c> does, and there is no decay warm-up. The optimizer keeps training
+    /// the plain weights. Validation reads the average, and training ends with the average in the student: TensorFlow's
+    /// <c>ExponentialMovingAverage</c> documents both ("use the moving averages in place of the last trained values for
+    /// evaluations", "building an evaluation model"). The reported training loss is the plain weights'.
+    /// </para>
+    /// <para>
+    /// Checkpoints saved while training hold the plain weights, not the average, so a streaming run that uses this
+    /// option cannot be resumed. It is not supported with a privileged teacher.
+    /// </para>
+    /// <para><b>For Beginners:</b> Weights jitter from step to step. Their running average is steadier and often predicts
+    /// better, at no cost when the model is used.</para>
     /// </remarks>
     public bool UseEMA { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the EMA decay rate (if using EMA).
+    /// Gets or sets the decay of the averaged student weights when <see cref="UseEMA"/> is set, between 0 and 1.
     /// </summary>
     /// <remarks>
-    /// <para>Typical values: 0.99-0.999. Higher values give more weight to history.</para>
+    /// <para>The average covers roughly the last <c>1 / (1 - EMADecay)</c> optimizer steps, 100 at the default 0.99. Use a
+    /// lower value for a short run: with fewer steps than that, the average stays close to the first step's weights.</para>
     /// </remarks>
     public double EMADecay { get; set; } = 0.99;
 
     /// <summary>
-    /// Gets or sets the number of self-distillation generations (if using self-distillation).
+    /// Gets or sets how many generations of the student are trained, each one taught by the one before (born-again
+    /// networks, Furlanello et al. 2018). The default, 1, trains the student once.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> How many times the model re-teaches itself.
-    /// Typical values: 1-3 generations.</para>
+    /// <para>
+    /// The first generation learns from the configured teacher, or from the labels alone when there is none. For every
+    /// further one, "a new identical model is initialized from a different random seed and trained from the supervision of
+    /// the earlier generation": the trained student becomes the frozen teacher, the student's weights are drawn again and
+    /// the optimizer starts over. The last generation is returned. A seeded student stays reproducible.
+    /// </para>
+    /// <para>
+    /// Each generation runs the full number of epochs, or until early stopping ends it; the epoch numbers reported to
+    /// callbacks continue from one generation to the next. A streaming step budget (<c>MaxSteps</c>) covers all of them.
+    /// In a later generation a <see cref="FeatureLayerPairs"/> or <see cref="AttentionLayers"/> entry reads the pair's
+    /// student layer from both models, since the teacher is then a copy of the student.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student without LoRA. It is not supported with a privileged teacher,
+    /// nor with a streaming run that is distributed, resumed, pruned or quantization-aware.
+    /// </para>
+    /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
+    /// three generations are typical; each one costs a full training run.</para>
     /// </remarks>
     public int SelfDistillationGenerations { get; set; } = 1;
 
@@ -513,6 +555,65 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException(
                 "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
                 nameof(SparseTeacherForward));
+    }
+
+    /// <summary>Whether any teacher is configured.</summary>
+    private bool HasTeacher => Teacher is not null || Teachers is not null || TeacherModel is not null
+        || TeacherForward is not null || SparseTeacherForward is not null || PrivilegedTeacher is not null;
+
+    /// <summary>Checks <see cref="SelfDistillationGenerations"/> and returns it.</summary>
+    internal int ResolveGenerations()
+    {
+        if (SelfDistillationGenerations < 1)
+            throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
+        if (SelfDistillationGenerations > 1 && (PrivilegedTeacher is not null || PrivilegedFeatureCount > 0))
+            throw new NotSupportedException("More than one generation is not supported with a privileged teacher.");
+        return SelfDistillationGenerations;
+    }
+
+    /// <summary>
+    /// The options the first of several generations trains with: these, or without a teacher the hard labels alone.
+    /// </summary>
+    /// <param name="student">Gives the distillation loss logits of the right shape, which it then weights by zero.</param>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForFirstGeneration(Func<TInput, TOutput> student)
+    {
+        if (HasTeacher) return this;
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.TeacherForward = student;
+        options.Strategy = null;
+        options.Alpha = 1.0;
+        options.FeatureLayerPairs = null;
+        options.AttentionLayers = null;
+        return options;
+    }
+
+    /// <summary>The options a later generation trains with: the previous generation is its only teacher.</summary>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForNextGeneration(IFullModel<T, TInput, TOutput> previous)
+    {
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.Teacher = null;
+        options.Teachers = null;
+        options.EnsembleWeights = null;
+        options.TeacherForward = null;
+        options.SparseTeacherForward = null;
+        options.TeacherModel = previous;
+        options.FreezeTeacher = true;
+        options.FeatureLayerPairs = StudentLayers(FeatureLayerPairs);
+        options.AttentionLayers = StudentLayers(AttentionLayers);
+        return options;
+    }
+
+    // "teacher:student" becomes "student:student"; a single name stands for both already.
+    private static Vector<string>? StudentLayers(Vector<string>? pairs)
+    {
+        if (pairs is null) return null;
+        return new Vector<string>(pairs.ToArray().Select(pair =>
+        {
+            int separator = pair.LastIndexOf(':');
+            if (separator < 0) return pair;
+            string student = pair.Substring(separator + 1);
+            return $"{student}:{student}";
+        }).ToArray());
     }
 
     /// <summary>The smoothing the hard-label loss uses: <see cref="LabelSmoothingFactor"/> when on, otherwise 0.</summary>

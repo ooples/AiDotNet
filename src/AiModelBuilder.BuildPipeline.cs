@@ -637,6 +637,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (kd.UseLabelSmoothing)
             throw new NotSupportedException(
                 "UseLabelSmoothing is not supported with a privileged teacher: its strategy owns the task loss.");
+        if (kd.UseEMA)
+            throw new NotSupportedException("UseEMA is not supported with a privileged teacher.");
+        if (kd.AttentionLayers is { Length: > 0 })
+            throw new NotSupportedException("AttentionLayers is not supported with a privileged teacher.");
         if (privileged.Shape[0] != observable.Shape[0])
             throw new InvalidOperationException(
                 $"{privileged.Shape[0]} privileged rows do not match {observable.Shape[0]} training rows.");
@@ -725,6 +729,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         KnowledgeDistillationOptions<T, TInput, TOutput>? kd)
         => kd is null ? null : (kd.UseEarlyStopping, kd.EarlyStoppingPatience, kd.EarlyStoppingMinDelta);
 
+    /// <summary>
+    /// Trains the student by distillation, <c>SelfDistillationGenerations</c> times: each generation after the first
+    /// starts from newly drawn weights and learns from the one before.
+    /// </summary>
     private void RunKnowledgeDistillationTraining(
         IGradientComputable<T, TInput, TOutput> student,
         TInput xTrain, TOutput yTrain,
@@ -732,8 +740,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         EpochProgressBridge? epochBridge = null,
         string? monitorSessionId = null)
     {
-        var kd = _knowledgeDistillationOptions;
+        var kd = _knowledgeDistillationOptions ?? throw new InvalidOperationException("kd is null where it is required.");
+        int generations = kd.ResolveGenerations();
+        long optimizerSteps = 0L;
+        if (generations == 1)
+        {
+            RunDistillationGeneration(kd, 0, 1, ref optimizerSteps, student, xTrain, yTrain, optimizer, epochBridge, monitorSessionId);
+            return;
+        }
 
+        var network = GenerationStudent(student);
+        var options = kd.ForFirstGeneration(
+            ((IFullModel<T, TInput, TOutput>)(object)network).Predict);
+        for (int generation = 0; generation < generations; generation++)
+        {
+            if (generation > 0)
+            {
+                var inputs = xTrain as Tensor<T> ?? throw new NotSupportedException(
+                    "Knowledge distillation requires tensor-shaped training data (Tensor<T> inputs).");
+                options = kd.ForNextGeneration(BeginNextGeneration(
+                    network, optimizer, SliceLeadingBatch(AiDotNetEngine.Current, inputs, 0, 1), generation));
+            }
+
+            if (!RunDistillationGeneration(
+                options, generation, generations, ref optimizerSteps, student, xTrain, yTrain, optimizer, epochBridge, monitorSessionId))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>One training run of the student. Returns false when a callback or the monitor asked training to stop.</summary>
+    private bool RunDistillationGeneration(
+        KnowledgeDistillationOptions<T, TInput, TOutput> validatedKd,
+        int generation,
+        int generations,
+        ref long totalOptimizerSteps,
+        IGradientComputable<T, TInput, TOutput> student,
+        TInput xTrain, TOutput yTrain,
+        IOptimizer<T, TInput, TOutput> optimizer,
+        EpochProgressBridge? epochBridge,
+        string? monitorSessionId)
+    {
         if (xTrain is not Tensor<T> studentInputs || yTrain is not Tensor<T> studentTargets)
         {
             throw new NotSupportedException(
@@ -741,12 +789,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"targets); this build supplied {typeof(TInput).Name}/{typeof(TOutput).Name}.");
         }
 
-        var validatedKd = kd ?? throw new InvalidOperationException("kd is null where it is required.");
         validatedKd.ValidateTeacherSources();
         if (validatedKd.Strategy is IImitationGapWeightedDistillationStrategy<T> imitationStrategy)
         {
             RunPrivilegedDistillation(validatedKd, imitationStrategy, student, studentInputs, studentTargets, optimizer);
-            return;
+            return true;
         }
         var sparseTeacherForward = validatedKd.SparseTeacherForward;
         var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
@@ -780,6 +827,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int targetRows = studentTargets.Shape.Length > 0 ? studentTargets.Shape[0] : 0;
         int batchSize = Math.Max(1, validatedKd.BatchSize);
         int epochs = optimizer.GetOptions()?.MaxIterations ?? validatedKd.Epochs;
+        // Epochs are reported counting through the generations; early stopping counts within one.
+        int firstEpoch = checked(generation * epochs);
+        int totalEpochs = checked(generations * epochs);
         double effectiveLr = optimizer.GetOptions()?.InitialLearningRate ?? validatedKd.LearningRate;
         T lr = numOps.FromDouble(effectiveLr);
 
@@ -795,6 +845,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var heldOut = PrepareDistillationValidation(validatedKd, studentInputs.Rank, studentTargets.Rank);
         if (heldOut is not null && fullStudent is null)
             throw new NotSupportedException("Distillation validation needs a student that can predict (an IFullModel).");
+        var weightAverage = CreateStudentWeightAverage(validatedKd, fullStudent);
         var featureObjective = AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var promptObjective = AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var rollout = validatedKd.EnableOnPolicyRollouts
@@ -873,7 +924,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return numOps.FromDouble(sum / heldOutRows);
         }
 
-        long optimizerSteps = 0L;
+        long optimizerSteps = totalOptimizerSteps;
+        bool stopRequested = false;
         T lastStepLoss = numOps.Zero;
         double intervalLossSum = 0.0;
         int intervalLossCount = 0;
@@ -892,7 +944,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             intervalLossCount = 0;
             int step = optimizerSteps > int.MaxValue ? int.MaxValue : (int)optimizerSteps;
             _trainingMonitor!.LogMetrics(monitorSessionId!, intervalMetrics, step);
-            _trainingMonitor.UpdateProgress(monitorSessionId!, step, 0, epoch + 1, epochs);
+            _trainingMonitor.UpdateProgress(monitorSessionId!, step, 0, epoch + 1, totalEpochs);
         }
 
         try
@@ -1027,9 +1079,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     optimizerSteps++;
+                    weightAverage?.Update();
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
-                        ReportInterval(epoch);
-                    AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
+                        ReportInterval(firstEpoch + epoch);
+                    AutoSaveDistillationCheckpoint(optimizer, firstEpoch + epoch, optimizerSteps, lastStepLoss);
                 }
                 }
                 finally
@@ -1045,14 +1098,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
                     T monitoredLoss = validates && heldOut is { } held && fullStudent is not null
-                        ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                        ? weightAverage is null
+                            ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                            : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
                         : epochLoss;
-                    validatedKd.OnEpochComplete?.Invoke(epoch, epochLoss);
+                    validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
                     var epochMetrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
                     if (validates && epochMetrics is not null) epochMetrics["validation_loss"] = monitoredLoss;
-                    if (epochBridge is not null && !epochBridge.OnEpoch(epoch, epochs, epochLoss, epochMetrics))
+                    if (epochBridge is not null && !epochBridge.OnEpoch(firstEpoch + epoch, totalEpochs, epochLoss, epochMetrics))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
+                        stopRequested = true;
                         break;
                     }
 
@@ -1063,6 +1119,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
             }
+
+            // The averaged weights are the result. Written before the auxiliary heads are removed: they were averaged too.
+            if (optimizerSteps > totalOptimizerSteps) weightAverage?.SwapIn();
+            totalOptimizerSteps = optimizerSteps;
         }
         finally
         {
@@ -1075,9 +1135,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 if (lossAdapterSlot is not null) lossAdapterSlot.AuxiliaryObjective = null;
-                multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport);
+                // A later generation attaches heads of its own, so only the last one's may stay.
+                bool last = stopRequested || generation + 1 == generations;
+                multiTokenObjective?.Finish(validatedKd.DiscardAuxiliaryHeadsOnExport || !last);
             }
         }
+
+        return !stopRequested;
     }
 
     /// <summary>
@@ -3378,6 +3442,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Optimizer.Step(TapeStepContext), which is the supported path.
         var optimizerOptions = _optimizer?.GetOptions();
         int epochs = optimizerOptions?.MaxIterations ?? 100;
+        // Born-again distillation trains the student once per generation, for that many epochs each.
+        int distillationGenerations = _knowledgeDistillationOptions?.ResolveGenerations() ?? 1;
+        int generationEpochs = Math.Max(1, epochs);
+        epochs = checked(epochs * distillationGenerations);
 
         // Get loss function
         var lossFunction = _model.DefaultLossFunction;
@@ -3683,14 +3751,44 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
+                if (_knowledgeDistillationOptions?.UseEMA == true && globalStep > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot resume streaming distillation at step {globalStep} with UseEMA: checkpoints do not record "
+                        + "the averaged student weights, so the resumed run would not continue the average. Restart the run "
+                        + "without ResumeFromLatestCheckpoint.");
+                }
 
-                distillationStep = CreateStreamingDistillationStep(
-                    streamingDistillationMetrics,
-                    out endStreamingDistillationSession,
-                    out distillationAccumulator,
-                    rolloutSeed: activeFitSeed,
-                    rolloutStartBatch: globalStep * gradientAccumulationSteps,
-                    streamingQat: streamingQat);
+                Func<TInput[], TOutput[], long, (T Loss, int Updates)>? DistillationStepFor(
+                    KnowledgeDistillationOptions<T, TInput, TOutput>? generationOptions)
+                    => CreateStreamingDistillationStep(
+                        streamingDistillationMetrics,
+                        out endStreamingDistillationSession,
+                        out distillationAccumulator,
+                        rolloutSeed: activeFitSeed,
+                        rolloutStartBatch: globalStep * gradientAccumulationSteps,
+                        streamingQat: streamingQat,
+                        generationOptions: generationOptions);
+
+                NeuralNetworks.NeuralNetworkBase<T>? generationStudent = null;
+                Tensor<T>? generationSample = null;
+                if (distillationGenerations > 1 && _knowledgeDistillationOptions is { } generationKd)
+                {
+                    if (distBackend is not null || globalStep > 0 || streamingPruning is not null || streamingQat is not null)
+                    {
+                        throw new NotSupportedException(
+                            "SelfDistillationGenerations above 1 is not supported with a streaming run that is distributed, "
+                            + "resumed, pruned or quantization-aware: neither the weights redrawn for a generation nor its "
+                            + "teacher is part of that run's state.");
+                    }
+
+                    generationStudent = GenerationStudent(_model);
+                    distillationStep = DistillationStepFor(generationKd.ForFirstGeneration(_model.Predict));
+                }
+                else
+                {
+                    distillationStep = DistillationStepFor(null);
+                }
 
                 InvokeTrainingCallbacksBegin(monitorEpochs);
                 callbacksBegun = true;
@@ -3718,6 +3816,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
+                    if (generationStudent is not null && generationSample is not null && epoch > 0 && epoch % generationEpochs == 0
+                        && _knowledgeDistillationOptions is { } nextKd)
+                    {
+                        // The generation that just ended is finished as the run's last one is, then teaches the next.
+                        distillationAccumulator?.Discard();
+                        _studentWeightAverage?.SwapIn();
+                        endStreamingDistillationSession?.Invoke();
+                        endStreamingDistillationSession = null;
+                        generationStudent.DetachAuxiliaryTrainingHeads();
+                        distillationStep = DistillationStepFor(nextKd.ForNextGeneration(BeginNextGeneration(
+                            generationStudent, _optimizer, generationSample, epoch / generationEpochs)));
+                    }
+
                     streamingQat?.OnEpochStart(epoch);
                     T epochLoss = numOps.Zero;
                     long epochStartStep = globalStep;
@@ -3834,6 +3945,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
+                        if (generationStudent is not null && generationSample is null && processedInputs.Length > 0
+                            && processedInputs[0] is Tensor<T> firstInput
+                            && TryStackTensorBatch(new[] { firstInput }, out var sampleBatch))
+                        {
+                            generationSample = sampleBatch;
+                        }
 
                         // Neural network path: stack the batch into [B, …] tensors
                         // and dispatch through _model.Train (or TrainWithTapeAccumulated when
@@ -4350,9 +4467,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
                         localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
                             _optimizer,
-                            epoch,
+                            epoch % generationEpochs,
                             () => AverageAcrossRanks(distBackend, monitoredLoss),
                             DistillationEarlyStopping(_knowledgeDistillationOptions));
+                    }
+
+                    if (localOptimizerEarlyStop && generationStudent is not null && epoch / generationEpochs + 1 < distillationGenerations)
+                    {
+                        // Only this generation has stopped improving: go on with the next one's first epoch.
+                        epoch += generationEpochs - 1 - epoch % generationEpochs;
+                        continue;
                     }
 
                     if (SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop))
@@ -4401,6 +4525,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         fitBatchSize: activeFitBatchSize);
                 }
 
+                // The averaged weights are the result. Written after the last checkpoint, which holds the trained weights,
+                // and before the session's end removes the auxiliary heads: they were averaged too.
+                if (globalStep > 0) _studentWeightAverage?.SwapIn();
             }
             finally
             {
@@ -4447,6 +4574,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             streamingPruning?.Detach();
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
+            _studentWeightAverage = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {
