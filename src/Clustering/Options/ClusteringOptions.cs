@@ -37,4 +37,16 @@ public class ClusteringOptions<T> : ModelOptions
     /// </para>
     /// </remarks>
     public IDistanceMetric<T>? DistanceMetric { get; set; }
+
+    /// <summary>
+    /// Gets or sets how often each feature is shuffled when its importance is measured.
+    /// </summary>
+    /// <value>Default is 5. More shuffles give a steadier value and take proportionally longer.</value>
+    public int FeatureImportanceShuffles { get; set; } = 5;
+
+    /// <summary>
+    /// Gets or sets how many training rows, drawn at random, the model keeps in memory to measure feature importance on.
+    /// </summary>
+    /// <value>Default is 1000. The rows are not written to saved files.</value>
+    public int FeatureImportanceSampleSize { get; set; } = 1000;
 }

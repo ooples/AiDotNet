@@ -43,6 +43,8 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// This way, two banana-shaped clusters can be recognized as separate,
 /// even if their centers are close together!
 /// </para>
+/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
+/// them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

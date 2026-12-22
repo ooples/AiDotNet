@@ -36,6 +36,8 @@ namespace AiDotNet.Clustering.Hierarchical;
 ///
 /// Use Ward linkage for most cases - it creates nice, balanced clusters.
 /// </para>
+/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
+/// them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

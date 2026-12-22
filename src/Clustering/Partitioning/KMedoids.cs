@@ -39,6 +39,7 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - You can examine this customer directly
 /// - With K-Means, the center might not represent any real customer
 /// </para>
+/// <para><b>Privacy:</b> the cluster centers are rows of the training data, and a saved file contains them.</para>
 /// </remarks>
 /// <example>
 /// <code>

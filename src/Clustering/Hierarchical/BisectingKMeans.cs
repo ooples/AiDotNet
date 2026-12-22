@@ -39,6 +39,8 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// - Naturally creates a hierarchy (like a family tree of clusters)
 /// - Each split is a small K-Means problem, so it's efficient
 /// </para>
+/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
+/// them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

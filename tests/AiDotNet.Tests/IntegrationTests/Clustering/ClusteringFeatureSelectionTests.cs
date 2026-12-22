@@ -104,9 +104,12 @@ public class ClusteringFeatureSelectionTests
         Assert.Equal(new[] { "a", "b", "c", "d" }, named.Keys);
         Assert.Equal(importances.ToArray(), named.Values);
 
+        var copy = Assert.IsAssignableFrom<ClusteringBase<double>>(model.DeepCopy());
+        Assert.Equal(importances.ToArray(), copy.GetFeatureImportances().ToArray());
+
         var loaded = Create(name);
         loaded.Deserialize(model.Serialize());
-        Assert.Equal(importances.ToArray(), loaded.GetFeatureImportances().ToArray());
+        Assert.Throws<InvalidOperationException>(() => loaded.GetFeatureImportances());
     }
 
     [Fact(Timeout = 120000)]
@@ -128,6 +131,46 @@ public class ClusteringFeatureSelectionTests
         var importances = model.GetFeatureImportances();
         Assert.Equal(0.0, importances[0]);
         Assert.InRange(importances[1], 0.9, 1.1);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(10)]
+    [InlineData(100000)]
+    public async Task SavedFile_DoesNotGrowWithTheImportanceSample(int sampleSize)
+    {
+        await Task.Yield();
+        var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, Seed = 1, FeatureImportanceSampleSize = sampleSize });
+        var small = new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, Seed = 1, FeatureImportanceSampleSize = 1 });
+        var data = Blobs();
+        model.Train(data, new Vector<double>(data.Rows));
+        small.Train(data, new Vector<double>(data.Rows));
+        Assert.InRange(model.Serialize().Length - small.Serialize().Length, -100, 100);
+
+        // Training on after loading starts a new sample.
+        var streamed = new MiniBatchKMeans<double>(new MiniBatchKMeansOptions<double> { NumClusters = 3, Seed = 1, FeatureImportanceSampleSize = sampleSize });
+        streamed.PartialFit(data);
+        var loaded = new MiniBatchKMeans<double>();
+        loaded.Deserialize(streamed.Serialize());
+        loaded.PartialFit(data);
+        Assert.Equal(4, loaded.GetFeatureImportances().Length);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0, 1000)]
+    [InlineData(5, 0)]
+    public async Task InvalidImportanceOptions_AreRejected(int shuffles, int sampleSize)
+    {
+        await Task.Yield();
+        var data = Blobs();
+        var model = new KMeans<double>(new KMeansOptions<double>
+        {
+            NumClusters = 3, Seed = 1, FeatureImportanceShuffles = shuffles, FeatureImportanceSampleSize = sampleSize,
+        });
+        Assert.Throws<ArgumentException>(() =>
+        {
+            model.Train(data, new Vector<double>(data.Rows));
+            model.GetFeatureImportances();
+        });
     }
 
     [Fact(Timeout = 120000)]

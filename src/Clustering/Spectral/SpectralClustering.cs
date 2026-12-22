@@ -34,6 +34,8 @@ namespace AiDotNet.Clustering.Spectral;
 /// - Clusters have complex shapes (moons, spirals)
 /// - You care about connectivity, not just distance
 /// </para>
+/// <para><b>Privacy:</b> the fitted model holds its training rows because prediction uses them, and a saved file contains
+/// them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>

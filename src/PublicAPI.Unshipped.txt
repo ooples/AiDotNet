@@ -30191,3 +30191,7 @@ AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.UsedSeed.get -> int?
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.SupportsSampleWeights.get -> bool
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
 AiDotNet.Clustering.Partitioning.MiniBatchKMeans<T>.PartialFit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceShuffles.get -> int
+AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceShuffles.set -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceSampleSize.get -> int
+AiDotNet.Clustering.Options.ClusteringOptions<T>.FeatureImportanceSampleSize.set -> void

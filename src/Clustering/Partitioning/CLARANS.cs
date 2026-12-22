@@ -42,6 +42,7 @@ namespace AiDotNet.Clustering.Partitioning;
 /// - Must be at someone's house (medoid = actual point)
 /// - Try swapping whose house, keep improvements
 /// </para>
+/// <para><b>Privacy:</b> the cluster centers are rows of the training data, and a saved file contains them.</para>
 /// </remarks>
 /// <example>
 /// <code>

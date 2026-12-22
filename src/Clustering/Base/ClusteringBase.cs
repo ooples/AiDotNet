@@ -103,6 +103,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// Stores a private copy of the training rows as <see cref="TrainingDataRef"/>: a caller that edits its matrix after
     /// training must not change which rows count as training rows in <see cref="PredictKeepingTrainingLabels"/>.
     /// </summary>
+    /// <remarks>They are saved with the model; each class that calls this says so in its documentation.</remarks>
     private protected void RetainLabelledTrainingRows(Matrix<T> x) => TrainingDataRef = x.Clone();
 
     /// <summary>
@@ -737,8 +738,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         IsTrained = false;
         ClusterCenters = null;
         Labels = null;
-        _importanceRows = Array.Empty<double>();
-        _importanceRowsSeen = 0;
+        _importance.Clear();
     }
 
     /// <inheritdoc/>
@@ -762,9 +762,11 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// together, so the numbers the clusters have do not matter.
     /// </para>
     /// <para>
-    /// It is measured when this method is called, on up to 1,000 training rows that the model keeps, with 5 shuffles per
-    /// feature: 1 + 5 * features predictions of those rows. The shuffles are seeded, so a call repeats exactly, also after
-    /// saving and loading. Two features with the same information can both get a low value, since either can stand in for
+    /// It is measured when this method is called, on a sample of the training rows
+    /// (<see cref="ClusteringOptions{T}.FeatureImportanceSampleSize"/>) and with
+    /// <see cref="ClusteringOptions{T}.FeatureImportanceShuffles"/> shuffles per feature: 1 + shuffles * features predictions
+    /// of those rows. The shuffles are seeded, so a call repeats exactly. The sample stays in memory and in clones but is
+    /// not saved, so that a model file does not pass on training data for this. Two features with the same information can both get a low value, since either can stand in for
     /// the other.
     /// </para>
     /// <para><b>For Beginners:</b> Mix up one column and see how many points change their group. If many do, the model
@@ -778,21 +780,23 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             throw new NotSupportedException("With precomputed similarities the columns are points, so no feature can be measured.");
         }
 
+        int shuffles = Options.FeatureImportanceShuffles;
+        if (shuffles < 1) throw new ArgumentException($"FeatureImportanceShuffles must be at least 1, got {shuffles}.");
         int columns = NumFeatures;
-        int rows = columns == 0 ? 0 : _importanceRows.Length / columns;
+        int rows = columns == 0 ? 0 : _importance.Rows.Length / columns;
         if (rows == 0)
         {
             throw new InvalidOperationException(
-                "The model has no training rows to measure on: it was saved by an earlier version or built from parameters. Train it again.");
+                "The model has no training rows to measure on: saved files leave them out, so they are gone after loading. Train it again.");
         }
 
         var importances = new Vector<T>(InputWidth);
-        var random = RandomHelper.CreateSeededRandom(_importanceSeed);
+        var random = RandomHelper.CreateSeededRandom(_importance.Seed);
         var agreement = new AiDotNet.Clustering.Evaluation.AdjustedRandIndex<T>();
         var sample = new Matrix<T>(rows, columns);
         for (int i = 0; i < rows; i++)
         {
-            for (int j = 0; j < columns; j++) sample[i, j] = NumOps.FromDouble(_importanceRows[i * columns + j]);
+            for (int j = 0; j < columns; j++) sample[i, j] = NumOps.FromDouble(_importance.Rows[i * columns + j]);
         }
 
         bool outer = s_assignByRule;
@@ -804,7 +808,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             for (int j = 0; j < columns; j++)
             {
                 double change = 0.0;
-                for (int shuffle = 0; shuffle < ImportanceShuffles; shuffle++)
+                for (int shuffle = 0; shuffle < shuffles; shuffle++)
                 {
                     for (int i = rows - 1; i > 0; i--)
                     {
@@ -817,7 +821,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                     change += 1.0 - agreement.Compute(before, Predict(shuffled));
                 }
 
-                importances[_activeFeatures?[j] ?? j] = NumOps.FromDouble(change / ImportanceShuffles);
+                importances[_activeFeatures?[j] ?? j] = NumOps.FromDouble(change / shuffles);
             }
         }
         finally
@@ -876,6 +880,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             byte[] data = Serialize();
             var copy = CreateNewInstance();
             copy.Deserialize(data);
+            if (copy is ClusteringBase<T> clustering) clustering._importance.CopyFrom(_importance);
             return copy;
         }
     }
@@ -918,9 +923,6 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
 
     // --- selected features and their importance ---
 
-    private const int ImportanceSampleSize = 1000;
-    private const int ImportanceShuffles = 5;
-
     // Set while importance is measured: every row is then assigned by the rule for new rows. Otherwise the unshuffled
     // training rows would keep their fitted labels, and a feature the rule ignores would seem to matter.
     [ThreadStatic]
@@ -931,10 +933,29 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     private int[]? _activeFeatures;
     private int _inputFeatures;
 
-    // A uniform sample of the training rows (selected columns only, row-major) and what it was drawn from.
-    private double[] _importanceRows = Array.Empty<double>();
-    private int _importanceRowsSeen;
-    private int _importanceSeed;
+    // Readonly, so that the generated state never saves it: a shared model file must not pass on training rows.
+    private readonly ImportanceSample _importance = new();
+
+    /// <summary>A uniform sample of the training rows (selected columns only, row-major). It stays in memory.</summary>
+    private sealed class ImportanceSample
+    {
+        public double[] Rows = Array.Empty<double>();
+        public int Seen;
+        public int Seed;
+
+        public void Clear()
+        {
+            Rows = Array.Empty<double>();
+            Seen = 0;
+        }
+
+        public void CopyFrom(ImportanceSample other)
+        {
+            Rows = (double[])other.Rows.Clone();
+            Seen = other.Seen;
+            Seed = other.Seed;
+        }
+    }
 
     /// <summary>Whether the columns of the data are features; false for precomputed similarities.</summary>
     private protected virtual bool ColumnsAreFeatures => true;
@@ -979,9 +1000,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             _inputFeatures = _activeFeatures is null || x.Columns > _activeFeatures.Length || _activeFeatures.Max() < x.Columns
                 ? x.Columns
                 : 0;
-            _importanceRowsSeen = 0;
-            _importanceRows = Array.Empty<double>();
-            _importanceSeed = FitSeed.Choose(Options.Seed);
+            _importance.Clear();
         }
 
         if (ColumnsAreFeatures) KeepSample(selected);
@@ -1010,25 +1029,29 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// <summary>Adds rows to the sample, in which every row seen so far has the same chance to be.</summary>
     private void KeepSample(Matrix<T> x)
     {
-        int columns = x.Columns;
+        int columns = x.Columns, size = Options.FeatureImportanceSampleSize;
+        if (size < 1) throw new ArgumentException($"FeatureImportanceSampleSize must be at least 1, got {size}.");
         if (x.Rows == 0 || columns == 0) return;
-        int free = Math.Min(x.Rows, Math.Max(0, ImportanceSampleSize - _importanceRowsSeen));
-        int offset = _importanceRows.Length;
-        if (free > 0) Array.Resize(ref _importanceRows, offset + free * columns);
+        var sample = _importance;
+        if (sample.Seen == 0) sample.Seed = FitSeed.Choose(Options.Seed);
+        int offset = sample.Rows.Length;
+        int free = Math.Min(x.Rows, Math.Max(0, size - offset / columns));
+        if (free > 0) Array.Resize(ref sample.Rows, offset + free * columns);
         for (int i = 0; i < free; i++) Keep(i, offset + i * columns);
 
-        var random = RandomHelper.CreateSeededRandom(unchecked(_importanceSeed + _importanceRowsSeen));
+        int kept = sample.Rows.Length / columns;
+        var random = RandomHelper.CreateSeededRandom(unchecked(sample.Seed + sample.Seen));
         for (int i = free; i < x.Rows; i++)
         {
-            int slot = random.Next((int)Math.Min(int.MaxValue, (long)_importanceRowsSeen + i + 1));
-            if (slot < ImportanceSampleSize) Keep(i, slot * columns);
+            int slot = random.Next((int)Math.Min(int.MaxValue, (long)sample.Seen + i + 1));
+            if (slot < kept) Keep(i, slot * columns);
         }
 
-        _importanceRowsSeen = (int)Math.Min(int.MaxValue, (long)_importanceRowsSeen + x.Rows);
+        sample.Seen = (int)Math.Min(int.MaxValue, (long)sample.Seen + x.Rows);
 
         void Keep(int row, int target)
         {
-            for (int j = 0; j < columns; j++) _importanceRows[target + j] = NumOps.ToDouble(x[row, j]);
+            for (int j = 0; j < columns; j++) sample.Rows[target + j] = NumOps.ToDouble(x[row, j]);
         }
     }
 
