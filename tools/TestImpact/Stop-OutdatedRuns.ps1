@@ -41,6 +41,9 @@ function Get-PullRequestVerdict {
     param($Run, [AllowEmptyCollection()] [object[]] $Pulls, [datetime] $Now)
     if ($closeWorkflows -ccontains $Run.path) { return $null }
     if (($Now - (ConvertTo-Instant $Run.created_at)).TotalMinutes -lt $graceMinutes) { return $null }
+    $own = @($Pulls | Where-Object { $_.head.sha -ceq $Run.head_sha })
+    # Before the open pull requests: a merged one's branch may already carry the next one.
+    if ($Run.path -ceq $buildWorkflow -and @($own | Where-Object { $_.merged_at -and (Test-ValidationBranch $_.base.ref) }).Count -gt 0) { return $null }
     $open = @($Pulls | Where-Object { $_.state -ceq 'open' })
     if ($open.Count -gt 0) {
         if (@($open | Where-Object { $_.head.sha -ceq $Run.head_sha }).Count -gt 0) { return $null }
@@ -48,8 +51,6 @@ function Get-PullRequestVerdict {
     }
     # No pull request found is missing evidence, not a closed one.
     if ($Pulls.Count -eq 0) { return $null }
-    $own = @($Pulls | Where-Object { $_.head.sha -ceq $Run.head_sha })
-    if ($Run.path -ceq $buildWorkflow -and @($own | Where-Object { $_.merged_at -and (Test-ValidationBranch $_.base.ref) }).Count -gt 0) { return $null }
     $closed = if ($own.Count -gt 0) { $own[0] } else { $Pulls[0] }
     return "#$($closed.number) is closed"
 }
@@ -88,6 +89,8 @@ if ($SelfTest) {
     Assert-Verdict 'a closed PR' $true (& $pr (New-Run 1 $a) (New-Pull 1 'closed' $a))
     Assert-Verdict 'no PR found' $false (& $pr (New-Run 1 $a) @())
     Assert-Verdict 'a build master may reuse' $false (& $pr (New-Run 1 $a) (New-Pull 1 'closed' $a $old))
+    Assert-Verdict 'a build master may reuse, its branch reused' $false (& $pr (New-Run 1 $a) @((New-Pull 2 'open' $b), (New-Pull 1 'closed' $a $old)))
+    Assert-Verdict 'an older build of a merged PR, its branch reused' $true (& $pr (New-Run 1 $c) @((New-Pull 2 'open' $b), (New-Pull 1 'closed' $a $old)))
     Assert-Verdict 'an older build of a merged PR' $true (& $pr (New-Run 1 $b) (New-Pull 1 'closed' $a $old))
     Assert-Verdict 'a build merged into a feature branch' $true (& $pr (New-Run 1 $a) (New-Pull 1 'closed' $a $old 'feat/x'))
     Assert-Verdict 'another workflow of a merged PR' $true (& $pr (New-Run 1 $a 'pull_request' $old '.github/workflows/codacy.yml') (New-Pull 1 'closed' $a $old))
@@ -119,6 +122,14 @@ function Get-Api([string] $Path, [string] $Query) {
     }
 }
 
+# Every pull request, open or closed, from the run's head repository and branch.
+function Get-RunPulls($Run) {
+    $head = [uri]::EscapeDataString("$($Run.owner):$($Run.head_branch)")
+    Get-Api "repos/$Repository/pulls?state=all&head=$head&sort=updated&direction=desc&per_page=100" `
+        '.[] | {number, state, merged_at, repo: .head.repo.full_name, head: {ref: .head.ref, sha: .head.sha}, base: {ref: .base.ref}} | tojson' |
+        Where-Object { $_.repo -ceq $Run.repo -and $_.head.ref -ceq $Run.head_branch }
+}
+
 $now = [datetime]::UtcNow
 $fields = '.workflow_runs[] | {id, name, path, event, status, head_sha, head_branch, created_at, repo: .head_repository.full_name, owner: .head_repository.owner.login} | tojson'
 $active = @(foreach ($status in 'in_progress', 'queued', 'pending', 'waiting', 'requested') {
@@ -126,17 +137,13 @@ $active = @(foreach ($status in 'in_progress', 'queued', 'pending', 'waiting', '
     }) | Sort-Object id -Unique
 $outdated = [System.Collections.Generic.List[object]]::new()
 
-$pullsByHead = @{}
+# Ordinal, unlike @{}: branches may differ only in case.
+$pullsByHead = [System.Collections.Generic.Dictionary[string, object[]]]::new([StringComparer]::Ordinal)
 foreach ($run in @($active | Where-Object { $_.event -ceq 'pull_request' })) {
     # A deleted fork leaves no head repository to look the pull request up by.
     if (-not $run.repo -or -not $run.head_branch) { continue }
     $key = "$($run.repo):$($run.head_branch)"
-    if (-not $pullsByHead.ContainsKey($key)) {
-        $head = [uri]::EscapeDataString("$($run.owner):$($run.head_branch)")
-        $pullsByHead[$key] = @(Get-Api "repos/$Repository/pulls?state=all&head=$head&sort=updated&direction=desc&per_page=100" `
-                '.[] | {number, state, merged_at, repo: .head.repo.full_name, head: {sha: .head.sha}, base: {ref: .base.ref}} | tojson' |
-            Where-Object { $_.repo -ceq $run.repo })
-    }
+    if (-not $pullsByHead.ContainsKey($key)) { $pullsByHead[$key] = @(Get-RunPulls $run) }
     $reason = Get-PullRequestVerdict -Run $run -Pulls $pullsByHead[$key] -Now $now
     if ($reason) { $outdated.Add([pscustomobject]@{ Run = $run; Reason = $reason }) }
 }
@@ -160,6 +167,11 @@ if ($masterRuns.Count -gt 0) {
 Write-Host "$(@($active).Count) active runs, $($outdated.Count) outdated."
 foreach ($item in $outdated) {
     $run = $item.Run
+    # Since the list was made, the pull request may have been reopened or its head moved back to this run's commit.
+    if ($run.event -ceq 'pull_request' -and -not (Get-PullRequestVerdict -Run $run -Pulls @(Get-RunPulls $run) -Now $now)) {
+        Write-Host "Keeping $($run.id): it is current again."
+        continue
+    }
     $verb = if ($DryRun) { 'Would cancel' } else { 'Cancelling' }
     Write-Host "$verb $($run.id) ($($run.name), $($run.event), $($run.head_branch) at $($run.head_sha.Substring(0, 9))): $($item.Reason)."
     if ($DryRun) { continue }

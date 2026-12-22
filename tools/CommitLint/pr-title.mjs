@@ -72,7 +72,14 @@ export async function checkPullRequestTitle({ github, context, core }) {
   const target = { owner: context.repo.owner, repo: context.repo.repo };
   const number = context.payload.pull_request.number;
   // The live title: the event's is old when this run was queued behind an edit or is a re-run.
-  const { data: pull } = await github.rest.pulls.get({ ...target, pull_number: number });
+  const readPull = async () => (await github.rest.pulls.get({ ...target, pull_number: number })).data;
+  let pull = await readPull();
+  let files = [];
+  if (titleProblems(pull.title, number).length > 0) {
+    files = await github.paginate(github.rest.pulls.listFiles, { ...target, pull_number: number, per_page: 100 });
+    // Read again: the author may have edited the title during the listing, and that edit must not be overwritten.
+    pull = await readPull();
+  }
   const title = pull.title;
   const problems = titleProblems(title, number);
   if (problems.length === 0) {
@@ -80,7 +87,6 @@ export async function checkPullRequestTitle({ github, context, core }) {
     return;
   }
 
-  const files = await github.paginate(github.rest.pulls.listFiles, { ...target, pull_number: number, per_page: 100 });
   const fixed = fixedTitle(title, number, files.map(f => f.filename), { shorten: pull.user?.type === 'Bot' });
   if (fixed !== null) {
     try {

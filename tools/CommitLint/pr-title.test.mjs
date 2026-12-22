@@ -73,6 +73,13 @@ test('the step passes, repairs or fails by the live title', async () => {
   await checkPullRequestTitle(fork.args);
   assert.match(fork.seen.failed, /set it to "fix: fix a bug"/);
 
+  // Edited by its author while the files were listed: the new title is kept.
+  const edited = harness('Fix a bug');
+  const titles = ['Fix a bug', 'perf: cache the plan'];
+  edited.args.github.rest.pulls.get = async () => ({ data: { title: titles.shift(), user: { type: 'User' } } });
+  await checkPullRequestTitle(edited.args);
+  assert.deepEqual(edited.seen, { updated: null, failed: null, comments: 0 });
+
   const bot = harness(`deps: Bump ${'word '.repeat(40)}`, { user: 'Bot' });
   await checkPullRequestTitle(bot.args);
   assert.deepEqual(titleProblems(bot.seen.updated, 7), []);
