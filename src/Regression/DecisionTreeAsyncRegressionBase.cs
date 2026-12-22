@@ -97,20 +97,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
-    /// <summary>
-    /// Gets the regularization method used to prevent overfitting.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Regularization is a technique used to prevent the model from becoming
-    /// too complex and fitting the training data too closely. This helps the model generalize better
-    /// to new, unseen data.
-    ///
-    /// Think of it like learning to ride a bike:
-    /// - Without regularization, you might only learn to ride on one specific path.
-    /// - With regularization, you learn general bike-riding skills that work on many different paths.
-    /// </para>
-    /// </remarks>
-    protected IRegularization<T, Matrix<T>, Vector<T>> Regularization { get; private set; }
 
     /// <summary>
     /// Gets the default loss function for this async tree-based regression model.
@@ -173,14 +159,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// Initializes a new instance of the AsyncDecisionTreeRegressionBase class.
     /// </summary>
     /// <param name="options">The options for configuring the decision tree.</param>
-    /// <param name="regularization">The regularization method to use.</param>
     /// <param name="lossFunction">Loss function for gradient computation. If null, defaults to Mean Squared Error.</param>
-    protected AsyncDecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
+    protected AsyncDecisionTreeRegressionBase(DecisionTreeOptions? options, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
-        Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
     }
 

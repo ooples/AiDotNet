@@ -108,18 +108,15 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// Initializes a new instance of the <see cref="GradientBoostingRegression{T}"/> class.
     /// </summary>
     /// <param name="options">Optional configuration options for the Gradient Boosting algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// This constructor creates a new Gradient Boosting Regression model with the specified options and regularization
-    /// strategy. If no options are provided, default values are used. If no regularization is specified, no regularization
-    /// is applied.
+    /// This constructor creates a new Gradient Boosting Regression model with the specified options.
+    /// If no options are provided, default values are used.
     /// </para>
     /// <para><b>For Beginners:</b> This is how you create a new Gradient Boosting model.
     /// 
     /// When creating a model, you can specify:
     /// - Options: Controls how many trees to build, how complex each tree can be, and how quickly the model learns
-    /// - Regularization: Helps prevent the model from becoming too specialized to the training data
     /// 
     /// If you don't specify these parameters, the model will use reasonable default settings.
     /// 
@@ -138,9 +135,9 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// ```
     /// </para>
     /// </remarks>
-    public GradientBoostingRegression(GradientBoostingRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+    public GradientBoostingRegression(GradientBoostingRegressionOptions? options = null)
         // One options object for this class and its base: two would drift apart when a saved model is loaded.
-        : base(options ??= new(), regularization)
+        : base(options ??= new())
     {
         _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
@@ -186,8 +183,6 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
 
         if (x.Rows != y.Length)
         {
@@ -261,8 +256,6 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
 
         var predictions = Vector<T>.CreateDefault(input.Rows, _initialPrediction);
 

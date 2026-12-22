@@ -116,10 +116,9 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     public override int MaxDepth => _options.MaxDepth;
 
     /// <summary>
-    /// Initializes a new instance of the QuantileRegressionForests class with the specified options and regularization.
+    /// Initializes a new instance of the QuantileRegressionForests class with the specified options.
     /// </summary>
     /// <param name="options">Configuration options for the Quantile Regression Forests model.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization will be applied.</param>
     /// <remarks>
     /// <para>
     /// The constructor initializes the model with the provided options and sets up the random number generator.
@@ -127,12 +126,11 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Quantile Regression Forests model with your specified settings.
     /// The options control things like how many trees to build, how deep each tree can be, and how many
-    /// features to consider at each split. Regularization is an optional technique to prevent the model
-    /// from becoming too complex and overfitting to the training data.
+    /// features to consider at each split.
     /// </para>
     /// </remarks>
-    public QuantileRegressionForests(QuantileRegressionForestsOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public QuantileRegressionForests(QuantileRegressionForestsOptions options)
+        : base(options)
     {
         _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
@@ -189,7 +187,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
             // Every inherited tree option reaches the trees (MinImpurityDecrease was dropped)
-            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]), Regularization);
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
 
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
@@ -214,12 +212,10 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// This method predicts the specified quantile of the conditional distribution for each input example.
     /// The steps are:
     /// 1. Validate that the quantile is between 0 and 1
-    /// 2. Apply regularization to the input matrix
-    /// 3. Get predictions from all trees in parallel
-    /// 4. For each input example:
+    /// 2. Get predictions from all trees in parallel
+    /// 3. For each input example:
     ///    a. Sort the predictions from all trees
     ///    b. Select the value at the position corresponding to the specified quantile
-    /// 5. Apply regularization to the quantile predictions
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> This method predicts a specific percentile of the possible outcomes for each example in your input data.

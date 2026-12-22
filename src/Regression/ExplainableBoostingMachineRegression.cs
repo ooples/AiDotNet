@@ -137,11 +137,9 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// Initializes a new instance of ExplainableBoostingMachineRegression.
     /// </summary>
     /// <param name="options">Configuration options for the algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
     public ExplainableBoostingMachineRegression(
-        ExplainableBoostingMachineOptions? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        ExplainableBoostingMachineOptions? options = null)
+        : base(options)
     {
         _options = options ?? new ExplainableBoostingMachineOptions();
         _shapeFunctions = [];

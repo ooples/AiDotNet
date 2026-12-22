@@ -139,11 +139,9 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// Initializes a new instance of ExplainableBoostingClassifier.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
     public ExplainableBoostingClassifier(
-        ExplainableBoostingClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new ExplainableBoostingClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+        ExplainableBoostingClassifierOptions<T>? options = null)
+        : base(options ??= new ExplainableBoostingClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options;
         _shapeFunctions = [];

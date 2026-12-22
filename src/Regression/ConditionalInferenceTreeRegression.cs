@@ -116,12 +116,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// Initializes a new instance of the <see cref="ConditionalInferenceTreeRegression{T}"/> class.
     /// </summary>
     /// <param name="options">The options that control the tree building process.</param>
-    /// <param name="regularization">Optional regularization to apply to input data to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// The constructor initializes a new conditional inference tree regression model with the specified options
-    /// and optional regularization. The options control various aspects of tree building, such as the maximum
-    /// depth, minimum number of samples required to split a node, and the significance level for statistical tests.
+    /// The constructor initializes a new conditional inference tree regression model with the specified options.
+    /// The options control various aspects of tree building, such as the maximum depth, minimum number of samples required to split a node, and the significance level for statistical tests.
     /// </para>
     /// <para><b>For Beginners:</b> This creates a new prediction model with your chosen settings.
     /// 
@@ -129,14 +127,10 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// - How deep (complex) the tree can grow
     /// - How many data points are needed before making a split
     /// - How confident the model must be before creating a split
-    /// 
-    /// The regularization parameter is optional and helps prevent "overfitting" - a problem where
-    /// the model learns the training data too perfectly and performs poorly on new data.
-    /// Think of it like teaching a student the principles rather than just memorizing specific examples.
     /// </para>
     /// </remarks>
-    public ConditionalInferenceTreeRegression(ConditionalInferenceTreeOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public ConditionalInferenceTreeRegression(ConditionalInferenceTreeOptions options)
+        : base(options)
     {
         _options = options;
     }
@@ -424,8 +418,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// <remarks>
     /// <para>
     /// This method asynchronously predicts target values for new input data by traversing the decision tree
-    /// for each input sample. It first applies regularization to the input data if specified, then uses
-    /// parallel processing to make predictions for multiple samples simultaneously.
+    /// for each input sample, several samples at a time.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses the trained model to make predictions on new data.
     /// 
@@ -441,8 +434,6 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
         var tasks = Enumerable.Range(0, input.Rows)
             .Select(i => new Func<T>(() => PredictSingle(input.GetRow(i))));
 

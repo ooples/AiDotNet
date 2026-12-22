@@ -118,16 +118,6 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
 
-    /// <summary>
-    /// Gets the regularization strategy applied to the model to prevent overfitting.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This property provides access to the regularization strategy used to prevent the model from overfitting
-    /// to the training data. Regularization helps improve the model's ability to generalize to new, unseen data.
-    /// </para>
-    /// </remarks>
-    protected IRegularization<T, Matrix<T>, Vector<T>> Regularization { get; private set; }
 
     /// <summary>
     /// Gets the default loss function for this tree-based regression model.
@@ -228,19 +218,16 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// Initializes a new instance of the <see cref="DecisionTreeRegressionBase{T}"/> class.
     /// </summary>
     /// <param name="options">Optional configuration options for the decision tree algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <param name="lossFunction">Loss function for gradient computation. If null, defaults to Mean Squared Error.</param>
     /// <remarks>
     /// <para>
-    /// This constructor initializes a new base class for decision tree regression with the specified options
-    /// and regularization strategy. If no options are provided, default values are used. If no regularization
-    /// is specified, no regularization is applied.
+    /// This constructor initializes a new base class for decision tree regression with the specified options.
+    /// If no options are provided, default values are used.
     /// </para>
     /// <para><b>For Beginners:</b> This sets up the foundation for a decision tree model.
     ///
-    /// When creating a decision tree, you can specify three main things:
+    /// When creating a decision tree, you can specify two main things:
     /// - Options: Controls how the tree grows (like its maximum depth or minimum samples needed to split)
-    /// - Regularization: Helps prevent the model from becoming too complex and "memorizing" the training data
     /// - Loss Function: Determines how prediction errors are measured (defaults to Mean Squared Error)
     ///
     /// If you don't specify these parameters, the model will use reasonable default settings.
@@ -249,12 +236,11 @@ public abstract partial class DecisionTreeRegressionBase<T> : ITreeBasedRegressi
     /// of decision tree models.
     /// </para>
     /// </remarks>
-    protected DecisionTreeRegressionBase(DecisionTreeOptions? options, IRegularization<T, Matrix<T>, Vector<T>>? regularization, ILossFunction<T>? lossFunction = null)
+    protected DecisionTreeRegressionBase(DecisionTreeOptions? options, ILossFunction<T>? lossFunction = null)
     {
         Options = options ?? new();
         NumOps = MathHelper.GetNumericOperations<T>();
         FeatureImportances = new Vector<T>(0);
-        Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         SoftTreeTemperature = NumOps.One; // Default temperature = 1.0
     }

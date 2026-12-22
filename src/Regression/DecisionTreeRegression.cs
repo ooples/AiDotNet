@@ -81,10 +81,6 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </summary>
     private Vector<T> _featureImportances;
 
-    /// <summary>
-    /// The regularization strategy applied to the model to prevent overfitting.
-    /// </summary>
-    private readonly IRegularization<T, Matrix<T>, Vector<T>> _regularization;
 
     /// <summary>
     /// Gets the number of trees in this model, which is always 1 for a single decision tree.
@@ -113,17 +109,15 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// Initializes a new instance of the <see cref="DecisionTreeRegression{T}"/> class with optional configuration.
     /// </summary>
     /// <param name="options">Optional configuration options for the decision tree algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// This constructor creates a new decision tree regression model with the specified options and regularization strategy.
-    /// If no options are provided, default values are used. If no regularization is specified, no regularization is applied.
+    /// This constructor creates a new decision tree regression model with the specified options.
+    /// If no options are provided, default values are used.
     /// </para>
     /// <para><b>For Beginners:</b> This is how you create a new decision tree prediction model.
     /// 
-    /// When creating a decision tree, you can specify two main things:
+    /// When creating a decision tree, you can specify:
     /// - Options: Controls how the tree grows (like its maximum depth or how many samples are needed to split)
-    /// - Regularization: Helps prevent the model from becoming too complex and "memorizing" the training data
     /// 
     /// If you don't specify these parameters, the model will use reasonable default settings.
     /// 
@@ -138,12 +132,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public DecisionTreeRegression(DecisionTreeOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+    public DecisionTreeRegression(DecisionTreeOptions? options = null)
         // One options object for this class and its base: two would drift apart when a saved model is loaded.
-        : base(options ??= new(), regularization)
+        : base(options ??= new())
     {
         _options = options;
-        _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _featureImportances = Vector<T>.Empty();
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
@@ -204,8 +197,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method traverses the decision tree for each input sample to find the leaf node that corresponds to the sample's features.
-    /// The prediction stored in the leaf node is then returned as the predicted value for that sample. Any specified regularization
-    /// is applied to both the input data and the predictions.
+    /// The prediction stored in the leaf node is then returned as the predicted value for that sample.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
     /// 

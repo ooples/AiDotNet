@@ -5,7 +5,6 @@ using AiDotNet.Enums;
 using AiDotNet.Classification.Trees;
 using AiDotNet.Regression;
 using AiDotNet.Models.Options;
-using AiDotNet.Regularization;
 using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -117,10 +116,8 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     /// Initializes a new instance of the GradientBoostingClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for Gradient Boosting.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public GradientBoostingClassifier(GradientBoostingClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new GradientBoostingClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public GradientBoostingClassifier(GradientBoostingClassifierOptions<T>? options = null)
+        : base(options ?? new GradientBoostingClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
     }
 

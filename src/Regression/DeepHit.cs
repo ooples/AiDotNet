@@ -159,9 +159,8 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of DeepHit.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DeepHit(DeepHitOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public DeepHit(DeepHitOptions<T>? options = null)
+        : base(null)
     {
         _options = options ?? new DeepHitOptions<T>();
         _sharedWeights = [];

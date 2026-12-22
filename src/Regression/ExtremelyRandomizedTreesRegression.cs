@@ -138,18 +138,16 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// Initializes a new instance of the <see cref="ExtremelyRandomizedTreesRegression{T}"/> class.
     /// </summary>
     /// <param name="options">Configuration options for the Extremely Randomized Trees algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// This constructor creates a new Extremely Randomized Trees regression model with the specified options and
-    /// regularization strategy. The options control parameters such as the number of trees, maximum tree depth,
-    /// and feature selection. If no regularization is specified, no regularization is applied.
+    /// This constructor creates a new Extremely Randomized Trees regression model with the specified options.
+    /// The options control parameters such as the number of trees, maximum tree depth,
+    /// and feature selection.
     /// </para>
     /// <para><b>For Beginners:</b> This is how you create a new Extremely Randomized Trees model.
     /// 
     /// You need to provide:
     /// - options: Controls how the ensemble works (like how many trees to use, how deep each tree can be)
-    /// - regularization: Optional setting to help prevent the model from "memorizing" the training data
     /// 
     /// Example:
     /// ```csharp
@@ -164,8 +162,8 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// ```
     /// </para>
     /// </remarks>
-    public ExtremelyRandomizedTreesRegression(ExtremelyRandomizedTreesRegressionOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public ExtremelyRandomizedTreesRegression(ExtremelyRandomizedTreesRegressionOptions options)
+        : base(options)
     {
         _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
@@ -222,7 +220,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
             // ordinary best-split trees on bootstrap samples -- a random forest under another name.
             // Every inherited tree option reaches the trees (the split criterion was dropped); a non-default criterion
             // draws its random thresholds in the tree's generic builder.
-            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(treeRandom.Next()), Regularization)
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(treeRandom.Next()))
             {
                 UseRandomThresholds = true
             };
@@ -247,7 +245,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// <para>
     /// This method predicts target values for new input data by averaging the predictions from all decision trees
     /// in the ensemble. Each tree's prediction is computed in parallel, and the results are then averaged to form
-    /// the final prediction. Any specified regularization is applied to both the input data and the predictions.
+    /// the final prediction.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
     /// 

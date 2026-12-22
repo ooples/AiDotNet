@@ -382,44 +382,6 @@ public class TransferLearningAlgorithmsIntegrationTests
             transfer.Transfer(sourceModel, sourceData, targetData, targetLabels));
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task TransferRandomForest_WithRegularization_CreatesModel()
-    {
-        // Arrange
-        var options = new RandomForestRegressionOptions
-        {
-            NumberOfTrees = 3,
-            MaxDepth = 2,
-            MinSamplesSplit = 2
-        };
-        var regularization = new L2Regularization<double, Matrix<double>, Vector<double>>(
-            new RegularizationOptions { Strength = 0.1 });
-        var transfer = new TransferRandomForest<double>(options, regularization);
-        var sourceModel = new MockFullModel<double>(featureCount: 3);
-
-        var sourceData = new Matrix<double>(new double[,]
-        {
-            { 1.0, 2.0, 3.0 },
-            { 4.0, 5.0, 6.0 },
-            { 7.0, 8.0, 9.0 },
-            { 10.0, 11.0, 12.0 }
-        });
-        var targetData = new Matrix<double>(new double[,]
-        {
-            { 2.0, 3.0, 4.0 },
-            { 5.0, 6.0, 7.0 },
-            { 8.0, 9.0, 10.0 },
-            { 11.0, 12.0, 13.0 }
-        });
-        var targetLabels = Vector<double>.FromArray(new double[] { 1.0, 2.0, 3.0, 4.0 });
-
-        // Act
-        var result = transfer.Transfer(sourceModel, sourceData, targetData, targetLabels);
-
-        // Assert
-        Assert.NotNull(result);
-    }
-
     #endregion
 
     #region Edge Cases

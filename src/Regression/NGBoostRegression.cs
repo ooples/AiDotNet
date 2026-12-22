@@ -114,9 +114,8 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of NGBoostRegression.
     /// </summary>
     /// <param name="options">Configuration options for the algorithm.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public NGBoostRegression(NGBoostRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public NGBoostRegression(NGBoostRegressionOptions<T>? options = null)
+        : base(options)
     {
         _scalings = new Vector<T>(0);
         _options = options ?? new NGBoostRegressionOptions<T>();

@@ -120,10 +120,8 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// Initializes a new instance of ZeroInflatedRegression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public ZeroInflatedRegression(ZeroInflatedRegressionOptions? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public ZeroInflatedRegression(ZeroInflatedRegressionOptions? options = null)
+        : base(null)
     {
         _options = options ?? new ZeroInflatedRegressionOptions();
         _countIntercept = NumOps.Zero;

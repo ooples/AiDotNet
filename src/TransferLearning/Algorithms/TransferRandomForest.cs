@@ -6,7 +6,6 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
-using AiDotNet.Regularization;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Models;
 using AiDotNet.TransferLearning.FeatureMapping;
@@ -53,7 +52,6 @@ namespace AiDotNet.TransferLearning.Algorithms;
 public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector<T>>
 {
     private readonly RandomForestRegressionOptions _options;
-    private readonly IRegularization<T, Matrix<T>, Vector<T>> _regularization;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -67,13 +65,10 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
     /// Initializes a new instance of the TransferRandomForest class.
     /// </summary>
     /// <param name="options">Configuration options for the Random Forest.</param>
-    /// <param name="regularization">Regularization to apply.</param>
     public TransferRandomForest(
-        RandomForestRegressionOptions options,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+        RandomForestRegressionOptions options)
     {
         _options = options;
-        _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
     }
 
     /// <summary>
@@ -88,7 +83,7 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         RejectAdapterWithoutSourceData();
 
         // Fine-tune on target domain
-        var targetModel = new RandomForestRegression<T>(_options, _regularization);
+        var targetModel = new RandomForestRegression<T>(_options);
         targetModel.Train(targetData, targetLabels);
 
         return targetModel;
@@ -155,7 +150,7 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         var combinedLabels = CombineLabels(pseudoLabels, targetLabels, 0.7);
 
         // Train new model on target domain with combined labels
-        var targetModel = new RandomForestRegression<T>(_options, _regularization);
+        var targetModel = new RandomForestRegression<T>(_options);
         targetModel.Train(targetData, combinedLabels);
 
         // Return the trained model directly (no wrapper needed since model operates in target feature space)
@@ -199,7 +194,7 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
             // supplies pseudo-labels in the adapter's output space, and the target model is
             // trained on the target features with the combined labels.
             Vector<T> sameDomainPseudoLabels = PseudoLabelTarget(sourceModel, sourceData, targetData);
-            var sameDomainModel = new RandomForestRegression<T>(_options, _regularization);
+            var sameDomainModel = new RandomForestRegression<T>(_options);
             sameDomainModel.Train(targetData, CombineLabels(sameDomainPseudoLabels, targetLabels, 0.7));
             return sameDomainModel;
         }
@@ -233,7 +228,7 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         var combinedLabels = CombineLabels(pseudoLabels, targetLabels, 0.7); // 70% weight on true labels
 
         // Step 7: Train new model on target domain with combined labels
-        var targetModel = new RandomForestRegression<T>(_options, _regularization);
+        var targetModel = new RandomForestRegression<T>(_options);
         targetModel.Train(targetData, combinedLabels);
 
         // Step 8: Wrap the model to handle feature mapping at prediction time
@@ -283,7 +278,7 @@ public class TransferRandomForest<T> : TransferLearningBase<T, Matrix<T>, Vector
         }
 
         Matrix<T> adaptedSource = DomainAdapter.AdaptSource(sourceData, targetInSourceSpace);
-        var embeddedLabeler = new RandomForestRegression<T>(_options, _regularization);
+        var embeddedLabeler = new RandomForestRegression<T>(_options);
         embeddedLabeler.Train(adaptedSource, sourceModel.Predict(sourceData));
         return embeddedLabeler.Predict(adaptedTarget);
     }

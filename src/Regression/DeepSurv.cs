@@ -167,9 +167,8 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of DeepSurv.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DeepSurv(DeepSurvOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public DeepSurv(DeepSurvOptions<T>? options = null)
+        : base(null)
     {
         _maxObservedTime = NumOps.One;
         _options = options ?? new DeepSurvOptions<T>();

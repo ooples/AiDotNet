@@ -96,9 +96,8 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of DART regression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DARTRegression(DARTOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public DARTRegression(DARTOptions? options = null)
+        : base(null)
     {
         _options = options ?? new DARTOptions();
         _trees = [];

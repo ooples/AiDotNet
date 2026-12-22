@@ -117,10 +117,8 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
     /// Initializes a new instance of NGBoostClassifier.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public NGBoostClassifier(NGBoostClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ??= new NGBoostClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public NGBoostClassifier(NGBoostClassifierOptions<T>? options = null)
+        : base(options ??= new NGBoostClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options;
         _trees = [];

@@ -78,6 +78,8 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private readonly M5ModelTreeOptions _options;
 
+    private readonly IRegularization<T, Matrix<T>, Vector<T>> _regularization;
+
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
@@ -102,9 +104,10 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// </para>
     /// </remarks>
     public M5ModelTree(M5ModelTreeOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options)
     {
         _options = options ?? new M5ModelTreeOptions();
+        _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
     }
 
     /// <summary>
@@ -593,7 +596,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
                 { "UsePruning", _options.UsePruning },
                 { "SmoothingConstant", _options.SmoothingConstant },
                 { "FeatureImportances", FeatureImportances },
-                { "Regularization", Regularization.GetType().Name }
+                { "Regularization", _regularization.GetType().Name }
             }
         };
     }

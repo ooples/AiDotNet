@@ -103,10 +103,9 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     public override int MaxDepth => _options.MaxDepth;
 
     /// <summary>
-    /// Initializes a new instance of the RandomForestRegression class with the specified options and regularization.
+    /// Initializes a new instance of the RandomForestRegression class with the specified options.
     /// </summary>
     /// <param name="options">Configuration options for the Random Forest regression model.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization will be applied.</param>
     /// <remarks>
     /// <para>
     /// The constructor initializes the model with the provided options and sets up the random number generator.
@@ -115,12 +114,10 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <b>For Beginners:</b>
     /// This constructor sets up the Random Forest model with your specified settings. The options control things
     /// like how many trees to build, how deep each tree can be, and how many features to consider at each split.
-    /// Regularization is an optional technique to prevent the model from becoming too complex and overfitting
-    /// to the training data.
     /// </para>
     /// </remarks>
-    public RandomForestRegression(RandomForestRegressionOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public RandomForestRegression(RandomForestRegressionOptions options)
+        : base(options)
     {
         _options = options;
         _trees = new List<DecisionTreeRegression<T>>();
@@ -183,7 +180,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => Task.Run(() =>
         {
-            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]), Regularization);
+            var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
             return tree;
@@ -203,10 +200,8 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <para>
     /// This method makes predictions by averaging the predictions from all trees in the forest.
     /// The steps are:
-    /// 1. Apply regularization to the input matrix
-    /// 2. Get predictions from all trees in parallel
-    /// 3. Average the predictions for each input example
-    /// 4. Apply regularization to the averaged predictions
+    /// 1. Get predictions from all trees in parallel
+    /// 2. Average the predictions for each input example
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -218,13 +213,6 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
-        //
-        // Each row walks every tree and sums their outputs in tree order, so the result is the same as the
-        // per-tree prediction vectors added up row by row. A task and a prediction vector per tree per call
-        // were most of the cost when a permutation-importance loop predicts a small test block once per
-        // feature; rows are split into blocks across threads only when there is enough work to pay for it.
         var result = new T[input.Rows];
         var divisor = NumOps.FromDouble(_trees.Count);
         const int RowsPerBlock = 64;
@@ -264,7 +252,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// <remarks>
     /// <para>
     /// This method returns metadata about the model, including its type, number of trees, maximum depth,
-    /// minimum samples to split, maximum features, feature importances, and regularization type.
+    /// minimum samples to split, maximum features, and feature importances.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -284,8 +272,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
                 { "MaxDepth", _options.MaxDepth },
                 { "MinSamplesSplit", _options.MinSamplesSplit },
                 { "MaxFeatures", _options.MaxFeatures },
-                { "FeatureImportances", FeatureImportances },
-                { "RegularizationType", Regularization.GetType().Name }
+                { "FeatureImportances", FeatureImportances }
             }
         };
     }

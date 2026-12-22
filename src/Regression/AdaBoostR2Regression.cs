@@ -102,14 +102,13 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     public override int MaxDepth => _options.MaxDepth;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="AdaBoostR2Regression{T}"/> class with specified options and regularization.
+    /// Initializes a new instance of the <see cref="AdaBoostR2Regression{T}"/> class with specified options.
     /// </summary>
     /// <param name="options">The options for configuring the AdaBoost.R2 algorithm.</param>
-    /// <param name="regularization">Optional regularization to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// The constructor initializes the AdaBoost.R2 regression model with the specified configuration options
-    /// and regularization. The options control parameters such as the number of estimators (trees) to use,
+    /// The constructor initializes the AdaBoost.R2 regression model with the specified configuration options.
+    /// The options control parameters such as the number of estimators (trees) to use,
     /// the maximum depth of each tree, and the minimum number of samples required to split a node.
     /// </para>
     /// <para><b>For Beginners:</b> This creates a new AdaBoost.R2 regression model with specific settings.
@@ -119,16 +118,12 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// - How complex each tree can be (MaxDepth)
     /// - How much data is needed to make decisions in the trees (MinSamplesSplit)
     /// 
-    /// The regularization parameter helps prevent "overfitting" - a situation where the model works well
-    /// on training data but poorly on new data because it's too closely tailored to the specific examples
-    /// it was trained on.
-    /// 
     /// If you're not sure what values to use, the default options typically provide a good starting point
     /// for many regression problems.
     /// </para>
     /// </remarks>
-    public AdaBoostR2Regression(AdaBoostR2RegressionOptions options, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public AdaBoostR2Regression(AdaBoostR2RegressionOptions options)
+        : base(options)
     {
         _options = options;
         _ensemble = new List<(DecisionTreeRegression<T> Tree, T Weight)>();
@@ -190,7 +185,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             // probability proportional to the current weights (scikit-learn's AdaBoostRegressor does the same). This
             // fitted every tree on all rows with the weights as case weights, which is a different estimator and left
             // the seed with nothing to do.
-            var tree = new DecisionTreeRegression<T>(treeOptions, Regularization);
+            var tree = new DecisionTreeRegression<T>(treeOptions);
             int[] drawn = DrawWeightedBootstrap(sampleWeights, n);
             tree.Train(x.GetRows(drawn), RegressionEngineOps.Gather(y, drawn));
 
@@ -241,12 +236,10 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// <para>
     /// This method makes predictions for new data points using the trained AdaBoost.R2 ensemble.
     /// The prediction process consists of the following steps:
-    /// 1. Regularize the input data (if regularization is enabled).
-    /// 2. For each decision tree in the ensemble:
+    /// 1. For each decision tree in the ensemble:
     ///    a. Generate predictions for all input samples.
     ///    b. Multiply the predictions by the tree's weight.
-    /// 3. Take the weighted median of all tree predictions for each sample.
-    /// 4. Apply regularization to the final predictions (if regularization is enabled).
+    /// 2. Take the weighted median of all tree predictions for each sample.
     /// 
     /// The predictions are processed in parallel to improve performance on multi-core systems.
     /// </para>
@@ -271,8 +264,6 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             return new Vector<T>(new T[input.Rows]); // Return zeros
         }
 
-        // Note: Tree-based methods handle regularization through tree structure parameters
-        // (MaxDepth, MinSamplesSplit, etc.), not through data transformation
         var sumWeights = Engine.Sum(new Vector<T>(_ensemble.Select(e => e.Weight)));
 
         // Handle case where all weights sum to 0
@@ -519,7 +510,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// <remarks>
     /// <para>
     /// This method returns metadata about the trained AdaBoost.R2 regression model, including
-    /// the model type, configuration options, feature importances, and regularization type.
+    /// the model type, configuration options, and feature importances.
     /// This information can be useful for model management, comparison, and documentation.
     /// </para>
     /// <para><b>For Beginners:</b> This method provides information about the trained model,
@@ -529,7 +520,6 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// - The type of model (AdaBoost.R2)
     /// - Configuration settings like the number of trees and their maximum depth
     /// - Feature importance scores
-    /// - The type of regularization used (if any)
     /// 
     /// This information helps you keep track of different models you've trained and understand
     /// their characteristics without having to retrain or examine the internal structure.
@@ -545,8 +535,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
                 { "MaxDepth", _options.MaxDepth },
                 { "MinSamplesSplit", _options.MinSamplesSplit },
                 { "MaxFeatures", _options.MaxFeatures },
-                { "FeatureImportances", FeatureImportances },
-                { "RegularizationType", Regularization.GetType().Name }
+                { "FeatureImportances", FeatureImportances }
             }
         };
     }

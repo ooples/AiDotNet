@@ -84,10 +84,8 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
     /// Initializes a new instance of the ExtraTreesClassifier class.
     /// </summary>
     /// <param name="options">Configuration options for Extra Trees.</param>
-    /// <param name="regularization">Optional regularization strategy.</param>
-    public ExtraTreesClassifier(ExtraTreesClassifierOptions<T>? options = null,
-        IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new ExtraTreesClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
+    public ExtraTreesClassifier(ExtraTreesClassifierOptions<T>? options = null)
+        : base(options ?? new ExtraTreesClassifierOptions<T>(), new CrossEntropyWithLogitsLoss<T>())
     {
     }
 
