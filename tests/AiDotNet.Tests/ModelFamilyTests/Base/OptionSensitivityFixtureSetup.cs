@@ -55,7 +55,8 @@ internal static class OptionSensitivityFixtureSetup
     }
 
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
-        => network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+        => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
+            : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
             : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
                 ? "music-structure-front-end"
@@ -427,6 +428,7 @@ internal static class OptionSensitivityFixtureSetup
         Func<INeuralNetworkModel<T>, Tensor<T>, long> observe, out bool uncustomizedFallback)
     {
         uncustomizedFallback = false;
+        if (ForecasterOptionFixture.Observe(network, option) is long forecasterObservation) return forecasterObservation;
         if (network is AiDotNet.Audio.Foundations.Wav2Vec2<T> wav2Vec2 && option == "MaskProbability")
         {
             // transformers' _compute_mask_indices draws max(floor(p*L/M + U), mask_time_min_masks = 2) spans, so on
@@ -1559,6 +1561,7 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static int TrainingSteps<T>(INeuralNetworkModel<T> network, string option, int steps)
         => AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option) ? 0
+        : ForecasterOptionFixture.UsesPaperSchedule(network, option) ? ForecasterOptionFixture.TrainingSteps(network, option, steps)
         // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
@@ -1660,6 +1663,7 @@ internal static class OptionSensitivityFixtureSetup
 
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
+        if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2073,6 +2077,7 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        ForecasterOptionFixture.PrepareOptions(options, option);
         // Step schedules whose first switch is hundreds of thousands of batches out: bring the switch inside the
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")
@@ -2927,7 +2932,8 @@ internal static class OptionSensitivityFixtureSetup
             and not AiDotNet.Finance.Forecasting.Foundation.Chronos<T>
             and not AiDotNet.Video.Denoising.ShiftNet<T>
             and not AiDotNet.Audio.Foundations.HuBERT<T>
-            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")) return;
+            && !(network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate")
+            && !ForecasterOptionFixture.UsesPaperSchedule(network, option)) return;
         // The generated fixtures inject constant-rate optimizers for convergence invariants, and a rebuilt probe
         // inherits the shell's optimizer, whose schedule was built from the shell's options (an ASR model's
         // WarmupSteps). Reconstruct option probes without that override so the paper optimizer reads its settings.
