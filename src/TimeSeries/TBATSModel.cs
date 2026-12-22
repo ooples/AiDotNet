@@ -215,7 +215,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     // The seasonal periods the fit uses (those the training series completes twice), the harmonics each one
     // has, the smoothing weights [alpha, beta, then gamma1 and gamma2 per period], and the state
     // [level, trend, then s and s* per harmonic of each period] before the first training observation.
-    private int[] _activePeriods = Array.Empty<int>();
+    private double[] _activePeriods = Array.Empty<double>();
     private int[] _harmonics = Array.Empty<int>();
     private double[] _smoothing = Array.Empty<double>();
     private double[] _seedState = Array.Empty<double>();
@@ -273,7 +273,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
     // Moves the state one step on, given the error of the prediction it made (zero when forecasting): the level
     // takes the trend, the trend is damped, and every harmonic turns by its frequency.
-    private static void Advance(double[] state, int[] periods, int[] harmonics, double phi, double[] smoothing, double error)
+    private static void Advance(double[] state, double[] periods, int[] harmonics, double phi, double[] smoothing, double error)
     {
         double level = state[0], trend = state[1];
         state[0] = level + phi * trend + smoothing[0] * error;
@@ -296,7 +296,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     // Walks a series from a state, which is advanced in place. Returns the sum of squared one-step errors, or
     // infinity when the walk leaves the finite numbers.
     private static double Filter(
-        double[] series, int[] periods, int[] harmonics, double phi, double[] smoothing, double[] state,
+        double[] series, double[] periods, int[] harmonics, double phi, double[] smoothing, double[] state,
         double[]? predictions, double[]? errors)
     {
         double total = 0.0;
@@ -315,7 +315,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
     // The state before the first observation, read off a regression of the series on a line and each harmonic's
     // cosine and sine, and the residual sum of squares of that regression.
-    private static (double[] State, double Residual) SeedState(double[] series, int[] periods, int[] harmonics, double phi)
+    private static (double[] State, double Residual) SeedState(double[] series, double[] periods, int[] harmonics, double phi)
     {
         int n = series.Length;
         var columns = new List<double[]>();
@@ -363,9 +363,31 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         return (state, residual);
     }
 
+    private double[] SeasonalPeriodsFor(int count)
+    {
+        double[] periods = _tbatsOptions.SeasonalPeriods;
+        if (periods.Length == 0) periods = _tbatsOptions.SeasonalPeriod > 1 ? new double[] { _tbatsOptions.SeasonalPeriod } : periods;
+        foreach (double period in periods)
+        {
+            if (!(period >= 2.0))
+            {
+                throw new ArgumentException($"A seasonal period must be at least 2 time steps, but one is {period}.");
+            }
+
+            if (2.0 * period > count)
+            {
+                throw new ArgumentException(
+                    $"The seasonal period {period} needs at least {Math.Ceiling(2.0 * period)} observations, two full cycles, to be told " +
+                    $"from the trend; the series has {count}. Use a longer series, or leave this period out.");
+            }
+        }
+
+        return periods.Distinct().OrderBy(period => period).ToArray();
+    }
+
     // The harmonics of each period, each raised while the regression's AIC improves (De Livera, Hyndman and
     // Snyder's selection).
-    private static int[] ChooseHarmonics(double[] series, int[] periods, double phi)
+    private static int[] ChooseHarmonics(double[] series, double[] periods, double phi)
     {
         var harmonics = new int[periods.Length];
         for (int i = 0; i < harmonics.Length; i++) harmonics[i] = 1;
@@ -382,7 +404,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         double best = Aic(harmonics);
         for (int i = 0; i < periods.Length; i++)
         {
-            int limit = Math.Min(MaxHarmonics, Math.Max(1, (periods[i] - 1) / 2));
+            int limit = Math.Min(MaxHarmonics, Math.Max(1, (int)((periods[i] - 1.0) / 2.0)));
             while (harmonics[i] < limit)
             {
                 harmonics[i]++;
@@ -544,7 +566,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     {
         base.Reset();
         _trainingSeries = Vector<T>.Empty();
-        _activePeriods = Array.Empty<int>();
+        _activePeriods = Array.Empty<double>();
         _harmonics = Array.Empty<int>();
         _smoothing = Array.Empty<double>();
         _seedState = Array.Empty<double>();
@@ -621,7 +643,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             AdditionalInfo = new Dictionary<string, object>
             {
                 // Include configuration options
-                { "SeasonalPeriods", _tbatsOptions.SeasonalPeriods },
+                { "SeasonalPeriods", (double[])_activePeriods.Clone() },
                 { "ARMAOrder", _tbatsOptions.ARMAOrder },
                 { "BoxCoxLambda", _tbatsOptions.BoxCoxLambda },
                 { "MaxIterations", _tbatsOptions.MaxIterations },
@@ -680,15 +702,15 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
         // De Livera, Hyndman and Snyder's model: a level and a damped trend, each seasonal period as a few
         // harmonics that turn by their frequency every step, all corrected by a share of the one-step error, and
-        // ARMA errors. A period the series does not complete twice cannot be told from the trend and is left out.
+        // ARMA errors.
         // (The components were smoothed with fixed weights 0.1 and 0.01 whatever the data, on vectors that grew
         // by a copy per observation, and predict returned the training values themselves.)
-        _activePeriods = _tbatsOptions.SeasonalPeriods.Where(period => period >= 2 && 2 * period <= n).Distinct().OrderBy(period => period).ToArray();
+        _activePeriods = SeasonalPeriodsFor(n);
         _harmonics = ChooseHarmonics(series, _activePeriods, phi);
         _seedState = SeedState(series, _activePeriods, _harmonics, phi).State;
 
         // The smoothing weights are the ones with the least one-step squared error from that starting state.
-        int[] periods = _activePeriods;
+        double[] periods = _activePeriods;
         int[] harmonics = _harmonics;
         double[] seed = _seedState;
         double OneStepError(double[] weights)

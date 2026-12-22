@@ -351,7 +351,7 @@ public class AutoregressiveTrendForecastTests
         var (x, y) = Indexed(Ramp(60, 10.0));
         var model = new ARIMAModel<double>(new ARIMAOptions<double>
         {
-            P = 1, D = 1, Q = 0, SeasonalD = 0, LagOrder = 1,
+            P = 1, D = 1, Q = 0, SeasonalD = 0, LagOrder = 1, Trend = AutoRegressiveTrend.ConstantAndLinear,
             AutoDetectSeasonality = false, EnableAnomalyDetection = true,
         });
         model.Train(x, y);
@@ -479,7 +479,7 @@ public class AutoregressiveTrendForecastTests
             y[t] = At(t);
         }
 
-        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12, 30 } });
+        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12.0, 30.0 } });
         model.Train(x, y);
         var forecast = model.Forecast(y, horizon);
         for (int h = 0; h < horizon; h++) Assert.InRange(forecast[h], At(train + h) - 0.5, At(train + h) + 0.5);

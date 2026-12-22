@@ -33,7 +33,7 @@ public class TBATSModelExactAnswerTests
     private static double InverseBoxCox(double z, double lambda)
         => lambda == 0.0 ? Math.Exp(z) : Math.Pow(lambda * z + 1.0, 1.0 / lambda);
 
-    private static Vector<double> Forecast(Func<double, double> observed, double lambda, int[] periods)
+    private static Vector<double> Forecast(Func<double, double> observed, double lambda, double[] periods)
     {
         var x = new Matrix<double>(N, 1);
         var y = new Vector<double>(N);
@@ -75,7 +75,7 @@ public class TBATSModelExactAnswerTests
     [Fact]
     public void Untransformed_trend_plus_season_is_continued_exactly()
     {
-        var forecast = Forecast(t => Z(t), 1.0, new[] { Period });
+        var forecast = Forecast(t => Z(t), 1.0, new double[] { Period });
 
         Assert.Equal(Horizon, forecast.Length);
         for (int h = 1; h <= Horizon; h++)
@@ -89,7 +89,7 @@ public class TBATSModelExactAnswerTests
     {
         // y = (λz + 1)^(1/λ) with λ = 0.5, so BoxCox(y) = z exactly; z stays above 1, so y > 0.
         const double lambda = 0.5;
-        var forecast = Forecast(t => InverseBoxCox(Z(t), lambda), lambda, new[] { Period });
+        var forecast = Forecast(t => InverseBoxCox(Z(t), lambda), lambda, new double[] { Period });
 
         for (int h = 1; h <= Horizon; h++)
         {
@@ -102,12 +102,64 @@ public class TBATSModelExactAnswerTests
     public void Log_transformed_exponential_growth_is_continued_exactly()
     {
         // λ = 0: log y = 1 + 0.1 t is a line, so the forecast is exp(1 + 0.1 (n + h - 1)). No seasonal period.
-        var forecast = Forecast(t => Math.Exp(1.0 + 0.1 * t), 0.0, Array.Empty<int>());
+        var forecast = Forecast(t => Math.Exp(1.0 + 0.1 * t), 0.0, Array.Empty<double>());
 
         for (int h = 1; h <= Horizon; h++)
         {
             double expected = Math.Exp(1.0 + 0.1 * (N + h - 1));
             Assert.Equal(expected, forecast[h - 1], Tolerance);
         }
+    }
+
+    [Fact]
+    public void A_period_that_is_not_a_whole_number_is_continued_exactly()
+    {
+        // A cycle of 7.5 steps, which the whole-number periods of before could not express.
+        Func<double, double> cycle = t => A + (B * t) + (C * Math.Cos(2.0 * Math.PI * t / 7.5)) + (D * Math.Sin(2.0 * Math.PI * t / 7.5));
+        var forecast = Forecast(cycle, 1.0, new[] { 7.5 });
+
+        for (int h = 1; h <= Horizon; h++) Assert.Equal(cycle(N + h - 1), forecast[h - 1], Tolerance);
+    }
+
+    [Fact]
+    public void Without_periods_the_model_uses_the_seasonal_period_when_one_is_set()
+    {
+        var (x, y) = Observed();
+        double[] Periods(TBATSModelOptions<double> options)
+        {
+            var model = new TBATSModel<double>(options);
+            model.Train(x, y);
+            return (double[])model.GetModelMetadata().AdditionalInfo["SeasonalPeriods"];
+        }
+
+        Assert.Empty(new TBATSModelOptions<double>().SeasonalPeriods);
+        Assert.Empty(Periods(new TBATSModelOptions<double>()));
+        Assert.Equal(new[] { 5.0 }, Periods(new TBATSModelOptions<double> { SeasonalPeriod = 5 }));
+        Assert.Equal(new[] { 2.5, 5.0 }, Periods(new TBATSModelOptions<double> { SeasonalPeriod = 7, SeasonalPeriods = new[] { 5.0, 2.5 } }));
+    }
+
+    // A period the series does not complete twice used to be left out without a word.
+    [Theory]
+    [InlineData(1.5, "at least 2")]
+    [InlineData(double.NaN, "at least 2")]
+    [InlineData(10.5, "21")]
+    public void A_period_the_model_cannot_use_is_refused(double period, string expected)
+    {
+        var (x, y) = Observed();
+        var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { period } });
+        Assert.Contains(expected, Assert.Throws<ArgumentException>(() => model.Train(x, y)).Message);
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) Observed()
+    {
+        var x = new Matrix<double>(N, 1);
+        var y = new Vector<double>(N);
+        for (int t = 0; t < N; t++)
+        {
+            x[t, 0] = t;
+            y[t] = Z(t);
+        }
+
+        return (x, y);
     }
 }

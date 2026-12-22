@@ -271,7 +271,7 @@ public class ClassicalTimeSeriesIssue2969Tests
 
         var model = new TBATSModel<double>(new TBATSModelOptions<double>
         {
-            SeasonalPeriods = new[] { 12 }, ARMAOrder = 0, BoxCoxLambda = 1.0
+            SeasonalPeriods = new[] { 12.0 }, ARMAOrder = 0, BoxCoxLambda = 1.0
         });
         model.Train(timeIndex, y);
 
