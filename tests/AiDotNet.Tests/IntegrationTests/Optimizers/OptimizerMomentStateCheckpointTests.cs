@@ -154,8 +154,9 @@ public class OptimizerMomentStateCheckpointTests
 
             var restored = Optimizer<float>();
             restored.Deserialize(legacy);
-            // float -> double -> float is exact, so the restored state is the original's, bit for bit.
-            Assert.Equal(current, restored.Serialize());
+            // float -> double -> float is exact, so all the old format carries comes back bit for bit. It has no
+            // per-parameter step counts, which the current format would add.
+            Assert.Equal(legacy, ToLegacyFormat(restored.Serialize(), marker));
             AssertSameTrajectory(original, param, restored);
         });
     }
@@ -165,18 +166,19 @@ public class OptimizerMomentStateCheckpointTests
     {
         RunOnCpu(() =>
         {
-            var (original, _) = Trained<float>(steps: 2);
-            byte[] current = original.Serialize();
+            var (original, param) = Trained<float>(steps: 2);
+            byte[] legacy = ToLegacyFormat(original.Serialize(), V1Marker);
             var checkpoint = new Checkpoint<float, Matrix<float>, Vector<float>>(
                 new object(), Optimizer<float>(), epoch: 0, step: 0, new Dictionary<string, float>())
             {
-                OptimizerData = ToLegacyFormat(current, V1Marker),
+                OptimizerData = legacy,
             };
             checkpoint.OutOfBandOptimizerBlocks = null;
 
             var restored = Optimizer<float>();
             checkpoint.RestoreOptimizer(restored);
-            Assert.Equal(current, restored.Serialize());
+            Assert.Equal(legacy, ToLegacyFormat(restored.Serialize(), V1Marker));
+            AssertSameTrajectory(original, param, restored);
         });
     }
 
