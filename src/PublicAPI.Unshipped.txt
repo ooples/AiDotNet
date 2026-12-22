@@ -30835,3 +30835,5 @@ AiDotNet.Models.Options.PixelValueLimits.PixelValueLimits(double scaledMaximum =
 AiDotNet.Models.Options.PixelValueLimits.ScaledMaximum.get -> double
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.set -> void
+*REMOVED*AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 10, int anchorHistory = 9, double downsampleRate = 0.5, int? seed = null) -> void
+AiDotNet.Diffusion.StyleTransfer.UniVSTMaskPropagation<T>.UniVSTMaskPropagation(int neighbors = 15, int anchorHistory = 9, double downsampleRate = 0.3, int? seed = null) -> void
