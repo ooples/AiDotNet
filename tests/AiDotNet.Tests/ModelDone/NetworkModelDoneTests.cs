@@ -77,6 +77,7 @@ public class NetworkModelDoneTests
         {
             var options = VevoPaperTests.Options();
             options.MaxLength = 11;
+            options.WarmupSteps = 0;
             options.MinNewTokens = 4;
             options.ConstrainToContentStyleTokens = true;
             return new(Sequence(), options);

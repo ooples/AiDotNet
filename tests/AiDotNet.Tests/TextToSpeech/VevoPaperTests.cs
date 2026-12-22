@@ -67,24 +67,22 @@ public class VevoPaperTests
         return name;
     }
 
-    [Fact(Timeout = 600000)]
-    [Trait("Category", "ModelDone")]
-    public async Task Model_MatchesTheRelease()
+    /// <summary>A model holding the closed-form weights of vevo_reference.json (<paramref name="f"/>), each first passed
+    /// through <paramref name="change"/>; <paramref name="used"/> receives the names of those that were read.</summary>
+    internal static Vevo<double> Load(JObject f, VevoOptions o, HashSet<string>? used = null, Func<string, double[], double[]>? change = null)
     {
-        await Task.Yield();
-        var f = Fixture();
         var shapes = (JObject)f["shapes"]!;
-        var used = new HashSet<string>();
         double[]? Take(string key)
         {
             if (shapes[key] is not JArray shape) return null;
-            used.Add(key);
-            return MaskGctReferenceTests.ClosedForm(key.Substring(key.IndexOf('.') + 1), shape.Select(v => (int)v).ToArray());
+            used?.Add(key);
+            var values = MaskGctReferenceTests.ClosedForm(key.Substring(key.IndexOf('.') + 1), shape.Select(v => (int)v).ToArray());
+            return change is null ? values : change(key, values);
         }
         Func<string, int[], double[]> Reader(string prefix) => (name, _) => Take(prefix + name) ?? throw new InvalidDataException(prefix + name);
 
         var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
-        var model = new Vevo<double>(architecture, Options());
+        var model = new Vevo<double>(architecture, o);
         model.LoadHubert(name => Take("hubert." + TorchaudioName(name)));
         model.ContentStyleTokenizer.LoadStatistics(Doubles(f["hubert_mean"]!), Doubles(f["hubert_std"]!).Select(s => s * s).ToArray());
         model.ContentStyleTokenizer.Load((name, _) => Take("content_style." + name));
@@ -92,10 +90,20 @@ public class VevoPaperTests
         model.TextToContentStyle.Load(Reader("ar_tts."));
         model.ContentToContentStyle.Load(Reader("ar_vc."));
         model.Flow.Load(Reader("fmt."));
-        var o = Options();
         model.Vocoder.LoadTorchWeights(Reader("vocos."), o.MelChannels, o.VocoderIntermediate);
+        return model;
+    }
+
+    [Fact(Timeout = 600000)]
+    [Trait("Category", "ModelDone")]
+    public async Task Model_MatchesTheRelease()
+    {
+        await Task.Yield();
+        var f = Fixture();
+        var used = new HashSet<string>();
+        var model = Load(f, Options(), used);
         // HuBERT's third layer is never read; the tokenizers' decoders and the RepCodec's codebook usage counters only trained them.
-        var unused = shapes.Properties().Select(p => p.Name).Where(n => !used.Contains(n)).ToList();
+        var unused = ((JObject)TrainingStepComparison.At(f, "shapes")).Properties().Select(p => p.Name).Where(n => !used.Contains(n)).ToList();
         Assert.All(unused, n => Assert.True(n.StartsWith("hubert.encoder.transformer.layers.2.", StringComparison.Ordinal)
             || n.StartsWith("content.decoder.", StringComparison.Ordinal) || n.StartsWith("content_style.decoder.", StringComparison.Ordinal), n));
 

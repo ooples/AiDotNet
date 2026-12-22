@@ -12,8 +12,8 @@ greedy (the release samples), the solver's noise and the loss's draws are fixed,
 tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_reference.json.
 
 Usage: python vevo_reference.py [--write], with transformers 4.52.1 (the flow model's OldLlamaAttention needs 4.46 or
-later, past the requirements' 4.41.2 pin), torch, torchaudio, einops and librosa, and Amphion cloned at
-../refsrc/Amphion-full.
+later, past the requirements' 4.41.2 pin), torch, torchaudio, einops and librosa, and Amphion cloned at the folder the
+AMPHION environment variable names (default ../refsrc/Amphion-full).
 """
 import argparse
 import math
@@ -27,7 +27,7 @@ import torchaudio
 import _fixture
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "refsrc", "Amphion-full"))
+sys.path.insert(0, os.environ.get("AMPHION") or os.path.join(HERE, "..", "..", "..", "refsrc", "Amphion-full"))
 torch.set_default_dtype(torch.float64)
 sys.modules["pyworld"] = types.ModuleType("pyworld")   # melspec.py imports it for pitch tools the mel never calls
 
@@ -142,12 +142,8 @@ def greedy(ar):
     return ar
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write", action="store_true")
-    args = parser.parse_args()
-    stored = None if args.write else _fixture.load(FIXTURE)
-
+def networks():
+    """The release's classes at the fixture's sizes, filled with the closed-form weights, in evaluation mode."""
     h = HUBERT
     hubert = torchaudio.models.wav2vec2_model(
         extractor_mode="layer_norm", extractor_conv_layer_config=h["conv"], extractor_conv_bias=False, encoder_embed_dim=h["dim"],
@@ -174,6 +170,16 @@ def main():
         fill(m)
     for m in (hubert, content_style, content, ar_tts, ar_vc, fmt, vocos):
         m.eval()
+    return types.SimpleNamespace(hubert=hubert, content_style=content_style, content=content, ar_tts=ar_tts, ar_vc=ar_vc, fmt=fmt, vocos=vocos)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    stored = None if args.write else _fixture.load(FIXTURE)
+    h, n = HUBERT, networks()
+    hubert, content_style, content, ar_tts, ar_vc, fmt, vocos = n.hubert, n.content_style, n.content, n.ar_tts, n.ar_vc, n.fmt, n.vocos
     # The release stores librosa's filterbank as float32 (mel_basis .float()); converted, its values stay float32-rounded.
     mel_model = MelSpectrogram(**MEL).double()
 
