@@ -275,7 +275,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
                     if (CompilesPretraining)
                     {
                         // The same objective with everything the host decides computed up front, on a compiled plan.
-                        var staged = StagePretrainingObjective(sample, teacherLogits, center);
+                        var staged = OnGradientPlanWhenDeclined(
+                            StagePretrainingObjective(sample, teacherLogits, center), opt, EncoderParameters);
                         MarkTrainMutationStarted();
                         sampleLosses[sampleIndex] = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
                             EncoderParameters, staged, opt);
