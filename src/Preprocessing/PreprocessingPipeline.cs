@@ -417,11 +417,12 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     /// </summary>
     internal PreprocessingPipeline<T, TInput, TOutput> DeepCopy() => FromJson(ToJson());
 
-    private static JsonSerializerSettings PersistenceSettings() => new JsonSerializerSettings
+    internal static JsonSerializerSettings PersistenceSettings() => new JsonSerializerSettings
     {
         TypeNameHandling = TypeNameHandling.Auto,
         SerializationBinder = new AiDotNet.Serialization.SafeSerializationBinder(),
-        Converters = AiDotNet.Serialization.JsonConverterRegistry.GetAllConverters()
+        Converters = AiDotNet.Serialization.JsonConverterRegistry.GetAllConverters(),
+        ContractResolver = AiDotNet.Serialization.AiModelResultContractResolver.Instance
     };
 
     /// <summary>
