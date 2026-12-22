@@ -267,9 +267,6 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     public bool UseAutoregressiveDecoding => _useAutoregressiveDecoding;
 
 
-    /// <summary>The published size this model is configured as.</summary>
-    public FoundationModelSize ModelSize => FoundationModelSize.Base;
-
     /// <inheritdoc/>
     public override int MaxContextLength => _contextLength;
 

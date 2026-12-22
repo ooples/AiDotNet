@@ -31,8 +31,12 @@ public class OoplesForecasterParameterRoundTripTests
         }),
         "chronos" => new ChronosFoundationModel<double>(new ChronosOptions<double>
         {
-            ContextLength = 10, PredictionLength = 1, NumTokens = 64, ModelDim = 8, FeedForwardDim = 16, KeyValueDim = 4,
-            NumHeads = 2, NumLayers = 1, TrainingSteps = epochs, BatchSize = 4, MinPast = 5, NumSamples = 4, Seed = seed,
+            Seed = seed,
+            T5 = new AiDotNet.Models.Options.ChronosT5Settings
+            {
+                ContextLength = 10, PredictionLength = 1, NumTokens = 64, ModelDim = 8, FeedForwardDim = 16, KeyValueDim = 4,
+                NumHeads = 2, NumLayers = 1, TrainingSteps = epochs, BatchSize = 4, MinPast = 5, NumSamples = 4,
+            },
         }),
         "tft" => new TemporalFusionTransformer<double>(new TemporalFusionTransformerOptions<double>
             { LookbackWindow = 10, ForecastHorizon = 1, HiddenSize = 8, NumAttentionHeads = 2, Epochs = 2, Seed = seed }),

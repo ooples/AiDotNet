@@ -1693,7 +1693,7 @@ internal static class OptionSensitivityFixtureSetup
             seacoSampler.Train(batchAudio, batchTokens);
             return true;
         }
-        if (network is AiDotNet.Finance.Forecasting.Foundation.Chronos<T> chronos && option is "BatchSize" or "MinPast" or "MissingValueProbability")
+        if (network is AiDotNet.Finance.Forecasting.Foundation.Chronos<T> chronos && option is "T5.BatchSize" or "T5.MinPast" or "T5.MissingValueProbability")
         {
             // The batch, the earliest split point and the missing-value augmentation shape the windows the paper's
             // recipe samples from a long series; a supervised step on a ready-made window has none of them.
@@ -2293,23 +2293,23 @@ internal static class OptionSensitivityFixtureSetup
                 medicalAsr.Bidirectional = false;
             }
         }
-        if (IsGenericOptions(options, typeof(AiDotNet.Models.Options.ChronosFinanceOptions<>)))
+        if (options.GetType().GetProperty("T5")?.GetValue(options) is AiDotNet.Models.Options.ChronosT5Settings chronosT5)
         {
             // One recipe step of four windows per TrainOnSeries call; the probe's own steps call it again.
-            if (option is "BatchSize" or "MinPast" or "MissingValueProbability")
+            if (option is "T5.BatchSize" or "T5.MinPast" or "T5.MissingValueProbability")
             {
-                SetOption(options, "TrainingSteps", 1);
-                SetOption(options, "BatchSize", 4);
+                chronosT5.TrainingSteps = 1;
+                chronosT5.BatchSize = 4;
             }
             // Start below the probe's gradient norm so the clip binds.
-            if (option == "MaxGradNorm") SetOption(options, "MaxGradNorm", 1e-8);
+            if (option == "T5.MaxGradNorm") chronosT5.MaxGradNorm = 1e-8;
             // The fixture's untrained 64-token head is nearly uniform, so at the paper's 1.0 a rescaled temperature moves
             // no sampling boundary past the two paths' seeded draws. At 0.05 the small logit gaps decide the draws
             // (as the Fish Speech fixture samples at 0.1), and eight paths give the median more draws to move.
-            if (option == "Temperature")
+            if (option == "T5.Temperature")
             {
-                SetOption(options, "Temperature", 0.05);
-                SetOption(options, "NumSamples", 8);
+                chronosT5.Temperature = 0.05;
+                chronosT5.NumSamples = 8;
             }
         }
         // Start below the probe's gradient norm so the clip binds at every candidate.

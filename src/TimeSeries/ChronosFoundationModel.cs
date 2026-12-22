@@ -2,6 +2,7 @@ using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.TimeSeries;
@@ -22,7 +23,8 @@ namespace AiDotNet.TimeSeries;
 /// <para>
 /// The defaults are Chronos-T5 (Small) with the paper's training recipe (§5.2): AdamW with weight decay 0.01, the
 /// learning rate 0.001 annealed linearly to zero over 200K steps of 256 windows each, and the transformers defaults for
-/// everything else. Training on a single series is far shorter in practice; set TrainingSteps and BatchSize, or load
+/// everything else. Training on a single series is far shorter in practice; set TrainingSteps and BatchSize in
+/// <see cref="ChronosOptions{T}.T5"/>, or load
 /// a released checkpoint with <see cref="LoadPretrainedWeights"/> after building the model with
 /// <see cref="ChronosOptions{T}.FromPretrainedConfig"/>.
 /// </para>
@@ -60,10 +62,11 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// Initializes a new Chronos-T5 model, randomly initialized as the official training does.
     /// </summary>
     public ChronosFoundationModel(ChronosOptions<T>? options = null)
-        : base(options ?? new ChronosOptions<T>())
+        : base(new ChronosOptions<T>(options ?? new ChronosOptions<T>()))
     {
+        // The model holds its own copy, so later edits to the caller's options reach neither it nor its clones.
         _options = (ChronosOptions<T>)Options;
-        _core = new ChronosT5<T>(Engine, _layers, _options.Configuration());
+        _core = new ChronosT5<T>(Engine, _layers, _options.T5, _options.DropoutRate);
         _core.InitializeLikeReference(RandomHelper.CreateSeededRandom(SeedOr(42)));
         _random = RandomHelper.CreateSeededRandom(SeedOr(1042));
     }
@@ -86,11 +89,10 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Trains on the series <paramref name="y"/> (the input carries only its time index) with the official recipe:
     /// random windows of the series, missing-value augmentation, and AdamW on the token cross-entropy (see
-    /// <see cref="ChronosOptions{T}"/>). MaxTrainingTimeSeconds, when set, ends training early.
+    /// <see cref="ChronosT5Settings"/>). MaxTrainingTimeSeconds, when set, ends training early.
     /// </summary>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        var o = _options;
         _trainingSeries = y.Clone();
         ModelParameters = new Vector<T>(1);
         ModelParameters[0] = _numOps.FromDouble(y.Length);
@@ -98,11 +100,9 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
         // None leaves the series as it is): tokens are values on the context's own scale, and a forecast
         // sampled from them carried a rising series on at about twice its slope.
         double[] series = RemoveFittedTrend(ArimaEstimation.ToDoubles(y));
-        bool timeBounded = o.MaxTrainingTimeSeconds > 0;
-        _core.Train(series, new ChronosTraining(o.LearningRate, o.WeightDecay, o.TrainingSteps, o.BatchSize, o.MinPast,
-                o.MissingValueProbability, o.MaxGradNorm),
-            _random, TrainingCancellationToken, timeBounded,
-            (step, loss) => ReportEpoch(step, o.TrainingSteps, _numOps.FromDouble(loss)));
+        bool timeBounded = _options.MaxTrainingTimeSeconds > 0;
+        _core.Train(series, _random, TrainingCancellationToken, timeBounded,
+            (step, loss) => ReportEpoch(step, _core.Settings.TrainingSteps, _numOps.FromDouble(loss)));
     }
 
     private double[] History(Vector<T> history)
@@ -199,7 +199,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.ContextLength, window => MedianSteps(window, 1)[0], out var forecasts,
+        if (TryForecastTimeIndex(input, _trainingSeries, _core.Settings.ContextLength, window => MedianSteps(window, 1)[0], out var forecasts,
                 MedianSteps, extendShortHistory: false))
             return forecasts;
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
@@ -225,12 +225,12 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
             FeatureCount = 1,
             AdditionalInfo = new Dictionary<string, object>
             {
-                { "ContextLength", _options.ContextLength },
-                { "PredictionLength", _options.PredictionLength },
-                { "NumTokens", _options.NumTokens },
-                { "ModelDim", _options.ModelDim },
-                { "NumLayers", _options.NumLayers },
-                { "NumSamples", _options.NumSamples }
+                { "ContextLength", _core.Settings.ContextLength },
+                { "PredictionLength", _core.Settings.PredictionLength },
+                { "NumTokens", _core.Settings.NumTokens },
+                { "ModelDim", _core.Settings.ModelDim },
+                { "NumLayers", _core.Settings.NumLayers },
+                { "NumSamples", _core.Settings.NumSamples }
             }
         };
     }
@@ -258,150 +258,42 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
 }
 
 /// <summary>
-/// Options for <see cref="ChronosFoundationModel{T}"/>. The defaults are Chronos-T5 (Small) and the paper's training
-/// recipe (Ansari et al. 2024, §5.2); the released sizes are Tiny (d_model 256, d_ff 1024, 4 heads, 4 layers), Mini
-/// (384, 1536, 8, 4), Small (512, 2048, 8, 6), Base (768, 3072, 12, 12) and Large (1024, 4096, 16, 24), all with
-/// d_kv 64.
+/// Options for <see cref="ChronosFoundationModel{T}"/>: the time-series settings, the dropout rate and the
+/// <see cref="T5"/> settings, whose defaults are Chronos-T5 (Small) and the paper's training recipe (Ansari et al. 2024,
+/// section 5.2).
 /// </summary>
 public class ChronosOptions<T> : TimeSeriesRegressionOptions<T>
 {
-    /// <summary>The context the model reads: the last ContextLength values (the paper's 512).</summary>
-    public int ContextLength { get; set; } = 512;
+    private ChronosT5Settings _t5 = new();
 
-    /// <summary>The steps one sampling pass predicts, and the label length in training (the paper's 64).</summary>
-    public int PredictionLength { get; set; } = 64;
-
-    /// <summary>The vocabulary: the bins plus PAD and EOS (the paper's 4096).</summary>
-    public int NumTokens { get; set; } = 4096;
-
-    /// <summary>The lowest bin center, in units of the mean scale (the paper's −15).</summary>
-    public double LowLimit { get; set; } = -15.0;
-
-    /// <summary>The highest bin center, in units of the mean scale (the paper's 15).</summary>
-    public double HighLimit { get; set; } = 15.0;
-
-    /// <summary>T5's d_model.</summary>
-    public int ModelDim { get; set; } = 512;
-
-    /// <summary>T5's d_ff.</summary>
-    public int FeedForwardDim { get; set; } = 2048;
-
-    /// <summary>T5's d_kv, the width of each attention head.</summary>
-    public int KeyValueDim { get; set; } = 64;
-
-    /// <summary>T5's attention heads.</summary>
-    public int NumHeads { get; set; } = 8;
-
-    /// <summary>The encoder's and the decoder's blocks.</summary>
-    public int NumLayers { get; set; } = 6;
+    /// <summary>The network's sizes and its tokenizer, decoding and training settings.</summary>
+    /// <remarks>A model copies them when it is built, so editing them afterwards does not change it.</remarks>
+    /// <exception cref="ArgumentNullException">Thrown when set to null.</exception>
+    public ChronosT5Settings T5
+    {
+        get => _t5;
+        set => _t5 = value ?? throw new ArgumentNullException(nameof(value));
+    }
 
     /// <summary>T5's dropout rate (the released configurations' 0.1).</summary>
     public double DropoutRate { get; set; } = 0.1;
 
-    /// <summary>T5's relative attention buckets.</summary>
-    public int RelativeAttentionBuckets { get; set; } = 32;
-
-    /// <summary>T5's relative attention maximum distance.</summary>
-    public int RelativeAttentionMaxDistance { get; set; } = 128;
-
-    /// <summary>The sample paths a forecast draws (the paper's 20).</summary>
-    public int NumSamples { get; set; } = 20;
-
-    /// <summary>The sampling temperature (the official 1).</summary>
-    public double Temperature { get; set; } = 1.0;
-
-    /// <summary>The top-k cut of sampling (the official 50).</summary>
-    public int TopK { get; set; } = 50;
-
-    /// <summary>The nucleus cut of sampling (the official 1, none).</summary>
-    public double TopP { get; set; } = 1.0;
-
-    /// <summary>AdamW's learning rate, decayed linearly to zero over TrainingSteps (the paper's 0.001).</summary>
-    public double LearningRate { get; set; } = 0.001;
-
-    /// <summary>AdamW's weight decay (the paper's 0.01).</summary>
-    public double WeightDecay { get; set; } = 0.01;
-
-    /// <summary>The optimizer steps (the paper's 200K).</summary>
-    public int TrainingSteps { get; set; } = 200_000;
-
-    /// <summary>The windows per step (the paper's effective batch of 256).</summary>
-    public int BatchSize { get; set; } = 256;
-
-    /// <summary>The values a training window's split point is at least past the start (the official 60).</summary>
-    public int MinPast { get; set; } = 60;
-
-    /// <summary>The largest per-window probability of dropping a value to missing in training (the official 0.2).</summary>
-    public double MissingValueProbability { get; set; } = 0.2;
-
-    /// <summary>The global gradient norm clip (the transformers default 1; 0 disables it).</summary>
-    public double MaxGradNorm { get; set; } = 1.0;
-
+    /// <summary>Initializes the options with the defaults.</summary>
     public ChronosOptions() { }
 
+    /// <summary>Copies <paramref name="other"/>, its <see cref="T5"/> settings included.</summary>
     public ChronosOptions(ChronosOptions<T> other)
         : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
-        ContextLength = other.ContextLength;
-        PredictionLength = other.PredictionLength;
-        NumTokens = other.NumTokens;
-        LowLimit = other.LowLimit;
-        HighLimit = other.HighLimit;
-        ModelDim = other.ModelDim;
-        FeedForwardDim = other.FeedForwardDim;
-        KeyValueDim = other.KeyValueDim;
-        NumHeads = other.NumHeads;
-        NumLayers = other.NumLayers;
+        _t5 = new ChronosT5Settings(other.T5);
         DropoutRate = other.DropoutRate;
-        RelativeAttentionBuckets = other.RelativeAttentionBuckets;
-        RelativeAttentionMaxDistance = other.RelativeAttentionMaxDistance;
-        NumSamples = other.NumSamples;
-        Temperature = other.Temperature;
-        TopK = other.TopK;
-        TopP = other.TopP;
-        LearningRate = other.LearningRate;
-        WeightDecay = other.WeightDecay;
-        TrainingSteps = other.TrainingSteps;
-        BatchSize = other.BatchSize;
-        MinPast = other.MinPast;
-        MissingValueProbability = other.MissingValueProbability;
-        MaxGradNorm = other.MaxGradNorm;
-        LagOrder = other.LagOrder;
-        IncludeTrend = other.IncludeTrend;
-        SeasonalPeriod = other.SeasonalPeriod;
-        AutocorrelationCorrection = other.AutocorrelationCorrection;
-        ModelType = other.ModelType;
-        LossFunction = other.LossFunction;
-        DecompositionMethod = other.DecompositionMethod;
-        UseIntercept = other.UseIntercept;
     }
 
     /// <summary>The options of a released checkpoint, read from its <c>config.json</c>; the training settings keep
     /// their defaults.</summary>
     public static ChronosOptions<T> FromPretrainedConfig(string configJsonPath)
     {
-        var c = ChronosT5<T>.ReadConfiguration(File.ReadAllText(configJsonPath));
-        return new ChronosOptions<T>
-        {
-            ContextLength = c.ContextLength, PredictionLength = c.PredictionLength, NumTokens = c.NumTokens,
-            LowLimit = c.LowLimit, HighLimit = c.HighLimit, ModelDim = c.ModelDim, FeedForwardDim = c.FeedForwardDim,
-            KeyValueDim = c.KeyValueDim, NumHeads = c.Heads, NumLayers = c.Layers, DropoutRate = c.Dropout,
-            RelativeAttentionBuckets = c.RelativeBuckets, RelativeAttentionMaxDistance = c.RelativeMaxDistance,
-            NumSamples = c.NumSamples, Temperature = c.Temperature, TopK = c.TopK, TopP = c.TopP,
-        };
-    }
-
-    internal ChronosConfiguration Configuration()
-    {
-        if (TrainingSteps < 1 || BatchSize < 1 || MinPast < 0)
-            throw new ArgumentException("TrainingSteps and BatchSize must be positive and MinPast non-negative.");
-        if (!(LearningRate > 0) || WeightDecay < 0 || MaxGradNorm < 0)
-            throw new ArgumentException("LearningRate must be positive, and WeightDecay and MaxGradNorm non-negative.");
-        if (MissingValueProbability < 0 || MissingValueProbability >= 1)
-            throw new ArgumentException("MissingValueProbability must be in [0, 1).");
-        return new ChronosConfiguration(ContextLength, PredictionLength, NumTokens, LowLimit, HighLimit, ModelDim,
-            FeedForwardDim, KeyValueDim, NumHeads, NumLayers, DropoutRate, RelativeAttentionBuckets,
-            RelativeAttentionMaxDistance, NumSamples, Temperature, TopK, TopP);
+        var (settings, dropoutRate) = ChronosT5<T>.ReadConfiguration(File.ReadAllText(configJsonPath));
+        return new ChronosOptions<T> { T5 = settings, DropoutRate = dropoutRate };
     }
 }

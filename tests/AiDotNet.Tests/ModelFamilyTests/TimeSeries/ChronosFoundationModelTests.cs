@@ -20,7 +20,10 @@ public class ChronosFoundationModelTests : TimeSeriesModelTestBase
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new ChronosFoundationModel<double>(new ChronosOptions<double>
         {
-            ContextLength = 32, PredictionLength = 8, MinPast = 16, NumTokens = 256, ModelDim = 32, FeedForwardDim = 64,
-            KeyValueDim = 8, NumHeads = 4, NumLayers = 2, TrainingSteps = 100, BatchSize = 16, LearningRate = 0.03,
+            T5 = new AiDotNet.Models.Options.ChronosT5Settings
+            {
+                ContextLength = 32, PredictionLength = 8, MinPast = 16, NumTokens = 256, ModelDim = 32, FeedForwardDim = 64,
+                KeyValueDim = 8, NumHeads = 4, NumLayers = 2, TrainingSteps = 100, BatchSize = 16, LearningRate = 0.03,
+            },
         });
 }
