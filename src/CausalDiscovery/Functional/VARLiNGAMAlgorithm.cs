@@ -58,6 +58,7 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
     private readonly LagSelectionCriterion _criterion;
     private readonly bool _prune;
     private readonly bool _centre;
+    private readonly int[]? _seriesLengths;
     private LaggedCausalGraph<T>? _pendingLaggedGraph;
 
     /// <summary>
@@ -66,6 +67,9 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
     /// <see cref="LaggedCausalGraph{T}.ToSummaryGraph"/>. Null before the first call and while a call runs.
     /// </summary>
     public LaggedCausalGraph<T>? LaggedGraph { get; private set; }
+
+    /// <inheritdoc/>
+    internal override LaggedCausalGraph<T>? LagsOfLastRun => LaggedGraph;
 
     /// <inheritdoc/>
     public override string Name => "VAR-LiNGAM";
@@ -83,7 +87,8 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
     /// Used here: <see cref="CausalDiscoveryOptions.MaxLag"/> (largest number of lags to try, default 1),
     /// <see cref="CausalDiscoveryOptions.LagSelection"/> (default Bic),
     /// <see cref="CausalDiscoveryOptions.PruneLaggedEffects"/> (default true),
-    /// <see cref="CausalDiscoveryOptions.CentreSeries"/> (default true) and
+    /// <see cref="CausalDiscoveryOptions.CentreSeries"/> (default true),
+    /// <see cref="CausalDiscoveryOptions.SeriesLengths"/> and
     /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/>, compared with effects between standardized variables
     /// (default 0: every edge that the adaptive lasso selects is kept).
     /// </param>
@@ -98,11 +103,13 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
             throw new ArgumentException($"There is no LagSelection {_criterion}.", nameof(options));
         _prune = options?.PruneLaggedEffects ?? true;
         _centre = options?.CentreSeries ?? true;
+        _seriesLengths = options?.SeriesLengths?.ToArray();
     }
 
     /// <inheritdoc/>
     private protected override MethodSpecificOptions HonouredOptions
-        => MethodSpecificOptions.LagSelection | MethodSpecificOptions.PruneLaggedEffects | MethodSpecificOptions.CentreSeries;
+        => MethodSpecificOptions.LagSelection | MethodSpecificOptions.PruneLaggedEffects | MethodSpecificOptions.CentreSeries
+            | MethodSpecificOptions.SeriesLengths;
 
     /// <inheritdoc/>
     private protected override void ResetRunResults()
@@ -117,7 +124,7 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
         int d = data.Columns;
         double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
         var (lags, raw, standardized) = LingamSolver.VarEffects(values, data.Rows, d, _maxLag,
-            _criterion, _prune, _centre);
+            _criterion, _prune, _centre, new Recordings(data.Rows, _seriesLengths, _maxLag));
 
         var lagged = new LaggedCausalGraph<T>(d, lags);
         int width = d * (lags + 1);

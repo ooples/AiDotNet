@@ -86,6 +86,8 @@ public class CausalDiscoveryOptions : ModelOptions
         LagSelection = other.LagSelection;
         PruneLaggedEffects = other.PruneLaggedEffects;
         CentreSeries = other.CentreSeries;
+        SeriesLengths = other.SeriesLengths?.ToArray();
+        LaggedSparsityPenalty = other.LaggedSparsityPenalty;
         MaxExplanatoryVariables = other.MaxExplanatoryVariables;
         CorrelationLevel = other.CorrelationLevel;
         NonGaussianityLevel = other.NonGaussianityLevel;
@@ -120,13 +122,13 @@ public class CausalDiscoveryOptions : ModelOptions
     /// </summary>
     /// <remarks>
     /// <para>Controls the sparsity of the learned graph. Higher values produce sparser (fewer edges) graphs.
-    /// Set to 0 for no sparsity penalty. Defaults: NOTEARS Linear 0.1; NOTEARS Nonlinear and Sobolev 0.01; NTS-NOTEARS 0.005;
+    /// Set to 0 for no sparsity penalty. Defaults: NOTEARS Linear and DYNOTEARS 0.1; NOTEARS Nonlinear and Sobolev 0.01; NTS-NOTEARS 0.005;
     /// DAGMA Linear 0.03 and Nonlinear 0.02; GOLEM 0.02 with equal variances and 0.002 without.</para>
     /// </remarks>
     public double? SparsityPenalty { get; set; }
 
     /// <summary>
-    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DirectLiNGAM, ICA-LiNGAM and VAR-LiNGAM).
+    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DYNOTEARS, DirectLiNGAM, ICA-LiNGAM and VAR-LiNGAM).
     /// </summary>
     /// <remarks>
     /// <para>After optimization, edges with absolute weight below this threshold are removed.
@@ -159,7 +161,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? AcyclicityTolerance { get; set; }
 
     /// <summary>
-    /// Maximum penalty parameter (rho_max) for augmented Lagrangian methods. Default: null (1e+16).
+    /// Maximum penalty parameter (rho_max) for augmented Lagrangian methods. Default: null (1e+16; 1e+20 for DYNOTEARS).
     /// </summary>
     public double? MaxPenalty { get; set; }
 
@@ -577,16 +579,43 @@ public class CausalDiscoveryOptions : ModelOptions
     public bool? PruneLaggedEffects { get; set; }
 
     /// <summary>
-    /// Whether VAR-LiNGAM subtracts the mean of each series first. Default: null (true). Any other method throws when this
-    /// is set.
+    /// Whether VAR-LiNGAM and DYNOTEARS subtract the mean of each series first, and with <see cref="SeriesLengths"/> that of
+    /// each recording. Default: null (true). Any other method throws when this is set.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// false gives the result of the Python package lingam, which has no intercept and leaves centring to its caller. That
-    /// changes the causal order when a mean is far from zero: with a mean of 10 on 57 of 100 simulated data sets.
+    /// false gives the result of the Python packages lingam and causalnex, which have no intercept and leave centring to their
+    /// caller. In VAR-LiNGAM that changes the causal order when a mean is far from zero: with a mean of 10 on 57 of 100 simulated data sets.
     /// </para>
     /// </remarks>
     public bool? CentreSeries { get; set; }
+
+    /// <summary>
+    /// The rows of each separate recording, in the order in which the recordings are stacked in the data, for methods with
+    /// lags. Default: null (the data are one series).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// No row then counts as the past of a row of another recording. The lengths must add up to the number of rows, and each
+    /// must be larger than the largest lag. All recordings must follow the same causal structure. PCMCI also needs them to
+    /// have the same means, as in tigramite; the other methods subtract the mean of each recording. Methods without lags throw
+    /// when this is set.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> use this when you measured the same thing several times, for example ten patients for one hour
+    /// each. Without it, the first minute of a patient looks like the consequence of the last minute of the one before.
+    /// </para>
+    /// </remarks>
+    public int[]? SeriesLengths { get; set; }
+
+    /// <summary>
+    /// The L1 penalty of DYNOTEARS on the links from the past; <see cref="SparsityPenalty"/> is then only for the links within
+    /// one time. Default: null (the value of <see cref="SparsityPenalty"/>). Any other method throws when this is set.
+    /// </summary>
+    /// <remarks>
+    /// <para>A larger value keeps fewer links from the past. causalnex calls it lambda_a.</para>
+    /// </remarks>
+    public double? LaggedSparsityPenalty { get; set; }
 
     /// <summary>
     /// How many variables at most explain another one together in the search of RCD and CAM-UV. Default: null (2).

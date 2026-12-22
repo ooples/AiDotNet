@@ -24015,20 +24015,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 "MaxIterations = 250, Seed = 42 })";
         }
 
-        // DYNOTEARS performs 200 inner gradient steps for every outer augmented-Lagrangian
-        // iteration. Its paper/default 100-iteration schedule therefore made the generated
-        // two-discovery MoreData invariant exceed 60 seconds under four-worker contention.
-        // Keep that production default intact; run the deterministic four-variable fixture in
-        // FP32 through the generic causal boundary and cap only its public outer iteration count.
-        if (category == AlgorithmCategory.CausalDiscovery && testClassName == "DYNOTEARSAlgorithmTests")
-        {
-            constructorExpr = $"new {typeName}<{numericType}>(new AiDotNet.Models.Options.CausalDiscoveryOptions {{ " +
-                // InnerIterations is a public option shared by the continuous causal family; DYNOTEARS
-                // previously ignored it and always ran 200 inner steps. Fifty retains real augmented-
-                // Lagrangian optimization while bounding the generated fixture under shard contention.
-                "MaxIterations = 25, InnerIterations = 50, Seed = 42 })";
-        }
-
         // DECI's variational posterior needs a longer, higher-signal warm-up than
         // the generic 100-epoch deep-causal default on the four-node recovery fixture.
         // Run the generated fixture at FP32: a Release-DLL sweep under concurrent shard

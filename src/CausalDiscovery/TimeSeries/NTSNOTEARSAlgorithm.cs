@@ -55,7 +55,8 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
 
-    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.WeightDecay;
+    private protected override MethodSpecificOptions HonouredOptions
+        => MethodSpecificOptions.WeightDecay | MethodSpecificOptions.SeriesLengths;
 
     /// <summary>
     /// Initializes NTS-NOTEARS with optional configuration.
@@ -66,7 +67,8 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
     /// (0.01), <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (0.3), <see cref="CausalDiscoveryOptions.HiddenUnits"/>
     /// (10), <see cref="CausalDiscoveryOptions.MaxIterations"/> (100),
     /// <see cref="CausalDiscoveryOptions.AcyclicityTolerance"/> (1e-8), <see cref="CausalDiscoveryOptions.MaxPenalty"/>
-    /// (1e16) and <see cref="CausalDiscoveryOptions.Seed"/> for the start values.
+    /// (1e16), <see cref="CausalDiscoveryOptions.SeriesLengths"/> and <see cref="CausalDiscoveryOptions.Seed"/> for the start
+    /// values.
     /// </param>
     public NTSNOTEARSAlgorithm(CausalDiscoveryOptions? options = null)
     {
@@ -83,11 +85,6 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         _seed = options?.Seed ?? 42;
     }
 
-    private static double AtLeastZero(double value, string name)
-        => value >= 0 && !double.IsInfinity(value)
-            ? value
-            : throw new ArgumentException($"{name} must be finite and not negative; got {value}.", name);
-
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
@@ -96,16 +93,16 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             throw new ArgumentException($"{Name} needs at least {MaxLag + 2} samples for lag {MaxLag}; got {n}.", nameof(data));
 
         var x = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var recordings = RecordingsOf(n);
+        recordings.Centre(x, d);
         for (int j = 0; j < d; j++)
         {
-            double mean = 0, variance = 0;
-            for (int k = j; k < x.Length; k += d) mean += x[k] / n;
-            for (int k = j; k < x.Length; k += d) variance += (x[k] - mean) * (x[k] - mean) / n;
-            double scale = variance > 0 ? Math.Sqrt(variance) : 1;
-            for (int k = j; k < x.Length; k += d) x[k] = (x[k] - mean) / scale;
+            double variance = 0;
+            for (int k = j; k < x.Length; k += d) variance += x[k] * x[k] / n;
+            for (int k = j; k < x.Length && variance > 0; k += d) x[k] /= Math.Sqrt(variance);
         }
 
-        var model = new NotearsNetworkModel(x, n, d, MaxLag, _hidden, RandomHelper.CreateSeededRandom(_seed))
+        var model = new NotearsNetworkModel(x, n, d, MaxLag, _hidden, RandomHelper.CreateSeededRandom(_seed), recordings)
         {
             Lambda1 = _lambda1,
             Lambda2 = _lambda2,
@@ -115,21 +112,6 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         };
         model.Solve();
 
-        var graph = NewLaggedGraph(d);
-        for (int lag = 0; lag <= MaxLag; lag++)
-        {
-            var norms = model.WeightNorms(lag).Select(norm => norm >= _threshold ? norm : 0).ToArray();
-            if (lag == 0)
-            {
-                // The threshold removes every cycle when the search converged. This guarantees it otherwise.
-                var links = new Tensor<T>(ConversionsHelper.FromDoubles<T>(norms), new[] { d, d }).ToMatrix();
-                norms = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(ProjectToAcyclic(links)));
-            }
-
-            for (int k = 0; k < norms.Length; k++)
-                if (norms[k] != 0) graph.SetLink(k / d, k % d, lag, norms[k]);
-        }
-
-        return ReportLagged(graph);
+        return ReportLagged(GraphOf(d, model.WeightNorms, _threshold));
     }
 }

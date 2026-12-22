@@ -61,7 +61,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
     public override bool SupportsNonlinear => false;
 
     private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.ConditionSelectionAlpha
-        | MethodSpecificOptions.MinLag | MethodSpecificOptions.FalseDiscoveryRateMethod;
+        | MethodSpecificOptions.MinLag | MethodSpecificOptions.FalseDiscoveryRateMethod | MethodSpecificOptions.SeriesLengths;
 
     /// <summary>Initializes PCMCI with optional configuration.</summary>
     /// <param name="options">
@@ -71,6 +71,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
     /// (default: none) corrects the p-values of the lagged links.
     /// <see cref="CausalDiscoveryOptions.ConditionSelectionAlpha"/> (default 0.2) is the level of the condition
     /// selection and <see cref="CausalDiscoveryOptions.MaxConditioningSetSize"/> (default: no limit) bounds it.
+    /// <see cref="CausalDiscoveryOptions.SeriesLengths"/> separates several recordings.
     /// </param>
     public PCMCIAlgorithm(CausalDiscoveryOptions? options = null)
     {
@@ -118,8 +119,9 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         int d = data.Columns;
         var lagged = NewLaggedGraph(d);
 
-        // Every test uses the same samples t = 2 MaxLag .. n - 1, so that each conditioning variable exists.
-        int samples = data.Rows - 2 * MaxLag;
+        // Every test uses the same samples, those with 2 MaxLag earlier rows, so that each conditioning variable exists.
+        var times = RecordingsOf(data.Rows).Times(2 * MaxLag);
+        int samples = times.Length;
         if (samples < 3) return ReportLagged(lagged);
 
         // Column lag * d + variable of the statistics is that variable, lag steps back.
@@ -128,7 +130,7 @@ public class PCMCIAlgorithm<T> : TimeSeriesCausalBase<T>
         var windows = new double[samples * columns];
         for (int t = 0; t < samples; t++)
             for (int lag = 0; lag <= 2 * MaxLag; lag++)
-                Array.Copy(series, (t + 2 * MaxLag - lag) * d, windows, t * columns + lag * d, d);
+                Array.Copy(series, (times[t] - lag) * d, windows, t * columns + lag * d, d);
         var statistics = new GaussianStatistics(windows, samples, columns);
 
         var parents = new List<int>[d];

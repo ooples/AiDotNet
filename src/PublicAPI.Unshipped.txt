@@ -30239,6 +30239,10 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.PruneLaggedEffects.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.get -> double?
+AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.get -> int[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.get -> int?
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.CorrelationLevel.get -> double?

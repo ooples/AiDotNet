@@ -318,6 +318,11 @@ public class CausalDiscoveryReferenceTests
     [InlineData(nameof(CausalDiscoveryOptions.MaxPathLength), CausalDiscoveryAlgorithmType.FCI)]
     [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear,
         CausalDiscoveryAlgorithmType.NOTEARSNonlinear, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
+    [InlineData(nameof(CausalDiscoveryOptions.LaggedSparsityPenalty), CausalDiscoveryAlgorithmType.DYNOTEARS)]
+    [InlineData(nameof(CausalDiscoveryOptions.CentreSeries), CausalDiscoveryAlgorithmType.VARLiNGAM,
+        CausalDiscoveryAlgorithmType.DYNOTEARS)]
+    [InlineData(nameof(CausalDiscoveryOptions.SeriesLengths), CausalDiscoveryAlgorithmType.PCMCI,
+        CausalDiscoveryAlgorithmType.VARLiNGAM, CausalDiscoveryAlgorithmType.DYNOTEARS, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
     public void OptionOfSomeMethods_ThrowsForEveryOther(string option, params CausalDiscoveryAlgorithmType[] owners)
     {
         var options = new CausalDiscoveryOptions();
@@ -329,6 +334,9 @@ public class CausalDiscoveryReferenceTests
                 options.FalseDiscoveryRateMethod = FalseDiscoveryRateMethod.BenjaminiHochberg;
                 break;
             case nameof(CausalDiscoveryOptions.MaxPathLength): options.MaxPathLength = 5; break;
+            case nameof(CausalDiscoveryOptions.LaggedSparsityPenalty): options.LaggedSparsityPenalty = 0.1; break;
+            case nameof(CausalDiscoveryOptions.CentreSeries): options.CentreSeries = false; break;
+            case nameof(CausalDiscoveryOptions.SeriesLengths): options.SeriesLengths = new[] { 50, 50 }; break;
             default: options.WeightDecay = 0.1; break;
         }
 

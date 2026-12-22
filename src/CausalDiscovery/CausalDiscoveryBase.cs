@@ -54,6 +54,17 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     /// <inheritdoc/>
     public virtual bool SupportsMixedData => false;
 
+    private readonly List<string> _notices = new();
+
+    /// <summary>What the user should know about the result of the last run.</summary>
+    internal IReadOnlyList<string> Notices => _notices;
+
+    /// <summary>The links by lag that the last run found, for methods with lags.</summary>
+    internal virtual LaggedCausalGraph<T>? LagsOfLastRun => null;
+
+    /// <summary>Adds a sentence to <see cref="Notices"/>.</summary>
+    private protected void AddNotice(string notice) => _notices.Add(notice);
+
     /// <summary>The options that only some methods have and this one honours. Read by the constructors.</summary>
     private protected virtual MethodSpecificOptions HonouredOptions => MethodSpecificOptions.None;
 
@@ -82,6 +93,7 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
         using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         {
             ResetRunResults();
+            _notices.Clear();
             ReleaseStatistics();
             DiscoveredEdgeMarks = null;
             DiscoveredEntryMarks = null;

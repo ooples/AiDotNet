@@ -63,7 +63,20 @@ public class CausalDiscoveryFacadeTests
     [InlineData(CausalDiscoveryAlgorithmType.PC)]
     [InlineData(CausalDiscoveryAlgorithmType.FCI)]
     [InlineData(CausalDiscoveryAlgorithmType.GES)]
+    [InlineData(CausalDiscoveryAlgorithmType.NOTEARSLinear)]
+    [InlineData(CausalDiscoveryAlgorithmType.NOTEARSNonlinear)]
+    [InlineData(CausalDiscoveryAlgorithmType.NOTEARSSobolev)]
+    [InlineData(CausalDiscoveryAlgorithmType.DAGMALinear)]
+    [InlineData(CausalDiscoveryAlgorithmType.DAGMANonlinear)]
+    [InlineData(CausalDiscoveryAlgorithmType.GOLEM)]
+    [InlineData(CausalDiscoveryAlgorithmType.DirectLiNGAM)]
+    [InlineData(CausalDiscoveryAlgorithmType.ICALiNGAM)]
+    [InlineData(CausalDiscoveryAlgorithmType.RCD)]
+    [InlineData(CausalDiscoveryAlgorithmType.CAMUV)]
     [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
+    [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
+    [InlineData(CausalDiscoveryAlgorithmType.NTSNOTEARS)]
     public async Task Result_SurvivesSaveLoadAndClone(CausalDiscoveryAlgorithmType type)
     {
         var (x, y) = Data();
@@ -89,7 +102,8 @@ public class CausalDiscoveryFacadeTests
             Assert.Equal(built.ElapsedTime, restored.ElapsedTime);
             AssertSame(built.Graph, restored.Graph);
 
-            if (type != CausalDiscoveryAlgorithmType.PCMCI)
+            if (type is not (CausalDiscoveryAlgorithmType.PCMCI or CausalDiscoveryAlgorithmType.VARLiNGAM
+                or CausalDiscoveryAlgorithmType.DYNOTEARS or CausalDiscoveryAlgorithmType.NTSNOTEARS))
             {
                 Assert.Null(restored.LaggedGraph);
                 continue;

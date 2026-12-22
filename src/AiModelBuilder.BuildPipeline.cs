@@ -5746,9 +5746,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 category: category,
                 elapsedTime: cdStopwatch.Elapsed)
             {
-                LaggedGraph = algorithm is CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T> timeSeries
-                    ? timeSeries.LaggedGraph
-                    : null
+                LaggedGraph = (algorithm as CausalDiscovery.CausalDiscoveryBase<T>)?.LagsOfLastRun
             };
         }
 

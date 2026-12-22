@@ -33,6 +33,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     protected int MaxLag { get; set; } = 3;
 
     private LaggedCausalGraph<T>? _pendingLaggedGraph;
+    private int[]? _seriesLengths;
 
     /// <summary>
     /// Gets the lag-resolved graph of the most recent <c>DiscoverStructure</c> call: every link
@@ -59,6 +60,12 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
         LaggedGraph = lagged;
     }
 
+    /// <inheritdoc/>
+    internal override LaggedCausalGraph<T>? LagsOfLastRun => LaggedGraph;
+
+    /// <summary>The recordings in a table with <paramref name="rows"/> rows.</summary>
+    private protected Recordings RecordingsOf(int rows) => new(rows, _seriesLengths, MaxLag);
+
     /// <summary>An empty lagged graph over <paramref name="variableCount"/> variables and lags 0..MaxLag.</summary>
     private protected LaggedCausalGraph<T> NewLaggedGraph(int variableCount) => new(variableCount, MaxLag);
 
@@ -74,6 +81,35 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
         return weights;
     }
 
+    /// <summary>
+    /// The lagged graph of a method of the NOTEARS family: <paramref name="weights"/> gives the weights [source, target] by
+    /// lag, and those below <paramref name="threshold"/> are left out.
+    /// </summary>
+    private protected LaggedCausalGraph<T> GraphOf(int variables, Func<int, double[]> weights, double threshold)
+    {
+        var graph = NewLaggedGraph(variables);
+        for (int lag = 0; lag <= MaxLag; lag++)
+        {
+            var kept = weights(lag).Select(weight => Math.Abs(weight) >= threshold ? weight : 0).ToArray();
+            if (lag == 0)
+            {
+                // The search ends with h at a tolerance, not at zero, so weak links can still close a cycle.
+                var links = new Tensor<T>(ConversionsHelper.FromDoubles<T>(kept), new[] { variables, variables }).ToMatrix();
+                kept = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(ProjectToAcyclic(links)));
+            }
+
+            for (int k = 0; k < kept.Length; k++)
+                if (kept[k] != 0) graph.SetLink(k / variables, k % variables, lag, kept[k]);
+        }
+
+        return graph;
+    }
+
+    /// <summary>Returns <paramref name="value"/>, or throws when it is not finite or negative.</summary>
+    private protected static double AtLeastZero(double value, string name)
+        => value >= 0 && !double.IsInfinity(value)
+            ? value
+            : throw new ArgumentException($"{name} must be finite and not negative; got {value}.", name);
 
     /// <summary>
     /// Applies time-series-specific options.
@@ -82,6 +118,7 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     {
         RejectForeignOptions(options);
         if (options == null) return;
+        _seriesLengths = options.SeriesLengths?.ToArray();
         if (options.MaxLag.HasValue)
         {
             if (options.MaxLag.Value <= 0)

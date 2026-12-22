@@ -34,13 +34,16 @@ internal sealed class NotearsNetworkModel : NotearsModel
     /// <param name="lags">The number of earlier samples the networks read.</param>
     /// <param name="hidden">The number of hidden units of each network.</param>
     /// <param name="random">Draws the start values.</param>
-    public NotearsNetworkModel(double[] x, int samples, int variables, int lags, int hidden, Random random)
+    /// <param name="recordings">The recordings in the data; null for one.</param>
+    public NotearsNetworkModel(double[] x, int samples, int variables, int lags, int hidden, Random random,
+        Recordings? recordings = null)
         : base(variables, variables * ((2 * hidden * ((variables * (lags + 1)) + 1)) + hidden + 1))
     {
         _lags = lags;
         _hidden = hidden;
         _inputs = variables * (lags + 1);
-        _rows = samples - lags;
+        var times = (recordings ?? new Recordings(samples)).Times(lags);
+        _rows = times.Length;
         _weights = variables * hidden * _inputs;
         _positiveBias = _weights;
         _negative = _positiveBias + (variables * hidden);
@@ -54,7 +57,7 @@ internal sealed class NotearsNetworkModel : NotearsModel
         for (int input = 0; input < _inputs; input++)
         {
             var series = _series[input] = new double[_rows];
-            for (int s = 0; s < _rows; s++) series[s] = x[((s + (input % (lags + 1))) * variables) + (input / (lags + 1))];
+            for (int s = 0; s < _rows; s++) series[s] = x[((times[s] - lags + (input % (lags + 1))) * variables) + (input / (lags + 1))];
         }
 
         // The start values of PyTorch's layers.

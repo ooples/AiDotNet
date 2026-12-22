@@ -743,37 +743,47 @@ internal static class LingamSolver
     /// Whether to centre the series. <c>lingam</c> does not, although its autoregression has no intercept, which changes
     /// the causal order when a mean is far from zero.
     /// </param>
+    /// <param name="recordings">The recordings in the series; null for one.</param>
     /// <returns>
     /// The number of lags L, and row-major [d x d (L + 1)] effects on every variable of the variables at lag 0, 1, ..., L,
     /// in the units of the data and between standardized variables.
     /// </returns>
     public static (int Lag, double[] Raw, double[] Standardized) VarEffects(double[] data, int n, int d, int maxLag,
-        LagSelectionCriterion criterion = LagSelectionCriterion.Bic, bool prune = true, bool centre = true)
+        LagSelectionCriterion criterion = LagSelectionCriterion.Bic, bool prune = true, bool centre = true,
+        Recordings? recordings = null)
     {
-        if (n - maxLag <= d * (maxLag + 1))
+        recordings ??= new Recordings(n);
+        if (recordings.Times(maxLag).Length <= d * (maxLag + 1))
         {
             throw new ArgumentException(
-                $"VAR-LiNGAM with {d} variables and MaxLag {maxLag} needs more than {(d * (maxLag + 1)) + maxLag} samples, got {n}.",
+                $"VAR-LiNGAM with {d} variables and MaxLag {maxLag} needs more than {d * (maxLag + 1)} samples with {maxLag} earlier ones, got {recordings.Times(maxLag).Length}.",
                 nameof(data));
         }
 
-        var series = centre ? Centred(data, n, d) : data;
+        var series = data;
+        if (centre)
+        {
+            series = (double[])data.Clone();
+            recordings.Centre(series, d);
+        }
+
         int lag = criterion == LagSelectionCriterion.None ? maxLag : 1;
-        var fit = Autoregression(series, n, d, lag, criterion);
+        var fit = Autoregression(series, recordings.Times(lag), d, lag, criterion);
         for (int candidate = lag + 1; candidate <= maxLag; candidate++)
         {
-            var other = Autoregression(series, n, d, candidate, criterion);
+            var other = Autoregression(series, recordings.Times(candidate), d, candidate, criterion);
             if (other.Score < fit.Score) (lag, fit) = (candidate, other);
         }
 
-        int rows = n - lag, width = d * (lag + 1);
+        var times = recordings.Times(lag);
+        int rows = times.Length, width = d * (lag + 1);
         var order = DirectOrder(fit.Residuals, rows, d);
         if (!prune) return Unpruned(series, d, lag, rows, order, fit.Coefficients, fit.Residuals);
 
         var design = new double[rows * width];
         for (int t = 0; t < rows; t++)
             for (int back = 0; back <= lag; back++)
-                Array.Copy(series, (t + lag - back) * d, design, (t * width) + (back * d), d);
+                Array.Copy(series, (times[t] - back) * d, design, (t * width) + (back * d), d);
 
         var candidates = Predecessors(order, width);
         foreach (int target in order)
@@ -827,24 +837,11 @@ internal static class LingamSolver
         return (lag, raw, standardized);
     }
 
-    private static double[] Centred(double[] data, int n, int d)
-    {
-        var centred = new double[data.Length];
-        foreach (int j in VaryingColumns(data, n, d))
-        {
-            double mean = 0;
-            for (int t = 0; t < n; t++) mean += data[(t * d) + j] / n;
-            for (int t = 0; t < n; t++) centred[(t * d) + j] = data[(t * d) + j] - mean;
-        }
-
-        return centred;
-    }
-
     /// <summary>Least squares without intercept, [target, (lag - 1) d + source] coefficients, as <c>statsmodels</c> fits it.</summary>
-    private static (double[] Residuals, double[] Coefficients, double Score) Autoregression(double[] data, int n, int d,
-        int lag, LagSelectionCriterion criterion)
+    private static (double[] Residuals, double[] Coefficients, double Score) Autoregression(double[] data, int[] times,
+        int d, int lag, LagSelectionCriterion criterion)
     {
-        int rows = n - lag, p = d * lag;
+        int rows = times.Length, p = d * lag;
         var scale = new double[d];
         for (int i = 0; i < data.Length; i++) scale[i % d] = Math.Max(scale[i % d], Math.Abs(data[i]));
         for (int j = 0; j < d; j++) if (scale[j] == 0) scale[j] = 1;
@@ -854,7 +851,7 @@ internal static class LingamSolver
         {
             int variable = k % d, back = (k / d) + 1;
             predictors[k] = new double[rows];
-            for (int t = 0; t < rows; t++) predictors[k][t] = data[((t + lag - back) * d) + variable] / scale[variable];
+            for (int t = 0; t < rows; t++) predictors[k][t] = data[((times[t] - back) * d) + variable] / scale[variable];
         }
 
         var gram = new double[p, p];
@@ -866,7 +863,7 @@ internal static class LingamSolver
         for (int target = 0; target < d; target++)
         {
             var error = new double[rows];
-            for (int t = 0; t < rows; t++) error[t] = data[((t + lag) * d) + target] / scale[target];
+            for (int t = 0; t < rows; t++) error[t] = data[(times[t] * d) + target] / scale[target];
 
             // The second pass removes the rounding error of the first, which the normal equations amplify.
             for (int pass = 0; pass < 2; pass++)

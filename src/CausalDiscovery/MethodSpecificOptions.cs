@@ -48,7 +48,11 @@ internal enum MethodSpecificOptions
     /// <summary><see cref="CausalDiscoveryOptions.KernelWidth"/>.</summary>
     KernelWidth = 8388608,
     /// <summary><see cref="CausalDiscoveryOptions.MaximizeResidualIndependence"/>.</summary>
-    MaximizeResidualIndependence = 16777216
+    MaximizeResidualIndependence = 16777216,
+    /// <summary><see cref="CausalDiscoveryOptions.SeriesLengths"/>.</summary>
+    SeriesLengths = 33554432,
+    /// <summary><see cref="CausalDiscoveryOptions.LaggedSparsityPenalty"/>.</summary>
+    LaggedSparsityPenalty = 67108864
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -82,6 +86,8 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.FCorrelationLimit, options.FCorrelationLimit.HasValue);
         Check(MethodSpecificOptions.KernelWidth, options.KernelWidth.HasValue);
         Check(MethodSpecificOptions.MaximizeResidualIndependence, options.MaximizeResidualIndependence.HasValue);
+        Check(MethodSpecificOptions.SeriesLengths, options.SeriesLengths is not null);
+        Check(MethodSpecificOptions.LaggedSparsityPenalty, options.LaggedSparsityPenalty.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {
