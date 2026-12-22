@@ -217,13 +217,13 @@ public partial class GMMDetector<T> : AnomalyDetectorBase<T>
             Factors: _precisionFactors ?? throw new InvalidOperationException("Model not properly fitted."),
             Normalizers: _logNormalizers ?? throw new InvalidOperationException("Model not properly fitted."));
         int d = _nFeatures;
-        var scores = new T[n];
+        var scores = new double[n];
         CpuParallelSettings.ParallelForOrSerial(0, n, Work(n, d), i =>
         {
             var logs = new double[_nComponents];
-            scores[i] = NumOps.FromDouble(-LogDensity(x, i * d, d, mixture, logs));
+            scores[i] = -LogDensity(x, i * d, d, mixture, logs);
         });
-        return new Vector<T>(scores);
+        return RowDistances.ToVector<T>(scores);
     }
 
     private long Work(int n, int d) => (long)n * _nComponents * d * (HasMatrixCovariance ? d : 1);

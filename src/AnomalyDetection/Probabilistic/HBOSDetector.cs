@@ -193,13 +193,7 @@ public partial class HBOSDetector<T> : AnomalyDetectorBase<T>
             firstBin += bins;
         }
 
-        var result = new T[n];
-        for (int i = 0; i < n; i++)
-        {
-            result[i] = NumOps.FromDouble(totals[i]);
-        }
-
-        return new Vector<T>(result);
+        return RowDistances.ToVector<T>(totals);
     }
 
     // numpy.histogram_bin_edges for a number of bins: a constant column gets a range of 1 around its value.

@@ -78,14 +78,9 @@ internal static class ClusterCenters
     /// <summary>The chosen centers as rows of a matrix.</summary>
     public static Matrix<T> ToMatrix<T>(double[] centers, int[] chosen, int d)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var result = new Matrix<T>(chosen.Length, d);
-        for (int c = 0; c < chosen.Length; c++)
-        {
-            for (int j = 0; j < d; j++) result[c, j] = numOps.FromDouble(centers[chosen[c] * d + j]);
-        }
-
-        return result;
+        var rows = new double[chosen.Length * d];
+        for (int c = 0; c < chosen.Length; c++) Array.Copy(centers, chosen[c] * d, rows, c * d, d);
+        return AnomalyTensorOps.FromDoubles<T>(rows, chosen.Length, d).ToMatrix();
     }
 
     /// <summary>

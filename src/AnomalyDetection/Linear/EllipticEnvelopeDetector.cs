@@ -105,7 +105,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         int n = X.Rows;
         int d = X.Columns;
 
-        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         var directions = MinimumCovarianceDeterminant.VaryingDirections(X, out var means, out int rank);
         if (rank == 0)
         {
@@ -113,7 +113,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         }
 
         // More rows than columns that vary; rows on fewer dimensions than that always span them
-        int varying = Enumerable.Range(0, d).Count(j => Enumerable.Range(1, n - 1).Any(i => !NumOps.Equals(X[i, j], X[0, j])));
+        int varying = Enumerable.Range(0, d).Count(j => Enumerable.Range(1, n - 1).Any(i => values[i * d + j] != values[j]));
         if (n <= varying)
         {
             throw new ArgumentException(

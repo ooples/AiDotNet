@@ -194,18 +194,7 @@ internal sealed class RowDistances
     /// interpolated between scores stay finite.
     /// </summary>
     public static Vector<T> ToVector<T>(double[] values)
-    {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var result = new Vector<T>(values.Length);
-        for (int i = 0; i < values.Length; i++)
-        {
-            result[i] = double.IsPositiveInfinity(values[i]) ? numOps.MaxValue
-                : double.IsNegativeInfinity(values[i]) ? numOps.MinValue
-                : numOps.FromDouble(values[i]);
-        }
-
-        return result;
-    }
+        => AnomalyTensorOps.FromDoubles<T>(values, values.Length).ToVector();
 
     // Row by row, so that equal rows give equal results wherever they stand.
     private double[] Whiten(double[] values, int count)

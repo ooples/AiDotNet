@@ -278,7 +278,7 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
 
         int d = _inputDim;
         double scale = roots.Length * _averagePathLength;
-        var scores = new T[n];
+        var scores = new double[n];
         CpuParallelSettings.ParallelForOrSerial(0, n, (long)n * roots.Length * 8, i =>
         {
             int offset = i * d;
@@ -299,9 +299,9 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                 total += lengths[node] - _averagePathLength;
             }
 
-            scores[i] = NumOps.FromDouble(Math.Pow(2.0, -1.0 - total / scale));
+            scores[i] = Math.Pow(2.0, -1.0 - total / scale);
         });
-        return new Vector<T>(scores);
+        return RowDistances.ToVector<T>(scores);
     }
 
     private static double[] ValuesWithoutInfinity(Matrix<T> X)

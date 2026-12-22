@@ -175,8 +175,8 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var averages = averageDistances.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
-        var large = isLargeCluster.ToArray().Select(v => NumOps.ToDouble(v) > 0).ToArray();
+        var averages = AnomalyTensorOps.ToDoubles(averageDistances.AsTensor());
+        var large = AnomalyTensorOps.ToDoubles(isLargeCluster.AsTensor()).Select(v => v > 0).ToArray();
         return ClusterCenters.Score(X, clusterCenters, large, (_, measured, distance) => distance / averages[measured]);
     }
 }

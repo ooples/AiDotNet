@@ -502,17 +502,23 @@ internal static class AnomalyTensorOps
     }
 
     /// <summary>A copy of the values of a contiguous tensor as doubles, in row-major order.</summary>
-    internal static double[] ToDoubles<T>(Tensor<T> values)
+    internal static double[] ToDoubles<T>(Tensor<T> values) => values.Contiguous().Cast<double>().ToArray();
+
+    /// <summary>
+    /// A tensor of the numeric type from doubles. Values beyond its range, infinity included, become its largest or
+    /// smallest finite value, so that thresholds interpolated between scores stay finite.
+    /// </summary>
+    internal static Tensor<T> FromDoubles<T>(double[] values, params int[] shape)
     {
-        var source = values.AsSpan();
-        var result = new double[source.Length];
         var numOps = MathHelper.GetNumericOperations<T>();
-        for (int i = 0; i < result.Length; i++)
+        double largest = numOps.ToDouble(numOps.MaxValue);
+        var bounded = new double[values.Length];
+        for (int i = 0; i < bounded.Length; i++)
         {
-            result[i] = numOps.ToDouble(source[i]);
+            bounded[i] = Math.Max(-largest, Math.Min(largest, values[i]));
         }
 
-        return result;
+        return Tensor<double>.FromVector(Vector<double>.Wrap(bounded), shape).Cast<T>();
     }
 
     /// <summary>
@@ -548,15 +554,8 @@ internal static class AnomalyTensorOps
         var distances = NeighborSearch.Find(ToFiniteDoubles(queryRows, nameof(query)), m,
             ToFiniteDoubles(referenceRows, nameof(reference)), reference.Rows, reference.Columns, k, excludeSelf,
             out var rows, metric);
-        var result = new Tensor<T>(new[] { m, k });
-        var target = result.AsWritableSpan();
-        for (int i = 0; i < distances.Length; i++)
-        {
-            target[i] = numOps.FromDouble(distances[i]);
-        }
-
         indices = new Tensor<int>(rows, new[] { m, k });
-        return result;
+        return FromDoubles<T>(distances, m, k);
     }
 
     /// <summary>One score per row from its k neighbour distances in ascending order ([m, k]).</summary>
@@ -1037,15 +1036,13 @@ internal static class AnomalyTensorOps
             var referenceValues = ToFiniteDoubles(reference, nameof(reference));
             var queryValues = ReferenceEquals(query, reference) ? referenceValues : ToFiniteDoubles(query, nameof(query));
             var nearest = NeighborSearch.Find(queryValues, m, referenceValues, n, d, k, excludeSelf, out var rows);
-            var result = new Tensor<T>(new[] { m, k });
-            var target = result.AsWritableSpan();
-            for (int i = 0; i < nearest.Length; i++)
+            for (int i = 0; i < nearest.Length && !squared; i++)
             {
-                target[i] = numOps.FromDouble(squared ? nearest[i] : Math.Sqrt(nearest[i]));
+                nearest[i] = Math.Sqrt(nearest[i]);
             }
 
             indices = new Tensor<int>(rows, new[] { m, k });
-            return result;
+            return FromDoubles<T>(nearest, m, k);
         }
 
         int rowsPerBlock = (int)Math.Max(1, Math.Min(m, PairBlockElements / Math.Max(1L, n)));

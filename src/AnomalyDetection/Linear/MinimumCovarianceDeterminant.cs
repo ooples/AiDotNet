@@ -62,10 +62,11 @@ internal static class MinimumCovarianceDeterminant
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(rows), means.AsTensor()), inverse);
         var correlation = AnomalyTensorOps.Covariance(standardized, numOps.FromDouble(rows.Rows));
         var (values, vectors) = AnomalyTensorOps.SymmetricEigenDescending(correlation);
+        var eigenvalues = AnomalyTensorOps.ToDoubles(values);
         double epsilon = typeof(T) == typeof(float) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
-        double tolerance = d * epsilon * Math.Max(0.0, numOps.ToDouble(values[0]));
+        double tolerance = d * epsilon * Math.Max(0.0, eigenvalues[0]);
         rank = 0;
-        while (rank < d && numOps.ToDouble(values[rank]) > tolerance)
+        while (rank < d && eigenvalues[rank] > tolerance)
         {
             rank++;
         }

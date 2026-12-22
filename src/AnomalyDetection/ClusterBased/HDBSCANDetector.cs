@@ -474,7 +474,7 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
         return Math.Min(1.0, Math.Max(0.0, (lambdaMax - lambda) / lambdaMax));
     }
 
-    private double[] ToDoubles(Vector<T> values) => values.ToArray().Select(v => NumOps.ToDouble(v)).ToArray();
+    private static double[] ToDoubles(Vector<T> values) => AnomalyTensorOps.ToDoubles(values.AsTensor());
 
     private static Vector<T> FromDoubles(double[] values)
         => Tensor<double>.FromVector(Vector<double>.Wrap(values), new[] { values.Length }).Cast<T>().ToVector();

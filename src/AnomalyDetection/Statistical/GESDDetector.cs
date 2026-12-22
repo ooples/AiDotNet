@@ -147,8 +147,8 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
             critical[i] = GrubbsCriticalValue(n - i);
         }
 
-        var means = new T[d];
-        var scales = new T[d];
+        var means = new double[d];
+        var scales = new double[d];
         var removed = new bool[n];
         for (int j = 0; j < d; j++)
         {
@@ -158,34 +158,27 @@ public partial class GESDDetector<T> : AnomalyDetectorBase<T>
                 removed[row] = true;
             }
 
-            means[j] = NumOps.FromDouble(mean);
-            scales[j] = NumOps.FromDouble(deviation * CutoffInDeviations(n - outliers.Count));
-        }
-
-        var criticalValues = new Vector<T>(critical.Length);
-        for (int i = 0; i < critical.Length; i++)
-        {
-            criticalValues[i] = NumOps.FromDouble(critical[i]);
+            means[j] = mean;
+            scales[j] = deviation * CutoffInDeviations(n - outliers.Count);
         }
 
         _nFeatures = d;
-        _means = new Vector<T>(means);
-        _stds = new Vector<T>(scales);
-        _criticalValues = criticalValues;
+        _means = RowDistances.ToVector<T>(means);
+        _stds = RowDistances.ToVector<T>(scales);
+        _criticalValues = RowDistances.ToVector<T>(critical);
 
         // A value removed early can lie nearer the final mean than the last one removed; the test still counts it
         // as an outlier, so its training score is held above the cut-off.
-        var trainingScores = AnomalyTensorOps.MaxStandardizedDeviation(X, _means, _stds);
-        T aboveCutoff = NumOps.FromDouble(1.000001);
+        var trainingScores = AnomalyTensorOps.ToDoubles(AnomalyTensorOps.MaxStandardizedDeviation(X, _means, _stds).AsTensor());
         for (int i = 0; i < n; i++)
         {
-            if (removed[i] && !NumOps.GreaterThan(trainingScores[i], NumOps.One))
+            if (removed[i] && !(trainingScores[i] > 1.0))
             {
-                trainingScores[i] = aboveCutoff;
+                trainingScores[i] = 1.000001;
             }
         }
 
-        SetThresholdFromContamination(trainingScores);
+        SetThresholdFromContamination(RowDistances.ToVector<T>(trainingScores));
         _isFitted = true;
     }
 
