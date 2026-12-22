@@ -15,7 +15,7 @@ internal sealed class SymmetricEigenSolver
     private const double Epsilon = 2.220446049250313e-16;
     private const int MaxIterations = 60;
     private const int PanelSize = 32;
-    private const int RowBlock = 32;
+    private const int Parts = 8;
     private const long SerialWork = 1 << 19;
     // Rotations collected before they are applied, and the columns one thread applies them to at a time
     private const int RotationBatch = 1 << 15;
@@ -71,12 +71,15 @@ internal sealed class SymmetricEigenSolver
     }
 
     // Reflector k zeroes row k beyond its second entry and changes the rest of the matrix to a - v w' - w v'. Those changes
-    // are collected for a panel of steps and then subtracted together, so most steps only read the matrix.
+    // are collected for a panel of steps and then subtracted together, so most steps only read the matrix. Only the part on
+    // and above the diagonal is read or changed.
     private void Reduce(double[] a)
     {
         int n = _n;
         var panelV = new List<double[]>(PanelSize);
         var panelW = new List<double[]>(PanelSize);
+        var sums = new double[Parts][];
+        for (int part = 0; part < Parts; part++) sums[part] = new double[n];
         for (int k = 0; k < n; k++)
         {
             Subtract(a, k, k, panelV, panelW);
@@ -98,7 +101,21 @@ internal sealed class SymmetricEigenSolver
             if (scale != 0.0)
             {
                 var w = new double[n];
-                ForRows(start, n, length, 1, i => w[i] = Dot(a, i * n + start, v, start, length));
+                ForParts(start, n, 1, (part, first, last) =>
+                {
+                    var sum = sums[part];
+                    Array.Clear(sum, first, n - first);
+                    for (int i = first; i < last; i++)
+                    {
+                        sum[i] += a[i * n + i] * v[i] + DotAndAddScaled(a, i * n + i + 1, v, sum, i + 1, v[i], n - i - 1);
+                    }
+                });
+                for (int part = 0; part < Parts; part++)
+                {
+                    int first = PartStart(start, n, part);
+                    AddScaled(w, first, sums[part], first, 1.0, n - first);
+                }
+
                 for (int j = 0; j < panelV.Count; j++)
                 {
                     double alongW = Dot(panelW[j], start, v, start, length);
@@ -115,7 +132,10 @@ internal sealed class SymmetricEigenSolver
 
             if (panelV.Count == PanelSize)
             {
-                ForRows(start, n, length, 2 * PanelSize, i => Subtract(a, i, start, panelV, panelW));
+                ForParts(start, n, 2 * PanelSize, (_, first, last) =>
+                {
+                    for (int i = first; i < last; i++) Subtract(a, i, i, panelV, panelW);
+                });
                 panelV.Clear();
                 panelW.Clear();
             }
@@ -149,23 +169,23 @@ internal sealed class SymmetricEigenSolver
         }
     }
 
-    // Splits rows over threads in blocks, once there is enough work to pay for starting them.
-    private static void ForRows(int start, int end, int length, int passes, Action<int> action)
+    // Splits the rows from `start` on into a fixed number of parts, each with about the same share of the triangle on and
+    // above the diagonal, so that the result does not depend on the number of threads.
+    private static void ForParts(int start, int end, int passes, Action<int, int, int> action)
     {
-        long work = (long)(end - start) * length * passes;
+        long work = (long)(end - start) * (end - start) / 2 * passes;
         if (work < SerialWork)
         {
-            for (int i = start; i < end; i++) action(i);
+            for (int part = 0; part < Parts; part++) action(part, PartStart(start, end, part), PartStart(start, end, part + 1));
             return;
         }
 
-        int blocks = (end - start + RowBlock - 1) / RowBlock;
-        CpuParallelSettings.ParallelForOrSerial(0, blocks, work, block =>
-        {
-            int last = Math.Min(end, start + (block + 1) * RowBlock);
-            for (int i = start + block * RowBlock; i < last; i++) action(i);
-        });
+        CpuParallelSettings.ParallelForOrSerial(0, Parts, work, part =>
+            action(part, PartStart(start, end, part), PartStart(start, end, part + 1)));
     }
+
+    private static int PartStart(int start, int end, int part) =>
+        end - (int)Math.Round((end - start) * Math.Sqrt((double)(Parts - part) / Parts));
 
     private void Iterate()
     {
@@ -287,6 +307,30 @@ internal sealed class SymmetricEigenSolver
 
         double sum = System.Numerics.Vector.Dot(first + second, System.Numerics.Vector<double>.One);
         for (; j < length; j++) sum += a[aOffset + j] * b[bOffset + j];
+        return sum;
+    }
+
+    // The dot product of a row with x, while adding `factor` times the row to `target`
+    private static double DotAndAddScaled(double[] row, int rowOffset, double[] x, double[] target, int offset, double factor, int length)
+    {
+        int lanes = System.Numerics.Vector<double>.Count;
+        var scale = new System.Numerics.Vector<double>(factor);
+        var total = System.Numerics.Vector<double>.Zero;
+        int j = 0;
+        for (; j <= length - lanes; j += lanes)
+        {
+            var values = new System.Numerics.Vector<double>(row, rowOffset + j);
+            total += values * new System.Numerics.Vector<double>(x, offset + j);
+            (new System.Numerics.Vector<double>(target, offset + j) + scale * values).CopyTo(target, offset + j);
+        }
+
+        double sum = System.Numerics.Vector.Dot(total, System.Numerics.Vector<double>.One);
+        for (; j < length; j++)
+        {
+            sum += row[rowOffset + j] * x[offset + j];
+            target[offset + j] += factor * row[rowOffset + j];
+        }
+
         return sum;
     }
 
