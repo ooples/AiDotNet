@@ -96,11 +96,15 @@ public class SavedModelLibraryTests
         ["TimeSeries.DeepARModel"] = History,
         ["TimeSeries.DynamicRegressionWithARIMAErrors"] = History,
         ["TimeSeries.GARCHModel"] = History,
+        ["TimeSeries.InformerModel"] = History,
         ["TimeSeries.InterventionAnalysisModel"] = History,
+        ["TimeSeries.NBEATSModel"] = History,
         ["TimeSeries.NeuralNetworkARIMAModel"] = History,
         ["TimeSeries.SARIMAModel"] = History,
         ["TimeSeries.TBATSModel"] = History,
+        ["TimeSeries.TemporalFusionTransformer"] = History,
         ["TimeSeries.TransferFunctionModel"] = History,
+        ["TimeSeries.VARMAModel"] = History,
         ["TimeSeries.VectorAutoRegressionModel"] = History,
         ["Regression.DeepSurv"] = EventTimes,
         ["SurvivalAnalysis.CoxProportionalHazards"] = EventTimes,
@@ -234,7 +238,7 @@ public class SavedModelLibraryTests
     {
         ["Epochs"] = 2, ["MaxEpochs"] = 2, ["TrainingEpochs"] = 2, ["MaxIterations"] = 5, ["LookbackWindow"] = 48,
         ["ForecastHorizon"] = 24, ["HiddenSize"] = 8, ["HiddenLayerSize"] = 8, ["NumLayers"] = 1, ["NumEncoderLayers"] = 1,
-        ["NumDecoderLayers"] = 1, ["NumStacks"] = 1, ["NumBlocksPerStack"] = 1
+        ["NumDecoderLayers"] = 1, ["NumBlocksPerStack"] = 1
     };
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(Type type)
