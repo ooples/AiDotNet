@@ -27,7 +27,7 @@ namespace AiDotNet.Models.Options;
 /// - Linear-time computation for long sequences
 /// </para>
 /// <para>
-/// <b>Reference:</b> IBM Research, "SSM Time Series Model", 2025.
+/// <b>Reference:</b> Graf et al., "FlowState: Sampling-Rate-Equivariant Time-Series Forecasting", 2025.
 /// https://research.ibm.com/blog/SSM-time-series-model
 /// </para>
 /// </remarks>

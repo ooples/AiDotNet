@@ -61,7 +61,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("TimeBridge: Non-Stationarity Matters for Long-term Forecasting", "https://arxiv.org/abs/2410.04442")]
+[ResearchPaper("TimeBridge: Non-Stationarity Matters for Long-term Time Series Forecasting", "https://arxiv.org/abs/2410.04442", Year = 2024, Authors = "Peiyuan Liu, Beiliang Wu, Yifan Hu, Naiqi Li, Tao Dai, Jigang Bao, Shu-tao Xia")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [PaperOptimizer(OptimizerKind.Adam, SearchedValues = [1e-3, 1e-4, 5e-4],
                 Provenance = RecipeProvenance.Searched,

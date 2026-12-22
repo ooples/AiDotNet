@@ -57,7 +57,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelCategory(ModelCategory.FoundationModel)]
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
-[ResearchPaper("Output Scaling: YingLong-Delayed Chain of Thought in a Large Pretrained Time Series Forecasting Model", "https://arxiv.org/abs/2506.11029")]
+[ResearchPaper("Output Scaling: YingLong-Delayed Chain of Thought in a Large Pretrained Time Series Forecasting Model", "https://arxiv.org/abs/2506.11029", Year = 2025, Authors = "Xue Wang, Tian Zhou, Jinyang Gao, Bolin Ding, Jingren Zhou")]
     [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 public partial class YingLong<T> : TimeSeriesFoundationModelBase<T>
 {

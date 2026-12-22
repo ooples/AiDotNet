@@ -76,7 +76,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("TimeGPT-1", "https://arxiv.org/abs/2310.03589", Year = 2023, Authors = "Azul Garza, Max Mergenthaler-Canseco")]
+[ResearchPaper("TimeGPT-1", "https://arxiv.org/abs/2310.03589", Year = 2023, Authors = "Azul Garza, Cristian Challu, Max Mergenthaler-Canseco")]
 [PaperOptimizer(OptimizerKind.Adam,
                 Source = "Garza and Mergenthaler-Canseco 2023, Sec. 3: TimeGPT was trained using Adam "
                         + "with a learning rate decay strategy that reduced the rate to 12 percent of "
