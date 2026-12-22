@@ -310,9 +310,24 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         ILossFunction<T> loss, int classes)
     {
         var (staged, leading, points) = StageInput(input);
+        return Pad(input, expected, staged, leading, points, PaddableTargetWidth(expected, loss, leading, points, classes), classes);
+    }
+
+    /// <summary>
+    /// <see cref="StageTrainingStep"/> without a target, for an objective that is given the real points only: the point count
+    /// is always padded, whatever that objective reads.
+    /// </summary>
+    internal AiDotNet.Training.StagedTrainingStep<T> StageForward(Tensor<T> input)
+    {
+        var (staged, leading, points) = StageInput(input);
+        return Pad(input, null, staged, leading, points, 0, 0);
+    }
+
+    private StagedStep Pad(Tensor<T> input, Tensor<T>? expected, StagedPointCloud<T> staged, int[] leading, int points,
+        int targetWidth, int classes)
+    {
         int clouds = staged.BatchCount;
-        int targetWidth = PaddableTargetWidth(expected, loss, leading, points, classes);
-        bool pads = targetWidth > 0;
+        bool pads = targetWidth > 0 || expected is null;
         var limits = new int[staged.Levels.Count * 2 + 1];
         for (int d = 0; d < limits.Length; d++) limits[d] = int.MaxValue;
         if (!pads) limits[0] = points;
@@ -322,8 +337,8 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         var cloud = new PaddedPointCloud<T>(staged, capacities, offset: 1, pointCapacity: capacity);
         var stagedInput = PointCloudLeaves.PadPoints(input, clouds, capacity, InputWidthChannels, NumOps.Zero,
             PointShape(leading, capacity, InputWidthChannels));
-        var target = expected;
-        if (pads)
+        var target = expected ?? stagedInput;
+        if (expected is not null && pads)
         {
             var shape = expected.Shape.ToArray();
             shape[leading.Length] = capacity;
@@ -333,7 +348,7 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
                 indices ? NumOps.FromDouble(-1) : NumOps.Zero, shape);
         }
 
-        return new StagedStep(this, cloud, stagedInput, target, PointShape(leading, capacity, OutputChannels),
+        return new StagedStep(this, cloud, stagedInput, target, clouds, PointShape(leading, capacity, OutputChannels),
             PointShape(leading, points, OutputChannels));
     }
 
@@ -377,14 +392,18 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     private sealed class StagedStep : AiDotNet.Training.StagedTrainingStep<T>
     {
         private readonly PointTransformerV3Encoder<T> _owner;
-        private readonly StagedStep? _previous;
+        private readonly int _clouds;
+        private readonly int[] _paddedShape;
         private readonly int[] _realShape;
+        private StagedStep? _previous;
 
         internal StagedStep(PointTransformerV3Encoder<T> owner, PaddedPointCloud<T> cloud, Tensor<T> input, Tensor<T> expected,
-            int[] outputShape, int[] realShape)
+            int clouds, int[] outputShape, int[] realShape)
             : base(input, expected)
         {
             _owner = owner;
+            _clouds = clouds;
+            _paddedShape = outputShape;
             _realShape = realShape;
             Cloud = cloud;
             OutputShape = outputShape;
@@ -404,6 +423,35 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         {
             OutputShape = _realShape;
             OutputRows = PointCloudLeaves.Rows(Cloud.RealPointRows(0));
+        }
+
+        internal override AiDotNet.Training.StagedTrainingStep<T> ResumeWithRealShape()
+        {
+            UseRealShape();
+            _previous = _owner._stagedStep;
+            _owner._stagedStep = this;
+            return this;
+        }
+
+        internal override Tensor<T> RemovePadding(Tensor<T> output)
+            => Resize(output, output.Shape.ToArray(), _paddedShape, _realShape);
+
+        internal override Tensor<T> PadGradient(Tensor<T> gradient, Tensor<T> output)
+            => Resize(gradient, output.Shape.ToArray(), _realShape, _paddedShape);
+
+        // Copies each cloud's points between the two point counts; the layers above change only the last axis.
+        private Tensor<T> Resize(Tensor<T> source, int[] shape, int[] from, int[] to)
+        {
+            int axis = to.Length - 2, width = shape[shape.Length - 1];
+            if (shape.Length != to.Length || shape[axis] != _paddedShape[axis] || source.Length != _clouds * from[axis] * width)
+                throw new InvalidOperationException("The model's output is not one row per point.");
+            var values = source.ToArray();
+            var resized = new T[_clouds * to[axis] * width];
+            int points = Math.Min(from[axis], to[axis]);
+            for (int c = 0; c < _clouds; c++)
+                Array.Copy(values, c * from[axis] * width, resized, c * to[axis] * width, points * width);
+            shape[axis] = to[axis];
+            return new Tensor<T>(resized, shape);
         }
 
         public override void Dispose()

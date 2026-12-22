@@ -24,6 +24,16 @@ internal abstract class StagedTrainingStep<T> : IDisposable
     /// </summary>
     internal abstract void UseRealShape();
 
+    /// <summary>Puts a disposed step back into use with <see cref="UseRealShape"/>, until it is disposed again.</summary>
+    internal abstract StagedTrainingStep<T> ResumeWithRealShape();
+
+    /// <summary>A copy of the model's padded <paramref name="output"/> that holds the real rows only.</summary>
+    internal abstract Tensor<T> RemovePadding(Tensor<T> output);
+
+    /// <summary>The gradient of <paramref name="output"/> given that of <see cref="RemovePadding"/>'s copy: zero at every
+    /// padded row.</summary>
+    internal abstract Tensor<T> PadGradient(Tensor<T> gradient, Tensor<T> output);
+
     /// <inheritdoc />
     public abstract void Dispose();
 }
