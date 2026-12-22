@@ -23,9 +23,9 @@ namespace AiDotNet.Diffusion.ImageEditing;
 /// </para>
 /// <para>
 /// <b>Limitation:</b> the published FLUX.1 Fill transformer reads 384 values per image token: the noisy latent (64), the
-/// latent of the masked image (64) and the mask (256). This transformer reads only the 64 of the noisy latent, so the mask
-/// and the masked image never reach it, and loading the published Fill weights is refused because their first layer has
-/// another shape.
+/// latent of the masked image (64) and the mask (256). This transformer reads only the 64 of the noisy latent. It inpaints as
+/// diffusers' FluxInpaintPipeline does with plain FLUX.1: the original is put back outside the mask after every step. Loading
+/// the published Fill weights is refused, because their first layer has another shape.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> This is inpainting built on the FLUX architecture, which is

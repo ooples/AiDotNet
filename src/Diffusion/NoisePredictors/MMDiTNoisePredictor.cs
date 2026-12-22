@@ -183,6 +183,9 @@ public partial class MMDiTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     public int PatchSize => _patchSize;
 
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => _patchSize;
+
     #endregion
 
     #region Constructor

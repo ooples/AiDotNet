@@ -30575,3 +30575,23 @@ AiDotNet.Diffusion.TextToImage.FluxOptions<T>.Transformer.set -> void
 AiDotNet.Diffusion.TextToImage.FluxOptions<T>.T5SequenceLength.get -> int?
 AiDotNet.Diffusion.TextToImage.FluxOptions<T>.T5SequenceLength.set -> void
 override AiDotNet.Diffusion.NoisePredictors.MMDiTNoisePredictor<T>.SupportsBatchedTimeEmbedding.get -> bool
+*REMOVED*virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.BlendLatentsWithMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! generated, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! original, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.BlendLatentsWithMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! generated, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! original, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noise, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int? nextTimestep) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Models.Options.DiffusionInpaintingOptions
+AiDotNet.Models.Options.DiffusionInpaintingOptions.DiffusionInpaintingOptions() -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.DiffusionInpaintingOptions(AiDotNet.Models.Options.DiffusionInpaintingOptions! other) -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PreserveUnmaskedPixels.get -> bool
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PreserveUnmaskedPixels.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskBlurRadius.get -> double
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskBlurRadius.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskThreshold.get -> double?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskThreshold.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropPadding.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropPadding.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationHeight.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationHeight.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationWidth.get -> int?
+AiDotNet.Models.Options.DiffusionInpaintingOptions.MaskCropGenerationWidth.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.Validate() -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.get -> AiDotNet.Models.Options.DiffusionInpaintingOptions!
+AiDotNet.Models.Options.DiffusionModelOptions<T>.Inpainting.set -> void

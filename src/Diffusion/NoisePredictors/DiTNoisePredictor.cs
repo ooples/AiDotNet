@@ -314,6 +314,9 @@ public partial class DiTNoisePredictor<T> : NoisePredictorBase<T>
     /// </summary>
     public int PatchSize => _patchSize;
 
+    /// <inheritdoc />
+    internal override int SpatialPatchSize => _patchSize;
+
     /// <summary>The layers that start at zero. It is read when the layers are built, on first use.</summary>
     internal DiTZeroStart ZeroStart { get; set; } = DiTZeroStart.DiT;
 

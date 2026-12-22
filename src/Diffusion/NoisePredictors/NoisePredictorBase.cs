@@ -2841,6 +2841,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
     /// <summary>What the error about a save of another network adds, such as which older saves are refused and why.</summary>
     internal virtual string SavedArchitectureNote => string.Empty;
 
+    /// <summary>The side of the square latent patch the network reads as one token; the latent's sides are multiples of it.</summary>
+    internal virtual int SpatialPatchSize => 1;
+
     /// <inheritdoc />
     public virtual void LoadState(Stream stream)
     {
