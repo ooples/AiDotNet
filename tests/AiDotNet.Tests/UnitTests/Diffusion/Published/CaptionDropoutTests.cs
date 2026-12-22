@@ -46,6 +46,14 @@ public class CaptionDropoutTests
     [InlineData(typeof(SDXLLightningModel<double>), 0.0)]
     [InlineData(typeof(LatentConsistencyModel<double>), 0.0)]
     [InlineData(typeof(SANASprintModel<double>), 0.0)]
+    [InlineData(typeof(ConsistencyModel<double>), 0.0)]
+    [InlineData(typeof(ImprovedConsistencyModel<double>), 0.0)]
+    [InlineData(typeof(EasyConsistencyModel<double>), 0.0)]
+    [InlineData(typeof(MultiStepConsistencyModel<double>), 0.0)]
+    [InlineData(typeof(FlowMapModel<double>), 0.0)]
+    [InlineData(typeof(SwiftBrushModel<double>), 0.0)]
+    [InlineData(typeof(SiDDiTModel<double>), 0.0)]
+    [InlineData(typeof(SenseFlowModel<double>), 0.0)]
     // Distilled from another model and sampled with guidance.
     [InlineData(typeof(PCMModel<double>), 0.1)]
     // Our choice.

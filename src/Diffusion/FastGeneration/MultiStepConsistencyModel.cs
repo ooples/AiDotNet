@@ -51,7 +51,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Consistency Models", "https://arxiv.org/abs/2303.01469", Year = 2023, Authors = "Song et al.")]
+[ResearchPaper("Multistep Consistency Models", "https://arxiv.org/abs/2403.06807", Year = 2024, Authors = "Heek et al.")]
 public partial class MultiStepConsistencyModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -66,7 +66,7 @@ public partial class MultiStepConsistencyModel<T> : LatentDiffusionModelBase<T>
     #region Constants
 
     private const int MSCM_LATENT_CHANNELS = 4;
-    private const double MSCM_DEFAULT_GUIDANCE = 1.5;
+    private const double MSCM_DEFAULT_GUIDANCE = 0.0;
 
     #endregion
 

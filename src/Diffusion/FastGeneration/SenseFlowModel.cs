@@ -30,7 +30,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// student who learns shortcuts from a thorough teacher.
 /// </para>
 /// <para>
-/// Reference: SenseTime, "SenseFlow: Accelerated Flow-Matching Generation", 2024
+/// Reference: Ge et al., "SenseFlow: Scaling Distribution Matching for Flow-based Text-to-Image Distillation", 2025
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,7 +51,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("SenseFlow: Accelerated Flow-Matching Generation", "https://arxiv.org/abs/2501.04601", Year = 2024, Authors = "SenseTime")]
+[ResearchPaper("SenseFlow: Scaling Distribution Matching for Flow-based Text-to-Image Distillation", "https://arxiv.org/abs/2506.00523", Year = 2025, Authors = "Ge et al.")]
 public partial class SenseFlowModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -64,7 +64,7 @@ public partial class SenseFlowModel<T> : LatentDiffusionModelBase<T>
     }
 
     private const int LATENT_CHANNELS = 16;
-    private const double DEFAULT_GUIDANCE = 3.5;
+    private const double DEFAULT_GUIDANCE = 0.0;
 
     private FluxDoubleStreamPredictor<T> _predictor;
     private StandardVAE<T> _vae;
@@ -75,8 +75,8 @@ public partial class SenseFlowModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
-    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
-    private protected override double DefaultUnconditionalProbability => 0.1;
+    /// <remarks>Samples without guidance: the authors' inference scripts pass guidance_scale 0 (Ge et al. 2025, arXiv 2506.00523, github.com/XingtongGe/SenseFlow).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;

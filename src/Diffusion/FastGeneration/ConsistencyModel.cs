@@ -184,8 +184,8 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
-    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
-    private protected override double DefaultUnconditionalProbability => 0.1;
+    /// <remarks>Samples without guidance: multistep consistency sampling evaluates the conditional model only (Song et al. 2023, arXiv 2303.01469, Algorithm 1).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
@@ -279,6 +279,7 @@ public partial class ConsistencyModel<T> : LatentDiffusionModelBase<T>
         _conditioner = conditioner;
 
         InitializeLayers(noisePredictor, vae, seed);
+        SetGuidanceScale(0.0); // Algorithm 1 evaluates the conditional model only.
 
         // Precompute sigma schedule
         _sigmas = ComputeSigmaSchedule();
