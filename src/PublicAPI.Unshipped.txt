@@ -30202,3 +30202,29 @@ AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.get -> double
 AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.set -> void
 AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.get -> double
 AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.set -> void
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.set -> void
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.get -> bool
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.set -> void

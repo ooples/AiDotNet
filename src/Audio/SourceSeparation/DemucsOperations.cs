@@ -57,12 +57,12 @@ internal static class DemucsOperations<T>
         => Engine.TensorMultiply(x, Engine.TensorBroadcastTo(Engine.Reshape(gain, PerChannel(x, gain.Length)), x.Shape.ToArray()));
 
     /// <summary>Zero mean and unit variance over all but the first axis, then a gain and an offset per channel.</summary>
-    internal static Tensor<T> Normalize(Tensor<T> x, Tensor<T> gain, Tensor<T> offset)
+    internal static Tensor<T> Normalize(Tensor<T> x, Tensor<T> gain, Tensor<T> offset, double epsilon = 1e-5)
     {
         var shape = x.Shape.ToArray();
         var axes = Enumerable.Range(1, shape.Length - 1).ToArray();
         var centered = Engine.TensorSubtract(x, Engine.TensorBroadcastTo(Engine.ReduceMean(x, axes, keepDims: true), shape));
-        var deviation = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.ReduceMean(Engine.TensorSquare(centered), axes, keepDims: true), NumOps.FromDouble(1e-5)));
+        var deviation = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.ReduceMean(Engine.TensorSquare(centered), axes, keepDims: true), NumOps.FromDouble(epsilon)));
         return AddPerChannel(ScalePerChannel(Engine.TensorDivide(centered, Engine.TensorBroadcastTo(deviation, shape)), gain), offset);
     }
 

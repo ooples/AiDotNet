@@ -19,6 +19,7 @@ internal sealed class SpectrumEnhancement<T>
     private readonly double _exponent;
     private readonly bool _phase;
     private readonly bool _framed;
+    private readonly bool _plain;
 
     /// <summary>Initializes the transform.</summary>
     /// <param name="fft">Samples in a frame.</param>
@@ -27,7 +28,10 @@ internal sealed class SpectrumEnhancement<T>
     /// <param name="exponent">Power of the magnitudes.</param>
     /// <param name="phase">Magnitude and phase with a Hann window (MP-SENet) rather than real and imaginary parts with a Hamming window.</param>
     /// <param name="framed">FRCRN's frames instead: from the first sample on, with the square root of a Hann window, at the recording's own level.</param>
-    internal SpectrumEnhancement(int fft, int hop, int segment, double exponent, bool phase, bool framed = false)
+    /// <param name="plain">Centered frames with a Hann window at the recording's own level.</param>
+    /// <param name="silentEnds">Whether silence surrounds the recording, which is mirrored at its ends otherwise.</param>
+    internal SpectrumEnhancement(int fft, int hop, int segment, double exponent, bool phase, bool framed = false, bool plain = false,
+        bool silentEnds = false)
     {
         if (exponent <= 0) throw new ArgumentOutOfRangeException(nameof(exponent), "Magnitudes need a positive power.");
         if (segment <= 0) throw new ArgumentOutOfRangeException(nameof(segment));
@@ -37,8 +41,10 @@ internal sealed class SpectrumEnhancement<T>
         _exponent = exponent;
         _phase = phase;
         _framed = framed;
+        _plain = plain;
         _stft = new ShortTimeFourierTransform<T>(nFft: fft, hopLength: hop,
-            windowFunction: framed ? new RootHann() : phase ? null : new PeriodicHamming(), center: !framed);
+            windowFunction: framed ? new RootHann() : phase || plain ? null : new PeriodicHamming(), center: !framed,
+            padMode: silentEnds ? PaddingMode.Zero : PaddingMode.Reflect);
     }
 
     private static IEngine Engine => AiDotNetEngine.Current;
@@ -68,7 +74,7 @@ internal sealed class SpectrumEnhancement<T>
         int samples = x.Length;
         double gain = Gain(x);
         x = Filled(Scaled(x, gain));
-        if (!_phase && !_framed && samples % _hop != 0)
+        if (!_phase && !_framed && !_plain && samples % _hop != 0)
         {
             // CMGAN fills the last hop with the recording's start.
             var picks = Enumerable.Range(0, samples + _hop - (samples % _hop)).Select(i => i % samples).ToArray();
@@ -147,7 +153,7 @@ internal sealed class SpectrumEnhancement<T>
     // Brings the root mean square to one; silence stays as it is.
     private double Gain(Tensor<T> x)
     {
-        if (_framed) return 1;
+        if (_framed || _plain) return 1;
         double power = _ops.ToDouble(Engine.ReduceMean(Engine.TensorSquare(x), new[] { 0 }, keepDims: false).ToArray()[0]);
         return power > 0 ? 1 / Math.Sqrt(power) : 1;
     }

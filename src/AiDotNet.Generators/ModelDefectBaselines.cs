@@ -71,7 +71,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultSourceSeparationLayers",
             "CreateDefaultSpeakerEmbeddingLayers",
             "CreateDefaultSpeakerLMLayers",
-            "CreateDefaultSpikingFullSubNetLayers",
             "CreateDefaultSqueezeformerLayers",
             "CreateDefaultStableAudioLayers",
             "CreateDefaultStyleTTSLayers",

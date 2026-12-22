@@ -7148,37 +7148,16 @@ public static partial class LayerHelper<T>
         int fullBandLayers = 2,
         int subBandLayers = 2,
         double dropoutRate = 0.0)
+        // FullSubNet+ has no dropout.
+        => CreateFullSubNetPlusLayers(numFreqBins, fullBandHiddenSize, fullBandLayers, new[] { 3, 5, 10 }, true, Math.Min(15, numFreqBins - 1),
+            subBandHiddenSize, subBandLayers, 2, 2);
+
+    /// <summary>FullSubNet+'s network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateFullSubNetPlusLayers(int frequencies, int bandHidden, int stacks, int[] attentionKernels, bool complex,
+        int neighbors, int hidden, int lstmLayers, int lookAhead, int bandGroups)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> sigmoidActivation = new SigmoidActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // Full-band path: processes all frequency bins together
-        yield return new DenseLayer<T>(fullBandHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 0; i < fullBandLayers; i++)
-        {
-            yield return new DenseLayer<T>(fullBandHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Sub-band path: processes sub-band features
-        yield return new DenseLayer<T>(subBandHiddenSize, reluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 0; i < subBandLayers; i++)
-        {
-            yield return new DenseLayer<T>(subBandHiddenSize, reluActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Fusion and mask estimation
-        yield return new DenseLayer<T>(numFreqBins * 2, identityActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Output: complex mask (real + imaginary for each frequency bin)
-        yield return new DenseLayer<T>(numFreqBins * 2, sigmoidActivation);
+        yield return new AiDotNet.Audio.Enhancement.FullSubNetNetworkLayer<T>(frequencies, bandHidden, stacks, attentionKernels, complex, neighbors,
+            hidden, lstmLayers, lookAhead, bandGroups);
     }
 
     /// <summary>
@@ -22003,35 +21982,22 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultSpikingFullSubNetLayers(
         int numFreqBins = 257, int fullBandHiddenSize = 512, int subBandHiddenSize = 384,
         int fullBandLayers = 2, int subBandLayers = 2, double dropoutRate = 0.0)
+        // Spiking-FullSubNet has no dropout.
+        => CreateSpikingFullSubNetLayers(new AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions
+        {
+            FftSize = 2 * (numFreqBins - 1), FullBandHiddenSize = fullBandHiddenSize, SubBandHiddenSize = subBandHiddenSize,
+            NumFullBandLayers = fullBandLayers, NumSubBandLayers = subBandLayers,
+        });
+
+    /// <summary>Spiking-FullSubNet's network.</summary>
+    internal static IEnumerable<ILayer<T>> CreateSpikingFullSubNetLayers(AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions options)
     {
-        IActivationFunction<T> geluActivation = new GELUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-        // Full-band encoder with self-attention for band interaction
-        yield return new DenseLayer<T>(fullBandHiddenSize, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 1; i < fullBandLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(4, (fullBandHiddenSize) / (4));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(fullBandHiddenSize * 2, geluActivation);
-            yield return new DenseLayer<T>(fullBandHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-        // Sub-band processing with feed-forward blocks
-        yield return new DenseLayer<T>(subBandHiddenSize, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        for (int i = 1; i < subBandLayers; i++)
-        {
-            yield return new MultiHeadAttentionLayer<T>(4, (subBandHiddenSize) / (4));
-            yield return new LayerNormalizationLayer<T>();
-            yield return new DenseLayer<T>(subBandHiddenSize * 2, geluActivation);
-            yield return new DenseLayer<T>(subBandHiddenSize, identityActivation);
-            yield return new LayerNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-        // Mask output
-        yield return new DenseLayer<T>(numFreqBins, (IActivationFunction<T>)new SigmoidActivation<T>());
+        if (options.BandEdges[^1] != options.NumFreqBins - 1)
+            throw new ArgumentException($"The bands end at frequency {options.BandEdges[^1]}, not at {options.NumFreqBins - 1}.", nameof(options));
+        yield return new AiDotNet.Audio.Enhancement.SpikingFullSubNetNetworkLayer<T>(options.FullBandInputSize, options.FullBandHiddenSize, options.NumFullBandLayers,
+            options.SubBandHiddenSize, options.NumSubBandLayers, options.BandEdges, options.BandGroupSizes,
+            Enumerable.Repeat(options.NumNeighborFrequencies, options.BandGroupSizes.Length).ToArray(), options.BandFilterFrames,
+            options.MagnitudeExponent, options.ShareGateWeights, options.SpikingThreshold);
     }
 
     /// <summary>Creates default layers for Danna-Sep dual-path music source separation.</summary>

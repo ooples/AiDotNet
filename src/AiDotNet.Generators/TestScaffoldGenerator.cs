@@ -1623,7 +1623,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "Qwen3ASR",           // Alibaba LLM-integrated ASR — foundation-scale lazy weights OOM the 16 GB
         "Qwen3ASRSmall",      // 512-wide/12-layer sibling — generated training exceeds the CPU gate at <double>.
                               // <float> halves the footprint first; both use an architecture-equivalent CI fixture.
-        "SpikingFullSubNet",  // spiking speech enhancement — Clone / DifferentInputs timeout
         "Qwen3VL",            // instruction-tuned VLM — TrainingError / GradientFlow timeout
         "SimMTM",             // masked time-series foundation model — DifferentInputs / Predict timeout
         "SEEM",               // segment-everything transformer — GradientFlow timeout
@@ -2051,7 +2050,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // numerically or materially increased the shard's training-memory pressure in double precision.
         // Apply the required precision mitigation first. This changes generated tests only; every
         // production model retains its paper defaults and public customization points.
-        "Chronos", "DocFormer", "DistilBERTNER", "FinMA", "FullSubNetPlus",
+        "Chronos", "DocFormer", "DistilBERTNER", "FinMA",
         // Generated Q-S: RealESRGANVideo's real training probes timed out at fp64, SlowFast's
         // 100-step memorization path was unstable at fp64, and RevAI exhausted runner memory
         // during its 250-step convergence probe. SpeakerVerifier is also training-bound and
@@ -8558,6 +8557,26 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 1, inputWidth: 256, outputSize: 256), " +
                     "new AiDotNet.Audio.Effects.DemucsNoiseOptions { HiddenChannels = 6, Depth = 3 })";
+            }
+            else if (model.ClassName == "SpikingFullSubNet" && model.TypeParameterCount == 1)
+            {
+                // The published network, narrow and over 33 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 33, inputWidth: 10, inputDepth: 2, outputSize: 10), " +
+                    "new AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions { FftSize = 64, HopLength = 16, FullBandHiddenSize = 16, " +
+                    "SubBandHiddenSize = 16, NumNeighborFrequencies = 3 })";
+            }
+            else if (model.ClassName == "FullSubNetPlus" && model.TypeParameterCount == 1)
+            {
+                // The published network, narrow and over 17 frequencies.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 17, inputWidth: 10, inputDepth: 2, outputSize: 10), " +
+                    "new AiDotNet.Audio.Enhancement.FullSubNetPlusOptions { FftSize = 32, HopLength = 16, FullBandHiddenSize = 12, FullBandLayers = 1, " +
+                    "SubBandHiddenSize = 8, NumNeighborSubBands = 3 })";
             }
             else if (model.ClassName == "TFGridNet" && model.TypeParameterCount == 1)
             {
@@ -17775,6 +17794,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1, 256 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1, 256 };");
             }
+            else if (model.ClassName == "SpikingFullSubNet")
+            {
+                // The real and imaginary parts of 33 bins over 10 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 33, 10 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 33, 10 };");
+            }
+            else if (model.ClassName == "FullSubNetPlus")
+            {
+                // The real and imaginary parts of 17 bins over 10 frames.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2, 17, 10 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2, 17, 10 };");
+            }
             else if (model.ClassName == "TFGridNet")
             {
                 // The real and imaginary parts of 33 bins over 8 frames.
@@ -18001,9 +18032,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // before it descends (the same behaviour the HeavyTrainingTimeoutClassNames branch
                     // handles for deep seg decoders with a 15-step budget). Give it that same budget so the
                     // test clears the hump and sees the genuine net decrease; 15 float steps stay well under
-                    // the 180 s timeout. SpikingFullSubNet (surrogate-gradient spiking sub-band enhancer)
-                    // shows the same first-step hump (memorization loss 0.1251 -> 0.1268 at step 2 then
-                    // descends), so it gets the same 15-step budget. ContextNet likewise passes its
+                    // the 180 s timeout. ContextNet likewise passes its
                     // longer reduction invariant but rises across the first AdamW update; LastLoss is
                     // sampled before each update, so its two-step probe observes only that warm-up hump.
                     // RoomImpulseResponse has the same first-step hump: its memorization probe was
@@ -18018,7 +18047,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // DemucsNoise likewise, once its waveform output stopped passing through ReLU: at its paper Adam
                     // 3e-4 the first update is a sign step of every one of its 3.4M weights (|dtheta| = 3e-4 sqrt(n)), so
                     // the loss goes 1.68 -> 3.10 -> 0.69 -> 0.24 -> 0.16 -> 0.12 -> 0.04 and a 2-step probe sees only the hump.
-                    sb.AppendLine(model.ClassName is "HuBERTSER" or "SpikingFullSubNet" or "ContextNet" or "Paraformer" or "RoomImpulseResponse" or "ParaformerLarge" or "MatchaTTS" or "DemucsNoise"
+                    sb.AppendLine(model.ClassName is "HuBERTSER" or "ContextNet" or "Paraformer" or "RoomImpulseResponse" or "ParaformerLarge" or "MatchaTTS" or "DemucsNoise"
                         ? "    protected override int MemorizationTaskIterations => 15;"
                         : "    protected override int MemorizationTaskIterations => 2;");
                     sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
@@ -19577,41 +19606,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
         }
 
-
-        // Gain-normalized enhancement-mask models intentionally remove a uniform input rescale:
-        // FullSubNet+ applies LayerNorm after its
-        // full-band, sub-band, and fusion projections. Its physical output is an enhancement
-        // mask, which should not change merely because the same spectrum is louder. The base
-        // ScaledInput_ShouldChangeOutput magnitude probe is therefore not a valid invariant for either
-        // paper architecture. Assert the stronger relevant invariant instead: two genuinely different
-        // spectral PATTERNS must produce different masks. This executes the real forward path and does
-        // not skip or weaken input-sensitivity coverage.
-        if (model.ClassName is "FullSubNetPlus")
-        {
-            sb.AppendLine();
-            sb.AppendLine("    [global::AiDotNet.Tests.ModelFamilyTests.ScaledFact(120000)]");
-            sb.AppendLine("    public override async System.Threading.Tasks.Task ScaledInput_ShouldChangeOutput()");
-            sb.AppendLine("    {");
-            sb.AppendLine("        await System.Threading.Tasks.Task.Yield();");
-            sb.AppendLine("        using var _arena = AiDotNet.Tensors.Helpers.TensorArena.Create();");
-            sb.AppendLine("        using var network = CreateNetwork();");
-            sb.AppendLine("        var rng1 = AiDotNet.Tests.ModelFamilyTests.Base.ModelTestHelpers.CreateSeededRandom();");
-            sb.AppendLine("        var rng2 = AiDotNet.Tests.ModelFamilyTests.Base.ModelTestHelpers.CreateSeededRandom(seed: 1729);");
-            sb.AppendLine("        var input1 = CreateRandomTensor(InputShape, rng1);");
-            sb.AppendLine("        var input2 = CreateRandomTensor(InputShape, rng2);");
-            sb.AppendLine("        var output1 = network.Predict(input1);");
-            sb.AppendLine("        var output2 = network.Predict(input2);");
-            sb.AppendLine("        bool anyDifferent = false;");
-            sb.AppendLine("        int minLen = System.Math.Min(output1.Length, output2.Length);");
-            sb.AppendLine("        for (int i = 0; i < minLen; i++)");
-            sb.AppendLine("        {");
-            sb.AppendLine("            if (System.Math.Abs(output1[i] - output2[i]) > 1e-12) { anyDifferent = true; break; }");
-            sb.AppendLine("        }");
-            sb.AppendLine("        Xunit.Assert.True(anyDifferent,");
-            sb.AppendLine("            \"Gain-normalized enhancement model produced identical outputs for two distinct random inputs - forward may ignore the spectral pattern. \" +");
-            sb.AppendLine("            \"Uniform input gain is intentionally normalized away; this assertion verifies input-PATTERN sensitivity.\");");
-            sb.AppendLine("    }");
-        }
 
         if (model.ConstrainedOptionsTypeName is not null)
         {
