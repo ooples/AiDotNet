@@ -84,8 +84,8 @@ namespace AiDotNetTests.IntegrationTests.Training
             var defaultArima = Assert.IsType<ARIMAOptions<double>>(defaultOptions);
             var customArima = Assert.IsType<ARIMAOptions<double>>(customOptions);
 
-            // Defaults: P=1, D=1, Q=1; Custom: P=5, D=0, Q=3
-            Assert.Equal(1, defaultArima.P);
+            // Defaults: P=0, D=0, Q=0 (those of statsmodels); Custom: P=5, D=0, Q=3
+            Assert.Equal(0, defaultArima.P);
             Assert.Equal(5, customArima.P);
             Assert.Equal(0, customArima.D);
             Assert.Equal(3, customArima.Q);
