@@ -417,6 +417,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// This is primarily used by advanced algorithms and not typically needed for regular use.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Writes one node count per tree, between the trees' nodes; there is no array to convert at once.")]
     public virtual Vector<T> GetParameters()
     {
         // One block per tree: the node count, then four values per node (split feature, split value, prediction, and
@@ -535,6 +536,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     }
 
     /// <inheritdoc />
+    [AiDotNet.Attributes.ScalarKernel("Reads one node count per tree, and each says where the next one is; there is no array to convert at once.")]
     public virtual IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         if (parameters is null) throw new ArgumentNullException(nameof(parameters));
@@ -637,6 +639,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// Gets the feature importance scores as a dictionary.
     /// </summary>
     /// <returns>A dictionary mapping feature names to their importance scores.</returns>
+    [AiDotNet.Attributes.ScalarKernel("Fills a dictionary with one entry per feature; no arithmetic.")]
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
         if (Root == null)

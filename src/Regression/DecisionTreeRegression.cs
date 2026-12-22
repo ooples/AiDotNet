@@ -591,6 +591,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// Every feature's total impurity decrease per training row of an unweighted fit, not normalized. Gradient boosting
     /// averages these over its trees, so a late tree that explains little counts for little.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A tree walk that adds one number per node to that node's feature; there is no array operation to vectorize.")]
     internal double[] ImpurityDecreases(int featureCount)
     {
         var decreases = new double[featureCount];
