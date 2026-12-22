@@ -186,6 +186,32 @@ internal sealed class VimNetwork<T>
     /// <summary>The layers this network added to its owner's list, in order.</summary>
     public IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
 
+    /// <summary>The layers by depth for a layer-wise learning-rate decay: the embeddings, then each layer of the stack. The
+    /// final normalization is left out, so it trains at the full rate.</summary>
+    public IReadOnlyList<IReadOnlyList<LayerBase<T>>> DepthGroups
+    {
+        get
+        {
+            var groups = new List<IReadOnlyList<LayerBase<T>>>();
+            var group = new List<LayerBase<T>>();
+            // Each layer of the stack begins with its norm.
+            foreach (var layer in _owned)
+            {
+                if (ReferenceEquals(layer, FinalNorm)) break;
+                if (groups.Count < Layers.Count && ReferenceEquals(layer, Layers[groups.Count].Norm))
+                {
+                    groups.Add(group);
+                    group = new List<LayerBase<T>>();
+                }
+
+                group.Add(layer);
+            }
+
+            groups.Add(group);
+            return groups;
+        }
+    }
+
     private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
         => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
 

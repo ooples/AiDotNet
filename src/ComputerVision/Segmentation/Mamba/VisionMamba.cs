@@ -59,10 +59,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Mamba;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Vision Mamba: Efficient Visual Representation Learning with Bidirectional State Space Model", "https://arxiv.org/abs/2401.09417", Year = 2024, Authors = "Lianghui Zhu, Bencheng Liao, Qian Zhang, Xinlong Wang, Wenyu Liu, Xinggang Wang")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 6e-5, WeightDecay = 0.01, ReferenceBatchSize = 16,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 6e-5, WeightDecay = 0.01, LayerwiseLearningRateDecay = 0.92, ReferenceBatchSize = 16,
                 Schedule = LearningRateSchedulerType.LinearWarmup, WarmupFraction = 0.009375,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, MinLearningRate = 0,
-                Source = "Zhu et al. 2024, Sec. 4.2: AdamW with a weight decay of 0.01 and a total batch size of 16, an initial learning rate of 6e-5 with linear decay, a linear warmup of 1,500 iterations, and 160K iterations of training (1,500 / 160,000 of the run).")]
+                Source = "Zhu et al. 2024, Sec. 4.2: AdamW with a weight decay of 0.01 and a total batch size of 16, an initial learning rate of 6e-5 with linear decay, a linear warmup of 1,500 iterations, and 160K iterations of training (1,500 / 160,000 of the run). The layer-wise learning rate decay of 0.92 is not in the paper; it comes from the authors' released ADE20K configs (seg/configs/vim/upernet) for both sizes.")]
 [TaskVariantOf(typeof(AiDotNet.NeuralNetworks.VisionMambaModel<>), "semantic segmentation")]
 public partial class VisionMamba<T> : Common.SemanticSegmentationBase<T>
 {
@@ -158,6 +158,13 @@ public partial class VisionMamba<T> : Common.SemanticSegmentationBase<T>
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }
+
+    /// <inheritdoc />
+    /// <remarks>The backbone's embeddings, then each of its layers; the neck and the heads train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _network is null
+            ? Array.Empty<IReadOnlyList<Tensor<T>>>()
+            : _network.Backbone.DepthGroups.Select(layers => LearningRateDepthGroup(layers)).ToList();
 
     /// <summary>Loads the official model's state dict (<c>backbone.*</c>, <c>decode_head.*</c>, <c>auxiliary_head.*</c>).</summary>
     internal void LoadTorchWeights(Func<string, int[], double[]> read) => Network.LoadTorchWeights(read);

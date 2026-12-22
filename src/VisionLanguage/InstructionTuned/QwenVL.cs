@@ -60,11 +60,12 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
     Authors = "Bai et al."
 )]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 2e-4, Beta1 = 0.9, Beta2 = 0.98,
-                Epsilon = 1e-6, ReferenceBatchSize = 30720,
+                Epsilon = 1e-6, ReferenceBatchSize = 30720, LayerwiseLearningRateDecay = 0.95,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Bai et al. 2023, Sec. 3: AdamW with beta1 0.9, beta2 0.98 and eps 1e-6, a "
                         + "maximum learning rate of 2e-4 and a batch size of 30720 for image-text pairs, "
-                        + "the first pre-training stage lasting 50,000 steps.")]
+                        + "the first pre-training stage lasting 50,000 steps. The appendix's training "
+                        + "details give the ViT a layer-wise learning rate decay of 0.95.")]
 public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<T>
 {
     private readonly QwenVLOptions _options;
@@ -211,6 +212,12 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
         sb.Append($"\nUser: {userMessage}\nAssistant:");
         return GenerateFromImage(image, sb.ToString());
     }
+
+    /// <inheritdoc />
+    /// <remarks>The vision encoder only, as in the paper: its input projection, then each block. The resampler and the
+    /// language model train at the full rate.</remarks>
+    protected override IReadOnlyList<IReadOnlyList<Tensor<T>>> GetLearningRateDepthGroups()
+        => _useNativeMode ? LearningRateDepthGroupsBySize(_options.DropoutRate > 0 ? 6 : 5) : Array.Empty<IReadOnlyList<Tensor<T>>>();
 
     protected override void InitializeLayers()
     {

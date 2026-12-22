@@ -30288,4 +30288,10 @@ AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.ge
 AiDotNet.Attributes.PaperOptimizerAttribute.ExcludeBiasAndNormFromWeightDecay.set -> void
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 override AiDotNet.VisionLanguage.Encoders.DINOv3<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.InstructionTuned.QwenVL<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.InstructionTuned.MPLUGOwl2<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.SAM<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.VisionLanguage.Encoders.SAM<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
+override AiDotNet.Finance.NLP.FinBERT<T>.GetLearningRateDepthGroups() -> System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!>!
 override AiDotNet.Video.Enhancement.MIAVSR<T>.SupportsFusedCompiledTraining.get -> bool
