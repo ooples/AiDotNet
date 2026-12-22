@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection.TreeBased;
@@ -52,9 +53,23 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     // Not readonly: an ensemble builds this detector in Fit, so a fresh instance must learn its configuration from the saved state.
     private int _numTrees;
     private int _maxSamples;
-    private List<IsolationTree>? _trees;
 
-    private T _averagePathLength;
+    // The trees of the forest in one set of arrays, node by node. _treeRoots[t] is the root of tree t. A node is a
+    // leaf when _splitFeatures is negative; _pathLengths is then its depth plus c(size). A row goes left when its
+    // value is at most the split value, and to _missingChildren when the value is missing (NaN).
+    private int[]? _treeRoots;
+    private int[]? _splitFeatures;
+    private double[]? _splitValues;
+    private int[]? _leftChildren;
+    private int[]? _rightChildren;
+    private int[]? _missingChildren;
+    private double[]? _pathLengths;
+
+    // c(samples per tree), the normalization of the path lengths
+    private double _averagePathLength;
+
+    // Version 1: a constant feature no longer ends a branch, so older thresholds do not apply.
+    private protected override int ScoringVersion => 1;
 
     private int _inputDim;
 
@@ -108,7 +123,6 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         int randomSeed = 42)
         : base(contamination, randomSeed)
     {
-        _averagePathLength = NumOps.Zero;
         if (numTrees < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(numTrees),
@@ -126,42 +140,60 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Missing values (NaN) are accepted, as in scikit-learn: a split sends them to one side, chosen at random where
+    /// training rows were missing and otherwise the side that received more training rows. Infinity is refused.
+    /// Fitting again on the same data gives the same forest.
+    /// </remarks>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
 
-        _inputDim = X.Columns;
         int n = X.Rows;
-        int effectiveMaxSamples = Math.Min(_maxSamples, n);
-
-        if (effectiveMaxSamples < 2)
+        int d = X.Columns;
+        int samples = Math.Min(_maxSamples, n);
+        if (samples < 2)
         {
             throw new ArgumentException(
                 $"Isolation Forest requires at least 2 samples. Got {n} samples with maxSamples={_maxSamples}.",
                 nameof(X));
         }
 
-        int maxDepth = (int)Math.Ceiling(Math.Log(effectiveMaxSamples) / Math.Log(2));
-
-        // Calculate the average path length for normalization
-        _averagePathLength = NumOps.FromDouble(AveragePathLength(effectiveMaxSamples));
-
-        // Build the forest
-        _trees = new List<IsolationTree>(_numTrees);
-        var columns = AnomalyTensorOps.Columns(X);
-
-        for (int t = 0; t < _numTrees; t++)
+        var values = ValuesWithoutInfinity(X);
+        var random = RandomHelper.CreateSeededRandom(_randomSeed);
+        var builder = new ForestBuilder(values, d, (int)Math.Ceiling(Math.Log(samples) / Math.Log(2)), random);
+        var roots = new int[_numTrees];
+        var rows = new int[n];
+        for (int i = 0; i < n; i++)
         {
-            // Sample indices for this tree
-            var sampleIndices = SampleIndices(n, effectiveMaxSamples);
-            var tree = BuildTree(columns, sampleIndices, 0, maxDepth);
-            _trees.Add(tree);
+            rows[i] = i;
         }
 
-        // Calculate scores for training data to set the threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        var sample = new int[samples];
+        for (int t = 0; t < roots.Length; t++)
+        {
+            // The first steps of a Fisher-Yates shuffle draw the sample without replacement
+            for (int i = 0; i < samples; i++)
+            {
+                int j = random.Next(i, n);
+                (rows[i], rows[j]) = (rows[j], rows[i]);
+                sample[i] = rows[i];
+            }
 
+            roots[t] = builder.AddTree(sample);
+        }
+
+        _treeRoots = roots;
+        _splitFeatures = builder.SplitFeatures.ToArray();
+        _splitValues = builder.SplitValues.ToArray();
+        _leftChildren = builder.LeftChildren.ToArray();
+        _rightChildren = builder.RightChildren.ToArray();
+        _missingChildren = builder.MissingChildren.ToArray();
+        _pathLengths = builder.PathLengths.ToArray();
+        _averagePathLength = AveragePathLength(samples);
+        _inputDim = d;
+
+        SetThresholdFromContamination(Score(values, n));
         _isFitted = true;
     }
 
@@ -169,11 +201,6 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
 
         if (X.Columns != _inputDim)
@@ -183,134 +210,60 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        if (!NumOps.GreaterThan(_averagePathLength, NumOps.Zero))
-        {
-            throw new InvalidOperationException(
-                "Average path length is invalid. Ensure the model was fitted with at least 2 samples.");
-        }
-
-        var trees = _trees ?? throw new InvalidOperationException("_trees is null where it is required.");
-        var engine = Engine;
-        T nTreesT = NumOps.FromDouble(_numTrees);
-
-        // Path lengths of every point, summed over the trees in order
-        var columns = AnomalyTensorOps.Columns(X);
-        var allRows = AnomalyTensorOps.Range(X.Rows);
-        var totalPathLength = Tensor<T>.CreateZeros(new[] { X.Rows });
-        foreach (var tree in trees)
-        {
-            totalPathLength = engine.TensorAdd(totalPathLength, TreePathLengths(columns, allRows, tree));
-        }
-
-        var avgPathLength = engine.TensorDivideScalar(totalPathLength, nTreesT);
-
-        // Anomaly score: s(x, n) = 2^(-E(h(x))/c(n))
-        var exponent = engine.TensorNegate(engine.TensorDivideScalar(avgPathLength, _averagePathLength));
-        return engine.TensorExp2(exponent).ToVector();
+        return Score(ValuesWithoutInfinity(X), X.Rows);
     }
 
-    private int[] SampleIndices(int n, int sampleSize)
+    // Anomaly score s(x) = 2^(-E(h(x)) / c(samples)) of every row; each row walks all the trees on its own.
+    private Vector<T> Score(double[] values, int n)
     {
-        var indices = new int[sampleSize];
-        var available = Enumerable.Range(0, n).ToList();
+        var roots = _treeRoots ?? throw new InvalidOperationException("Model not properly fitted.");
+        var features = _splitFeatures ?? throw new InvalidOperationException("Model not properly fitted.");
+        var thresholds = _splitValues ?? throw new InvalidOperationException("Model not properly fitted.");
+        var left = _leftChildren ?? throw new InvalidOperationException("Model not properly fitted.");
+        var right = _rightChildren ?? throw new InvalidOperationException("Model not properly fitted.");
+        var missing = _missingChildren ?? throw new InvalidOperationException("Model not properly fitted.");
+        var lengths = _pathLengths ?? throw new InvalidOperationException("Model not properly fitted.");
 
-        for (int i = 0; i < sampleSize; i++)
+        int d = _inputDim;
+        double scale = roots.Length * _averagePathLength;
+        var scores = new T[n];
+        CpuParallelSettings.ParallelForOrSerial(0, n, (long)n * roots.Length * 8, i =>
         {
-            int idx = _random.Next(available.Count);
-            indices[i] = available[idx];
-            available.RemoveAt(idx);
-        }
-
-        return indices;
-    }
-
-    private IsolationTree BuildTree(Tensor<T>[] columns, int[] indices, int currentDepth, int maxDepth)
-    {
-        int n = indices.Length;
-
-        // Stopping conditions: external node
-        if (currentDepth >= maxDepth || n <= 1)
-        {
-            return new IsolationTree
+            int offset = i * d;
+            double total = 0.0;
+            foreach (int root in roots)
             {
-                IsExternal = true,
-                Size = n
-            };
-        }
+                int node = root;
+                int feature = features[node];
+                while (feature >= 0)
+                {
+                    double value = values[offset + feature];
+                    node = value <= thresholds[node] ? left[node]
+                        : double.IsNaN(value) ? missing[node] : right[node];
+                    feature = features[node];
+                }
 
-        // Select a random feature
-        int splitFeature = _random.Next(columns.Length);
+                total += lengths[node];
+            }
 
-        // Find min and max for the selected feature among the samples
-        var engine = Engine;
-        var rows = Vector<int>.Wrap(indices).AsTensor();
-        var values = engine.TensorGather(columns[splitFeature], rows, 0);
-        T minVal = engine.TensorMinValue(values);
-        T maxVal = engine.TensorMaxValue(values);
+            scores[i] = NumOps.FromDouble(Math.Pow(2.0, -total / scale));
+        });
+        return new Vector<T>(scores);
+    }
 
-        // If all values are the same, create external node
-        if (NumOps.Equals(minVal, maxVal))
+    private static double[] ValuesWithoutInfinity(Matrix<T> X)
+    {
+        var values = AnomalyTensorOps.ToDoubles(AnomalyTensorOps.ToTensor(X));
+        foreach (double value in values)
         {
-            return new IsolationTree
+            if (double.IsInfinity(value))
             {
-                IsExternal = true,
-                Size = n
-            };
+                throw new ArgumentException(
+                    "The data contains infinity. Replace it with a number, or with NaN for a missing value.", nameof(X));
+            }
         }
 
-        // Select a random split value between min and max
-        T fraction = NumOps.FromDouble(_random.NextDouble());
-        T splitThreshold = NumOps.Add(minVal, NumOps.Multiply(fraction, NumOps.Subtract(maxVal, minVal)));
-
-        // Partition the indices (order preserved): values below the threshold go left
-        var goesLeft = engine.TensorLessThan(values, splitThreshold);
-        var leftIndices = AnomalyTensorOps.SelectWhere(rows, goesLeft, NumOps.One);
-        var rightIndices = AnomalyTensorOps.SelectWhere(rows, goesLeft, NumOps.Zero);
-
-        // Recursively build children
-        return new IsolationTree
-        {
-            IsExternal = false,
-            SplitFeature = splitFeature,
-            SplitValue = splitThreshold,
-            Left = BuildTree(columns, leftIndices.ToArray(), currentDepth + 1, maxDepth),
-            Right = BuildTree(columns, rightIndices.ToArray(), currentDepth + 1, maxDepth)
-        };
-    }
-
-    // Path length h(x) of every row in one tree: rows are routed down the tree as index sets, and each
-    // external node contributes its depth plus the c(size) adjustment for the rows that reach it.
-    private Tensor<T> TreePathLengths(Tensor<T>[] columns, Tensor<int> rows, IsolationTree tree)
-    {
-        var leafRows = new List<Tensor<int>>();
-        var leafValues = new List<Tensor<T>>();
-        RoutePathLengths(columns, rows, tree, 0, leafRows, leafValues);
-        return AnomalyTensorOps.AssembleByRow(leafRows, leafValues);
-    }
-
-    private void RoutePathLengths(Tensor<T>[] columns, Tensor<int> rows, IsolationTree node, int currentDepth,
-        List<Tensor<int>> leafRows, List<Tensor<T>> leafValues)
-    {
-        if (rows.Length == 0)
-        {
-            return;
-        }
-
-        if (node.IsExternal)
-        {
-            leafRows.Add(rows);
-            leafValues.Add(Engine.Fill(rows.Length, NumOps.FromDouble(currentDepth + AveragePathLength(node.Size))).AsTensor());
-            return;
-        }
-
-        var engine = Engine;
-        var goesLeft = engine.TensorLessThan(engine.TensorGather(columns[node.SplitFeature], rows, 0), node.SplitValue);
-        RoutePathLengths(columns, AnomalyTensorOps.SelectWhere(rows, goesLeft, NumOps.One),
-            node.Left ?? throw new InvalidOperationException("node.Left is null where it is required."),
-            currentDepth + 1, leafRows, leafValues);
-        RoutePathLengths(columns, AnomalyTensorOps.SelectWhere(rows, goesLeft, NumOps.Zero),
-            node.Right ?? throw new InvalidOperationException("node.Right is null where it is required."),
-            currentDepth + 1, leafRows, leafValues);
+        return values;
     }
 
     /// <summary>
@@ -321,25 +274,142 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
     /// <returns>The average path length c(n).</returns>
     private static double AveragePathLength(int n)
     {
-        // Handle base cases with ternary
         if (n <= 2) return n <= 1 ? 0 : 1;
 
         // c(n) = 2H(n-1) - 2(n-1)/n
-        // where H(i) is the harmonic number ≈ ln(i) + Euler's constant
-        double harmonicNumber = Math.Log(n - 1) + 0.5772156649; // Euler-Mascheroni constant
-        return 2.0 * harmonicNumber - 2.0 * (n - 1) / n;
+        // where H(i) is the harmonic number, about ln(i) + the Euler-Mascheroni constant
+        double harmonicNumber = Math.Log(n - 1.0) + 0.57721566490153286;
+        return 2.0 * harmonicNumber - 2.0 * (n - 1.0) / n;
     }
 
-    /// <summary>
-    /// Internal class representing a node in an Isolation Tree.
-    /// </summary>
-    private class IsolationTree
+    // Grows isolation trees into the flat node arrays.
+    private sealed class ForestBuilder
     {
-        public bool IsExternal { get; set; }
-        public int Size { get; set; }
-        public int SplitFeature { get; set; }
-        public T SplitValue { get; set; } = MathHelper.GetNumericOperations<T>().Zero;
-        public IsolationTree? Left { get; set; }
-        public IsolationTree? Right { get; set; }
+        private readonly double[] _values;
+        private readonly int _d;
+        private readonly int _maxDepth;
+        private readonly Random _random;
+        private readonly int[] _features;
+
+        public List<int> SplitFeatures { get; } = new List<int>();
+        public List<double> SplitValues { get; } = new List<double>();
+        public List<int> LeftChildren { get; } = new List<int>();
+        public List<int> RightChildren { get; } = new List<int>();
+        public List<int> MissingChildren { get; } = new List<int>();
+        public List<double> PathLengths { get; } = new List<double>();
+
+        public ForestBuilder(double[] values, int d, int maxDepth, Random random)
+        {
+            _values = values;
+            _d = d;
+            _maxDepth = maxDepth;
+            _random = random;
+            _features = new int[d];
+            for (int j = 0; j < d; j++)
+            {
+                _features[j] = j;
+            }
+        }
+
+        // Grows one tree on the given rows (reordered in place) and returns its root node.
+        public int AddTree(int[] rows) => AddNode(rows, 0, rows.Length, 0, 0);
+
+        // The first `constants` entries of _features are the features already found constant above this node.
+        // They are constant in every node below too, and a child only reorders the entries after them.
+        private int AddNode(int[] rows, int start, int end, int depth, int constants)
+        {
+            int node = SplitFeatures.Count;
+            SplitFeatures.Add(-1);
+            SplitValues.Add(0.0);
+            LeftChildren.Add(-1);
+            RightChildren.Add(-1);
+            MissingChildren.Add(-1);
+            PathLengths.Add(0.0);
+
+            int size = end - start;
+            if (depth < _maxDepth && size > 1)
+            {
+                // Draw among the features that still vary (scikit-learn's random splitter; Liu et al. stop only when
+                // all rows are equal). Drawing a constant feature removes it and draws again.
+                while (constants < _d)
+                {
+                    int drawn = _random.Next(constants, _d);
+                    int feature = _features[drawn];
+                    var (low, high, missingCount) = Extent(rows, start, end, feature);
+                    bool onlyMissing = missingCount == size;
+                    if (onlyMissing || (low == high && missingCount == 0))
+                    {
+                        (_features[drawn], _features[constants]) = (_features[constants], feature);
+                        constants++;
+                        continue;
+                    }
+
+                    // The split value lies in [low, high), so both sides receive a row
+                    double fraction = _random.NextDouble();
+                    double split = low * (1.0 - fraction) + high * fraction;
+                    if (!(split >= low && split < high))
+                    {
+                        split = low;
+                    }
+
+                    // With a single present value the split separates the missing rows from the others
+                    bool missingLeft = missingCount > 0 && low < high && _random.Next(2) == 0;
+                    int middle = Partition(rows, start, end, feature, split, missingLeft);
+                    if (missingCount == 0)
+                    {
+                        missingLeft = middle - start > end - middle;
+                    }
+
+                    int left = AddNode(rows, start, middle, depth + 1, constants);
+                    int right = AddNode(rows, middle, end, depth + 1, constants);
+                    SplitFeatures[node] = feature;
+                    SplitValues[node] = split;
+                    LeftChildren[node] = left;
+                    RightChildren[node] = right;
+                    MissingChildren[node] = missingLeft ? left : right;
+                    return node;
+                }
+            }
+
+            PathLengths[node] = depth + AveragePathLength(size);
+            return node;
+        }
+
+        private (double Low, double High, int Missing) Extent(int[] rows, int start, int end, int feature)
+        {
+            double low = double.PositiveInfinity;
+            double high = double.NegativeInfinity;
+            int missing = 0;
+            for (int i = start; i < end; i++)
+            {
+                double value = _values[rows[i] * _d + feature];
+                if (double.IsNaN(value))
+                {
+                    missing++;
+                    continue;
+                }
+
+                if (value < low) low = value;
+                if (value > high) high = value;
+            }
+
+            return (low, high, missing);
+        }
+
+        private int Partition(int[] rows, int start, int end, int feature, double split, bool missingLeft)
+        {
+            int middle = start;
+            for (int i = start; i < end; i++)
+            {
+                double value = _values[rows[i] * _d + feature];
+                if (value <= split || (missingLeft && double.IsNaN(value)))
+                {
+                    (rows[i], rows[middle]) = (rows[middle], rows[i]);
+                    middle++;
+                }
+            }
+
+            return middle;
+        }
     }
 }
