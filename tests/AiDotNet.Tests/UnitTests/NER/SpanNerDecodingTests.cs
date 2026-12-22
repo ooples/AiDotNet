@@ -99,4 +99,51 @@ public class SpanNerDecodingTests
         Assert.Equal(new[] { Tokens }, model.PredictLabels(input).Shape.ToArray());
         Assert.Throws<NotSupportedException>(() => model.PredictSpans(input));
     }
+
+    // 12 tokens: 144 spans, of which 5 are entities, 100 are other candidates and 39 are not candidates.
+    private static Tensor<double> SpanTargets()
+    {
+        var targets = new Tensor<double>(new[] { 2, 144 });
+        for (int i = 0; i < targets.Length; i++) targets.SetFlat(i, i % 144 < 5 ? 2 : i % 144 < 105 ? 0 : -1);
+        return targets;
+    }
+
+    private static int[] Counts(Tensor<double> targets, int sentence)
+    {
+        var row = targets.ToArray().Skip(sentence * 144).Take(144).ToArray();
+        return new[] { row.Count(v => v > 0), row.Count(v => v == 0), row.Count(v => v < 0) };
+    }
+
+    [Fact]
+    public void NegativeSampling_KeepsEveryEntityAndTheGivenNumberOfOtherSpansPerSentence()
+    {
+        var options = Options();
+        options.NegativeSpanSampleRatio = 30;
+        var model = new SpERTNER<double>(Architecture(), options);
+        var sampled = model.SampleNegatives(SpanTargets(), seqLen: 12);
+        for (int sentence = 0; sentence < 2; sentence++) Assert.Equal(new[] { 5, 30, 109 }, Counts(sampled, sentence));
+        Assert.NotEqual(sampled.ToArray(), model.SampleNegatives(SpanTargets(), seqLen: 12).ToArray());
+
+        options.UseNegativeSampling = false;
+        Assert.Equal(SpanTargets().ToArray(), model.SampleNegatives(SpanTargets(), seqLen: 12).ToArray());
+    }
+
+    [Fact]
+    public void NegativeSampling_IsOffForModelsThatTrainOnEverySpanUnlessAskedFor()
+    {
+        var options = Options();
+        options.NegativeSpanSampleRatio = 30;
+        var model = new PURENER<double>(Architecture(), options);
+        Assert.Equal(SpanTargets().ToArray(), model.SampleNegatives(SpanTargets(), seqLen: 12).ToArray());
+        options.UseNegativeSampling = true;
+        Assert.Equal(30, Counts(model.SampleNegatives(SpanTargets(), seqLen: 12), 0)[1]);
+    }
+
+    [Fact]
+    public void AnOnnxPathInTheOptions_IsNotIgnored()
+    {
+        var options = Options();
+        options.ModelPath = "does-not-exist.onnx";
+        Assert.ThrowsAny<Exception>(() => new SpERTNER<double>(Architecture(), options));
+    }
 }

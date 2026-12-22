@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -197,13 +198,14 @@ public class SpanBasedNEROptions : ModelOptions
     }
 
     /// <summary>
-    /// Gets or sets the ratio of negative (non-entity) spans to positive (entity) spans
-    /// sampled during training.
+    /// Gets or sets how many negative (non-entity) spans of a sentence take part in a training step when negative spans are
+    /// sampled.
     /// </summary>
     /// <remarks>
-    /// Since most spans in a sentence are not entities, training uses negative sampling.
-    /// A ratio of 100 means for every entity span, 100 non-entity spans are sampled.
+    /// Most spans in a sentence are not entities. SpERT trains on every entity span and this fixed number of random other
+    /// spans per sentence. A sentence with fewer other spans uses them all.
     /// </remarks>
+    [PaperDefault(100, Source = "Eberts and Ulges 2020, Sec. 4: Ne = 100 negative entity samples per sentence")]
     public int NegativeSpanSampleRatio
     {
         get => _negativeSpanSampleRatio;
@@ -217,7 +219,9 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets whether negative spans are sub-sampled during training.
     /// </summary>
-    /// <value>Defaults to <c>true</c>, matching SpERT's recipe.</value>
+    /// <value>
+    /// Unless it is set, each model does what its paper does: SpERT samples, the other models train on every span.
+    /// </value>
     /// <remarks>
     /// <para>Span-based NER models differ on this point, so it cannot be expressed by
     /// <see cref="NegativeSpanSampleRatio"/> alone. SpERT (Eberts &amp; Ulges) draws a fixed number
@@ -228,7 +232,14 @@ public class SpanBasedNEROptions : ModelOptions
     /// then unused. It is a separate flag rather than a zero ratio because the ratio validates
     /// as &gt;= 1.</para>
     /// </remarks>
-    public bool UseNegativeSampling { get; set; } = true;
+    public bool UseNegativeSampling
+    {
+        get => NegativeSampling ?? true;
+        set => NegativeSampling = value;
+    }
+
+    /// <summary>The choice made for <see cref="UseNegativeSampling"/>, or null when it was never set.</summary>
+    internal bool? NegativeSampling { get; private set; }
 
     /// <summary>
     /// Gets or sets the NER model variant.
@@ -236,7 +247,8 @@ public class SpanBasedNEROptions : ModelOptions
     public NERModelVariant Variant { get; set; } = NERModelVariant.Base;
 
     /// <summary>
-    /// Gets or sets the path to an ONNX model file for inference mode.
+    /// Gets or sets the path to an ONNX model file. A model whose options have one runs that file and cannot be trained.
+    /// The constructor that takes a path sets this.
     /// </summary>
     public string? ModelPath { get; set; }
 
@@ -281,7 +293,7 @@ public class SpanBasedNEROptions : ModelOptions
         _dropoutRate = other._dropoutRate;
         _learningRate = other._learningRate;
         _negativeSpanSampleRatio = other._negativeSpanSampleRatio;
-        UseNegativeSampling = other.UseNegativeSampling;
+        NegativeSampling = other.NegativeSampling;
         Variant = other.Variant;
         ModelPath = other.ModelPath;
         FfnnDepth = other.FfnnDepth;

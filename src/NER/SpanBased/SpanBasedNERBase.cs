@@ -97,11 +97,19 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
     {
         _options = options;
         Options = _options;
-        _useNativeMode = true;
+        _useNativeMode = string.IsNullOrWhiteSpace(options.ModelPath);
         _modelName = modelName;
         _paperCitation = paperCitation;
         ValidateOptions();
         ApplyOptionsToBase();
+
+        if (options.ModelPath is { } path && !_useNativeMode)
+        {
+            if (optimizer is not null)
+                throw new ArgumentException("An ONNX model (ModelPath) cannot be trained, so it takes no optimizer.", nameof(optimizer));
+            OnnxModel = new OnnxModel<T>(path, _options.OnnxOptions);
+            return;
+        }
 
         // Yu et al. 2020 (arXiv:2005.07150) Table 1 specifies Adam at 1e-3 for the biaffine span
         // scorer, and the sibling span architectures follow it. Constructing AdamW here applied a
@@ -401,7 +409,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
             // and sequences are truncated to MaxSequenceLength before label alignment.
             var preprocessed = PreprocessTokens(input);
             int validatedSeqLen = preprocessed.Rank == 3 ? preprocessed.Shape[1] : preprocessed.Shape[0];
-            var alignedExpected = _usesPaperHead ? BuildTrainingTargets(expected, validatedSeqLen) : PreprocessLabels(expected, validatedSeqLen);
+            var alignedExpected = _usesPaperHead ? SampleNegatives(BuildTrainingTargets(expected, validatedSeqLen), validatedSeqLen) : PreprocessLabels(expected, validatedSeqLen);
             // Use the model's configured optimizer. Falling back to NeuralNetworkBase's
             // default Adam step ignores SpanBasedNEROptions.LearningRate (5e-5 for
             // SpERT) and is large enough to make the generated memorization test diverge.
@@ -457,9 +465,41 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
                     nameof(spanTargets));
             }
 
-            TrainWithTape(preprocessed, spanTargets, _optimizer);
+            TrainWithTape(preprocessed, SampleNegatives(spanTargets, seqLen), _optimizer);
         }
         finally { SetTrainingMode(false); }
+    }
+
+    /// <summary>Whether this model's paper trains on a sample of the non-entity spans instead of all of them.</summary>
+    private protected virtual bool PaperSamplesNegatives => false;
+
+    // Keeps every entity span and NegativeSpanSampleRatio random non-entity spans of each sentence in the loss; the other
+    // spans become -1, which the loss ignores.
+    internal Tensor<T> SampleNegatives(Tensor<T> targets, int seqLen)
+    {
+        bool samples = _options.NegativeSampling is null ? PaperSamplesNegatives : _options.UseNegativeSampling;
+        int spans = seqLen * seqLen;
+        if (!samples || targets.Shape[targets.Rank - 1] != spans) return targets;
+
+        var isNegative = Engine.TensorEquals(targets, NumOps.Zero).Cast<int>().ToArray();
+        var grid = targets.ToArray();
+        T ignored = NumOps.FromDouble(-1.0);
+        for (int sentence = 0; sentence < grid.Length; sentence += spans)
+        {
+            int left = 0;
+            for (int i = 0; i < spans; i++) left += isNegative[sentence + i];
+            int wanted = Math.Min(_options.NegativeSpanSampleRatio, left);
+            if (wanted == left) continue;
+            // Selection sampling: each negative span stays with probability wanted / left.
+            for (int i = sentence; i < sentence + spans; i++)
+            {
+                if (isNegative[i] == 0) continue;
+                if (ModelRandom.Next(left--) < wanted) wanted--;
+                else grid[i] = ignored;
+            }
+        }
+
+        return new Tensor<T>(grid, targets.Shape.ToArray());
     }
 
     /// <summary>
