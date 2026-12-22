@@ -65,9 +65,14 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// (<c>convert_grounding_to_od_logits</c>); a referring expression is scored by its <c>[CLS]</c> token
 /// (<c>positive_map_label_to_token = {1: [0]}</c>). An encoder that yields only a pooled embedding gives one embedding per
 /// class name (or expression), each treated as a single-token prompt (without a text encoder they are a fixed orthogonal
-/// set). Differences from the paper: the text encoder is frozen (UNINEXT trains BERT at <c>LANG_LR</c> 1e-5), the class
-/// loss reads the class scores rather than the token-level positive-map targets, and the mask loss reads every pixel of
-/// every matched query's mask. The ViT-H variant is not supported.
+/// set). Given a <see cref="AiDotNet.VisionLanguage.Encoders.BertTextEncoder{T}"/>, BERT trains with the model as the
+/// paper's (<c>FREEZE_TEXT_ENCODER = False</c>, <c>config.py</c>): UNINEXT owns a copy of it (its parameters among the
+/// model's, saved and restored with them) that re-encodes the caption on every step at <c>LANG_LR</c> 1e-5
+/// (<c>train_net.py</c> <c>build_optimizer</c>), and the class loss is the token-level sigmoid focal loss against the
+/// caption's positive map over its valid tokens (<c>loss_labelsVL</c>, <c>token_sigmoid_binary_focal_loss</c>), the
+/// mean-of-tokens class scores serving inference and the matching cost (<c>compute_cost</c>'s <c>.mean(-1)</c>).
+/// Difference from the paper: the mask loss reads every pixel of every matched query's mask. The ViT-H variant is not
+/// supported.
 /// </para>
 /// </remarks>
 /// <example>
@@ -122,6 +127,12 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // at construction); null for pooled prompts.
     private Tensor<T>? _classMask;
     private Tensor<T>? _classMap;
+    // With a BertTextEncoder: UNINEXT's own trainable BERT (its layers in Layers), its layers (trained at LANG_LR) and the
+    // caption's token ids and valid tokens, re-encoded on every forward.
+    private BertNetwork<T>? _bert;
+    private List<LayerBase<T>>? _bertLayers;
+    private int[]? _captionIds;
+    private bool[]? _captionValid;
 
     #endregion
 
@@ -311,8 +322,19 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             IReadOnlyList<Common.MaskDinoPrediction<T>> predictions;
             if (encoder is ITokenTextEncoder<T> tokenEncoder)
             {
-                // The expression's tokens, scored by its [CLS] token (positive_map_label_to_token = {1: [0]}).
-                var (tokenFeatures, tokenMask) = tokenEncoder.EncodeTokens(expression);
+                // The expression's tokens, scored by its [CLS] token (positive_map_label_to_token = {1: [0]}); with the
+                // model's own (fine-tuned) BERT when it has one.
+                Tensor<T> tokenFeatures, tokenMask;
+                if (_bert is not null && encoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
+                {
+                    var (ids, valid) = bertEncoder.Tokenize(expression);
+                    tokenFeatures = EncodeTokenIds(_bert, ids, valid);
+                    tokenMask = TokenMask(valid);
+                }
+                else
+                {
+                    (tokenFeatures, tokenMask) = tokenEncoder.EncodeTokens(expression);
+                }
                 int tokenCount = tokenFeatures.Shape[0];
                 var clsMap = new double[tokenCount];
                 clsMap[0] = 1.0;
@@ -384,7 +406,8 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     /// <paramref name="batch"/>.</summary>
     private Tensor<T> ClassPrompts(int batch)
     {
-        var prompts = _classPrompts ?? throw new InvalidOperationException("The class prompts are not initialized.");
+        var prompts = _bert is not null ? EncodeCaption()
+            : _classPrompts ?? throw new InvalidOperationException("The class prompts are not initialized.");
         int k = prompts.Shape[0], dim = prompts.Shape[1];
         return Engine.TensorBroadcastTo(Engine.Reshape(prompts, new[] { 1, k, dim }), new[] { batch, k, dim });
     }
@@ -412,13 +435,21 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         // Content word pieces of a text: the tokenizer's count for BERT, else the encoder's valid tokens less [CLS] and [SEP].
         int Pieces(string text) => bert is not null ? bert.ContentTokenCount(text) : Valid(encoder.EncodeTokens(text).mask) - 2;
         var (tokens, captionMask) = encoder.EncodeTokens(string.Join(separator, names));
-        int l = tokens.Shape[0], k = names.Count;
-        var counts = names.Select(Pieces).ToArray();
+        return (tokens, captionMask, CaptionClassMap(tokens.Shape[0], Valid(captionMask), names, Pieces));
+    }
+
+    /// <summary>The class map <c>[L, K]</c> of a caption of <paramref name="length"/> tokens (<paramref name="valid"/> of
+    /// them real) built from <paramref name="names"/> joined by <c>". "</c>, given each text's word-piece count.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Host positive map of the class-name caption, built once.")]
+    private static Tensor<T> CaptionClassMap(int length, int valid, IReadOnlyList<string> names, Func<string, int> pieces)
+    {
+        const string separator = ". ";
+        int l = length, k = names.Count;
+        var counts = names.Select(pieces).ToArray();
         for (int i = 0; i < k; i++)
             if (counts[i] < 1) throw new ArgumentException($"The class name '{names[i]}' has no tokens.", nameof(names));
-        int separatorPieces = Pieces(separator.Trim());
+        int separatorPieces = pieces(separator.Trim());
         int expected = 2 + counts.Sum() + (k - 1) * separatorPieces;
-        int valid = Valid(captionMask);
         if (valid != expected)
             throw new InvalidOperationException(
                 $"The class-name caption has {valid} valid tokens where its names and separators make {expected}: it is longer than the "
@@ -430,8 +461,35 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
             for (int j = 0; j < counts[i]; j++) map[(position + j) * k + i] = 1.0 / counts[i];
             position += counts[i] + separatorPieces;
         }
-        return (tokens, captionMask, new Tensor<double>(map, new[] { l, k }).Cast<T>());
+        return new Tensor<double>(map, new[] { l, k }).Cast<T>();
     }
+
+    /// <summary>UNINEXT's own BERT's last hidden states <c>[L, Dl]</c> of the class-name caption (on the tape in training,
+    /// so BERT trains with the model).</summary>
+    private Tensor<T> EncodeCaption()
+    {
+        var bert = _bert ?? throw new InvalidOperationException("The model has no BERT of its own.");
+        return EncodeTokenIds(bert, _captionIds ?? throw new InvalidOperationException("The caption is not tokenized."),
+            _captionValid ?? throw new InvalidOperationException("The caption is not tokenized."));
+    }
+
+    /// <summary>The last hidden states <c>[L, Dl]</c> of token ids with their padding masked out of the attention.</summary>
+    private Tensor<T> EncodeTokenIds(BertNetwork<T> bert, int[] ids, bool[] valid)
+    {
+        int l = ids.Length;
+        var input = new int[1, l];
+        var keys = new bool[1, l];
+        for (int i = 0; i < l; i++)
+        {
+            input[0, i] = ids[i];
+            keys[0, i] = valid[i];
+        }
+        return Engine.Reshape(bert.Encode(input, attentionMask: BertNetwork<T>.KeyMask(keys)), new[] { l, bert.Configuration.Hidden });
+    }
+
+    /// <summary>The valid-token mask <c>[L]</c> of <paramref name="valid"/>.</summary>
+    private static Tensor<T> TokenMask(bool[] valid)
+        => new Tensor<double>(valid.Select(v => v ? 1.0 : 0.0).ToArray(), new[] { valid.Length }).Cast<T>();
 
     /// <inheritdoc />
     /// <remarks>
@@ -478,9 +536,11 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
         if (_network is null) return base.CreateDefaultOptimizer();
-        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false, SamplingOffsetMultiplier: 0.1);
+        // A fine-tuned BERT trains at LANG_LR 1e-5 (train_net.py build_optimizer: "text_encoder" keys), 1e-5 / 2e-4 of the base.
+        var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false,
+            SamplingOffsetMultiplier: 0.1, LanguageMultiplier: 1e-5 / 2e-4);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
-            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
+            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bertLayers));
     }
 
     /// <summary>
@@ -607,7 +667,19 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            if (_textEncoder is ITokenTextEncoder<T> tokenEncoder)
+            if (_textEncoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
+            {
+                // FREEZE_TEXT_ENCODER = False: the model trains its own copy of BERT, re-encoding the caption every step.
+                var bertLayers = new List<LayerBase<T>>();
+                _bert = bertEncoder.CreateNetwork(Engine, bertLayers);
+                _bertLayers = bertLayers;
+                Layers.AddRange(bertLayers);
+                (_captionIds, _captionValid) = bertEncoder.Tokenize(string.Join(". ", names));
+                _classMask = TokenMask(_captionValid);
+                _classMap = CaptionClassMap(_captionIds.Length, _captionValid.Count(v => v), names, bertEncoder.ContentTokenCount);
+                _classPrompts = EncodeCaption();
+            }
+            else if (_textEncoder is ITokenTextEncoder<T> tokenEncoder)
             {
                 (_classPrompts, _classMask, _classMap) = ClassCaption(tokenEncoder, names);
             }
