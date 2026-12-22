@@ -75,7 +75,11 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// The base classifier being calibrated.
     /// </summary>
-    private IProbabilisticClassifier<T> _baseClassifier;
+    private IClassifier<T> _baseClassifier;
+
+    // Whether the calibrators take the decision values of the base classifier as they are, one per class. False in files
+    // of 0.238.0 and older, whose calibrators take decisions squashed into probabilities.
+    private bool _calibratesDecisions;
 
     /// <summary>
     /// Configuration options.
@@ -135,11 +139,14 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Initializes a new CalibratedClassifier.
     /// </summary>
-    /// <param name="baseClassifier">The probabilistic classifier to calibrate.</param>
+    /// <param name="baseClassifier">
+    /// The classifier to calibrate. One without probabilities, such as <c>LinearSupportVectorClassifier</c>, is calibrated
+    /// from its decision values.
+    /// </param>
     /// <param name="options">Calibration configuration options.</param>
     /// <param name="regularization">Optional regularization.</param>
     public CalibratedClassifier(
-        IProbabilisticClassifier<T> baseClassifier,
+        IClassifier<T> baseClassifier,
         CalibratedClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options ??= new CalibratedClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
@@ -161,7 +168,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     /// <summary>
     /// Gets the base classifier.
     /// </summary>
-    public IProbabilisticClassifier<T> BaseClassifier => _baseClassifier;
+    public IClassifier<T> BaseClassifier => _baseClassifier;
 
     /// <summary>
     /// Gets the calibration method.
@@ -188,6 +195,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         NumClasses = ClassLabels.Length;
         NumFeatures = x.Columns;
         TaskType = InferTaskType(y);
+        _calibratesDecisions = ClassifierProbabilities.Of<T>(_baseClassifier) is null
+            && _baseClassifier is IDecisionFunctionClassifier<T>
+            && _options.CalibrationMethod is ProbabilityCalibrationMethod.PlattScaling
+                or ProbabilityCalibrationMethod.IsotonicRegression;
 
         if (_options.CalibrationMethod == ProbabilityCalibrationMethod.None
             || _options.CalibrationMethod == ProbabilityCalibrationMethod.Auto)
@@ -296,7 +307,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
 
             // Get predictions on test fold
             var foldPreds = Uncalibrated(foldModel, testX);
-            foldPredictions[fold] = Tensor<T>.FromMatrix(foldPreds.GetSubMatrix(0, 0, testSize, NumClasses));
+            foldPredictions[fold] = Tensor<T>.FromMatrix(foldPreds.GetSubMatrix(0, 0, testSize, foldPreds.Columns));
         }
 
         // Row r of the stacked folds belongs to sample indices[r]; invert the shuffle to restore sample order
@@ -313,10 +324,15 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         FitCalibration(allPredictions, y);
     }
 
-    // A classifier without probabilities, such as a support vector machine, is calibrated from its decision values.
-    private static Matrix<T> Uncalibrated(object classifier, Matrix<T> input)
-        => ClassifierProbabilities.OrSquashedDecisions(classifier, input)
+    // What the calibrators take: one column per class, or for two classes' decision values the column of the second class.
+    // The other methods than Platt scaling and isotonic regression need probabilities, so for them decisions are squashed.
+    private Matrix<T> Uncalibrated(object classifier, Matrix<T> input)
+        => (_calibratesDecisions && classifier is IDecisionFunctionClassifier<T> scoring ? scoring.DecisionFunction(input)
+                : ClassifierProbabilities.OrSquashedDecisions(classifier, input))
             ?? throw new InvalidOperationException("The base classifier gives neither probabilities nor decision values.");
+
+    // The column of the second of two classes.
+    private int SecondClassColumn => _calibratesDecisions ? 0 : 1;
 
     /// <summary>
     /// Fits the calibration model to uncalibrated predictions.
@@ -334,8 +350,8 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         _classIsotonicMappings = Array.Empty<(T prob, T calibrated)[]?>();
         if (NumClasses == 2)
         {
-            // Two classes: one calibrator, for the last class's probability against being that class.
-            FitOneCalibrator(uncalibrated, actuals, NumClasses - 1, classLabels[NumClasses - 1]);
+            // Two classes: one calibrator, for the last class's value against being that class.
+            FitOneCalibrator(uncalibrated, actuals, SecondClassColumn, classLabels[NumClasses - 1]);
             return;
         }
 
@@ -390,7 +406,16 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         // Fit sigmoid: P_calibrated = 1 / (1 + exp(-(A * logit(P) + B))) by maximum likelihood (Newton) on the
         // design matrix [logit(P), 1] with parameters [A, B].
-        var logit = Logit(ClampProbabilities(probs.AsTensor()));
+        // Decision values take the place of the logit. For them the targets are Platt's, a little inside 0 and 1, as in
+        // scikit-learn: a base classifier that separates the classes would otherwise get an infinite A.
+        var logit = _calibratesDecisions ? probs : Logit(ClampProbabilities(probs.AsTensor()));
+        if (_calibratesDecisions)
+        {
+            double[] given = DoubleArrays.From(targets);
+            double positive = given.Sum(), high = (positive + 1.0) / (positive + 2.0), low = 1.0 / (given.Length - positive + 2.0);
+            targets = DoubleArrays.ToVector<T>(Array.ConvertAll(given, target => target > 0.0 ? high : low));
+        }
+
         var design = StackColumns(new[] { logit, FilledVector(probs.Length, NumOps.One) });
         var parameters = FitLogisticByNewton(design, targets, new Vector<T>(2));
 
@@ -834,7 +859,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         }
 
         // Binary classification: calibrate positive class
-        var calibP = CalibrateProbabilities(uncalibrated.GetColumn(1), PackParameters().ToArray(), 0, _isotonicMapping);
+        var calibP = CalibrateProbabilities(uncalibrated.GetColumn(SecondClassColumn), PackParameters().ToArray(), 0, _isotonicMapping);
         var calibN = Engine.ScalarMinusTensor(NumOps.One, calibP.AsTensor()).ToVector();
         return StackColumns(new[] { calibN, calibP });
     }
@@ -848,13 +873,13 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         (T prob, T calibrated)[]? isotonicMapping)
     {
         var engine = Engine;
-        var p = ClampProbabilities(probabilities.AsTensor());
+        var p = _calibratesDecisions ? probabilities.AsTensor() : ClampProbabilities(probabilities.AsTensor());
 
         switch (_options.CalibrationMethod)
         {
             case ProbabilityCalibrationMethod.PlattScaling:
                 return engine.Sigmoid(engine.TensorAddScalar(
-                    engine.TensorMultiplyScalar(Logit(p).AsTensor(), coefficients[offset]), coefficients[offset + 1])).ToVector();
+                    engine.TensorMultiplyScalar(_calibratesDecisions ? p : Logit(p).AsTensor(), coefficients[offset]), coefficients[offset + 1])).ToVector();
 
             case ProbabilityCalibrationMethod.IsotonicRegression:
                 return InterpolateIsotonic(p, isotonicMapping);
@@ -953,6 +978,13 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         _classCalibration = extra > 0 && extra % CoefficientsPerCalibrator == 0
             ? parameters.ToArray().Skip(CoefficientsPerCalibrator).ToArray()
             : Array.Empty<T>();
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("CalibratedClassifier._calibratesDecisions", () => _calibratesDecisions = false);
     }
 
     /// <inheritdoc/>

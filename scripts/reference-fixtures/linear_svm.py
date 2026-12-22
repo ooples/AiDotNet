@@ -2,6 +2,8 @@
 
 scikit-learn has no L1 penalty with the hinge loss and no mixed penalty. Those cases are solved with SciPy: a linear program,
 the dual, or a smooth problem with the weights split into their positive and negative parts.
+
+The calibrated classifiers use the folds that CalibratedClassifier makes from its seed.
 """
 
 import json
@@ -12,7 +14,8 @@ import numpy as np
 import scipy
 import sklearn
 from scipy.optimize import linprog, minimize
-from sklearn.svm import LinearSVC
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.svm import SVC, LinearSVC
 
 PINNED = "1.10.0"
 if sklearn.__version__ != PINNED:
@@ -128,10 +131,46 @@ for ratio in (0.3, 1.0):
 for data in ("two", "wide"):
     add(data, ratio=0.5, weighted=True)
 
+
+
+def shuffled(count, seed):
+    """The rows in the order in which CalibratedClassifier deals them into folds: Fisher-Yates with .NET's Random(seed)."""
+    big, table, value, previous = 2**31 - 1, [0] * 56, 1, 161803398 - seed
+    table[55] = previous
+    for i in range(1, 55):
+        at = 21 * i % 55
+        table[at] = value
+        value = (previous - value) % big
+        previous = table[at]
+    for _ in range(4):
+        for i in range(1, 56):
+            table[i] = (table[i] - table[1 + (i + 30) % 55]) % big
+    first, second, order = 0, 21, list(range(count))
+    for i in range(count - 1, 0, -1):
+        first, second = first % 55 + 1, second % 55 + 1
+        table[first] = (table[first] - table[second]) % big
+        j = int(table[first] * (1.0 / big) * (i + 1))
+        order[i], order[j] = order[j], order[i]
+    return np.array(order)
+
+
+calibrated = []
+for data in ("two", "three"):
+    x, y = DATA[data]["x"], DATA[data]["y"]
+    order, size = shuffled(len(y), 7), len(y) // 5
+    folds = [(np.concatenate([order[:f * size], order[(f + 1) * size:]]), order[f * size:(f + 1) * size]) for f in range(5)]
+    for base in ("linear", "rbf"):
+        estimator = LinearSVC(tol=1e-10, max_iter=LIMIT) if base == "linear" else SVC(tol=1e-10)
+        for method in ("sigmoid", "isotonic"):
+            model = CalibratedClassifierCV(estimator, method=method, cv=folds, ensemble=False).fit(x, y)
+            calibrated.append({"data": data, "base": base, "method": method, "probabilities":
+                               model.predict_proba(DATA[data]["query"]).tolist()})
+
 (DATA_FOLDER / "linear-svm.json").write_text(json.dumps({
     "source": f"scripts/reference-fixtures/linear_svm.py, scikit-learn {sklearn.__version__}, scipy {scipy.__version__}, "
               f"numpy {np.__version__}",
     "datasets": {k: {n: v.tolist() for n, v in d.items()} for k, d in DATA.items()},
     "classWeights": {k: [[c, w] for c, w in v.items()] for k, v in CLASS_WEIGHTS.items()},
     "cases": cases,
+    "calibrated": calibrated,
 }, separators=(",", ":")) + "\n", encoding="utf-8")

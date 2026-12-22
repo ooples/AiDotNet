@@ -69,6 +69,7 @@ package and what that version predicted, for the tests that load older files.
 `linear_svm.py` writes `ModelFamilyTests/Classification/ReferenceData/linear-svm.json`: scikit-learn 1.10.0's `LinearSVC` with
 both losses, both penalties, sample weights, class weights, the intercept options and Crammer and Singer's method. The hinge
 loss with a penalty on absolute weights and the mixed penalty are not in scikit-learn; SciPy solves those.
+It also holds `CalibratedClassifierCV` (`ensemble=False`) around `LinearSVC` and `SVC`, with the folds of `CalibratedClassifier`.
 `LinearSupportVectorClassifierPaperTests` reads it.
 
 ## Robust, beta and isotonic regression
