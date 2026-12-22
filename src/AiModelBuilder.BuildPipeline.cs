@@ -3485,6 +3485,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         ApplyConfiguredLearningRateScheduler();
         ApplyConfiguredCreditRule();
         ApplyStreamingRegularization();
+        ApplyDiffusionOptimizer();
 
         RejectUnappliedDistributedSettings();
         var distBackend = ResolveStreamingDistributedBackend();
@@ -3527,6 +3528,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // does with no backend.
         EnsureStreamingModelSupportsDistributedTraining(distBackend);
         RejectUnsynchronizedTrainersOnMultipleRanks(distBackend);
+        RejectDiffusionStreamingConfiguration(
+            Math.Max(1, _streamingTrainingOptions?.GradientAccumulationSteps ?? 1), distBackend?.WorldSize ?? 1);
         bool gradientModelDistributed = IsStreamingGradientModelDistributed(distBackend);
 
         // The coordinator exists only to exchange with other ranks. With one rank it would still weight and
@@ -4359,12 +4362,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 }
                             }
                         }
+                        else if (_model is Diffusion.DiffusionModelBase<T> diffusion
+                            && (object)processedInputs is Tensor<T>[] diffusionInputs && (object)processedOutputs is Tensor<T>[] diffusionOutputs)
+                        {
+                            // The model draws its own noise and timesteps, and steps the builder's optimizer itself.
+                            var diffusionQatStep = streamingQat?.BeginStep(_model);
+                            try
+                            {
+                                (stepLoss, stepUpdates) = TrainDiffusionBatch(diffusion, diffusionInputs, diffusionOutputs);
+                            }
+                            finally
+                            {
+                                streamingQat?.CommitStep(_model, diffusionQatStep);
+                            }
+
+                            epochLoss = AddLossScalars(epochLoss, stepLoss);
+                            stepHasLoss = true;
+                            epochBatches++;
+                        }
                         else if (_trainsWithModelOptimizer && distBackend is not { WorldSize: > 1 }
                             && gradientAccumulationSteps <= 1
                             && _model is IOwnTrainingSetup<T> ownSetup
                             && (object)processedInputs is Tensor<T>[] ownInputs && (object)processedOutputs is Tensor<T>[] ownTargets)
                         {
-                            // A diffusion model or VAE outside NeuralNetworkBase: its Train takes the step.
+                            // A noise predictor or VAE outside NeuralNetworkBase: its Train takes the step.
                             var ownQatStep = streamingQat?.BeginStep(_model);
                             T ownLossSum = numOps.Zero;
                             int ownUpdates = 0;

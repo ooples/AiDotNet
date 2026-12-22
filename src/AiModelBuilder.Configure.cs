@@ -1579,8 +1579,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // SELF-SUPERVISED / GENERATIVE TRAINING PATH - the model owns its objective
         // (e.g. diffusion noise prediction), so the supervised optimizer path (which fits
-        // Predict(X) ≈ Y) cannot train it. Route it to a per-sample epoch loop that calls
-        // the model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
+        // Predict(X) ≈ Y) cannot train it. Route it to a minibatch loop that calls the
+        // model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
         // One that takes its own steps on a batch trains from a streaming loader in the streaming path below.
         if (_model is Interfaces.ISelfSupervisedModel
             && !(_model is IOwnTrainingSetup<T> && _dataLoader is IStreamingDataLoader<T, TInput, TOutput>))
@@ -2228,10 +2228,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 #pragma warning disable CS1998
     // ── SELF-SUPERVISED / GENERATIVE TRAINING ────────────────────────────────
     // Trains a model that owns its objective (ISelfSupervisedModel, e.g. diffusion).
-    // Runs epochs over the data calling model.Train(sample, sample) per sample — the model
+    // Runs epochs over the data calling model.Train(batch, batch) per minibatch — the model
     // turns each sample into its own learning signal (diffusion: add noise at a random
-    // timestep, learn to predict it). Epochs come from the configured optimizer's
-    // MaxIterations, else a sensible default.
+    // timestep, learn to predict it). The configured optimizer steps a diffusion model and gives
+    // the epochs (MaxIterations) and the batch size; without one they are defaults.
     private async Task<AiModelResult<T, TInput, TOutput>> BuildSelfSupervisedInternalAsync(
         CancellationToken cancellationToken)
     {
@@ -2254,6 +2254,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Self-supervised training requires TInput to be assignable to TOutput (got {typeof(TInput).Name}/{typeof(TOutput).Name}); " +
                 "the model derives its training target from the input sample.");
         }
+
+        // Without a configured optimizer the model trains with its own, which then gets the builder's settings too.
+        AdoptModelOptimizer();
+        ApplyConfiguredLossFunction();
+        ApplyConfiguredLearningRateScheduler();
+        RejectDiffusionRanks();
+        ApplyDiffusionOptimizer();
 
         var samples = await GatherSelfSupervisedSamplesAsync(cancellationToken).ConfigureAwait(false);
         if (samples.Count == 0)
@@ -2340,8 +2347,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : null;
 
         // Without a configured optimizer the epochs are those of the model's own, or of its paper.
-        AdoptModelOptimizer();
-        long? maxSteps = ApplyTrainingLength(_optimizer?.GetOptions(), samples.Count, lengthSetElsewhere: false);
+        int batchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
+        long? maxSteps = ApplyTrainingLength(
+            _optimizer?.GetOptions(), StepsPerEpoch(samples.Count, batchSize), lengthSetElsewhere: false);
         int epochs = _optimizer is not null
             ? Math.Max(1, _optimizer.GetOptions().MaxIterations)
             : 100;
@@ -2350,29 +2358,40 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? null
             : new DirectTrainingRun(this, model, ownSetup, _optimizer, evaluationData: null, epochBridge: null);
         var numOps = MathHelper.GetNumericOperations<T>();
-        int trainedSamples = 0;
+        int updates = 0;
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        for (int epoch = 0; epoch < epochs && !(trainedSamples >= maxSteps); epoch++)
+        for (int epoch = 0; epoch < epochs && !(updates >= maxSteps); epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             T lossSum = numOps.Zero;
-            int epochStart = trainedSamples;
-            foreach (int index in Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()))
+            int epochStart = updates;
+            var order = Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()).ToArray();
+            for (int start = 0; start < order.Length && !(updates >= maxSteps); start += batchSize)
             {
-                if (trainedSamples >= maxSteps) break;
-                var sample = samples[index];
-                if (sample is null) continue;
+                var batch = new ArraySegment<int>(order, start, Math.Min(batchSize, order.Length - start));
                 // Self-supervised: the model derives its own objective from the sample (e.g. diffusion
                 // adds noise and predicts it), which is then also the expected-output argument. A model
                 // training on conditions, such as captions, gets those as the input and the sample as
                 // the expected output.
-                model.Train(sample, targets[index]);
-                trainedSamples++;
-                if (ownSetup is not null) lossSum = AddLossScalars(lossSum, ownSetup.GetLastLoss());
+                if (TryJoinRows(samples, batch, out var input) && TryJoinRows(targets, batch, out var target))
+                {
+                    model.Train(input, target);
+                    updates++;
+                    if (ownSetup is not null) lossSum = AddLossScalars(lossSum, ownSetup.GetLastLoss());
+                    continue;
+                }
+
+                foreach (int index in batch)
+                {
+                    if (updates >= maxSteps) break;
+                    model.Train(samples[index], targets[index]);
+                    updates++;
+                    if (ownSetup is not null) lossSum = AddLossScalars(lossSum, ownSetup.GetLastLoss());
+                }
             }
 
-            T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, trainedSamples - epochStart)));
+            T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, updates - epochStart)));
             if (run is not null && !run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
         }
 
@@ -2381,7 +2400,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
-            Iterations = trainedSamples
+            Iterations = updates
         };
 
         QuantizationInfo? quantizationInfo = null;
