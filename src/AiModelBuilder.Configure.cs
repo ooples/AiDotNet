@@ -1579,9 +1579,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // SELF-SUPERVISED / GENERATIVE TRAINING PATH - the model owns its objective
         // (e.g. diffusion noise prediction), so the supervised optimizer path (which fits
-        // Predict(X) ≈ Y) cannot train it. Route it to a per-sample epoch loop that calls
-        // the model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
-        if (_model is Interfaces.ISelfSupervisedModel)
+        // Predict(X) ≈ Y) cannot train it. Route it to a minibatch loop that calls the
+        // model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
+        // A diffusion model on a streaming loader takes the streaming path below, which has a step for it.
+        if (_model is Interfaces.ISelfSupervisedModel
+            && !(_model is Diffusion.DiffusionModelBase<T> && _dataLoader is IStreamingDataLoader<T, TInput, TOutput>))
         {
             result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
@@ -2194,10 +2196,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 #pragma warning disable CS1998
     // ── SELF-SUPERVISED / GENERATIVE TRAINING ────────────────────────────────
     // Trains a model that owns its objective (ISelfSupervisedModel, e.g. diffusion).
-    // Runs epochs over the data calling model.Train(sample, sample) per sample — the model
+    // Runs epochs over the data calling model.Train(batch, batch) per minibatch — the model
     // turns each sample into its own learning signal (diffusion: add noise at a random
-    // timestep, learn to predict it). Epochs come from the configured optimizer's
-    // MaxIterations, else a sensible default.
+    // timestep, learn to predict it). The configured optimizer steps a diffusion model and gives
+    // the epochs (MaxIterations) and the batch size; without one they are defaults.
     private async Task<AiModelResult<T, TInput, TOutput>> BuildSelfSupervisedInternalAsync(
         CancellationToken cancellationToken)
     {
@@ -2220,6 +2222,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Self-supervised training requires TInput to be assignable to TOutput (got {typeof(TInput).Name}/{typeof(TOutput).Name}); " +
                 "the model derives its training target from the input sample.");
         }
+
+        ApplyConfiguredLossFunction();
+        ApplyConfiguredLearningRateScheduler();
+        RejectDiffusionRanks();
+        ApplyDiffusionOptimizer();
 
         var samples = await GatherSelfSupervisedSamplesAsync(cancellationToken).ConfigureAwait(false);
         if (samples.Count == 0)
@@ -2310,25 +2317,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : 100;
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+        int batchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
+        int updates = 0;
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (int index in Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()))
+            var order = Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()).ToArray();
+            for (int start = 0; start < order.Length; start += batchSize)
             {
-                var sample = samples[index];
-                if (sample is null) continue;
+                var batch = new ArraySegment<int>(order, start, Math.Min(batchSize, order.Length - start));
                 // Self-supervised: the model derives its own objective from the sample (e.g. diffusion
                 // adds noise and predicts it), which is then also the expected-output argument. A model
                 // training on conditions, such as captions, gets those as the input and the sample as
                 // the expected output.
-                model.Train(sample, targets[index]);
+                if (TryJoinRows(samples, batch, out var input) && TryJoinRows(targets, batch, out var target))
+                {
+                    model.Train(input, target);
+                    updates++;
+                    continue;
+                }
+
+                foreach (int index in batch) model.Train(samples[index], targets[index]);
+                updates += batch.Count;
             }
+            EndOwnObjectiveEpoch();
         }
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
-            Iterations = epochs * samples.Count
+            Iterations = updates
         };
 
         QuantizationInfo? quantizationInfo = null;

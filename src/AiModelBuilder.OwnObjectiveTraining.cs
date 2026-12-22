@@ -1,0 +1,114 @@
+using AiDotNet.Diffusion;
+using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.LinearAlgebra;
+
+namespace AiDotNet;
+
+/// <content>
+/// Training a model on its own objective, such as a diffusion model's noise prediction: the builder's optimizer, schedule and
+/// batches reach the model's <c>Train</c>, in memory and from a stream.
+/// </content>
+public partial class AiModelBuilder<T, TInput, TOutput>
+{
+    /// <summary>Gives a diffusion model the configured optimizer, with its regularization, to step itself with.</summary>
+    /// <exception cref="NotSupportedException">The optimizer cannot step on gradients, or there is none to regularize with.</exception>
+    private void ApplyDiffusionOptimizer()
+    {
+        if (_model is not DiffusionModelBase<T> diffusion) return;
+        if (_optimizer is null)
+        {
+            if (_regularization is not null)
+                throw new NotSupportedException(
+                    $"{nameof(ConfigureRegularization)} is applied by the optimizer that steps {diffusion.GetType().Name}. Pass one to {nameof(ConfigureOptimizer)}.");
+            return;
+        }
+
+        if (_optimizer is not IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+            throw new NotSupportedException(
+                $"{diffusion.GetType().Name} is trained on its gradients, which {_optimizer.GetType().Name} does not use. Pass a "
+                + $"gradient-based optimizer over tensors to {nameof(ConfigureOptimizer)}.");
+        if (_regularization is not null)
+        {
+            if (_optimizer is not Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> regularized)
+                throw new NotSupportedException($"{_optimizer.GetType().Name} has no place for {nameof(ConfigureRegularization)}'s penalty.");
+            regularized.SetRegularization(_regularization);
+        }
+        diffusion.UseTrainingOptimizer(optimizer);
+    }
+
+    /// <summary>Refuses to train a diffusion model in memory on one of several ranks, which would each end with other weights.</summary>
+    private void RejectDiffusionRanks()
+    {
+        int ranks = (_distributedBackend ?? _distributedConfiguration?.CommunicationBackend)?.WorldSize ?? 1;
+        if (_model is DiffusionModelBase<T> diffusion && ranks > 1)
+            throw new NotSupportedException(
+                $"Training {diffusion.GetType().Name} does not support several ranks: the ranks' gradients are not exchanged.");
+    }
+
+    /// <summary>Refuses the streaming settings that a diffusion model's training step cannot honour.</summary>
+    private void RejectDiffusionStreamingConfiguration(int gradientAccumulationSteps, int worldSize)
+    {
+        if (_model is not DiffusionModelBase<T> diffusion) return;
+        var refused = new List<string>();
+        if (gradientAccumulationSteps > 1)
+            refused.Add("GradientAccumulationSteps: every batch is one update; use a larger batch size");
+        if (worldSize > 1)
+            refused.Add("several ranks: the ranks' gradients are not exchanged");
+        if (_streamingTrainingOptions?.ValidationLoader is not null)
+            refused.Add("ValidationLoader: its loss compares a prediction with a target, and this model is trained on noise it draws itself");
+        if (refused.Count > 0)
+            throw new NotSupportedException($"Training {diffusion.GetType().Name} from a stream does not support {string.Join("; ", refused)}.");
+    }
+
+    /// <summary>
+    /// One update of a diffusion model on a streamed batch, or one per sample when the samples' shapes differ.
+    /// </summary>
+    /// <returns>The mean loss and the number of updates.</returns>
+    private (T Loss, int Updates) TrainDiffusionBatch(DiffusionModelBase<T> diffusion, Tensor<T>[] inputs, Tensor<T>[] outputs)
+    {
+        if (TryStackTensorBatch(inputs, out var input) && input is not null)
+        {
+            // Without a condition the sample is its own target, as in memory: the labels of such a loader mean nothing here.
+            bool conditional = TryStackTensorBatch(outputs, out var output) && output is not null && diffusion.TrainsOnConditions(input, output);
+            diffusion.Train(input, conditional && output is not null ? output : input);
+            return (diffusion.GetLastLoss(), 1);
+        }
+
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T sum = numOps.Zero;
+        for (int i = 0; i < inputs.Length; i++)
+        {
+            var one = TrainDiffusionBatch(diffusion, new[] { inputs[i] }, new[] { outputs[i] });
+            sum = numOps.Add(sum, one.Loss);
+        }
+        return (numOps.Divide(sum, numOps.FromDouble(inputs.Length)), inputs.Length);
+    }
+
+    /// <summary>
+    /// The samples at <paramref name="indices"/> as one batch: tensors whose first axis holds one row each, joined along it.
+    /// False when they are not such tensors of one shape, which train one at a time.
+    /// </summary>
+    private static bool TryJoinRows<TSample>(IReadOnlyList<TSample> samples, IReadOnlyList<int> indices, out TSample batch)
+    {
+        batch = samples[indices[0]];
+        if (indices.Count == 1) return true;
+        var rows = new Tensor<T>[indices.Count];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (samples[indices[i]] is not Tensor<T> { Rank: >= 2 } row || row.Shape[0] != 1 || !row._shape.SequenceEqual((i == 0 ? row : rows[0])._shape))
+                return false;
+            rows[i] = row;
+        }
+        if (AiDotNetEngine.Current.TensorConcatenate(rows, 0) is not TSample joined) return false;
+        batch = joined;
+        return true;
+    }
+
+    /// <summary>Ends an epoch for the optimizer of a model that steps itself, so a per-epoch schedule advances.</summary>
+    private void EndOwnObjectiveEpoch()
+    {
+        if (_model is DiffusionModelBase<T> && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
+            gradientOptimizer.OnEpochEnd();
+    }
+}

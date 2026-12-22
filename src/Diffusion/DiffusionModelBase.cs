@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Attributes;
 using System.Linq;
 using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Deployment.Optimization.Quantization.Training;
@@ -2071,6 +2072,20 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 GradientClippingMethod = GradientClippingMethod.ByNorm,
                 MaxGradientNorm = 1.0,
             });
+    }
+
+    /// <summary>
+    /// Trains with <paramref name="optimizer"/> from the next step on, in place of the options' one. Another optimizer starts from
+    /// its own state, so the compiled plan of the previous one is dropped.
+    /// </summary>
+    internal void UseTrainingOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is null) throw new ArgumentNullException(nameof(optimizer));
+        if (ReferenceEquals(_trainingOptimizer, optimizer)) return;
+        AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+        _fusedSession?.Reset(stickyDisable: false);
+        _fusedSession = null;
+        _trainingOptimizer = optimizer;
     }
 
     /// <summary>Runs one optimizer update against a caller-built differentiable objective.</summary>
