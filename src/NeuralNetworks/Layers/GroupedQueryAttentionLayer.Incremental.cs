@@ -117,14 +117,13 @@ public partial class GroupedQueryAttentionLayer<T>
         // to i, the causal offset the kernel applies when there are more keys than queries.
         var context = Engine.ScaledDotProductAttentionGqa(
             queries, allKeys, allValues,
-            scale: 1.0 / Math.Sqrt(_headDimension),
+            scale: AttentionScale,
             isCausal: _useCausalMask,
             softcap: _attnLogitSoftcap);
 
         var flat = Engine.Reshape(Engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { b * s, _numHeads * _headDimension });
-        var projected = Engine.TensorAdd(
-            Engine.Reshape(Engine.TensorMatMul(flat, _outputWeights), new[] { b, s, d }),
-            Engine.Reshape(_outputBias, new[] { 1, 1, d }));
+        var projected = Engine.Reshape(Engine.TensorMatMul(flat, _outputWeights), new[] { b, s, d });
+        if (_useOutputBias) projected = Engine.TensorAdd(projected, Engine.Reshape(_outputBias, new[] { 1, 1, d }));
         var output = StepActivation(projected);
 
         state.Keys = allKeys;

@@ -1579,9 +1579,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // SELF-SUPERVISED / GENERATIVE TRAINING PATH - the model owns its objective
         // (e.g. diffusion noise prediction), so the supervised optimizer path (which fits
-        // Predict(X) ≈ Y) cannot train it. Route it to a per-sample epoch loop that calls
-        // the model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
-        if (_model is Interfaces.ISelfSupervisedModel)
+        // Predict(X) ≈ Y) cannot train it. Route it to a minibatch loop that calls the
+        // model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
+        // A diffusion model on a streaming loader takes the streaming path below, which has a step for it.
+        if (_model is Interfaces.ISelfSupervisedModel
+            && !(_model is Diffusion.DiffusionModelBase<T> && _dataLoader is IStreamingDataLoader<T, TInput, TOutput>))
         {
             result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
@@ -2194,10 +2196,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 #pragma warning disable CS1998
     // ── SELF-SUPERVISED / GENERATIVE TRAINING ────────────────────────────────
     // Trains a model that owns its objective (ISelfSupervisedModel, e.g. diffusion).
-    // Runs epochs over the data calling model.Train(sample, sample) per sample — the model
+    // Runs epochs over the data calling model.Train(batch, batch) per minibatch — the model
     // turns each sample into its own learning signal (diffusion: add noise at a random
-    // timestep, learn to predict it). Epochs come from the configured optimizer's
-    // MaxIterations, else a sensible default.
+    // timestep, learn to predict it). The configured optimizer steps a diffusion model and gives
+    // the epochs (MaxIterations) and the batch size; without one they are defaults.
     private async Task<AiModelResult<T, TInput, TOutput>> BuildSelfSupervisedInternalAsync(
         CancellationToken cancellationToken)
     {
@@ -2220,6 +2222,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Self-supervised training requires TInput to be assignable to TOutput (got {typeof(TInput).Name}/{typeof(TOutput).Name}); " +
                 "the model derives its training target from the input sample.");
         }
+
+        ApplyConfiguredLossFunction();
+        ApplyConfiguredLearningRateScheduler();
+        RejectDiffusionRanks();
+        ApplyDiffusionOptimizer();
 
         var samples = await GatherSelfSupervisedSamplesAsync(cancellationToken).ConfigureAwait(false);
         if (samples.Count == 0)
@@ -2260,7 +2267,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        var targets = new List<TOutput>(samples.Count);
+        var targets = GatherConditionalTargets(samples.Count) ?? new List<TOutput>(samples.Count);
+        bool ownTargets = targets.Count == 0;
         foreach (var sample in samples)
         {
             if (sample is null)
@@ -2269,7 +2277,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "Self-supervised training data contains a null sample.");
             }
 
-            targets.Add((TOutput)(object)sample);
+            if (ownTargets) targets.Add((TOutput)(object)sample);
         }
 
         if (_targetPipeline is not null)
@@ -2309,25 +2317,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : 100;
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
+        int batchSize = ResolveConfiguredDirectBatchSize(defaultBatchSize: 32);
+        int updates = 0;
         for (int epoch = 0; epoch < epochs; epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (int index in Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()))
+            var order = Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()).ToArray();
+            for (int start = 0; start < order.Length; start += batchSize)
             {
-                var sample = samples[index];
-                if (sample is null) continue;
-                // Self-supervised: the target is ignored — the model derives its own objective
-                // from the input (e.g. diffusion adds noise and predicts it). Self-supervised
-                // models use compatible input/output types, so the input-derived target doubles
-                // as the expected-output argument.
-                model.Train(sample, targets[index]);
+                var batch = new ArraySegment<int>(order, start, Math.Min(batchSize, order.Length - start));
+                // Self-supervised: the model derives its own objective from the sample (e.g. diffusion
+                // adds noise and predicts it), which is then also the expected-output argument. A model
+                // training on conditions, such as captions, gets those as the input and the sample as
+                // the expected output.
+                if (TryJoinRows(samples, batch, out var input) && TryJoinRows(targets, batch, out var target))
+                {
+                    model.Train(input, target);
+                    updates++;
+                    continue;
+                }
+
+                foreach (int index in batch) model.Train(samples[index], targets[index]);
+                updates += batch.Count;
             }
+            EndOwnObjectiveEpoch();
         }
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
-            Iterations = epochs * samples.Count
+            Iterations = updates
         };
 
         QuantizationInfo? quantizationInfo = null;
@@ -2478,9 +2497,25 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return samples;
     }
 
-    // Split a batched TInput into per-sample TInputs: Tensor<T> [N, …] → N × [1, …];
+    // The data loader's labels per sample, when the model trains on them with the features as their condition, such as images
+    // with captions; null when the model trains on the features alone.
+    private List<TOutput>? GatherConditionalTargets(int sampleCount)
+    {
+        if (_model is not Diffusion.DiffusionModelBase<T> diffusion
+            || _dataLoader is not IInputOutputDataLoader<T, TInput, TOutput> { Features: Tensor<T> conditions, Labels: Tensor<T> samples } loader
+            || !diffusion.TrainsOnConditions(conditions, samples))
+            return null;
+
+        var targets = new List<TOutput>(sampleCount);
+        SplitBatchedSamples(loader.Labels, targets);
+        return targets.Count == sampleCount
+            ? targets
+            : throw new InvalidOperationException($"The data loader has {sampleCount} conditions for {targets.Count} training samples.");
+    }
+
+    // Split a batched value into per-sample values: Tensor<T> [N, …] → N × [1, …];
     // otherwise treat the value as a single sample.
-    private static void SplitBatchedSamples(TInput features, List<TInput> into)
+    private static void SplitBatchedSamples<TSample>(TSample features, List<TSample> into)
     {
         if (features is Tensor<T> t && t.Shape.Length >= 2 && t.Shape[0] > 0)
         {
@@ -2494,7 +2529,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             for (int k = 0; k < n; k++)
             {
                 var v = data.GetSubVector(k * stride, stride);
-                if (new Tensor<T>(sampleShape, v) is TInput ti) into.Add(ti);
+                if (new Tensor<T>(sampleShape, v) is TSample sample) into.Add(sample);
             }
         }
         else if (features is not null)

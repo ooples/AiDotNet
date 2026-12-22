@@ -62,7 +62,7 @@ internal static class SdxlAddConditions<T>
 
     /// <summary>
     /// The default added conditions a U-Net with an add-embedding of input width <paramref name="addEmbeddingInputDim"/>
-    /// reads when its caller gives none: the pooled text is the token mean of the context's trailing columns (the
+    /// reads when its caller gives none: the pooled text is the one attached to the context, otherwise the token mean of the context's trailing columns (the
     /// second text encoder's, in SDXL's dual-encoder concatenation), zero without a context; the image is the sample's
     /// latent size times the VAE factor, uncropped, as diffusers' pipelines default original_size and target_size to
     /// the generated size and crops_coords_top_left to (0, 0).
@@ -91,6 +91,13 @@ internal static class SdxlAddConditions<T>
         if (context is null)
         {
             pooled = new Tensor<T>(new[] { batch, pooledDim });
+        }
+        else if (Conditioning.PooledText<T>.For(context) is { } attached)
+        {
+            if (attached.Rank != 2 || attached.Shape[1] != pooledDim)
+                throw new ArgumentException(
+                    $"The pooled text must be [batch, {pooledDim}]; got [{string.Join(", ", attached.Shape.ToArray())}].", nameof(context));
+            pooled = attached.Shape[0] == 1 && batch > 1 ? engine.TensorBroadcastTo(attached, new[] { batch, pooledDim }) : attached;
         }
         else
         {

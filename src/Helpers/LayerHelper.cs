@@ -25372,29 +25372,17 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Mistral-7B-Instruct-v0.2 defaults: 32 query heads, 8 KV heads, RoPE,
-        // RMSNorm, and a 14336-wide gated SwiGLU feed-forward network.
-        for (int i = 0; i < numDecoderLayers; i++)
+        // Mistral-7B-Instruct-v0.2: causal pre-norm blocks and a final RMSNorm (epsilon 1e-5). The model embeds its
+        // prompt itself, so the stack's own token table is not used.
+        var decoder = new ModelLoading.Pretrained.DecoderStack<T>(new ModelLoading.Pretrained.DecoderConfiguration(
+            VocabularySize: 1, decoderDim, decoderFfnDim, numDecoderLayers, decoderNumHeads, decoderNumKeyValueHeads,
+            HeadSize: decoderDim / decoderNumHeads, maxSequenceLength, ropeTheta, NormEpsilon: 1e-5));
+        foreach (var block in decoder.Blocks)
         {
-            var attention = new GroupedQueryAttentionLayer<T>(
-                maxSequenceLength,
-                decoderDim,
-                decoderNumHeads,
-                decoderNumKeyValueHeads,
-                new IdentityActivation<T>(),
-                deferAllocation: true);
-            attention.ConfigurePositionalEncoding(
-                PositionalEncodingType.Rotary,
-                ropeTheta,
-                maxSequenceLength);
-            yield return new PreLNTransformerBlock<T>(
-                decoderDim,
-                decoderFfnDim,
-                attention,
-                new SiLUActivation<T>(),
-                gated: true);
+            yield return block;
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
+        yield return decoder.FinalNorm;
     }
 
     /// <summary>
@@ -34416,79 +34404,6 @@ public static partial class LayerHelper<T>
     #endregion
 
     #region Diffusion-Conditioning Text Encoders
-
-    /// <summary>
-    /// Paper-faithful Gemma text encoder stack (Gemma Team 2024).
-    /// Embedding → N × pre-LN RMSNorm Transformer block with RoPE multi-head
-    /// attention (bias-free) and SiLU FFN @ 4× hidden → final RMSNorm.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultGemmaTextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads,
-        double ropeTheta = 10000.0)
-    {
-        yield return new EmbeddingLayer<T>(vocabularySize: vocabSize, embeddingDimension: hiddenSize);
-        // Gemma normalizes embeddings by √hiddenSize (Gemma Team 2024 §2.3).
-        yield return new ConstantScaleLayer<T>(Math.Sqrt(hiddenSize));
-        int headDim = hiddenSize / numHeads;
-        for (int i = 0; i < numLayers; i++)
-        {
-            var attn = new MultiHeadAttentionLayer<T>(headCount: numHeads, headDimension: headDim);
-            attn.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta, maxSeqLen);
-
-            yield return new PreLNTransformerBlock<T>(
-                hiddenSize: hiddenSize,
-                ffnDim: hiddenSize * 4,
-                attention: attn,
-                ffnActivation: new SiLUActivation<T>());
-        }
-        yield return new RMSNormalizationLayer<T>();
-    }
-
-    /// <summary>
-    /// Paper-faithful Qwen2 text encoder stack (Yang et al. 2024).
-    /// Embedding → N × pre-LN RMSNorm Transformer block with RoPE
-    /// grouped-query attention (bias-free) and SiLU FFN → final RMSNorm.
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultQwen2TextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads,
-        int numKvHeads, double ropeTheta = 1000000.0)
-    {
-        yield return new EmbeddingLayer<T>(vocabularySize: vocabSize, embeddingDimension: hiddenSize);
-        // Qwen2 token-embedding scaling (Vaswani 2017 §3.4 convention).
-        yield return new ConstantScaleLayer<T>(Math.Sqrt(hiddenSize));
-        for (int i = 0; i < numLayers; i++)
-        {
-            // Qwen2 uses Grouped-Query Attention: numKvHeads < numHeads, with
-            // KV heads broadcast across query-head groups.
-            var attn = new GroupedQueryAttentionLayer<T>(
-                sequenceLength: maxSeqLen,
-                embeddingDimension: hiddenSize,
-                numHeads: numHeads,
-                numKVHeads: numKvHeads,
-                // Register the full graph now; allocate multi-billion-parameter projections
-                // only when first used, as the conditioner construction contract requires.
-                deferAllocation: true);
-            attn.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, ropeTheta, maxSeqLen);
-
-            yield return new PreLNTransformerBlock<T>(
-                hiddenSize: hiddenSize,
-                ffnDim: hiddenSize * 4,
-                attention: attn,
-                ffnActivation: new SiLUActivation<T>());
-        }
-        yield return new RMSNormalizationLayer<T>();
-    }
-
-    /// <summary>
-    /// Paper-faithful ChatGLM3 text encoder stack (Zeng et al. 2023).
-    /// Same shape as Qwen2 but typically with multi-query attention
-    /// (<paramref name="numKvHeads"/>=1 is the GLM convention).
-    /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultChatGLM3TextLayers(
-        int vocabSize, int maxSeqLen, int hiddenSize, int numLayers, int numHeads,
-        int numKvHeads = 2, double ropeTheta = 10000.0) =>
-        CreateDefaultQwen2TextLayers(vocabSize, maxSeqLen, hiddenSize, numLayers, numHeads,
-            numKvHeads, ropeTheta);
 
     /// <summary>
     /// Creates the 47-layer native UPR-Net graph from the authors' released base model.

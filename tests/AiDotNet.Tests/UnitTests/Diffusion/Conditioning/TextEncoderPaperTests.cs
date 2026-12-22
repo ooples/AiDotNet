@@ -87,8 +87,21 @@ public class TripleTextConditionerPaperTests
         await Task.Yield();
         Assert.Throws<ArgumentException>(() => new TripleTextConditioner<double>(null, null, null));
 
+        // Another text encoder in CLIP's place gives its states and pooled text; one without a pooled text is refused there.
+        var own = new SigLIPTextConditioner<double>(TextEncoderReference.Tokenizer(), options: new SigLIPTextConditionerOptions
+        {
+            HiddenSize = 12, NumLayers = 1, NumHeads = 3, IntermediateSize = 16, MaxSequenceLength = 9,
+        });
+        var withOwn = new TripleTextConditioner<double>(own, null, null);
+        var (states, pooledText) = withOwn.EncodeTriple("a cat");
+        var ownStates = own.EncodeText(own.Tokenize("a cat"));
+        Assert.Equal(new[] { 1, 9 + 256, 4096 }, states.Shape.ToArray());
+        Assert.Equal(ownStates.ToArray().Take(12), states.ToArray().Take(12));
+        Assert.Equal(own.GetPooledEmbedding(ownStates).ToArray(), pooledText.ToArray().Take(own.PooledEmbeddingDimension));
+
         using var t5 = new TextEncoderReference("t5_wide");
         var encoder = new T5TextConditioner<double>(TextEncoderReference.Tokenizer(), options: new T5TextConditionerOptions { Pretrained = t5.Checkpoint() });
+        Assert.Throws<ArgumentException>(() => new TripleTextConditioner<double>(encoder, null, null));
         var triple = new TripleTextConditioner<double>(null, null, encoder);
         Assert.Equal(512, encoder.MaxSequenceLength);
         Assert.Equal(new[] { 1, 256 }, triple.Tokenize("a cat").Shape.ToArray());
@@ -358,5 +371,85 @@ public class DistilledT5TextConditionerPaperTests
             options: new DistilledT5TextConditionerOptions { Variant = variant });
         long block = 4 * h * heads * 64 + 3 * h * f + 2 * h;
         Assert.Equal(32128 * h + 32 * heads + layers * block + h, model.ParameterCount);
+    }
+}
+
+/// <summary>Qwen2 as a text encoder against transformers' Qwen2Model.</summary>
+public class Qwen2TextConditionerPaperTests
+{
+    [Fact(Timeout = 300000)]
+    public async Task OutputsAndOneTrainingStep_MatchTheReference()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("qwen2_text");
+        reference.CheckAgainst(source => new Qwen2TextConditioner<double>(
+            TextEncoderReference.Tokenizer(), options: new Qwen2TextConditionerOptions { Pretrained = source }));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(Qwen2Variant.OnePointFiveB, 151936, 1536, 8960, 28, 12, 2, 128, 512)]
+    [InlineData(Qwen2Variant.SevenB, 152064, 3584, 18944, 28, 28, 4, 128, 512)]
+    public async Task Variants_HaveThePublishedSizes(Qwen2Variant variant, long vocabulary, long h, long f, long layers, long heads, long keyHeads, long head, int length)
+    {
+        await Task.Yield();
+        var model = new Qwen2TextConditioner<float>(TextEncoderReference.Tokenizer(), options: new Qwen2TextConditionerOptions { Variant = variant });
+        long q = heads * head, k = keyHeads * head;
+        long block = 2 * h * q + 2 * h * k + q + 2 * k + 3 * h * f + 2 * h;
+        Assert.Equal(vocabulary * h + layers * block + h, model.ParameterCount);
+        Assert.Equal(length, model.MaxSequenceLength);
+        Assert.Equal(h, model.EmbeddingDimension);
+    }
+}
+
+/// <summary>Gemma as a text encoder against transformers' GemmaModel.</summary>
+public class GemmaTextConditionerPaperTests
+{
+    [Fact(Timeout = 300000)]
+    public async Task OutputsAndOneTrainingStep_MatchTheReference()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("gemma_text");
+        reference.CheckAgainst(source => new GemmaTextConditioner<double>(
+            TextEncoderReference.Tokenizer(), options: new GemmaTextConditionerOptions { Pretrained = source }));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(GemmaVariant.TwoB, 256000, 2048, 16384, 18, 8, 1, 256, 8192)]
+    [InlineData(GemmaVariant.SevenB, 256000, 3072, 24576, 28, 16, 16, 256, 8192)]
+    public async Task Variants_HaveThePublishedSizes(GemmaVariant variant, long vocabulary, long h, long f, long layers, long heads, long keyHeads, long head, int length)
+    {
+        await Task.Yield();
+        var model = new GemmaTextConditioner<float>(TextEncoderReference.Tokenizer(), options: new GemmaTextConditionerOptions { Variant = variant });
+        long q = heads * head, k = keyHeads * head;
+        long block = 2 * h * q + 2 * h * k + 3 * h * f + 2 * h;
+        Assert.Equal(vocabulary * h + layers * block + h, model.ParameterCount);
+        Assert.Equal(length, model.MaxSequenceLength);
+        Assert.Equal(h, model.EmbeddingDimension);
+    }
+}
+
+/// <summary>ChatGLM3 as a text encoder against diffusers' ChatGLMModel.</summary>
+public class ChatGLM3TextConditionerPaperTests
+{
+    [Fact(Timeout = 300000)]
+    public async Task OutputsAndOneTrainingStep_MatchTheReference()
+    {
+        await Task.Yield();
+        using var reference = new TextEncoderReference("chatglm3_text");
+        reference.CheckAgainst(source => new ChatGLM3TextConditioner<double>(
+            TextEncoderReference.Tokenizer(), options: new ChatGLM3TextConditionerOptions { Pretrained = source }));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(ChatGLM3Variant.SixB, 65024, 4096, 13696, 28, 32, 2, 128, 256)]
+    public async Task Variants_HaveThePublishedSizes(ChatGLM3Variant variant, long vocabulary, long h, long f, long layers, long heads, long keyHeads, long head, int length)
+    {
+        await Task.Yield();
+        var model = new ChatGLM3TextConditioner<float>(TextEncoderReference.Tokenizer(), options: new ChatGLM3TextConditionerOptions { Variant = variant });
+        long q = heads * head, k = keyHeads * head;
+        long block = 2 * h * q + 2 * h * k + q + 2 * k + 3 * h * f + 2 * h;
+        Assert.Equal(vocabulary * h + layers * block + h, model.ParameterCount);
+        Assert.Equal(length, model.MaxSequenceLength);
+        Assert.Equal(h, model.EmbeddingDimension);
     }
 }

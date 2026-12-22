@@ -167,6 +167,10 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Pernias et al. 2023 (arXiv 2306.00637), section 3.2, and Stability-AI/StableCascade, train/base.py: 5 %.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.05;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

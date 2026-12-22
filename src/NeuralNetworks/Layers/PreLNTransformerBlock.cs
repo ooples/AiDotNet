@@ -1,5 +1,6 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.NeuralNetworks.Layers;
@@ -74,6 +75,9 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
 
     /// <summary>Construction state: the 'normEpsilon' the layer was built with.</summary>
     private readonly double _normEpsilon;
+
+    /// <summary>Construction state: whether the FFN projections have biases.</summary>
+    private readonly bool _useFfnBias;
     private readonly int _hiddenSize;
     private readonly int _ffnDim;
 
@@ -166,13 +170,15 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// <param name="ffnActivation">FFN activation function.</param>
     /// <param name="gated">Whether the FFN is gated (SwiGLU/GeGLU).</param>
     /// <param name="normEpsilon">The epsilon added to the mean square inside each RMSNorm.</param>
+    /// <param name="useFfnBias">Whether the FFN projections have biases. Llama, Qwen2, Gemma and ChatGLM have none.</param>
     internal PreLNTransformerBlock(
         int hiddenSize,
         int ffnDim,
         LayerBase<T> attention,
         IActivationFunction<T>? ffnActivation,
         bool gated,
-        double normEpsilon)
+        double normEpsilon,
+        bool useFfnBias = true)
         : base(new[] { -1, hiddenSize }, new[] { -1, hiddenSize })
     {
         if (!(normEpsilon > 0.0) || double.IsInfinity(normEpsilon))
@@ -194,26 +200,25 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         // first GetParameters()/serialization call. Leaving them lazy made a
         // pre-forward parameter vector shorter than the post-forward layout.
         _normEpsilon = normEpsilon;
+        _useFfnBias = useFfnBias;
+        var ffnBias = useFfnBias ? BiasMode.Auto : BiasMode.Never;
         _norm1 = new RMSNormalizationLayer<T>(hiddenSize, normEpsilon);
         _norm2 = new RMSNormalizationLayer<T>(hiddenSize, normEpsilon);
 
-        // DenseLayer(outputSize, activation): lazy-resolves input dim on first forward
-        // and (with no init strategy) zero-inits biases, matching the bias-free FFN
-        // convention of T5 / LLaMA / Gemma / Qwen2 / ChatGLM3.
         if (_gated)
         {
             // Gated SwiGLU (LLaMA/Mistral/Qwen2, Shazeer 2020): down( act(gate(x)) * up(x) ).
             // The activation sits on the gate path; the up (value) path stays linear.
-            _ffnGate = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation);
-            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: new IdentityActivation<T>());
+            _ffnGate = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation, biasMode: ffnBias);
+            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: new IdentityActivation<T>(), biasMode: ffnBias);
         }
         else
         {
             // Classic two-matrix FFN (T5/Gemma-style): linear → activation → linear.
-            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation);
+            _ffnUp = new DenseLayer<T>(outputSize: ffnDim, activationFunction: _ffnActivation, biasMode: ffnBias);
         }
 
-        _ffnDown = new DenseLayer<T>(outputSize: hiddenSize, activationFunction: new IdentityActivation<T>());
+        _ffnDown = new DenseLayer<T>(outputSize: hiddenSize, activationFunction: new IdentityActivation<T>(), biasMode: ffnBias);
 
         // The FFN input widths are also constructor-known. Resolve only the
         // sublayers—not this block's sequence dimension—so sequence length stays
@@ -247,7 +252,20 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
     /// Forward pass. Routes every shape op through <see cref="LayerBase{T}.Engine"/>
     /// so the gradient tape records the residual additions and sublayer outputs.
     /// </summary>
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null);
+
+    /// <summary>
+    /// <c>Forward(input)</c>, or <c>Forward(input, keyPaddingMask)</c> with a <c>[batch, seq]</c> mask that is 1 for a real token
+    /// and 0 for padding. The attention sublayer must be a <see cref="GroupedQueryAttentionLayer{T}"/> to take a mask.
+    /// </summary>
+    protected override Tensor<T> ForwardTracedMany(params Tensor<T>[] inputs)
+    {
+        if (inputs is null || inputs.Length == 0 || inputs.Length > 2)
+            throw new ArgumentException("PreLNTransformerBlock takes the input and an optional key-padding mask.", nameof(inputs));
+        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null);
+    }
+
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask)
     {
         // Resolve the sequence-preserving block contract from the real tensor when a
         // static chain walk could only provide the feature width. Composite layers
@@ -257,7 +275,12 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
 
         // Self-attention sublayer expects [B, S, H] (or [S, H]).
         var normed1 = _norm1.Forward(input);
-        var attnOut = _attention.Forward(normed1);
+        var attnOut = keyPaddingMask is null
+            ? _attention.Forward(normed1)
+            : _attention is GroupedQueryAttentionLayer<T> maskable
+                ? maskable.Forward(normed1, keyPaddingMask)
+                : throw new NotSupportedException(
+                    $"A key-padding mask needs a GroupedQueryAttentionLayer; this block's attention is {_attention.GetType().Name}.");
         var afterAttn = Engine.TensorAdd(input, attnOut);
 
         var normed2 = _norm2.Forward(afterAttn);
@@ -366,6 +389,7 @@ public partial class PreLNTransformerBlock<T> : LayerBase<T>, IShapeContract
         metadata["HiddenSize"] = _hiddenSize.ToString(ci);
         metadata["FfnDim"] = _ffnDim.ToString(ci);
         metadata["Gated"] = _gated.ToString();
+        metadata["UseFfnBias"] = _useFfnBias.ToString();
         metadata["NormEpsilon"] = _normEpsilon.ToString("R", ci);
         var ffnActivationType = _ffnActivation.GetType();
         string? qualifiedName = ffnActivationType.AssemblyQualifiedName;

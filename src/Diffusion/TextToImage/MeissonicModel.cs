@@ -142,6 +142,10 @@ public partial class MeissonicModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>viiika/Meissonic, train_meissonic.py: cond_dropout_prob = 0.0. Set a rate to train for guidance.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

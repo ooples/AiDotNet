@@ -109,6 +109,18 @@ public sealed class HuggingFaceConfig
     /// </summary>
     internal RotaryScaling? RopeScaling { get; private init; }
 
+    /// <summary>Whether all four attention projections have biases (<c>attention_bias</c> of Llama and Gemma).</summary>
+    internal bool AttentionBias { get; private init; }
+
+    /// <summary>Whether the feed-forward projections have biases (Llama's <c>mlp_bias</c>).</summary>
+    internal bool MlpBias { get; private init; }
+
+    /// <summary>The dropout rate on attention weights while training (<c>attention_dropout</c>).</summary>
+    internal double AttentionDropout { get; private init; }
+
+    /// <summary>Each layer's local attention window, 0 for none; null when no layer has one shorter than the context.</summary>
+    internal IReadOnlyList<int>? SlidingWindows { get; private init; }
+
     /// <summary>Whether an MoE router renormalizes its kept top-k probabilities (<c>norm_topk_prob</c>); null when
     /// absent (the architecture's own default applies: Mixtral always renormalizes, OLMoE and Qwen2-MoE do not).</summary>
     public bool? NormTopKProb { get; private init; }
@@ -153,7 +165,8 @@ public sealed class HuggingFaceConfig
         int hiddenSize = RequirePositive(root, "hidden_size");
         int numHeads = RequirePositive(root, "num_attention_heads");
         int numKvHeads = OptionalInt(root, "num_key_value_heads") ?? numHeads;
-        int headDim = OptionalInt(root, "head_dim") ?? (hiddenSize / numHeads);
+        // GemmaConfig and Gemma2Config default to 256 whatever the width.
+        int headDim = OptionalInt(root, "head_dim") ?? (modelType is "gemma" or "gemma2" ? 256 : hiddenSize / numHeads);
 
         if (numKvHeads <= 0 || numHeads % numKvHeads != 0)
             throw new InvalidDataException(
@@ -176,7 +189,7 @@ public sealed class HuggingFaceConfig
             VocabSize = RequirePositive(root, "vocab_size"),
             HeadDim = headDim,
             RmsNormEps = OptionalDouble(root, "rms_norm_eps") ?? OptionalDouble(root, "layer_norm_eps")
-                ?? OptionalDouble(root, "norm_epsilon") ?? 1e-5,
+                ?? OptionalDouble(root, "norm_epsilon") ?? DefaultNormEpsilon(modelType),
             RopeTheta = OptionalDouble(root, "rope_theta")
                 ?? (ropeParameters is not null ? OptionalDouble(ropeParameters, "rope_theta") : null) ?? 10000.0,
             MaxPositionEmbeddings = maxPositions,
@@ -197,7 +210,39 @@ public sealed class HuggingFaceConfig
             EosTokenId = FirstOrNull(eosTokenIds),
             EosTokenIds = eosTokenIds,
             NormTopKProb = (bool?)root["norm_topk_prob"],
+            AttentionBias = (bool?)root["attention_bias"] ?? false,
+            MlpBias = (bool?)root["mlp_bias"] ?? false,
+            AttentionDropout = OptionalDouble(root, "attention_dropout") ?? 0.0,
+            SlidingWindows = ParseSlidingWindows(root, modelType, RequirePositive(root, "num_hidden_layers"), maxPositions),
         };
+    }
+
+    // The epsilon each transformers configuration class uses when config.json has none.
+    private static double DefaultNormEpsilon(string modelType) => modelType.ToLowerInvariant() switch
+    {
+        "llama" or "mistral" or "qwen2" or "qwen2_moe" or "gemma" or "gemma2" => 1e-6,
+        _ => 1e-5,
+    };
+
+    // transformers' rules: Mistral uses its window (4096 when the file omits it, none when it is null) in every layer, Phi-3
+    // only a stated one, and Qwen2 only with use_sliding_window, in the layers layer_types names or from max_window_layers on.
+    private static IReadOnlyList<int>? ParseSlidingWindows(JObject root, string modelType, int layers, int maxPositions)
+    {
+        string type = modelType.ToLowerInvariant();
+        int window = OptionalInt(root, "sliding_window") ?? (type != "phi3" && root["sliding_window"] is null ? 4096 : 0);
+        bool used = type switch
+        {
+            "mistral" or "phi3" => true,
+            "qwen2" => (bool?)root["use_sliding_window"] ?? false,
+            _ => false,
+        };
+        if (!used || window <= 0 || window >= maxPositions) return null;
+        var types = type == "qwen2" ? root["layer_types"] as JArray : null;
+        if (types is not null && types.Count != layers)
+            throw new InvalidDataException($"config.json lists {types.Count} layer_types for {layers} layers.");
+        int first = type == "qwen2" ? OptionalInt(root, "max_window_layers") ?? 28 : 0;
+        return Enumerable.Range(0, layers)
+            .Select(i => (types is null ? i >= first : (string?)types[i] == "sliding_attention") ? window : 0).ToArray();
     }
 
     // Transformers' per-architecture default for an omitted tie_word_embeddings: the Gemma, Cohere and StarCoder2

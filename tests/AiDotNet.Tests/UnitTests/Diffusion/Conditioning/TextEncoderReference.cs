@@ -29,11 +29,12 @@ internal sealed class TextEncoderReference : IDisposable
 {
     private const double Tolerance = 1e-10;
     private static readonly Lazy<JObject> Cases = new(() => JObject.Parse(File.ReadAllText(FixturePath("text_conditioner_reference.json"))));
+    private static readonly Lazy<JObject> DecoderCases = new(() => JObject.Parse(File.ReadAllText(FixturePath("language_decoder_reference.json"))));
     private readonly string _root = Path.Combine(Path.GetTempPath(), "aidn_text_encoder_" + Guid.NewGuid().ToString("N"));
 
     public TextEncoderReference(string name)
     {
-        Case = Required<JObject>(Cases.Value, name);
+        Case = DecoderCases.Value[name] as JObject ?? Required<JObject>(Cases.Value, name);
         var shape = Values(Case, "shape").Select(v => (int)v).ToArray();
         Ids = new Tensor<double>(shape, new Vector<double>(Values(Case, "ids")));
         Mask = new Tensor<double>(shape, new Vector<double>(Values(Case, "mask")));
@@ -98,7 +99,7 @@ internal sealed class TextEncoderReference : IDisposable
             tensors.Add(data);
         }
         string text = header.ToString(Formatting.None);
-        var bytes = Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
         using (var writer = new BinaryWriter(File.Create(Path.Combine(directory, "model.safetensors"))))
         {
             writer.Write((ulong)bytes.Length);
@@ -137,25 +138,46 @@ internal sealed class TextEncoderReference : IDisposable
         var model = create(Checkpoint());
         Same(Values(Case, "output"), model.EncodeText(Ids), "output");
         Same(Values(Case, "output"), model.Encode(Ids), "compiled output");
-        Same(Values(Case, "masked"), model.EncodeText(Ids, Mask), "masked output");
+        var masked = model.EncodeText(Ids, Mask);
+        if (IsDecoder)
+        {
+            // A decoder's output at padding is never read, and the fixture holds zeros there.
+            masked = engine.TensorMultiply(masked, engine.Reshape(Mask, new[] { Mask.Shape[0], Mask.Shape[1], 1 }));
+        }
+        Same(Values(Case, "masked"), masked, "masked output");
         bool pools = Case["pooled"] is not null;
         if (pools) Same(Values(Case, "pooled"), model.GetPooledEmbedding(model.EncodeText(Ids)), "pooled");
 
+        CheckStep(source => create(source), model, () => model.EncodeText(Ids), pools ? output => model.GetPooledEmbedding(output) : null);
+    }
+
+    private bool IsDecoder => ReferenceEquals(Case.Root, DecoderCases.Value);
+
+    /// <summary>One SGD step on the reference's loss: the loss, every gradient, every updated weight and the loss after.</summary>
+    public void CheckStep(Func<PretrainedSource, NeuralNetworkBase<double>> create, NeuralNetworkBase<double> model,
+        Func<Tensor<double>> forward, Func<Tensor<double>, Tensor<double>>? pool)
+    {
+        var engine = AiDotNetEngine.Current;
         var target = Values(Case, "target");
         Tensor<double> Loss()
         {
-            var output = model.EncodeText(Ids);
+            var output = forward();
             var difference = engine.TensorSubtract(output, new Tensor<double>(output._shape, new Vector<double>(target)));
             var loss = engine.ReduceMean(engine.TensorMultiply(difference, difference), new[] { 0, 1, 2 }, false);
-            if (!pools) return loss;
-            var pooled = model.GetPooledEmbedding(output);
+            if (pool is null) return loss;
+            var pooled = pool(output);
             return engine.TensorAdd(loss, engine.ReduceMean(engine.TensorMultiply(pooled, pooled), new[] { 0, 1 }, false));
         }
 
         var parameters = Parameters(model);
         var expectedGradients = Parameters(create(Checkpoint("gradients")));
         var expectedWeights = Parameters(create(Checkpoint("updated")));
-        Assert.Equal(Required<JObject>(Case, "gradients").Count, parameters.Count);
+        // ChatGLM stores q, k and v in one tensor, and the gate with the value path in another.
+        var stored = Required<JObject>(Case, "gradients");
+        int split = stored.Properties().Sum(p => p.Name.Contains("query_key_value") ? 2 : p.Name.Contains("dense_h_to_4h") ? 1 : 0);
+        Assert.Equal(stored.Count + split, parameters.Count);
+        // Loading a Gemma norm adds one to what is stored, here to its gradient.
+        bool normAddsOne = (string?)Required<JObject>(Case, "config")["model_type"] == "gemma";
         Assert.Equal(parameters.Count, expectedGradients.Count);
         using (var tape = new GradientTape<double>())
         {
@@ -166,7 +188,8 @@ internal sealed class TextEncoderReference : IDisposable
             {
                 Assert.True(gradients.TryGetValue(parameters[p], out var gradient), $"parameter {p} has no gradient");
                 if (gradient is null) continue;
-                Same(expectedGradients[p].ToArray(), gradient, $"gradient {p}");
+                double offset = normAddsOne && parameters[p].Rank == 1 ? 1.0 : 0.0;
+                Same(expectedGradients[p].ToArray().Select(v => v - offset).ToArray(), gradient, $"gradient {p}");
                 for (int i = 0; i < gradient.Length; i++) parameters[p][i] -= 0.05 * gradient[i];
                 engine.InvalidatePersistentTensor(parameters[p]);
                 Same(expectedWeights[p].ToArray(), parameters[p], $"updated weight {p}");

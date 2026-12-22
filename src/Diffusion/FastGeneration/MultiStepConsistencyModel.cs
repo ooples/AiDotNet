@@ -87,6 +87,10 @@ public partial class MultiStepConsistencyModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Samples without guidance: Heek et al. 2024 (arXiv 2403.06807) used it on the base ImageNet128 experiments only.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
 
     /// <inheritdoc />

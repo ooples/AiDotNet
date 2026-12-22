@@ -6,7 +6,7 @@ namespace AiDotNet.Diffusion.TextToImage;
 
 /// <summary>Options for <see cref="SDXLModel{T}"/>: the shared diffusion options plus SDXL's own.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class SDXLOptions<T> : DiffusionModelOptions<T>
+public class SDXLOptions<T> : TextToImageOptions<T>
 {
     /// <summary>Initializes the options with SDXL's published noise schedule.</summary>
     public SDXLOptions()

@@ -786,9 +786,9 @@ internal class InferenceOptimizer<T>
         if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
             return null;
 
-        // The cached layer has no per-layer local-attention mask; replacing a sliding-window layer would let
-        // queries attend keys outside the window. Keep the source layer.
-        if (gqa.SlidingWindowSize > 0)
+        // The cached layer has no window under ALiBi.
+        if (gqa.SlidingWindowSize > 0
+            && (gqa.PositionalEncoding == PositionalEncodingType.None ? _config.PositionalEncoding : gqa.PositionalEncoding) == PositionalEncodingType.ALiBi)
             return null;
 
         // A rope scaling whose frequencies depend on the sequence length (LongRoPE, dynamic NTK) cannot be cached: keys
@@ -822,7 +822,9 @@ internal class InferenceOptimizer<T>
             headDimension: gqa.HeadDimension,
             useProjectionBias: gqa.UsesProjectionBias,
             attentionScale: gqa.AttentionScale,
-            attnLogitSoftcap: gqa.AttnLogitSoftcap);
+            attnLogitSoftcap: gqa.AttnLogitSoftcap,
+            useOutputBias: gqa.UseOutputBias,
+            slidingWindowSize: gqa.SlidingWindowSize);
         if (!TryCopyLayerParameters(gqa, cachedGqa))
             return null;
 
@@ -907,10 +909,20 @@ internal class InferenceOptimizer<T>
             activationFunction: gqa.ScalarActivation,
             kvHeadCount: gqa.NumKVHeads);
         paged.EnableWeightOnlyQuantization = _config.EnableWeightOnlyQuantization;
-        // Same [Q][K][V][O][outBias] layout (no projection bias => the source's q/k/v bias blocks are empty).
-        if (!TryCopyLayerParameters(gqa, paged))
+        // Same [Q][K][V][O][outBias] layout (no projection bias => the source's q/k/v bias blocks are empty). The paged
+        // layer always has an output bias: a zero one stands for a source without.
+        if (gqa.UseOutputBias)
         {
-            return null;
+            if (!TryCopyLayerParameters(gqa, paged)) return null;
+        }
+        else
+        {
+            gqa.TryDeclareShape();
+            var parameters = gqa.GetParameters();
+            if (parameters.Length + embDim != paged.ParameterCount) return null;
+            var padded = new Vector<T>((int)paged.ParameterCount);
+            parameters.AsSpan().CopyTo(padded.AsWritableSpan());
+            paged.SetParameters(padded);
         }
 
         if (gqa.PositionalEncoding != PositionalEncodingType.None)

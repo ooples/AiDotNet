@@ -465,6 +465,11 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
     {
         int vocabSize = _embeddingTensor.Shape[0];
         int embeddingDim = _embeddingTensor.Shape[1];
+        if (InitializationStrategy is { IsLazy: false })
+        {
+            InitializeLayerWeights(_embeddingTensor, vocabSize, embeddingDim);
+            return;
+        }
 
         // Initialize embedding tensor with small random values using Engine operations
         T scale = NumOps.Sqrt(NumericalStabilityHelper.SafeDiv(NumOps.FromDouble(1.0), NumOps.FromDouble(embeddingDim)));

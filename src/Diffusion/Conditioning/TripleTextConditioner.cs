@@ -108,9 +108,13 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     /// <summary>
     /// Initializes the conditioning module from its encoders. Null leaves an encoder out; at least one is needed.
     /// </summary>
-    /// <param name="clipLEncoder">The first CLIP encoder (ViT-L/14 in Stable Diffusion 3).</param>
-    /// <param name="clipGEncoder">The second CLIP encoder (OpenCLIP ViT-bigG/14).</param>
-    /// <param name="t5Encoder">The T5 encoder (T5-XXL).</param>
+    /// <remarks>
+    /// Any text encoder can take a built-in one's place. The first two must return a pooled text and read the same number of
+    /// tokens, and their widths together may not exceed the third's. An own third encoder keeps its own token length.
+    /// </remarks>
+    /// <param name="clipLEncoder">The first encoder (<see cref="CLIPTextConditioner{T}"/> ViT-L/14 in Stable Diffusion 3).</param>
+    /// <param name="clipGEncoder">The second encoder (OpenCLIP ViT-bigG/14).</param>
+    /// <param name="t5Encoder">The third encoder (<see cref="T5TextConditioner{T}"/> XXL).</param>
     /// <example>
     /// <code>
     /// var conditioner = new TripleTextConditioner&lt;float&gt;(
@@ -119,11 +123,11 @@ public class TripleTextConditioner<T> : CompositeConditioningBase<T>
     ///     new T5TextConditioner&lt;float&gt;(t5Tokenizer, options: new T5TextConditionerOptions { Variant = T5Variant.XXL }));
     /// </code>
     /// </example>
-    /// <exception cref="ArgumentException">All three encoders are null.</exception>
+    /// <exception cref="ArgumentException">All three encoders are null, or one of the first two has no pooled text.</exception>
     public TripleTextConditioner(
-        CLIPTextConditioner<T>? clipLEncoder,
-        CLIPTextConditioner<T>? clipGEncoder,
-        T5TextConditioner<T>? t5Encoder)
+        IConditioningModule<T>? clipLEncoder,
+        IConditioningModule<T>? clipGEncoder,
+        IConditioningModule<T>? t5Encoder)
         : this(clipLEncoder, clipGEncoder, t5Encoder, Widths.Published, PublishedT5Length)
     {
     }

@@ -277,6 +277,10 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
+    /// <remarks>Stability-AI/generative-models, example_training/txt2img-clipl.yaml: ucg_rate 0.1. The paper names 10 % as an example only.</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.1;
+
+    /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner1;
 
     /// <inheritdoc />
@@ -1020,6 +1024,39 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         // Single-conditioner fallback — no concurrency available.
         return CombineEncodings(await System.Threading.Tasks.Task.Run(
             () => SdxlTextEncoding<T>.Encode(_conditioner1, tokens1), cancellationToken).ConfigureAwait(false), null);
+    }
+
+    /// <inheritdoc />
+    private protected override IEnumerable<object> FrozenTrainingParts =>
+        _conditioner2 is null ? base.FrozenTrainingParts : base.FrozenTrainingParts.Concat(new object[] { _conditioner2 });
+
+    /// <inheritdoc />
+    /// <remarks>Each row holds the first encoder's token ids and then the second's, whose vocabularies pad differently.</remarks>
+    private protected override Tensor<T> EncodeCaptionTokens(Tensor<T> tokenIds)
+    {
+        if (_conditioner1 == null)
+            throw new InvalidOperationException("Primary conditioner not initialized.");
+        var second = _useDualEncoder ? _conditioner2 : null;
+        int length1 = _conditioner1.MaxSequenceLength, length2 = second?.MaxSequenceLength ?? 0;
+        if (tokenIds.Shape[1] != length1 + length2)
+            throw new ArgumentException(
+                $"A caption needs the first encoder's {length1} token ids followed by the second's {length2}; got {tokenIds.Shape[1]}.",
+                nameof(tokenIds));
+        var text = second is null
+            ? CombineEncodings(SdxlTextEncoding<T>.Encode(_conditioner1, tokenIds), null)
+            : CombineEncodings(
+                SdxlTextEncoding<T>.Encode(_conditioner1, Engine.TensorNarrow(tokenIds, 1, 0, length1)),
+                SdxlTextEncoding<T>.Encode(second, Engine.TensorNarrow(tokenIds, 1, length1, length2)));
+        AiDotNet.Diffusion.Conditioning.PooledText<T>.Attach(text, PoolTextEmbedding(text));
+        return text;
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> EncodeDroppedCaption(Tensor<T> text)
+    {
+        var dropped = EncodeNegative(null, Engine.TensorNarrow(text, 0, 0, 1));
+        AiDotNet.Diffusion.Conditioning.PooledText<T>.Attach(dropped, PoolTextEmbedding(dropped));
+        return dropped;
     }
 
     private bool ForceZerosForEmptyPrompt => ((SDXLOptions<T>)DiffusionOptions).ForceZerosForEmptyPrompt;

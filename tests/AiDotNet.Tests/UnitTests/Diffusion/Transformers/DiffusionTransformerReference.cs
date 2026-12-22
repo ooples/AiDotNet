@@ -73,7 +73,7 @@ internal sealed class DiffusionTransformerReference : IDisposable
             tensors.Add(data);
         }
         string text = header.ToString(Formatting.None);
-        var bytes = Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text.PadRight((text.Length + 7) / 8 * 8));
         using (var writer = new BinaryWriter(File.Create(Path.Combine(directory, "diffusion_pytorch_model.safetensors"))))
         {
             writer.Write((ulong)bytes.Length);

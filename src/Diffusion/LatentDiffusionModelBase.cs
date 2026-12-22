@@ -1,9 +1,11 @@
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Diffusion;
@@ -403,6 +405,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// </summary>
     /// <remarks>
     /// <para>
+    /// A model with a text encoder also trains on captions: pass their token ids, <c>[batch, tokens]</c> or <c>[tokens]</c>
+    /// as the encoder's <see cref="IConditioningModule{T}.TokenizeBatch"/> returns them, as the input and the images as the
+    /// expected output. Without captions the sample is the input, and the denoiser is trained without text.
+    /// </para>
+    /// <para>
     /// With <see cref="TrainingSampleSpace"/> at <see cref="DiffusionTrainingSampleSpace.Image"/>, the sample
     /// <c>[batch, VAE.InputChannels, height, width]</c> (or <c>[VAE.InputChannels, height, width]</c>) is encoded
     /// by the frozen first stage with a posterior sample and scaled, exactly as <see cref="EncodeToLatent"/> does
@@ -420,7 +427,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <see cref="DiffusionTrainingSampleSpace"/>.</exception>
     protected override Tensor<T> PrepareTrainingSample(Tensor<T> input, Tensor<T> expectedOutput)
     {
-        var sample = base.PrepareTrainingSample(input, expectedOutput);
+        _trainingText = null;
+        bool captioned = IsCaptioned(input, expectedOutput);
+        var sample = captioned ? expectedOutput : base.PrepareTrainingSample(input, expectedOutput);
+        if (captioned) _trainingText = EncodeCaptions(input, expectedOutput.Rank == 4 ? expectedOutput.Shape[0] : 1);
         var space = TrainingSampleSpace;
         if (space != DiffusionTrainingSampleSpace.Image && space != DiffusionTrainingSampleSpace.Latent)
             throw new InvalidOperationException(
@@ -457,6 +467,112 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         return EncodeToLatent(sample, sampleMode: true);
+    }
+
+    // The captions of the current training step: the states the denoiser attends to, with their pooled text attached.
+    [Scratch]
+    private Tensor<T>? _trainingText;
+
+    /// <inheritdoc />
+    /// <remarks>The first stage and the text encoder: only the denoiser is trained (Rombach et al. 2022, section 3.3).</remarks>
+    private protected override IEnumerable<object> FrozenTrainingParts
+    {
+        get
+        {
+            yield return VAE;
+            if (Conditioner is { } conditioner) yield return conditioner;
+        }
+    }
+
+    /// <summary>The share of captions a training step replaces by the unconditional text, for classifier-free guidance.</summary>
+    private protected virtual double CaptionDropoutProbability =>
+        (DiffusionOptions as TextToImage.TextToImageOptions<T>)?.UnconditionalProbability ?? DefaultUnconditionalProbability;
+
+    /// <summary>The share of captions the next training step drops.</summary>
+    internal double TrainingCaptionDropout => CaptionDropoutProbability;
+
+    /// <summary>The rate <see cref="CaptionDropoutProbability"/> has unless the options set one.</summary>
+    private protected virtual double DefaultUnconditionalProbability => 0.0;
+
+    // Token ids have at most a batch axis and a token axis; an image or latent to pair them with has at least three axes. The
+    // input of a step without captions is itself the sample, so it has the target's rank.
+    private bool IsCaptioned(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (input is null || expectedOutput is null || input.Rank > 2 || expectedOutput.Rank < 3) return false;
+        if (Conditioner is { ConditioningType: ConditioningType.Text or ConditioningType.MultiModal }) return true;
+        return TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent
+            ? false
+            : throw new InvalidOperationException(
+                $"{GetType().Name} has no text encoder, so it cannot train on captions. Pass a conditioner, or pass the images as the input.");
+    }
+
+    /// <inheritdoc />
+    internal override bool TrainsOnConditions(Tensor<T> input, Tensor<T> expectedOutput) => IsCaptioned(input, expectedOutput);
+
+    private Tensor<T> EncodeCaptions(Tensor<T> tokenIds, int batch)
+    {
+        if (!PredictsThroughTheDenoiser(GetType()))
+            throw new NotSupportedException($"{GetType().Name} predicts noise in its own way, which does not take captions.");
+        var ids = tokenIds.Rank == 1 ? Engine.Reshape(tokenIds, new[] { 1, tokenIds.Length }) : tokenIds;
+        if (ids.Shape[0] != batch)
+            throw new ArgumentException($"There are {ids.Shape[0]} captions for {batch} images.", nameof(tokenIds));
+        // The text encoders are frozen, as in the published training.
+        using var noGrad = new NoGradScope<T>();
+        var text = EncodeCaptionTokens(ids);
+        if (text.Rank != 3 || text.Shape[0] != batch)
+            throw new InvalidOperationException(
+                $"The text encoder returned [{string.Join(", ", text.Shape.ToArray())}] for {batch} captions; expected [batch, tokens, width].");
+        return DropCaptions(text);
+    }
+
+    /// <summary>
+    /// The text the denoiser reads for token ids <c>[batch, tokens]</c>, the same as generation gives it, with its pooled text
+    /// attached when the denoiser reads one.
+    /// </summary>
+    private protected virtual Tensor<T> EncodeCaptionTokens(Tensor<T> tokenIds) =>
+        (Conditioner ?? throw new InvalidOperationException("There is no text encoder.")).EncodeText(tokenIds);
+
+    /// <summary>The text of a dropped caption, <c>[1, tokens, width]</c>: what guidance steers away from.</summary>
+    private protected virtual Tensor<T> EncodeDroppedCaption(Tensor<T> text) =>
+        (Conditioner ?? throw new InvalidOperationException("There is no text encoder.")).GetUnconditionalEmbedding(1);
+
+    private Tensor<T> DropCaptions(Tensor<T> text)
+    {
+        double probability = CaptionDropoutProbability;
+        if (probability <= 0) return text;
+        int batch = text.Shape[0];
+        var dropped = new bool[batch];
+        for (int b = 0; b < batch; b++) dropped[b] = RandomGenerator.NextDouble() < probability;
+        if (!dropped.Contains(true)) return text;
+
+        var empty = EncodeDroppedCaption(text);
+        var result = ReplaceRows(text, empty, dropped);
+        if (Conditioning.PooledText<T>.For(text) is { } pooled)
+            Conditioning.PooledText<T>.Attach(result, ReplaceRows(pooled, Conditioning.PooledText<T>.For(empty)
+                ?? throw new InvalidOperationException("The unconditional text has no pooled text."), dropped));
+        return result;
+    }
+
+    private static Tensor<T> ReplaceRows(Tensor<T> rows, Tensor<T> replacement, bool[] replaced)
+    {
+        int width = rows.Length / rows.Shape[0];
+        if (replacement.Length != width)
+            throw new InvalidOperationException(
+                $"The unconditional text has {replacement.Length} values and a caption {width}; the encoder must return one length.");
+        var result = new Tensor<T>(rows._shape);
+        var target = result.AsWritableSpan();
+        var kept = rows.Contiguous();
+        var other = replacement.Contiguous();
+        kept.AsSpan().CopyTo(target);
+        for (int b = 0; b < replaced.Length; b++)
+            if (replaced[b]) other.AsSpan().CopyTo(target.Slice(b * width, width));
+        return result;
+    }
+
+    private static Tensor<T> Attached(Tensor<T> text, Tensor<T>? pooled)
+    {
+        if (pooled is not null) Conditioning.PooledText<T>.Attach(text, pooled);
+        return text;
     }
 
     private static void RequireChannels(Tensor<T> sample, int channels, string what, string source, string remedy)
@@ -902,14 +1018,44 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     /// <inheritdoc />
     protected override Tensor<T> PredictTrainingNoise(
-        Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput)
+        Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput) =>
+        PredictTrainingNoiseWith(noisySample, timesteps, TrainingConditions, input, expectedOutput);
+
+    private protected override IReadOnlyList<Tensor<T>> TrainingConditions =>
+        _trainingText is not { } text ? Array.Empty<Tensor<T>>()
+        : Conditioning.PooledText<T>.For(text) is { } pooled ? new[] { text, pooled } : new[] { text };
+
+    private protected override Tensor<T> PredictTrainingNoiseWith(Tensor<T> noisySample, Tensor<T> timesteps,
+        IReadOnlyList<Tensor<T>> conditions, Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (NoisePredictor is not NoisePredictors.NoisePredictorBase<T> predictor)
             throw new NotSupportedException($"{GetType().Name}'s noise predictor cannot take a timestep tensor.");
         var sample = ToPredictorInput(noisySample);
-        var prediction = predictor.PredictNoiseWithEmbedding(sample, predictor.GetTimestepEmbedding(timesteps), null);
+        var prediction = predictor.PredictNoiseWithEmbedding(sample, predictor.GetTimestepEmbedding(timesteps),
+            conditions.Count == 0 ? null : Attached(conditions[0], conditions.Count > 1 ? conditions[1] : null));
         return FromPredictorOutput(prediction, noisySample);
     }
+
+    /// <inheritdoc />
+    protected override Tensor<T> PredictTrainingNoise(
+        Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (_trainingText is not { } text)
+            return base.PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
+
+        // This path serves predictors that take one timestep for the whole batch: each sample runs on its own.
+        var pooled = Conditioning.PooledText<T>.For(text);
+        if (!isBatched) return PredictWithText(noisySample, timesteps[0], text);
+        var predictions = new Tensor<T>[timesteps.Length];
+        for (int b = 0; b < predictions.Length; b++)
+            predictions[b] = PredictWithText(
+                Engine.TensorNarrow(noisySample, 0, b, 1), timesteps[b],
+                Attached(Engine.TensorNarrow(text, 0, b, 1), pooled is null ? null : Engine.TensorNarrow(pooled, 0, b, 1)));
+        return predictions.Length == 1 ? predictions[0] : Engine.TensorConcatenate(predictions, 0);
+    }
+
+    private Tensor<T> PredictWithText(Tensor<T> noisySample, int timestep, Tensor<T> text) =>
+        FromPredictorOutput(NoisePredictor.PredictNoise(ToPredictorInput(noisySample), timestep, text), noisySample);
 
     /// <summary>
     /// A rank-3 sample whose leading axis is the latent channels is one [C, H, W] latent, as
@@ -920,6 +1066,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         => base.IsBatchedTrainingSample(sample) && !(sample.Rank == 3 && sample.Shape[0] == LatentChannels);
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> BaseNoisePredictionByType = new();
+
+    // Captions go straight to the denoiser, so a model that changes the prediction would silently lose its change.
+    private static bool PredictsThroughTheDenoiser(Type type)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public;
+        var own = type.GetMethod(nameof(PredictNoise), flags, null, new[] { typeof(Tensor<T>), typeof(int) }, null)?.DeclaringType;
+        return own is { IsGenericType: true } && own.GetGenericTypeDefinition() == typeof(LatentDiffusionModelBase<>);
+    }
 
     // True when none of the int-timestep prediction hooks is overridden below LatentDiffusionModelBase: an
     // override can change what the model predicts, and the tensor path would silently bypass it.

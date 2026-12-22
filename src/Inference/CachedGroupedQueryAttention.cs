@@ -58,7 +58,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
     private Tensor<T> _valueWeights; // Reduced: [embDim, numKVHeads * headDim]
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
     private Tensor<T> _outputWeights;
-    [TrainableParameter(Role = PersistentTensorRole.Biases)]
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useOutputBias))]
     private Tensor<T> _outputBias;
     // Optional Q/K/V projection biases (Qwen2 / StarCoder2), after the output bias as in GroupedQueryAttentionLayer, so
     // the two layers share one flat parameter layout. Zero-length and out of the parameter set when unused.
@@ -69,6 +69,10 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
     [TrainableParameter(Role = PersistentTensorRole.Biases, Condition = nameof(_useProjectionBias))]
     private Tensor<T> _valueBias;
     private readonly bool _useProjectionBias;
+    private readonly bool _useOutputBias;
+
+    // How many keys a query sees, its own included (Mistral); 0 for all.
+    private readonly int _slidingWindowSize;
 
     // Score scale (Gemma-2 query_pre_attn_scalar; otherwise 1/sqrt(headDim)) and attention-logit soft-cap (0 = none),
     // carried over from the GroupedQueryAttentionLayer this layer replaces.
@@ -158,6 +162,8 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
     /// </summary>
     /// <param name="attentionScale">Multiplier on Q·Kᵀ; 0 for 1/√headDimension.</param>
     /// <param name="attnLogitSoftcap">Soft-cap magnitude on the scaled scores; 0 for none.</param>
+    /// <param name="useOutputBias">Whether the output projection has a bias.</param>
+    /// <param name="slidingWindowSize">How many keys a query sees, its own included; 0 for all.</param>
     internal CachedGroupedQueryAttention(
         int sequenceLength,
         int embeddingDimension,
@@ -170,7 +176,9 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         int headDimension,
         bool useProjectionBias,
         double attentionScale,
-        double attnLogitSoftcap)
+        double attnLogitSoftcap,
+        bool useOutputBias = true,
+        int slidingWindowSize = 0)
         : base(
             [sequenceLength, embeddingDimension],
             [sequenceLength, embeddingDimension],
@@ -186,6 +194,11 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         if (attnLogitSoftcap < 0.0)
             throw new ArgumentException($"attnLogitSoftcap ({attnLogitSoftcap}) must be non-negative (0 disables the cap).", nameof(attnLogitSoftcap));
 
+        if (slidingWindowSize < 0 || (slidingWindowSize > 0 && !useCausalMask))
+            throw new ArgumentException($"slidingWindowSize ({slidingWindowSize}) must be 0, or positive with a causal mask.", nameof(slidingWindowSize));
+
+        _useOutputBias = useOutputBias;
+        _slidingWindowSize = slidingWindowSize;
         _numHeads = numHeads;
         _numKVHeads = numKVHeads;
         _headDimension = headDimension;
@@ -205,7 +218,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         _keyWeights = new Tensor<T>([embeddingDimension, kvDim]);
         _valueWeights = new Tensor<T>([embeddingDimension, kvDim]);
         _outputWeights = new Tensor<T>([qDim, embeddingDimension]);
-        _outputBias = new Tensor<T>([embeddingDimension]);
+        _outputBias = new Tensor<T>([useOutputBias ? embeddingDimension : 0]);
         _queryBias = new Tensor<T>([useProjectionBias ? qDim : 0]);
         _keyBias = new Tensor<T>([useProjectionBias ? kvDim : 0]);
         _valueBias = new Tensor<T>([useProjectionBias ? kvDim : 0]);
@@ -222,7 +235,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
+        if (useOutputBias) RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
         if (useProjectionBias)
         {
             RegisterTrainableParameter(_queryBias, PersistentTensorRole.Biases);
@@ -243,6 +256,12 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
 
     /// <summary>Whether the Q/K/V projections carry biases.</summary>
     internal bool UsesProjectionBias => _useProjectionBias;
+
+    /// <summary>Whether the output projection has a bias.</summary>
+    internal bool UseOutputBias => _useOutputBias;
+
+    /// <summary>How many keys a query sees, its own included; 0 for all.</summary>
+    internal int SlidingWindowSize => _slidingWindowSize;
 
     /// <summary>The multiplier on Q·Kᵀ.</summary>
     internal double AttentionScale => _attentionScale;
@@ -333,6 +352,40 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
             : ForwardStandard(input);
     }
 
+    private Tensor<T> ProjectOutput(Tensor<T> context)
+    {
+        var output = context.Multiply(_outputWeights);
+        return _useOutputBias ? output.Add(_outputBias) : output;
+    }
+
+    // Attention under the sliding window. The keys end at the last query; earlier ones may already be evicted.
+    private Tensor<T> AttendWindow(Tensor<T> queries, Tensor<T> keys, Tensor<T> values)
+    {
+        int batch = queries.Shape[0], length = queries.Shape[2], total = keys.Shape[2];
+        int needed = Math.Min(total, _slidingWindowSize + length - 1);
+        if (needed < total)
+        {
+            keys = Engine.TensorNarrow(keys, 2, total - needed, needed);
+            values = Engine.TensorNarrow(values, 2, total - needed, needed);
+        }
+        // One query sees every key that is left, and a short sequence never fills the window.
+        if (length == 1 || needed <= _slidingWindowSize)
+            return Engine.ScaledDotProductAttentionGqa(queries, keys, values, scale: _attentionScale,
+                isCausal: true, softcap: _attnLogitSoftcap);
+
+        var visible = new bool[batch * _numHeads * length * needed];
+        for (int q = 0; q < length; q++)
+        {
+            int own = needed - length + q, first = Math.Max(0, own - _slidingWindowSize + 1);
+            for (int plane = 0; plane < batch * _numHeads; plane++)
+                visible.AsSpan((((plane * length) + q) * needed) + first, own - first + 1).Fill(true);
+        }
+        return Engine.ScaledDotProductAttention(queries,
+            ExpandKVHeads(keys, batch, needed), ExpandKVHeads(values, batch, needed),
+            new Tensor<bool>(visible, new[] { batch, _numHeads, length, needed }),
+            scale: _attentionScale, out _, softcap: _attnLogitSoftcap);
+    }
+
     private Tensor<T> ForwardWithCache(Tensor<T> input)
     {
         if (_cache is null)
@@ -381,7 +434,12 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
         int cachedSeqLen = keys.Shape[2];
 
         Tensor<T> attentionOutput;
-        if (_alibiLayer != null)
+        if (_slidingWindowSize > 0)
+        {
+            if (_alibiLayer != null) throw new NotSupportedException("A sliding window is not supported together with ALiBi.");
+            attentionOutput = AttendWindow(queries, keys, values);
+        }
+        else if (_alibiLayer != null)
         {
             // ALiBi carries a positional bias the fused GQA op does not model, so keep the expand +
             // FlashAttention path for it. RoPE decoders (the common case) take the recordable GQA path below.
@@ -405,7 +463,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
 
         // Reshape and project output
         attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
-        var output = attentionOutput.Multiply(_outputWeights).Add(_outputBias);
+        var output = ProjectOutput(attentionOutput);
         return ApplyActivation(output);
     }
 
@@ -433,6 +491,14 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
             (queries, keys) = _ropeLayer.ApplyRoPE(queries, keys, startPosition: 0);
         }
 
+        if (_slidingWindowSize > 0)
+        {
+            if (_alibiLayer != null) throw new NotSupportedException("A sliding window is not supported together with ALiBi.");
+            var windowed = AttendWindow(queries, keys, values);
+            return ApplyActivation(ProjectOutput(
+                windowed.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension)));
+        }
+
         // A non-default score scale or a soft-cap (Gemma-2) needs the GQA op, which takes both.
         bool defaultScoring = _attnLogitSoftcap <= 0.0 && Math.Abs(_attentionScale - 1.0 / Math.Sqrt(_headDimension)) <= 1e-15;
         if (_alibiLayer == null && !defaultScoring)
@@ -443,7 +509,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
                 isCausal: _useCausalMask,
                 softcap: _attnLogitSoftcap);
             scored = scored.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
-            return ApplyActivation(scored.Multiply(_outputWeights).Add(_outputBias));
+            return ApplyActivation(ProjectOutput(scored));
         }
 
         var expandedKeys = ExpandKVHeads(keys, batchSize, seqLen);
@@ -456,7 +522,7 @@ public partial class CachedGroupedQueryAttention<T> : LayerBase<T>, IShapeContra
             : StandardAttention(queries, expandedKeys, expandedValues, _useCausalMask);
 
         attentionOutput = attentionOutput.Transpose([0, 2, 1, 3]).Reshape(batchSize, seqLen, _numHeads * _headDimension);
-        var output = attentionOutput.Multiply(_outputWeights).Add(_outputBias);
+        var output = ProjectOutput(attentionOutput);
         return ApplyActivation(output);
     }
 

@@ -59,8 +59,16 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
     private readonly WeightOnlyProjection _vProj;
     private readonly WeightOnlyProjection _oProj;
 
-    // Bias (kept in FP32)
-    private readonly float[] _outputBias;
+    // Biases (kept in FP32); null for a projection without one.
+    private readonly float[]? _outputBias;
+    private readonly float[]? _queryBias;
+    private readonly float[]? _keyBias;
+    private readonly float[]? _valueBias;
+
+    // A grouped-query source's scoring.
+    private readonly bool _useCausalMask;
+    private readonly double _attentionScale;
+    private readonly double _attnLogitSoftcap;
 
     // Positional encoding settings preserved from source
     private readonly PositionalEncodingType _positionalEncoding;
@@ -132,7 +140,13 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
             inputShape: source.GetInputShape(),
             outputShape: source.GetOutputShape())
     {
+        if (source.UsesProjectionNorm || source.UseAttentionSinkFreeSigmoidGate || source.SlidingWindowSize > 0)
+            throw new InvalidOperationException(
+                "Weight-only quantization does not carry projection norms, a sink-free gate or a sliding window.");
         _sourceGrouped = source;
+        _useCausalMask = source.UseCausalMask;
+        _attentionScale = source.AttentionScale;
+        _attnLogitSoftcap = source.AttnLogitSoftcap;
         _headCount = source.NumHeads;
         _numKVHeads = source.NumKVHeads;
         _headDimension = source.HeadDimension;
@@ -151,10 +165,19 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
         _vProj = WeightOnlyProjection.Quantize(source.GetValueWeights(), kvOutDim, _embeddingDimension, _format);
         _oProj = WeightOnlyProjection.Quantize(source.GetOutputWeights(), _embeddingDimension, _headCount * _headDimension, _format);
 
-        _outputBias = ExtractBiasFromGQA(source);
+        _outputBias = source.UseOutputBias ? source.GetOutputBias().ToArray() : null;
+        if (source.UsesProjectionBias)
+        {
+            var (query, key, value) = source.GetProjectionBiases();
+            (_queryBias, _keyBias, _valueBias) = (query.ToArray(), key.ToArray(), value.ToArray());
+        }
 
+        // Second to last: a layer resolved from a batched forward reports [batch, sequence, width].
+        int sequenceLength = Math.Max(1, source.GetInputShape()[^2]);
         (_ropeLayer, _alibiLayer) = CreatePositionalEncodingLayers(
-            _positionalEncoding, _headDimension, _headCount, source.GetInputShape()[0], source.RoPETheta);
+            _positionalEncoding, _headDimension, _headCount, sequenceLength, source.RoPETheta);
+        if (source.RotaryScaling is { } scaling)
+            _ropeLayer = new RotaryPositionalEncodingLayer<float>(sequenceLength, _headDimension, source.RoPETheta, scaling.Serialize());
     }
 
     public override bool SupportsTraining => false;
@@ -193,7 +216,7 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
     /// <summary>
     /// Length of the output bias vector. Internal accessor for stats reporting.
     /// </summary>
-    internal int OutputBiasLength => _outputBias.Length;
+    internal int OutputBiasLength => _outputBias?.Length ?? 0;
 
     protected override Tensor<float> ForwardTraced(Tensor<float> input)
     {
@@ -215,9 +238,9 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
         var inputSpan = input2D.AsSpan();
 
         // Dequantize and project Q, K, V
-        var qFlat = _qProj.MatMul(inputSpan, batchSize * seqLen);
-        var kFlat = _kProj.MatMul(inputSpan, batchSize * seqLen);
-        var vFlat = _vProj.MatMul(inputSpan, batchSize * seqLen);
+        var qFlat = _qProj.MatMul(inputSpan, batchSize * seqLen, _queryBias);
+        var kFlat = _kProj.MatMul(inputSpan, batchSize * seqLen, _keyBias);
+        var vFlat = _vProj.MatMul(inputSpan, batchSize * seqLen, _valueBias);
 
         // Reshape Q to [batch, numHeads, seq, headDim]
         var queries = ReshapeToHeads(qFlat, batchSize, seqLen, _headCount, _headDimension);
@@ -241,9 +264,12 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
 
         // Compute attention (with ALiBi bias if configured)
         var context = _alibiLayer != null
-            ? FlashAttention<float>.Forward(queries, keys, values, FlashAttentionConfig.Default,
-                attentionBias: _alibiLayer.ComputeBias(seqLen, seqLen)).Output
-            : ComputeStandardAttention(queries, keys, values);
+            ? FlashAttention<float>.Forward(queries, keys, values, new FlashAttentionConfig { UseCausalMask = _isGQA && _useCausalMask },
+                attentionBias: _alibiLayer.ComputeBias(seqLen, seqLen, !_isGQA || _useCausalMask)).Output
+            : _isGQA
+                ? Engine.ScaledDotProductAttentionGqa(queries, keys, values,
+                    scale: _attentionScale, isCausal: _useCausalMask, softcap: _attnLogitSoftcap)
+                : ComputeStandardAttention(queries, keys, values);
 
         // Reshape: [batch, numHeads, seq, headDim] -> [batch*seq, numHeads*headDim]
         var contextFlat = new Tensor<float>(new[] { batchSize * seqLen, _headCount * _headDimension });
@@ -266,20 +292,9 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
 
         // Output projection with quantized weights
         var contextSpan = contextFlat.AsSpan();
-        var outputFlat = _oProj.MatMul(contextSpan, batchSize * seqLen);
+        var outputFlat = _oProj.MatMul(contextSpan, batchSize * seqLen, _outputBias);
 
-        // Add bias
-        var output = new Tensor<float>(new[] { batchSize, seqLen, _embeddingDimension });
-        var projected = outputFlat.AsSpan();
-        var outputDestination = output.AsWritableSpan();
-        for (int rowIdx = 0; rowIdx < batchSize * seqLen; rowIdx++)
-        {
-            int rowOffset = rowIdx * _embeddingDimension;
-            for (int e = 0; e < _embeddingDimension; e++)
-            {
-                outputDestination[rowOffset + e] = projected[rowOffset + e] + _outputBias[e];
-            }
-        }
+        var output = outputFlat.Reshape(batchSize, seqLen, _embeddingDimension);
 
         // Reshape back to original rank
         if (rank == 2)
@@ -305,15 +320,6 @@ internal sealed partial class QuantizedAttentionLayer : LayerBase<float>, IShape
     #region Private Helpers
 
     private static float[] ExtractBias(MultiHeadAttentionLayer<float> source)
-    {
-        var params1 = source.GetParameters();
-        int embDim = source.GetInputShape()[^1];
-        int biasStart = params1.Length - embDim;
-        // The trailing embDim parameters are the output bias.
-        return params1.AsSpan().Slice(biasStart, embDim).ToArray();
-    }
-
-    private static float[] ExtractBiasFromGQA(GroupedQueryAttentionLayer<float> source)
     {
         var params1 = source.GetParameters();
         int embDim = source.GetInputShape()[^1];

@@ -166,7 +166,7 @@ internal sealed partial class QuantizedDenseLayer : LayerBase<float>, IShapeCont
 
         // Weight-only dequant matmul in the layer's stored format (INT8 routes through AiDotNet.Tensors'
         // tiled SGEMM + AVX2 dequant primitives; FP8/NF4 dequantize on the fly). The bias is folded in.
-        var output = _proj.MatMul(flat.AsSpan(), batchSize, _biases);
+        var output = _proj.MatMul(flat.AsSpan(), batchSize, _biases.Length == 0 ? null : _biases);
 
         var activated = ApplyActivation(output);
         if (inputWas1D)

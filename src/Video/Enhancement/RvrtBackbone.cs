@@ -132,7 +132,7 @@ internal sealed class RvrtGuidedDeformableAttention<T>
                 var offset = engine.TensorPermute(
                     engine.Reshape(engine.TensorNarrow(offsetBlocks[b], 1, i, 1), new[] { n, groups, 9, 2, h, w }),
                     new[] { 0, 2, 1, 3, 4, 5 });
-                offset = engine.Reshape(engine.TensorBroadcastAdd(offset, places), new[] { n * 9, groups * 2, h, w });
+                offset = engine.Reshape(engine.TensorAdd(offset, places), new[] { n * 9, groups * 2, h, w });
                 var sampled = engine.DeformableConv2DGrouped(frame, kernel, offset, null, one, none, one, kvChannels, groups);
                 columns[b] = engine.Reshape(
                     engine.TensorPermute(engine.Reshape(sampled, new[] { n, 9, kvChannels, area }), new[] { 0, 2, 1, 3 }),

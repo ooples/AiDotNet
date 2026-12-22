@@ -68,6 +68,7 @@ public static class DbrxModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
             LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
+            LlamaModelBuilder<T>.WithoutAttentionBias(attention, config);
 
             var moe = new MoEFeedForwardLayer<T>(hidden, ffn, numExperts, topK, new SiLUActivation<T>());
             var block = new DbrxDecoderBlock<T>(hidden, attention, moe, normEps);

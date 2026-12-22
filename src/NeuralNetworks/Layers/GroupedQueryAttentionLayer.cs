@@ -90,8 +90,10 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     private Tensor<T> _outputWeights;
     [TrainableParameter(
         Role = PersistentTensorRole.Biases,
-        Shape = "_embeddingDimension")]
+        Shape = "_embeddingDimension",
+        Condition = nameof(_useOutputBias))]
     private Tensor<T> _outputBias;
+    private bool _useOutputBias = true;
     // Optional projection biases (StarCoder2-style attention). Zero-length when unused, so the parameter
     // layout is byte-identical to the bias-free default; Optional=true also omits them from the
     // source-generated trainable-parameter set when zero-sized.
@@ -252,6 +254,74 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         if (!(scalar > 0.0) || double.IsInfinity(scalar))
             throw new ArgumentOutOfRangeException(nameof(scalar), scalar, "query_pre_attn_scalar must be positive and finite.");
         _queryPreAttentionScalar = scalar;
+    }
+
+    /// <summary>
+    /// Whether the output projection has a bias (default true). Llama, Qwen2, Gemma and ChatGLM have none, so their
+    /// builders turn it off: a zero bias would be trained and saved as if it belonged to the model.
+    /// </summary>
+    internal bool UseOutputBias
+    {
+        get => _useOutputBias;
+        set
+        {
+            lock (_materializeLock)
+            {
+                if (value == _useOutputBias) return;
+                _useOutputBias = value;
+                // A deferred layer allocates its output bias, or none, with the rest of its weights on first use.
+                if (!_weightsDeferred) _outputBias = new Tensor<T>([value ? _embeddingDimension : 0]);
+            }
+
+            InvalidateDerivedParameterCaches();
+            BumpParameterEpoch();
+        }
+    }
+
+    /// <summary>
+    /// How a padding token itself is computed under a key-padding mask. False (default): it sees the real tokens its causal
+    /// mask allows, as in transformers' Llama. True: it sees every token, padding included, and padding does not count as
+    /// a position, as in ChatGLM (its tokenizer gives padding position 0). Real tokens never see padding either way.
+    /// </summary>
+    internal bool UseChatGlmPadding { get; set; }
+
+    // Dropout on the attention weights while training; null when the rate is 0.
+    private DropoutLayer<T>? _attentionDropout;
+
+    /// <summary>The dropout rate on the attention weights while training.</summary>
+    internal double AttentionDropoutRate { get; private set; }
+
+    /// <summary>Sets the dropout rate on the attention weights, in [0, 1). It acts in training mode only.</summary>
+    internal void ConfigureAttentionDropout(double rate)
+    {
+        if (double.IsNaN(rate) || rate < 0.0 || rate >= 1.0)
+            throw new ArgumentOutOfRangeException(nameof(rate), rate, "The attention dropout rate must be in [0, 1).");
+        if (_attentionDropout is not null) UnregisterSubLayer(_attentionDropout);
+        _attentionDropout = null;
+        AttentionDropoutRate = rate;
+        if (rate == 0.0) return;
+        _attentionDropout = new DropoutLayer<T>(rate);
+        _attentionDropout.SetTrainingMode(IsTrainingMode);
+        RegisterSubLayer(_attentionDropout);
+        OnRandomSeedAssigned();
+    }
+
+    /// <inheritdoc />
+    protected override void OnRandomSeedAssigned()
+    {
+        base.OnRandomSeedAssigned();
+        if (_attentionDropout is not null && RandomSeed is int seed) _attentionDropout.RandomSeed = unchecked((seed * 31) + 0x5DEECE6);
+    }
+
+    /// <summary>Gives <paramref name="clone"/> the settings this layer takes after construction.</summary>
+    internal void CopyConfigurationTo(GroupedQueryAttentionLayer<T> clone)
+    {
+        clone.UseOutputBias = _useOutputBias;
+        clone.UseChatGlmPadding = UseChatGlmPadding;
+        clone.ConfigureAttentionDropout(AttentionDropoutRate);
+        clone._queryPreAttentionScalar = _queryPreAttentionScalar;
+        clone.ConfigurePositionalEncoding(PositionalEncoding, RoPETheta, _positionalMaxSequenceLength);
+        if (RotaryScaling is { } scaling) clone.ConfigureRotaryScaling(scaling);
     }
 
     /// <summary>
@@ -438,7 +508,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
                     _valueWeights, _embeddingDimension, _numKVHeads * _headDimension)
                 && WeightsAlreadyAllocated(
                     _outputWeights, _numHeads * _headDimension, _embeddingDimension)
-                && WeightsAlreadyAllocated(_outputBias, _embeddingDimension)
+                && (!_useOutputBias || WeightsAlreadyAllocated(_outputBias, _embeddingDimension))
                 && (!_useProjectionBias
                     || (WeightsAlreadyAllocated(_queryBias, _numHeads * _headDimension)
                         && WeightsAlreadyAllocated(_keyBias, _numKVHeads * _headDimension)
@@ -457,7 +527,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
             _keyWeights = new Tensor<T>([_embeddingDimension, _numKVHeads * _headDimension]);
             _valueWeights = new Tensor<T>([_embeddingDimension, _numKVHeads * _headDimension]);
             _outputWeights = new Tensor<T>([_numHeads * _headDimension, _embeddingDimension]);
-            _outputBias = new Tensor<T>([_embeddingDimension]);
+            _outputBias = new Tensor<T>([_useOutputBias ? _embeddingDimension : 0]);
             _queryBias = new Tensor<T>([_useProjectionBias ? _numHeads * _headDimension : 0]);
             _keyBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
             _valueBias = new Tensor<T>([_useProjectionBias ? _numKVHeads * _headDimension : 0]);
@@ -544,6 +614,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// <summary>The causal sliding-window width (0 = full causal attention).</summary>
     internal int SlidingWindowSize => _slidingWindowSize;
 
+    /// <summary>Whether a query sees only itself and earlier positions.</summary>
+    internal bool UseCausalMask => _useCausalMask;
+
     /// <summary>
     /// Rebuilds the configured RoPE with a Hugging Face <c>rope_scaling</c> rule (null restores plain RoPE), keeping its
     /// base frequency and table length. Requires <see cref="PositionalEncodingType.Rotary"/> to be configured.
@@ -569,7 +642,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         InitializeLayerWeights(_keyWeights, _keyWeights.Shape[0], _keyWeights.Shape[1]);
         InitializeLayerWeights(_valueWeights, _valueWeights.Shape[0], _valueWeights.Shape[1]);
         InitializeLayerWeights(_outputWeights, _outputWeights.Shape[0], _outputWeights.Shape[1]);
-        InitializeLayerBiases(_outputBias);
+        if (_useOutputBias) InitializeLayerBiases(_outputBias);
         AllocateSinkFreeGateWeights();
     }
 
@@ -640,7 +713,20 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <inheritdoc />
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => ForwardCore(input, null);
+
+    /// <summary>
+    /// <c>Forward(input)</c>, or <c>Forward(input, keyPaddingMask)</c> with a <c>[batch, seq]</c> (or <c>[seq]</c>) mask that
+    /// is 1 for a real token and 0 for padding: no real token attends to a padding token.
+    /// </summary>
+    protected override Tensor<T> ForwardTracedMany(params Tensor<T>[] inputs)
+    {
+        if (inputs is null || inputs.Length == 0 || inputs.Length > 2)
+            throw new ArgumentException("GroupedQueryAttentionLayer takes the input and an optional key-padding mask.", nameof(inputs));
+        return ForwardCore(inputs[0], inputs.Length == 2 ? inputs[1] : null);
+    }
+
+    private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask)
     {
         EnsureWeightsMaterialized();
         _originalInputShape = input._shape;
@@ -698,7 +784,12 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Tensor<T> context;
         // The fused GQA / Flash kernels only know full causal masking, so a sliding window always takes the
         // explicitly masked SDPA path (ComputeStandardAttention) below.
-        if (!cacheBwd
+        if (keyPaddingMask is not null || (IsTrainingMode && _attentionDropout is not null))
+        {
+            context = ComputeMaskedAttention(queries, keys, values,
+                keyPaddingMask is null ? null : ReadKeyPadding(keyPaddingMask, batchSize, seqLen));
+        }
+        else if (!cacheBwd
             && _alibiLayer == null
             && _slidingWindowSize == 0
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
@@ -804,12 +895,10 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         var output = Engine.TensorMatMul(contextTransposed, _outputWeights);
         var output3D = Engine.Reshape(output, new[] { batchSize, seqLen, _embeddingDimension });
 
-        // Add bias â€” reshape bias fresh each call so the tape has a live GradFn
-        // chain from _outputBias on every training step (a cached reshape primed
-        // during inference would dead-end backward at the cached handle).
-        var biasBroadcast = Engine.Reshape(_outputBias, new[] { 1, 1, _embeddingDimension });
-        var outputWithBias = Engine.TensorAdd(output3D, biasBroadcast);
-        var result = ApplyActivation(outputWithBias);
+        // The bias is reshaped on every call: a view cached during inference would have no gradient path to it.
+        if (_useOutputBias)
+            output3D = Engine.TensorAdd(output3D, Engine.Reshape(_outputBias, new[] { 1, 1, _embeddingDimension }));
+        var result = ApplyActivation(output3D);
 
         // Reshape back to original rank â€” via Engine for tape recording.
         if (rank == 2)
@@ -821,6 +910,93 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         outputShape[rank - 2] = seqLen;
         outputShape[rank - 1] = _embeddingDimension;
         return Engine.Reshape(result, outputShape);
+    }
+
+    // Which tokens are real, row by row.
+    private bool[] ReadKeyPadding(Tensor<T> mask, int batch, int seqLen)
+    {
+        if (mask.Length != batch * seqLen || mask.Shape[mask.Rank - 1] != seqLen)
+            throw new ArgumentException(
+                $"The key-padding mask must be [{batch}, {seqLen}]; got [{string.Join(", ", mask.Shape.ToArray())}].", nameof(mask));
+        return mask.ToArray().Select(value => !NumOps.Equals(value, NumOps.Zero)).ToArray();
+    }
+
+    // Attention with an explicit mask, for padding (real: which tokens are not padding) and for attention dropout.
+    private Tensor<T> ComputeMaskedAttention(Tensor<T> queries, Tensor<T> keys, Tensor<T> values, bool[]? real)
+    {
+        if (_alibiLayer is not null)
+            throw new NotSupportedException("A key-padding mask and attention dropout are not supported together with an ALiBi positional bias.");
+        int batch = queries.Shape[0], heads = queries.Shape[1], seqLen = queries.Shape[2];
+        if (_ropeLayer is not null)
+        {
+            (queries, keys) = UseChatGlmPadding && real is not null
+                ? (RotateSkippingPadding(_ropeLayer, queries, real), RotateSkippingPadding(_ropeLayer, keys, real))
+                : _ropeLayer.ApplyRoPE(queries, keys, startPosition: 0);
+        }
+
+        int plane = seqLen * seqLen;
+        var visible = _useCausalMask
+            ? GetCausalMask(batch, heads, seqLen, seqLen).ToArray()
+            : Enumerable.Repeat(true, batch * heads * plane).ToArray();
+        for (int b = 0; real is not null && b < batch; b++)
+        {
+            int start = b * heads * plane;
+            for (int q = 0; q < seqLen; q++)
+            {
+                var row = visible.AsSpan(start + (q * seqLen), seqLen);
+                bool any = false;
+                for (int k = 0; k < seqLen; k++) any |= row[k] &= real[(b * seqLen) + k];
+                // A token with nothing to attend to (padding on the left) would give NaN; like transformers, it sees all.
+                if (!any || (UseChatGlmPadding && !real[(b * seqLen) + q])) row.Fill(true);
+            }
+            for (int h = 1; h < heads; h++) Array.Copy(visible, start, visible, start + (h * plane), plane);
+        }
+
+        keys = ExpandKVHeads(keys);
+        values = ExpandKVHeads(values);
+        if (IsTrainingMode && _attentionDropout is not null)
+        {
+            var scores = Engine.TensorMultiply(
+                Engine.TensorMatMul(queries, Engine.TensorPermute(keys, new[] { 0, 1, 3, 2 })), Constant(AttentionScale));
+            if (_attnLogitSoftcap > 0.0)
+                scores = Engine.TensorMultiply(
+                    Engine.TensorTanh(Engine.TensorMultiply(scores, Constant(1.0 / _attnLogitSoftcap))), Constant(_attnLogitSoftcap));
+            var hidden = NumOps.FromDouble(-1e9);
+            var bias = new Tensor<T>(visible.Select(v => v ? NumOps.Zero : hidden).ToArray(), new[] { batch, heads, seqLen, seqLen });
+            return Engine.TensorMatMul(_attentionDropout.Forward(Engine.TensorSoftmax(Engine.TensorAdd(scores, bias), axis: 3)), values);
+        }
+        return Engine.ScaledDotProductAttention(
+            queries, keys, values,
+            new Tensor<bool>(visible, new[] { batch, heads, seqLen, seqLen }),
+            scale: AttentionScale, out _, softcap: _attnLogitSoftcap);
+    }
+
+    // A broadcasting one-element tensor: TensorMultiplyScalar does not pass a gradient to its input.
+    private Tensor<T> Constant(double value) => new(new[] { NumOps.FromDouble(value) }, new[] { 1 });
+
+    // Rotates each row's real tokens by their count of real tokens before them. Padding is at position 0, where the
+    // rotation is the identity.
+    private Tensor<T> RotateSkippingPadding(RotaryPositionalEncodingLayer<T> rope, Tensor<T> heads, bool[] real)
+    {
+        int batch = heads.Shape[0], seqLen = heads.Shape[2];
+        var (cos, sin) = rope.GetInterleavedCaches(seqLen);
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+        {
+            var row = Engine.TensorNarrow(heads, 0, b, 1);
+            var runs = new List<Tensor<T>>();
+            int position = 0;
+            for (int start = 0, end; start < seqLen; start = end)
+            {
+                bool isReal = real[(b * seqLen) + start];
+                for (end = start + 1; end < seqLen && real[(b * seqLen) + end] == isReal;) end++;
+                var run = Engine.TensorNarrow(row, 2, start, end - start);
+                runs.Add(isReal ? Engine.ApplyRoPEInterleaved(run.Contiguous(), cos, sin, position) : run);
+                if (isReal) position += end - start;
+            }
+            rows[b] = runs.Count == 1 ? runs[0] : Engine.TensorConcatenate(runs.ToArray(), axis: 2);
+        }
+        return batch == 1 ? rows[0] : Engine.TensorConcatenate(rows, axis: 0);
     }
 
     /// <summary>
@@ -883,6 +1059,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         // to the Engine SDPA path below, which applies an additive causal mask so the cap and mask compose.
         if (_useCausalMask
             && _attnLogitSoftcap <= 0.0
+            && _queryPreAttentionScalar <= 0.0
             && _slidingWindowSize == 0
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace)
@@ -982,7 +1159,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         EnsureWeightsMaterialized();
         if (_queryWeightsGradient == null || _keyWeightsGradient == null ||
             _valueWeightsGradient == null || _outputWeightsGradient == null ||
-            _outputBiasGradient == null)
+            (_useOutputBias && _outputBiasGradient == null))
         {
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
         }
@@ -992,7 +1169,8 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         Engine.TensorAddInPlace(_keyWeights, Engine.TensorMultiplyScalar(_keyWeightsGradient, negLR));
         Engine.TensorAddInPlace(_valueWeights, Engine.TensorMultiplyScalar(_valueWeightsGradient, negLR));
         Engine.TensorAddInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGradient, negLR));
-        Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
+        if (_useOutputBias && _outputBiasGradient is not null)
+            Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
     }
 
     /// <inheritdoc />
@@ -1047,6 +1225,9 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         metadata["UseCausalMask"] = _useCausalMask.ToString();
         metadata["SlidingWindowSize"] = _slidingWindowSize.ToString(ci);
         metadata["UseProjectionBias"] = _useProjectionBias.ToString();
+        metadata["UseOutputBias"] = _useOutputBias.ToString();
+        if (UseChatGlmPadding) metadata["UseChatGlmPadding"] = bool.TrueString;
+        if (AttentionDropoutRate > 0.0) metadata["AttentionDropoutRate"] = AttentionDropoutRate.ToString("R", ci);
         metadata["AttnLogitSoftcap"] = _attnLogitSoftcap.ToString(ci);
         metadata["QueryPreAttentionScalar"] = _queryPreAttentionScalar.ToString("R", ci);
         metadata["RoPETheta"] = RoPETheta.ToString("R", ci);
@@ -1075,5 +1256,15 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
     /// Gets the output projection weights for external use.
     /// </summary>
     public Tensor<T> GetOutputWeights() { EnsureWeightsMaterialized(); return _outputWeights; }
+
+    /// <summary>The query, key and value projections' biases; empty without <see cref="UsesProjectionBias"/>.</summary>
+    internal (Tensor<T> Query, Tensor<T> Key, Tensor<T> Value) GetProjectionBiases()
+    {
+        EnsureWeightsMaterialized();
+        return (_queryBias, _keyBias, _valueBias);
+    }
+
+    /// <summary>The output projection's bias; empty without <see cref="UseOutputBias"/>.</summary>
+    internal Tensor<T> GetOutputBias() { EnsureWeightsMaterialized(); return _outputBias; }
 
 }
