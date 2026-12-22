@@ -135,20 +135,23 @@ internal sealed class SettingsDescription<T>
 
     private static string HashOf(ReadOnlySpan<T> values, int[] shape)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
         using var hash = SHA256.Create();
-        var buffer = new byte[8 * 1024];
-        int used = 0;
-        for (int i = 0; i < values.Length; i++)
+        var numbers = new double[1024];
+        var buffer = new byte[8 * numbers.Length];
+        for (int start = 0; start < values.Length; start += numbers.Length)
         {
-            long bits = BitConverter.DoubleToInt64Bits(ops.ToDouble(values[i]));
-            for (int part = 0; part < 8; part++) buffer[used++] = (byte)(bits >> (8 * part));
-            if (used < buffer.Length) continue;
-            hash.TransformBlock(buffer, 0, used, null, 0);
-            used = 0;
+            int count = Math.Min(numbers.Length, values.Length - start);
+            ConversionsHelper.ToDoubles<T>(values.Slice(start, count), numbers);
+            for (int i = 0; i < count; i++)
+            {
+                long bits = BitConverter.DoubleToInt64Bits(numbers[i]);
+                for (int part = 0; part < 8; part++) buffer[(8 * i) + part] = (byte)(bits >> (8 * part));
+            }
+
+            hash.TransformBlock(buffer, 0, 8 * count, null, 0);
         }
 
-        hash.TransformFinalBlock(buffer, 0, used);
+        hash.TransformFinalBlock(buffer, 0, 0);
         return $"[{string.Join(",", shape)}] {Hex(hash.Hash ?? Array.Empty<byte>())}";
     }
 
