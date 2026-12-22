@@ -8,11 +8,24 @@ using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Training;
 using Microsoft.ML.OnnxRuntime;
 
 namespace AiDotNet.Finance.Forecasting.Foundation;
+
+/// <summary>What the training recipes of <see cref="Kronos{T}"/> share.</summary>
+internal static class KronosRecipe
+{
+    /// <summary>The recipe of the first training stage.</summary>
+    public const string Tokenizer = "tokenizer";
+
+    /// <summary>The settings every size has in common, and where they come from.</summary>
+    public const string Source =
+        ", and Appendix C: AdamW, a linear warm-up over the first 15,000 steps and a cosine schedule. The gradient limit of 3.0 is "
+        + "the released fine-tuning code's.";
+}
 
 /// <summary>
 /// Kronos: a foundation model for candlestick (K-line) series (Shi et al. 2025).
@@ -72,21 +85,29 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ResearchPaper("Kronos: A Foundation Model for the Language of Financial Markets", "https://arxiv.org/abs/2508.02739", Year = 2025, Authors = "Yu Shi, Zongliang Fu, Shuo Chen, Bohan Zhao, Wei Xu, Changshui Zhang, Jian Li")]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-4, WeightDecay = 0.05, WarmupSteps = 15000,
-                MaxGradientNorm = 3.0, MinLearningRate = 0,
+[PaperOptimizer(OptimizerKind.AdamW, Variant = nameof(FoundationModelSize.Base), LearningRate = 5e-4, WeightDecay = 0.05,
+                WarmupSteps = 15000, MaxGradientNorm = 3.0, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Source = "Shi et al. 2025, Table 5, base" + KronosRecipe.Source)]
+[PaperOptimizer(OptimizerKind.AdamW, Variant = nameof(FoundationModelSize.Small), LearningRate = 1e-3, WeightDecay = 0.01,
+                WarmupSteps = 15000, MaxGradientNorm = 3.0, MinLearningRate = 0,
+                Schedule = LearningRateSchedulerType.CosineAnnealing, Source = "Shi et al. 2025, Table 5, small" + KronosRecipe.Source)]
+[PaperOptimizer(OptimizerKind.AdamW, Variant = nameof(FoundationModelSize.Mini), LearningRate = 1e-3, WeightDecay = 0.01,
+                WarmupSteps = 15000, MaxGradientNorm = 3.0, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Shi et al. 2025, Table 5 and Appendix C, base size: AdamW at 5e-4 with weight decay 0.05, a linear "
-                        + "warm-up over the first 15,000 steps and a cosine schedule. The gradient limit of 3.0 is the "
-                        + "released fine-tuning code's.")]
-public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>
+                Source = "Shi et al. 2025, Table 5, small: the paper gives no settings for the released mini size, so it uses those "
+                        + "of the nearest size" + KronosRecipe.Source)]
+[PaperOptimizer(OptimizerKind.AdamW, Component = KronosRecipe.Tokenizer, LearningRate = 2e-4, WeightDecay = 0.1,
+                MaxGradientNorm = 2.0,
+                Source = "The released finetune/config.py and train_tokenizer.py: AdamW at 2e-4 with weight decay 0.1 and a "
+                        + "gradient limit of 2.0. The paper states no optimizer settings for the tokenizer.")]
+public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>, IPaperOptimizerVariant
 {
     private const int DefaultSeed = 42;
 
     // Added to the standard deviation, as in the released code.
     private const double DeviationOffset = 1e-5;
 
-    // The released fine-tuning code limits the tokenizer's gradients to 2 and the forecaster's to 3.
-    private const double TokenizerGradientLimit = 2.0;
+    // The released fine-tuning code's limit for the forecaster; the tokenizer's recipe states its own.
     private const double ForecasterGradientLimit = 3.0;
 
     private const int CalendarColumns = KronosTokenEmbeddingLayer<T>.CalendarColumns;
@@ -137,6 +158,9 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     public override int MaxPredictionHorizon => _options.ForecastHorizon;
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <summary>The size whose row of the paper's Table 5 sets the default optimizer.</summary>
+    string? IPaperOptimizerVariant.PaperOptimizerVariant => _options.ModelSize.ToString();
 
     private protected override bool ForwardIsLayerChain => false;
 
@@ -209,9 +233,9 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         _useNativeMode = true;
         _lossFunction = lossFunction;
         _optimizer = optimizer ?? CreateRecipeOptimizer();
-        _tokenizerOptimizer = optimizer ?? CreateRecipeOptimizer();
-        if (optimizer is null && _tokenizerOptimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> stage)
-            stage.MaxGradientNorm = TokenizerGradientLimit;
+        _tokenizerOptimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, KronosRecipe.Tokenizer)
+            ?? _optimizer;
         InitializeLayers();
     }
 
@@ -238,6 +262,19 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         }
 
         Layers.Add(new KronosOutputLayer<T>(width, coarse, fine));
+    }
+
+    /// <summary>Loads the released tokenizer and forecaster checkpoints, whose sizes the options must match.</summary>
+    internal void LoadPublishedWeights(ModelLoading.TorchTensorSource tokenizer, ModelLoading.TorchTensorSource forecaster)
+    {
+        PublishedDecoderWeights.Load(tokenizer,
+            PublishedDecoderWeights.KronosTokenizer(_options.TokenizerEncoderLayers, _options.TokenizerDecoderLayers),
+            Tokenizer.ReferenceParameters());
+        PublishedDecoderWeights.Load(forecaster,
+            PublishedDecoderWeights.KronosForecaster(_options.NumLayers, _options.UseTimeFeatures),
+            Embedding.ReferenceParameters()
+                .Concat(Layers.OfType<RotaryDecoderBlockLayer<T>>().SelectMany(block => block.ReferenceParameters()))
+                .Concat(Output.ReferenceParameters()));
     }
 
     #endregion
@@ -377,6 +414,8 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
                 + $"({_options.TokenizerTrainingSteps}) steps in total, or lower {nameof(KronosOptions<T>.TokenizerTrainingSteps)}.");
 
         using var noGrad = new NoGradScope<T>();
+        // The caller's arena keeps every buffer until the call returns; sampling makes many that are dead after one step.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var (candles, calendar) = ReadInput(input, horizon);
         var (mean, deviation) = Statistics(candles);
         int batch = candles.Shape[0], features = candles.Shape[2], samples = _options.NumSamples;
@@ -411,22 +450,50 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         var embedding = Embedding;
         var output = Output;
 
+        // One row per series until the first draw: the paths share their history.
         var (coarse, fine) = tokenizer.Codes(tokenizer.Encode(candles));
-        coarse = PerSample(coarse, samples);
-        fine = PerSample(fine, samples);
-        if (calendar is not null) calendar = PerSample(calendar, samples);
-
         var random = Enumerable.Range(0, batch)
             .Select(_ => RandomHelper.CreateSeededRandom(_options.Seed ?? DefaultSeed)).ToArray();
+        var blocks = Layers.Skip(2).Take(Layers.Count - 3).OfType<RotaryDecoderBlockLayer<T>>().ToArray();
+        // Layers given by the caller have no cache; they run over the whole window at every step.
+        var session = blocks.Length > 0 && blocks.Length == Layers.Count - 3
+            ? new RotaryDecodeSession<T>(blocks, Math.Min(window, history + horizon))
+            : null;
+        var steps = new StepWindow(window, _options.ContextStride);
+        var dependency = new AttentionCache<T>();
         for (int step = 0; step < horizon; step++)
         {
-            int length = history + step, kept = Math.Min(length, window), first = length - kept;
-            var states = States(
-                Window(coarse, first, kept), Window(fine, first, kept),
-                calendar is null ? null : Window(calendar, first, kept));
-            var next = Draw(output.CoarseLogits(Engine.TensorNarrow(states, 1, kept - 1, 1).Contiguous()), random);
-            var conditioned = output.Condition(states, embedding.EmbedCoarse(next), queryLast: true);
-            var nextFine = Draw(output.FineLogits(conditioned), random);
+            int length = history + step;
+            steps.Advance(length);
+            bool onlyNew = session is not null && steps.Continues;
+            int from = onlyNew ? length - 1 : steps.Start, count = length - from;
+            if (!onlyNew) dependency = new AttentionCache<T>();
+            var hidden = embedding.Embed(
+                Window(coarse, from, count), Window(fine, from, count), calendar is null ? null : Window(calendar, from, count));
+            if (session is not null)
+            {
+                hidden = session.Run(hidden, steps);
+            }
+            else
+            {
+                for (int i = 2; i < Layers.Count - 1; i++) hidden = Layers[i].Forward(hidden);
+            }
+
+            var states = output.Normalize(hidden);
+            output.Remember(states, dependency);
+            var last = Window(states, count - 1, 1);
+            if (step == 0)
+            {
+                session?.Repeat(batch, samples);
+                dependency.Repeat(batch, samples);
+                last = PerSample(last, samples);
+                coarse = PerSample(coarse, samples);
+                fine = PerSample(fine, samples);
+                if (calendar is not null) calendar = PerSample(calendar, samples);
+            }
+
+            var next = Draw(output.CoarseLogits(last), random);
+            var nextFine = Draw(output.FineLogits(output.ConditionNext(last, embedding.EmbedCoarse(next), dependency)), random);
             coarse = Engine.TensorConcatenate(new[] { coarse, next }, 1);
             fine = Engine.TensorConcatenate(new[] { fine, nextFine }, 1);
         }
@@ -707,7 +774,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     {
         var output = Output;
         var states = States(data[0], data[1], data.Count > 5 ? data[5] : null);
-        var conditioned = output.Condition(states, Embedding.EmbedCoarse(data[4]), queryLast: false);
+        var conditioned = output.Condition(states, Embedding.EmbedCoarse(data[4]));
         return Engine.TensorMultiplyScalar(
             Engine.TensorAdd(output.CoarseLoss(states, data[2]), output.FineLoss(conditioned, data[3])), NumOps.FromDouble(0.5));
     }
@@ -725,7 +792,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         var candles = Window(Normalize(history, mean, deviation), length - kept, kept);
         var (coarse, fine) = Tokenizer.Codes(Tokenizer.Encode(candles));
         var states = States(coarse, fine, calendar is null ? null : Window(calendar, length - kept, kept));
-        var conditioned = Output.Condition(states, Embedding.EmbedCoarse(coarse), queryLast: false);
+        var conditioned = Output.Condition(states, Embedding.EmbedCoarse(coarse));
         var logits = Engine.TensorConcatenate(new[] { Output.CoarseLogits(states), Output.FineLogits(conditioned) }, 1);
         return Engine.Reshape(logits, new[] { coarse.Shape[0], kept, logits.Shape[1] });
     }
@@ -770,6 +837,7 @@ public partial class Kronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
             { "CoarseBits", _options.CoarseBits },
             { "FineBits", _options.FineBits },
             { "NumSamples", _options.NumSamples },
+            { "ContextStride", _options.ContextStride },
             { "ModelSize", _options.ModelSize.ToString() },
             { "TokenizerSteps", _tokenizerSteps },
             { "ForecasterSteps", _forecasterSteps },

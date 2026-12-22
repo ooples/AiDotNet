@@ -3453,12 +3453,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 startEpoch,
                 cursorSamplesInEpoch,
                 globalStep);
-            // As on the in-memory path: a run that ends before a phased model's last phase fails here. A distributed run
-            // splits the samples between ranks, so its step count is not known from the loader.
-            if (distBackend is null && _model is NeuralNetworks.NeuralNetworkBase<T> phasedNetwork
+            // As on the in-memory path: a run that ends before a phased model's last phase fails here. The ranks of a
+            // distributed run share every batch, so its size is the sum over the ranks; reading it is a collective call that
+            // every rank makes here, and all of them reach the same verdict.
+            if (_model is NeuralNetworks.NeuralNetworkBase<T> { IsInPreparatoryTrainingPhase: true } phasedNetwork
                 && rawLoader.SampleCount > 0 && rawLoader.BatchSize > 0)
             {
-                long microBatches = ((long)rawLoader.SampleCount + rawLoader.BatchSize - 1) / rawLoader.BatchSize;
+                long samplesPerBatch = distLoader?.GlobalBatchSize ?? rawLoader.BatchSize;
+                long microBatches = (rawLoader.SampleCount + samplesPerBatch - 1) / samplesPerBatch;
                 long accumulation = Math.Max(1, gradientAccumulationSteps);
                 long plannedSteps = (long)Math.Max(0, epochs - startEpoch) * ((microBatches + accumulation - 1) / accumulation);
                 if (streamingOptions?.MaxSteps is long plannedLimit)

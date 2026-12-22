@@ -30485,6 +30485,8 @@ AiDotNet.Models.Options.KronosOptions<T>.TopK.get -> int
 AiDotNet.Models.Options.KronosOptions<T>.TopK.set -> void
 AiDotNet.Models.Options.KronosOptions<T>.InputClip.get -> double
 AiDotNet.Models.Options.KronosOptions<T>.InputClip.set -> void
+AiDotNet.Models.Options.KronosOptions<T>.ContextStride.get -> int
+AiDotNet.Models.Options.KronosOptions<T>.ContextStride.set -> void
 AiDotNet.Models.Options.KronosOptions<T>.CoarseBits.get -> int
 AiDotNet.Models.Options.KronosOptions<T>.CoarseBits.set -> void
 AiDotNet.Models.Options.KronosOptions<T>.FineBits.get -> int

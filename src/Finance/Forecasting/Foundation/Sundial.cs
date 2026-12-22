@@ -207,6 +207,18 @@ public partial class Sundial<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
             _options.PredictionLength, width, _options.FlowLossDimension ?? width, _options.FlowLossDepth));
     }
 
+    /// <summary>Loads the released checkpoint, whose sizes the options must match.</summary>
+    internal void LoadPublishedWeights(ModelLoading.TorchTensorSource source)
+        => PublishedDecoderWeights.Load(source, PublishedDecoderWeights.Sundial(_options.NumLayers, _options.FlowLossDepth),
+            Layers.SelectMany(layer => layer switch
+            {
+                SundialPatchEmbeddingLayer<T> embedding => embedding.ReferenceParameters(),
+                RotaryDecoderBlockLayer<T> block => block.ReferenceParameters(),
+                DecoderNormLayer<T> norm => norm.ReferenceParameters(),
+                SundialFlowNetworkLayer<T> network => network.ReferenceParameters(),
+                _ => throw new InvalidOperationException("A Sundial with layers given by the caller cannot load the released checkpoint."),
+            }));
+
     #endregion
 
     #region Forecasting
@@ -259,6 +271,8 @@ public partial class Sundial<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         double[] levels = quantiles is { Length: > 0 } ? quantiles : new[] { 0.5 };
         ForecastQuantiles<T>.ValidateLevels(levels);
         using var noGrad = new NoGradScope<T>();
+        // The caller's arena keeps every buffer until the call returns; sampling makes many that are dead after one step.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         var series = SeriesRows(history, nameof(history));
         var (mean, deviation) = Statistics(series);
         // The released code continues from torch's median, which for an even number of paths is the lower of the middle two.

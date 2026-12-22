@@ -15,6 +15,8 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public abstract class TimeSeriesFoundationModelOptions : ModelOptions
 {
+    private double? _dropoutRate;
+
     /// <summary>Initializes the shared settings; each model's options assign its published dropout rate.</summary>
     protected TimeSeriesFoundationModelOptions()
     {
@@ -25,7 +27,7 @@ public abstract class TimeSeriesFoundationModelOptions : ModelOptions
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     protected TimeSeriesFoundationModelOptions(TimeSeriesFoundationModelOptions other) : base(other)
     {
-        DropoutRate = other.DropoutRate;
+        _dropoutRate = other._dropoutRate;
     }
 
     /// <summary>
@@ -36,7 +38,14 @@ public abstract class TimeSeriesFoundationModelOptions : ModelOptions
     /// <para><b>For Beginners:</b> Dropout switches off a random part of the network at each training step, which keeps it
     /// from memorizing the training data. 0.1 switches off a tenth.</para>
     /// </remarks>
-    public double DropoutRate { get; set; }
+    public double DropoutRate
+    {
+        get => _dropoutRate ?? PublishedDropoutRate;
+        set => _dropoutRate = value;
+    }
+
+    /// <summary>The dropout rate while none is assigned, for models whose published rate depends on their size.</summary>
+    private protected virtual double PublishedDropoutRate => 0.0;
 
     /// <summary>
     /// Checks the settings, throwing when one is out of range. Derived options override it to check their own settings

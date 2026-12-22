@@ -117,16 +117,27 @@ internal sealed class RotaryTables<T>
     }
 
     /// <summary>Rotates <c>[rows, length, headDimension]</c> by position.</summary>
-    public Tensor<T> Rotate(Tensor<T> x)
+    public Tensor<T> Rotate(Tensor<T> x, int first = 0)
     {
         var engine = AiDotNetEngine.Current;
-        int half = x.Shape[2] / 2;
+        int steps = x.Shape[1], half = x.Shape[2] / 2;
+        bool whole = steps == Length;
+        var cos = whole ? Cos : engine.TensorNarrow(Cos, 1, first, steps).Contiguous();
+        var sin = whole ? Sin : engine.TensorNarrow(Sin, 1, first, steps).Contiguous();
         var turned = engine.TensorConcatenate(new[]
         {
             engine.TensorNegate(engine.TensorNarrow(x, 2, half, half)),
             engine.TensorNarrow(x, 2, 0, half),
         }, 2);
-        return engine.TensorAdd(engine.TensorMultiply(x, Cos), engine.TensorMultiply(turned, Sin));
+        return engine.TensorAdd(engine.TensorMultiply(x, cos), engine.TensorMultiply(turned, sin));
+    }
+
+    /// <summary>The causal mask of the first <paramref name="steps"/> positions.</summary>
+    public Tensor<T> MaskOf(int steps)
+    {
+        if (steps == Length) return CausalMask;
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorNarrow(engine.TensorNarrow(CausalMask, 1, 0, steps), 2, 0, steps).Contiguous();
     }
 }
 
@@ -232,45 +243,77 @@ internal sealed partial class RotaryAttentionLayer<T> : LayerBase<T>
     {
         if (queries.Rank != 3 || context.Rank != 3)
             throw new ArgumentException($"Attention expects [batch, length, {_modelDimension}] tensors.");
-        int batch = queries.Shape[0], length = queries.Shape[1], source = context.Shape[1];
-        int headDimension = _modelDimension / _numHeads, rows = batch * _numHeads;
-        if ((rotate || causal) && length != source)
+        int length = queries.Shape[1];
+        if ((rotate || causal) && length != context.Shape[1])
             throw new ArgumentException("Rotary and causal attention need as many queries as keys.");
-
-        Tensor<T> Heads(Tensor<T> x, Tensor<T> weights, Tensor<T> bias, int steps)
-            => Engine.Reshape(
-                Engine.TensorPermute(
-                    Engine.Reshape(DecoderOps<T>.Linear(x, weights, bias), new[] { batch, steps, _numHeads, headDimension }),
-                    new[] { 0, 2, 1, 3 }),
-                new[] { rows, steps, headDimension });
-
-        var q = Heads(queries, _queryWeights, _queryBias, length);
-        var k = Heads(context, _keyWeights, _keyBias, source);
-        var v = Heads(context, _valueWeights, _valueBias, source);
-
         RotaryTables<T>? tables = null;
         if (rotate || causal)
         {
             tables = _tables;
             if (tables is null || tables.Length != length)
-                _tables = tables = RotaryTables<T>.Build(length, headDimension);
+                _tables = tables = RotaryTables<T>.Build(length, _modelDimension / _numHeads);
         }
 
-        if (rotate && tables is not null)
-        {
-            q = tables.Rotate(q);
-            k = tables.Rotate(k);
-        }
+        var rotary = rotate ? tables : null;
+        var (keys, values) = KeysAndValues(context, rotary, 0);
+        return Read(queries, keys, values, rotary, 0, causal ? tables?.CausalMask : null);
+    }
 
+    /// <summary>
+    /// Causal rotary self-attention of the positions that follow the cached ones: all of them into an empty cache, then one at
+    /// a time. The result equals the last rows of <see cref="Attend"/> over the whole sequence.
+    /// </summary>
+    internal Tensor<T> Continue(Tensor<T> input, RotaryTables<T> tables, AttentionCache<T> cache)
+    {
+        int first = cache.Length, length = input.Shape[1];
+        if (first > 0 && length != 1)
+            throw new ArgumentException("A filled attention cache continues by one position at a time.", nameof(input));
+        Remember(input, tables, cache);
+        // One new position may read everything before it, so only the first call needs the mask.
+        return Read(input, cache.Keys, cache.Values, tables, first, length > 1 ? tables.MaskOf(length) : null);
+    }
+
+    /// <summary>Adds the keys and values of <paramref name="context"/> to the cache; no rotation when the tables are null.</summary>
+    internal void Remember(Tensor<T> context, RotaryTables<T>? tables, AttentionCache<T> cache)
+    {
+        var (keys, values) = KeysAndValues(context, tables, cache.Length);
+        cache.Append(keys, values);
+    }
+
+    /// <summary>Attends from <paramref name="queries"/> to everything in the cache, without positions or a mask.</summary>
+    internal Tensor<T> Recall(Tensor<T> queries, AttentionCache<T> cache) => Read(queries, cache.Keys, cache.Values, null, 0, null);
+
+    private Tensor<T> Heads(Tensor<T> x, Tensor<T> weights, Tensor<T> bias)
+    {
+        int batch = x.Shape[0], steps = x.Shape[1], headDimension = _modelDimension / _numHeads;
+        return Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(DecoderOps<T>.Linear(x, weights, bias), new[] { batch, steps, _numHeads, headDimension }),
+                new[] { 0, 2, 1, 3 }),
+            new[] { batch * _numHeads, steps, headDimension });
+    }
+
+    private (Tensor<T> Keys, Tensor<T> Values) KeysAndValues(Tensor<T> context, RotaryTables<T>? tables, int first)
+    {
+        var keys = Heads(context, _keyWeights, _keyBias);
+        return (tables is null ? keys : tables.Rotate(keys, first), Heads(context, _valueWeights, _valueBias));
+    }
+
+    private Tensor<T> Read(
+        Tensor<T> queries, Tensor<T> keys, Tensor<T> values, RotaryTables<T>? tables, int first, Tensor<T>? mask)
+    {
+        int batch = queries.Shape[0], length = queries.Shape[1], headDimension = _modelDimension / _numHeads;
+        var q = Heads(queries, _queryWeights, _queryBias);
+        if (tables is not null) q = tables.Rotate(q, first);
         var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorBatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })),
+            Engine.TensorBatchMatMul(q, Engine.TensorPermute(keys, new[] { 0, 2, 1 })),
             NumOps.FromDouble(1.0 / Math.Sqrt(headDimension)));
-        if (causal && tables is not null) scores = Engine.TensorAdd(scores, tables.CausalMask);
+        if (mask is not null) scores = Engine.TensorAdd(scores, mask);
 
         var weights = _weightDropoutLayer.Forward(Engine.Softmax(scores, -1));
         var attended = Engine.Reshape(
             Engine.TensorPermute(
-                Engine.Reshape(Engine.TensorBatchMatMul(weights, v), new[] { batch, _numHeads, length, headDimension }),
+                Engine.Reshape(Engine.TensorBatchMatMul(weights, values), new[] { batch, _numHeads, length, headDimension }),
                 new[] { 0, 2, 1, 3 }),
             new[] { batch, length, _modelDimension });
         return _outputDropoutLayer.Forward(
@@ -407,9 +450,18 @@ internal sealed partial class RotaryDecoderBlockLayer<T> : LayerBase<T>
             ? Engine.RMSNorm(x, scale, NormEpsilon, out _)
             : Engine.LayerNorm(x, scale, _normShifts[index], NormEpsilon, out _, out _);
 
-    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    protected override Tensor<T> ForwardTraced(Tensor<T> input) => Run(input, _attention.Forward);
+
+    /// <summary>The block's output for the positions that follow the cached ones.</summary>
+    internal Tensor<T> Continue(Tensor<T> input, RotaryTables<T> tables, AttentionCache<T> cache)
+        => Run(input, normalized => _attention.Continue(normalized, tables, cache));
+
+    /// <summary>The width of one attention head, which the rotary tables are built for.</summary>
+    internal int HeadDimension => _modelDimension / _numHeads;
+
+    private Tensor<T> Run(Tensor<T> input, Func<Tensor<T>, Tensor<T>> attend)
     {
-        var hidden = Engine.TensorAdd(input, _attention.Forward(Normalize(input, _attentionNormScale, 0)));
+        var hidden = Engine.TensorAdd(input, attend(Normalize(input, _attentionNormScale, 0)));
         var normalized = Normalize(hidden, _feedForwardNormScale, 1);
         var gated = Engine.TensorMultiply(
             Engine.Swish(DecoderOps<T>.Linear(normalized, _gateWeights, null)),

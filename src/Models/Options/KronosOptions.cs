@@ -31,14 +31,17 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
     private int? _numLayers;
     private int? _numHeads;
     private int? _intermediateSize;
+    private double? _attentionDropoutRate;
+    private double? _tokenDropoutRate;
 
     /// <summary>
     /// Initializes the options with the published base model's settings.
     /// </summary>
     public KronosOptions()
     {
-        DropoutRate = 0.2;
     }
+
+    private protected override double PublishedDropoutRate => Published(0.2, 0.25, 0.2);
 
     /// <summary>
     /// Initializes the options by copying another instance.
@@ -55,6 +58,7 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         _numHeads = other._numHeads;
         _intermediateSize = other._intermediateSize;
         ForecastHorizon = other.ForecastHorizon;
+        ContextStride = other.ContextStride;
         NumCandlestickFeatures = other.NumCandlestickFeatures;
         NumSamples = other.NumSamples;
         Temperature = other.Temperature;
@@ -72,8 +76,8 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         SampleEntropyWeight = other.SampleEntropyWeight;
         CodebookEntropyWeight = other.CodebookEntropyWeight;
         EntropyScale = other.EntropyScale;
-        AttentionDropoutRate = other.AttentionDropoutRate;
-        TokenDropoutRate = other.TokenDropoutRate;
+        _attentionDropoutRate = other._attentionDropoutRate;
+        _tokenDropoutRate = other._tokenDropoutRate;
         UseTimeFeatures = other.UseTimeFeatures;
         TokenizerTrainingSteps = other.TokenizerTrainingSteps;
     }
@@ -85,7 +89,7 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// It decides <see cref="ContextLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/>,
     /// <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A value you set yourself is kept, whichever is set first.
-    /// Dropout rates do not follow the size.
+    /// The dropout rates and the default optimizer's learning rate and weight decay follow it too.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown for a size Kronos is not released in.</exception>
     [OptionBehaviourExempt("It only supplies dimensions left unset; a quick test sets them all, because the released sizes have millions of parameters.")]
@@ -100,7 +104,7 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         }
     }
 
-    private int Published(int mini, int small, int middle) => _modelSize switch
+    private TValue Published<TValue>(TValue mini, TValue small, TValue middle) => _modelSize switch
     {
         FoundationModelSize.Mini => mini,
         FoundationModelSize.Small => small,
@@ -117,6 +121,24 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         get => _contextLength ?? Published(2048, 512, 512);
         set => _contextLength = value;
     }
+
+    /// <summary>
+    /// Gets or sets how many of the oldest candles are dropped at once when the context is full.
+    /// </summary>
+    /// <value>
+    /// Defaults to 1, as in the released code. It must be smaller than <see cref="ContextLength"/>, or 1.
+    /// </value>
+    /// <remarks>
+    /// <para>
+    /// Forecasting reads its own forecasts back, so a long horizon fills the context. Each drop makes the model read the whole
+    /// context again; the steps between two drops reuse the work of the step before. At a value of k one step in k reads it
+    /// again, and a step may see up to k - 1 fewer candles.
+    /// </para>
+    /// <para><b>For Beginners:</b> Raise it when long forecasts are slow, for example to 64. The forecast changes slightly,
+    /// because the model sees a little less history at some steps. It makes no difference while the history and the forecast
+    /// together fit in the context.</para>
+    /// </remarks>
+    public int ContextStride { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the forecast horizon: the candles a forecast returns.
@@ -289,16 +311,25 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the dropout rate on the forecaster's attention weights.
     /// </summary>
-    /// <value>Defaults to 0. <c>DropoutRate</c> covers the feed-forward and residual dropout.</value>
+    /// <value>Defaults to 0.1 for the small size and to 0 for the others. <c>DropoutRate</c> covers the feed-forward and residual
+    /// dropout; it defaults to 0.25 for the small size and to 0.2 for the others.</value>
     [PaperDefault(0.0, Source = "Table 5, base")]
-    public double AttentionDropoutRate { get; set; }
+    public double AttentionDropoutRate
+    {
+        get => _attentionDropoutRate ?? Published(0.0, 0.1, 0.0);
+        set => _attentionDropoutRate = value;
+    }
 
     /// <summary>
     /// Gets or sets the dropout rate on the token embeddings.
     /// </summary>
-    /// <value>Defaults to 0.</value>
+    /// <value>Defaults to 0.1 for the small size and to 0 for the others.</value>
     [PaperDefault(0.0, Source = "Table 5, base")]
-    public double TokenDropoutRate { get; set; }
+    public double TokenDropoutRate
+    {
+        get => _tokenDropoutRate ?? Published(0.0, 0.1, 0.0);
+        set => _tokenDropoutRate = value;
+    }
 
     /// <summary>
     /// Gets or sets whether the forecaster has embeddings for the minute, hour, weekday, day and month.
@@ -347,6 +378,9 @@ public class KronosOptions<T> : TimeSeriesFoundationModelOptions
         RequirePositive(TokenizerDecoderLayers, nameof(TokenizerDecoderLayers));
         RequireRange(CoarseBits, 1, 16, nameof(CoarseBits));
         RequireRange(FineBits, 1, 16, nameof(FineBits));
+        if (ContextStride < 1 || (ContextStride > 1 && ContextStride >= ContextLength))
+            throw new ArgumentOutOfRangeException(
+                nameof(ContextStride), ContextStride, $"ContextStride must be at least 1 and smaller than ContextLength ({ContextLength}).");
         if (TopK < 0) throw new ArgumentOutOfRangeException(nameof(TopK), TopK, "TopK must be zero (off) or positive.");
         if (!(Temperature > 0.0) || double.IsInfinity(Temperature))
             throw new ArgumentOutOfRangeException(nameof(Temperature), Temperature, "The temperature must be positive and finite.");

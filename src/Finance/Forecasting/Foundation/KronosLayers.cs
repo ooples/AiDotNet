@@ -471,20 +471,21 @@ internal sealed partial class KronosOutputLayer<T> : LayerBase<T>, IShapeContrac
     internal Tensor<T> Normalize(Tensor<T> hidden) => Norm(hidden, _hiddenNorm);
 
     /// <summary>
-    /// The input of the fine head: normalized states plus what the coarse code's embedding attends to.
+    /// The input of the fine head while training: normalized states <c>[batch, length, d]</c> plus what each coarse code's
+    /// embedding attends to, which is the states up to its own, with rotary positions.
     /// </summary>
-    /// <param name="states">Normalized states <c>[batch, length, d]</c>.</param>
-    /// <param name="coarseEmbedding">One embedding per state, or a single one per row when only the next candle is needed.</param>
-    /// <param name="queryLast">
-    /// True while sampling. The released code then queries with one coarse code, which gives that query and every key
-    /// position 0 and no mask; while training each code only sees the states before it, with rotary positions.
-    /// </param>
-    internal Tensor<T> Condition(Tensor<T> states, Tensor<T> coarseEmbedding, bool queryLast)
-    {
-        var attended = _dependency.Attend(coarseEmbedding, states, rotate: !queryLast, causal: !queryLast);
-        var basis = queryLast ? Engine.TensorNarrow(states, 1, states.Shape[1] - 1, 1) : states;
-        return Norm(Engine.TensorAdd(basis, attended), _dependencyNorm);
-    }
+    internal Tensor<T> Condition(Tensor<T> states, Tensor<T> coarseEmbedding)
+        => Norm(Engine.TensorAdd(states, _dependency.Attend(coarseEmbedding, states, rotate: true, causal: true)), _dependencyNorm);
+
+    /// <summary>Adds normalized states to what <see cref="ConditionNext"/> attends to.</summary>
+    internal void Remember(Tensor<T> states, AttentionCache<T> cache) => _dependency.Remember(states, null, cache);
+
+    /// <summary>
+    /// The input of the fine head while sampling, for the newest state <c>[batch, 1, d]</c> and its drawn coarse code. The
+    /// released code then queries with one coarse code, which gives that query and every key position 0 and no mask.
+    /// </summary>
+    internal Tensor<T> ConditionNext(Tensor<T> state, Tensor<T> coarseEmbedding, AttentionCache<T> cache)
+        => Norm(Engine.TensorAdd(state, _dependency.Recall(coarseEmbedding, cache)), _dependencyNorm);
 
     /// <summary>Logits <c>[rows, codes]</c> of the coarse code, for states <c>[..., d]</c>.</summary>
     internal Tensor<T> CoarseLogits(Tensor<T> states) => Logits(Rows(states), _coarseWeights, _coarseBias);
@@ -518,7 +519,7 @@ internal sealed partial class KronosOutputLayer<T> : LayerBase<T>, IShapeContrac
         if (input.Rank != 3 || input.Shape[2] != 2 * _modelDimension)
             throw new ArgumentException($"The output layer reads [batch, length, {2 * _modelDimension}] states with coarse embeddings.", nameof(input));
         var states = Normalize(Engine.TensorNarrow(input, 2, 0, _modelDimension));
-        var conditioned = Condition(states, Engine.TensorNarrow(input, 2, _modelDimension, _modelDimension), queryLast: false);
+        var conditioned = Condition(states, Engine.TensorNarrow(input, 2, _modelDimension, _modelDimension));
         return Engine.Reshape(
             Engine.TensorConcatenate(new[] { CoarseLogits(states), FineLogits(conditioned) }, 1),
             new[] { input.Shape[0], input.Shape[1], _coarseCodes + _fineCodes });
