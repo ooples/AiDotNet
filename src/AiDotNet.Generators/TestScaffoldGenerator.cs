@@ -1245,7 +1245,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // so both endpoints measure the same objective across the LayerNorm updates.
             { "VisionTS", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
 
-            // MarbleNet inserts a DropoutLayer after every one of its fifteen separable sub-blocks. On one fixed pair its
+            // MarbleNet inserts a DropoutLayer after every sub-block. On one fixed pair its
             // training-mode loss read 0.760, 0.792, 0.997, 0.582 ... 1.166 over twelve steps - one draw per fresh mask -
             // while the evaluation loss at the same weights fell 0.3263, 0.3243, 0.3224 ... 0.3194. Same remedy as above.
             { "MarbleNet", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
@@ -13917,6 +13917,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumPropagationBranches = 4, BlocksPerBranch = 1, ScaleFactor = 2, " +
                     "ReconstructionChannels = 8, Seed = 1234 })";
             }
+            else if (model.ClassName == "CREPE" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // CREPE (Kim et al. 2018) reads raw 1024-sample frames. Capacity multiplier 1 keeps all six
+                // convolutions at their published widths and strides with 32, 4, 4, 4, 8 and 16 filters.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 1024, outputSize: 360), " +
+                    "new AiDotNet.Audio.MusicAnalysis.CREPEOptions { CapacityMultiplier = 1 })";
+            }
             else if (model.ClassName == "ConvTasNet" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.Enhancement.", System.StringComparison.Ordinal))
             {
@@ -17677,6 +17688,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // overstates recurrent work while violating the public streaming input contract.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 512 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1 };");
+            }
+            else if (model.ClassName == "MarbleNet")
+            {
+                // NeMo's layout: 64 MFCCs over 32 frames to background and speech logits.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2 };");
+            }
+            else if (model.ClassName == "CREPE")
+            {
+                // One 1024-sample frame to 360 pitch saliences; see the constructor pin above.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1024 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 360 };");
             }
             else if (model.ClassName == "AVHuBERT")
             {

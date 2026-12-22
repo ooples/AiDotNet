@@ -62,9 +62,10 @@ public class CREPEOptions : ModelOptions
     public int NumBins { get; set; } = 360;
 
     /// <summary>
-    /// Gets or sets the minimum frequency in Hz (C1).
+    /// Gets or sets the frequency of the first pitch bin in Hz. The published weights place it at 10 * 2^(1997.38 / 1200),
+    /// just below C1.
     /// </summary>
-    public double MinFrequency { get; set; } = 32.70;
+    public double MinFrequency { get; set; } = 31.7;
 
     /// <summary>
     /// Gets or sets the maximum frequency in Hz (B7).

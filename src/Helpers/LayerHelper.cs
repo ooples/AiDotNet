@@ -20203,9 +20203,9 @@ public static partial class LayerHelper<T>
     /// CREPE architecture (Kim et al., 2018):
     /// </para>
     /// <list type="bullet">
-    /// <item><description>6 convolutional layers with decreasing kernel sizes</description></item>
-    /// <item><description>Max-pooling and batch normalization after each conv</description></item>
-    /// <item><description>Final dense layer producing 360-bin pitch distribution</description></item>
+    /// <item><description>Six convolutions over the raw waveform, the first 512 samples wide with stride 4, the rest 64 wide</description></item>
+    /// <item><description>ReLU, batch normalization, max pooling by two and dropout after each</description></item>
+    /// <item><description>A dense layer with a sigmoid per pitch bin (360 bins of 20 cents)</description></item>
     /// </list>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultCREPELayers(
@@ -20214,24 +20214,22 @@ public static partial class LayerHelper<T>
         int numBins = 360,
         double dropoutRate = 0.25)
     {
-        IActivationFunction<T> reluActivation = new ReLUActivation<T>();
-        IActivationFunction<T> identityActivation = new IdentityActivation<T>();
-
-        // CREPE has 6 conv layers with filters [1C, 2C, 3C, 4C, 5C, 6C] where C=capacity
-        int[] filterMultipliers = [1, 2, 3, 4, 5, 6];
-        int prevDim = frameSize;
-
-        for (int i = 0; i < filterMultipliers.Length; i++)
+        // crepe/core.py: filters [32, 4, 4, 4, 8, 16] x capacity, widths [512, 64 x 5], stride 4 then 1. The frame ends
+        // up 4 * 2^6 = 256 times shorter.
+        if (frameSize < 256)
+            throw new ArgumentOutOfRangeException(nameof(frameSize), "CREPE needs frames of at least 256 samples.");
+        int[] filters = [32, 4, 4, 4, 8, 16];
+        int channels = 1;
+        for (int i = 0; i < filters.Length; i++)
         {
-            int filters = filterMultipliers[i] * capacityMultiplier;
-            yield return new DenseLayer<T>(filters, reluActivation);
-            yield return new BatchNormalizationLayer<T>();
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            prevDim = filters;
+            int output = filters[i] * capacityMultiplier;
+            yield return new AiDotNet.Audio.MusicAnalysis.CREPEConvBlockLayer<T>(
+                channels, output, kernelSize: i == 0 ? 512 : 64, stride: i == 0 ? 4 : 1, dropoutRate: dropoutRate,
+                flatten: i == filters.Length - 1);
+            channels = output;
         }
 
-        // Final dense layer -> 360 pitch bins
-        yield return new DenseLayer<T>(numBins, identityActivation);
+        yield return new DenseLayer<T>(numBins, (IActivationFunction<T>)new SigmoidActivation<T>());
     }
 
     /// <summary>
@@ -21616,39 +21614,35 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for MarbleNet separable convolutional VAD (NVIDIA NeMo).
-    /// Mel features + separable conv blocks + binary classification.
+    /// Creates layers for MarbleNet separable convolutional VAD (NVIDIA NeMo's <c>marblenet_3x2x64</c>) over MFCCs
+    /// <c>[batch, numMels, time]</c>, ending in background and speech logits.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultMarbleNetLayers(
         int numMels = 64, int initialFilters = 128, int numBlocks = 3,
         int subBlocksPerBlock = 5, double dropoutRate = 0.1)
+        => CreateMarbleNetLayers(numMels, initialFilters, numBlocks, subBlocksPerBlock, kernelSize: 11, dropoutRate);
+
+    internal static IEnumerable<ILayer<T>> CreateMarbleNetLayers(
+        int numMels, int initialFilters, int numBlocks, int subBlocksPerBlock, int kernelSize, double dropoutRate)
     {
-        var reluActivation = (IActivationFunction<T>)new ReLUActivation<T>();
-        var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
+        AiDotNet.Audio.VoiceActivity.MarbleNetBlockLayer<T> Block(int input, int output, int kernel, int repeat = 1,
+            int dilation = 1, bool separable = true, bool residual = false, bool poolTime = false)
+            => new(input, output, kernel, repeat, dilation, separable, residual, dropoutRate, poolTime);
 
-        // Initial conv (prologue)
-        yield return new DenseLayer<T>(initialFilters, reluActivation);
-        // Sized explicitly: this BN follows a Dense over a [B, T, F] sequence, and a width-less BN resolves a
-        // rank-3 input as [C, H, W], taking the batch axis as its one channel and normalizing all B*T*F values
-        // with a single mean. With its width known it normalizes each of the F features over B*T.
-        yield return new BatchNormalizationLayer<T>(initialFilters);
-
-        // Jasper-style separable conv blocks
-        int filters = initialFilters;
-        for (int b = 0; b < numBlocks; b++)
+        // Jia et al. 2021, Table 1: Conv1, then B residual blocks of half its width with kernels 13, 15, 17, ...,
+        // Conv2 (kernel 29, dilation 2) and Conv3 (kernel 1), then the average over time and the classifier.
+        int width = Math.Max(1, initialFilters / 2);
+        yield return Block(numMels, initialFilters, kernelSize);
+        int channels = initialFilters;
+        for (int b = 1; b <= numBlocks; b++)
         {
-            for (int s = 0; s < subBlocksPerBlock; s++)
-            {
-                // Depth-wise + point-wise (simulated as FC pairs)
-                yield return new FullyConnectedLayer<T>(filters, reluActivation);
-                yield return new BatchNormalizationLayer<T>(filters);
-                if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-            }
+            yield return Block(channels, width, kernelSize + (2 * b), subBlocksPerBlock, residual: true);
+            channels = width;
         }
 
-        // Epilogue: reduce to binary classification
-        yield return new FullyConnectedLayer<T>(filters / 2, reluActivation);
-        yield return new FullyConnectedLayer<T>(1, identityActivation);
+        yield return Block(channels, initialFilters, 29, dilation: 2);
+        yield return Block(initialFilters, initialFilters, 1, separable: false, poolTime: true);
+        yield return new DenseLayer<T>(2, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
     #endregion
