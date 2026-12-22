@@ -292,12 +292,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // The network predicts [rows, outputs], so rank-1 targets become one column.
                 if (groupY.Rank == 1) groupY = groupY.Reshape(new[] { groupY.Shape[0], 1 });
                 network.Train(groupX, groupY);
-                if (stopsEarly) lossSum = AddLossScalars(lossSum, network.GetLastLoss());
+                lossSum = AddLossScalars(lossSum, network.GetLastLoss());
             }
+
+            T epochLoss = ops.Divide(lossSum, ops.FromDouble(groups.Length));
+            network.EndTrainingEpoch(epochLoss);
 
             // The training loss, not the validation rows: this path does not score the held-out groups.
             if (stopsEarly && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
-                    optimizer, epoch, () => ops.Divide(lossSum, ops.FromDouble(groups.Length))))
+                    optimizer, epoch, () => epochLoss))
             {
                 break;
             }
