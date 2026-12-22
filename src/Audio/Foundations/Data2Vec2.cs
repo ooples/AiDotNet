@@ -230,11 +230,11 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
         LoadTorchWeights(Engine, Network, Pretraining, read, audioEncoderLayers, decoder);
     }
 
-    internal static void LoadTorchWeights(IEngine engine, Wav2Vec2Network<T> network, Data2Vec2Pretraining<T> pretraining, Func<string, int[], double[]> read,
+    internal static void LoadTorchWeights(IEngine engine, Wav2Vec2Network<T> network, Data2Vec2Pretraining<T>? pretraining, Func<string, int[], double[]> read,
         int audioEncoderLayers, bool decoder)
     {
         const string Audio = "modality_encoders.AUDIO.";
-        int width = network.Configuration.HiddenSize, heads = network.Configuration.Heads, inner = pretraining.Configuration.DecoderWidth;
+        int width = network.Configuration.HiddenSize, heads = network.Configuration.Heads;
         string Block(string index)
         {
             int i = int.Parse(index, System.Globalization.CultureInfo.InvariantCulture);
@@ -275,6 +275,14 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
 
         if (network.DistanceScale is { } scale)
             AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(scale, 1, heads, read($"{Audio}alibi_scale", new[] { 1, 1, heads, 1, 1 }));
+        if (network.LeadingTokens is { } tokens)
+        {
+            int count = network.Configuration.LeadingTokens;
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(tokens, 1, count * width, read($"{Audio}extra_tokens", new[] { 1, count, width }));
+        }
+
+        if (pretraining is null) return;
+        int inner = pretraining.Configuration.DecoderWidth;
         for (int i = 0; decoder && i < pretraining.Decoder.Count; i++)
         {
             var parameters = pretraining.Decoder[i].GetTrainableParameters();
@@ -289,16 +297,7 @@ public partial class Data2Vec2<T> : AudioNeuralNetworkBase<T>, IAudioFoundationM
     }
 
     /// <summary>Waveforms <c>[B, S]</c>, each brought to mean 0 and variance 1 if the options say so.</summary>
-    private Tensor<T> Waveforms(Tensor<T> audio)
-    {
-        int batch = audio.Rank == 1 ? 1 : audio.Shape[0];
-        var x = Engine.Reshape(audio, new[] { batch, audio.Length / batch });
-        if (!_options.NormalizeWaveform) return x;
-        Tensor<T> Wide(Tensor<T> value) => Engine.TensorBroadcastTo(value, x._shape);
-        var centered = Engine.TensorSubtract(x, Wide(Engine.ReduceMean(x, new[] { 1 }, keepDims: true)));
-        var variance = Engine.ReduceMean(Engine.TensorMultiply(centered, centered), new[] { 1 }, keepDims: true);
-        return Engine.TensorDivide(centered, Wide(Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-5)))));
-    }
+    private Tensor<T> Waveforms(Tensor<T> audio) => Wav2Vec2Network<T>.Waveforms(Engine, audio, _options.NormalizeWaveform);
 
     private Tensor<T> Encode(Tensor<T> audio, bool training, List<Tensor<T>>? states = null)
         => Network.Contextualize(Network.LocalFeatures(Waveforms(audio)), null, training, _random, states: states);

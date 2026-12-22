@@ -30285,3 +30285,26 @@ AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.get -> int
 AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.set -> void
 AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.get -> int
 AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
+AiDotNet.Audio.Emotion.Emotion2Vec<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, int audioEncoderLayers = 4, bool head = true) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvChannels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvKernels.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.get -> int[]!
+AiDotNet.Audio.Emotion.Emotion2VecOptions.ConvStrides.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Emotion.Emotion2VecOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.get -> bool
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NormalizeWaveform.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.NumUtteranceTokens.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalGroups.set -> void
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.get -> int
+AiDotNet.Audio.Emotion.Emotion2VecOptions.PositionalKernelSize.set -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Emotion.Emotion2Vec<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void

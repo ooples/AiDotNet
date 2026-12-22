@@ -8478,15 +8478,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Emotion2Vec" && model.TypeParameterCount == 1)
             {
-                // Keep the native emotion2vec topology while bounding the
-                // generated audio fixture to a four-wide utterance embedding.
+                // The published network, narrower and with two layers. The 2,048 samples of the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 4, inputWidth: 16, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { NumMels = 4, TransformerDim = 4, " +
-                    "NumTransformerLayers = 1, NumAttentionHeads = 1, FeedForwardDim = 8, NumClasses = 4, " +
-                    "SampleRate = 16000, FftSize = 16, HopLength = 8, DropoutRate = 0.0 })";
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Emotion.Emotion2VecOptions { TransformerDim = 32, NumTransformerLayers = 2, NumAttentionHeads = 4, " +
+                    "FeedForwardDim = 64, NumUtteranceTokens = 2, NumClasses = 4, ConvChannels = new[] { 16, 16, 16, 16, 16, 16, 16 }, " +
+                    "EmotionLabels = new[] { \"angry\", \"happy\", \"neutral\", \"sad\" }, DropoutRate = 0.0, LayerDropRate = 0.0 })";
             }
             else if (model.ClassName == "MusicGenModel" && model.TypeParameterCount == 1)
             {

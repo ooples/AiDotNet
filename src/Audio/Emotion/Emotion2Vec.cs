@@ -5,6 +5,9 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.LossFunctions;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Audio.Classification;
@@ -58,6 +61,9 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     #region Fields
 
     private readonly Emotion2VecOptions _options;
+    private AiDotNet.Audio.Foundations.Wav2Vec2Network<T>? _network;
+    private DenseLayer<T>? _head;
+    private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
@@ -77,7 +83,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     /// Creates an emotion2vec model in ONNX inference mode.
     /// </summary>
     public Emotion2Vec(NeuralNetworkArchitecture<T> architecture, string modelPath, Emotion2VecOptions? options = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new Emotion2VecOptions();
         Options = _options;
@@ -93,7 +99,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     /// </summary>
     public Emotion2Vec(NeuralNetworkArchitecture<T> architecture, Emotion2VecOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new Emotion2VecOptions();
         Options = _options;
@@ -102,7 +108,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
@@ -120,7 +126,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
             mp = await dl.DownloadAsync("emotion2vec", "emotion2vec.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: options.NumClasses);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: 1, outputSize: options.NumClasses);
         return new Emotion2Vec<T>(arch, mp, options);
     }
 
@@ -233,12 +239,13 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     }
 
     /// <inheritdoc />
+    /// <remarks>The mean of the encoder's frames, <c>[TransformerDim]</c>; what the graph returns in ONNX mode.</remarks>
     public Vector<T> ExtractEmotionFeatures(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        var features = PreprocessAudio(audio);
-        Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        return output.ToVector();
+        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(audio).ToVector();
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Utterances(Engine.Reshape(audio, new[] { 1, audio.Length }), training: false).ToVector();
     }
 
     #endregion
@@ -248,46 +255,76 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultEmotion2VecLayers(
-            numMels: _options.NumMels, transformerDim: _options.TransformerDim,
-            numTransformerLayers: _options.NumTransformerLayers, numAttentionHeads: _options.NumAttentionHeads,
-            feedForwardDim: _options.FeedForwardDim, numClasses: _options.NumClasses,
-            dropoutRate: _options.DropoutRate));
+        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+            throw new ArgumentException("Emotion2Vec builds the emotion2vec network; custom layers in the architecture are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<T>(Engine, layers, _options.ToConfiguration());
+        _head = new DenseLayer<T>(_options.NumClasses, (IActivationFunction<T>)new IdentityActivation<T>());
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _network.InitializeLikeReference(seed);
+        double bound = 1 / Math.Sqrt(_options.TransformerDim);
+        double Even() => bound * ((2 * seed.NextDouble()) - 1);
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, _head, _options.TransformerDim, _options.NumClasses, Even, Even);
+        Layers.AddRange(layers);
+        Layers.Add(_head);
+    }
+
+    internal AiDotNet.Audio.Foundations.Wav2Vec2Network<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
+    private DenseLayer<T> Head => _head ?? throw new InvalidOperationException("The native network is not initialized.");
+
+    /// <inheritdoc />
+    /// <remarks>Steps may skip layers, so no two have the same graph.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => true;
+
+    /// <summary>Loads the weights of FunASR's emotion2vec, the format the authors publish.</summary>
+    /// <param name="read">Gives a tensor's values by its name (without <c>d2v_model.</c>) and shape.</param>
+    /// <param name="audioEncoderLayers">How many of the transformer layers the checkpoint keeps in its audio encoder; the published models keep 4.</param>
+    /// <param name="head">Whether to load the emotion head. The models that were only pre-trained have none.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read, int audioEncoderLayers = 4, bool head = true)
+    {
+        int width = _options.TransformerDim, classes = _options.NumClasses;
+        AiDotNet.Audio.Foundations.Data2Vec2<T>.LoadTorchWeights(Engine, Network, null, read, audioEncoderLayers, decoder: false);
+        if (head)
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Head, width, classes, read("proj.weight", new[] { classes, width }), read("proj.bias", new[] { classes }));
+    }
+
+    // The mean of the encoder's frames, [B, H].
+    private Tensor<T> Utterances(Tensor<T> audio, bool training)
+    {
+        var waveforms = AiDotNet.Audio.Foundations.Wav2Vec2Network<T>.Waveforms(Engine, audio, _options.NormalizeWaveform);
+        return Engine.ReduceMean(Network.Contextualize(Network.LocalFeatures(waveforms), null, training, _random), new[] { 1 }, keepDims: false);
+    }
+
+    private Tensor<T> Scores(Tensor<T> audio, bool training)
+    {
+        var y = Head.Forward(Utterances(audio, training));
+        return audio.Rank == 1 ? Engine.Reshape(y, new[] { _options.NumClasses }) : y;
     }
 
     /// <inheritdoc />
+    /// <remarks>The scores of every emotion before the softmax, <c>[NumClasses]</c> for a waveform and <c>[B, NumClasses]</c> for several.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input;
-        foreach (var l in Layers) c = l.Forward(c);
-
-        // The encoder produces frame-wise representations. Emotion2Vec's public
-        // feature contract is one utterance embedding, so pool all leading frames
-        // while preserving the final hidden dimension (and avoid returning a
-        // flattened timeÃ—hidden tensor to embedding consumers).
-        return PoolFrameRepresentations(c);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Scores(input, training: false);
     }
 
-    /// <summary>Runs the native stack for tape training and pools frame logits into one embedding.</summary>
+    /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input;
-        foreach (var l in Layers) c = l.Forward(c);
-        return PoolFrameRepresentations(c);
+        return IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Scores(input, training: true);
     }
 
-    private Tensor<T> PoolFrameRepresentations(Tensor<T> tensor)
-    {
-        if (tensor.Shape.Length <= 1) return tensor;
-        int[] axes = new int[tensor.Shape.Length - 1];
-        for (int i = 0; i < axes.Length; i++) axes[i] = i;
-        return Engine.ReduceMean(tensor, axes, keepDims: false);
-    }
+    /// <inheritdoc />
+    /// <remarks>The forward is not a fold of <c>Layers</c>; the activations are those the encoder computes.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    /// <remarks>The network reads the waveform itself.</remarks>
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => rawAudio;
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

@@ -95,7 +95,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Audio.Effects.RoomImpulseResponse`1::DereverberationStrength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Effects.RoomImpulseResponse`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Emotion.Emotion2Vec`1::IncludeArousalValence", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Audio.Emotion.Emotion2Vec`1::LearningRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Emotion.Emotion2Vec`1::NumMels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Emotion.Emotion2Vec`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.Emotion.HuBERTSER`1::IncludeArousalValence", OptionSensitivityOutcome.Insensitive },

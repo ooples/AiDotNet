@@ -19920,6 +19920,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default emotion2vec layers for speech emotion recognition.
     /// </summary>
+    [Obsolete("Emotion2Vec<T> builds the published network itself. These layers are a generic transformer over mel bands.")]
     public static IEnumerable<ILayer<T>> CreateDefaultEmotion2VecLayers(
         int numMels = 80,
         int transformerDim = 768,

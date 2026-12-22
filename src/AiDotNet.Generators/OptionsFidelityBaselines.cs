@@ -106,7 +106,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Audio.Effects.RoomImpulseResponseOptions.RT60WindowSeconds",
             "AiDotNet.Audio.Emotion.Emotion2VecOptions.FftSize",
             "AiDotNet.Audio.Emotion.Emotion2VecOptions.HopLength",
-            "AiDotNet.Audio.Emotion.Emotion2VecOptions.WeightDecay",
+            "AiDotNet.Audio.Emotion.Emotion2VecOptions.NumMels",
             "AiDotNet.Audio.Emotion.HuBERTSEROptions.FftSize",
             "AiDotNet.Audio.Emotion.HuBERTSEROptions.HopLength",
             "AiDotNet.Audio.Emotion.HuBERTSEROptions.LearningRate",
