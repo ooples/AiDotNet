@@ -144,3 +144,15 @@ python -m venv .venv-ref
 .venv-ref/Scripts/pip install scikit-learn==1.10.0 numpy==2.5.5
 .venv-ref/Scripts/python -I scripts/reference-fixtures/tree_regression.py
 ```
+
+## Histogram gradient boosting, option by option
+
+`hist_gradient_boosting.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Regression/ReferenceData/hist_gradient_boosting_reference.json`: scikit-learn's
+raw scores for `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier`, one option at a time, with missing
+values, categories, ties, sample weights and constraints. Feature sampling and held-out rows are random, so for those it
+stores the mean and spread of the error over 40 random states. It uses the same environment as the regression trees:
+
+```sh
+.venv-ref/Scripts/python -I scripts/reference-fixtures/hist_gradient_boosting.py
+```

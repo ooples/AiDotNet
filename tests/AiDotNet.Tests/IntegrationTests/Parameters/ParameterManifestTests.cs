@@ -1263,8 +1263,9 @@ public class ParameterManifestTests
             timeout: TimeSpan.FromSeconds(15));
 
         Assert.Equal("ok", measurement.Status);
-        Assert.Equal(1, measurement.Declared);
-        Assert.Equal(1, measurement.Flat);
+        // Its parameters are the starting score and the leaf values, and an untrained model has neither.
+        Assert.Equal(0, measurement.Declared);
+        Assert.Equal(0, measurement.Flat);
 #endif
     }
 
