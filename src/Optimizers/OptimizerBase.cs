@@ -861,6 +861,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // Evaluate the model using inline evaluation
         var evaluationData = EvaluateModelDirectly(input);
         var fitDetectionResult = FitDetector.DetectFit(evaluationData);
+        if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } notice)
+            fitDetectionResult.Recommendations.Add(notice);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
         if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
 
@@ -895,13 +897,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         TInput xSelected = data.XTrain;
         TOutput ySelected = data.YTrain;
         if (preferred == Enums.DataSetType.Validation
-            && data.XValidation != null && InputHelper<T, TInput>.GetInputSize(data.XValidation) > 0)
+            && HasSamples(data.XValidation))
         {
             xSelected = data.XValidation;
             ySelected = data.YValidation;
         }
         else if (preferred == Enums.DataSetType.Testing
-            && data.XTest != null && InputHelper<T, TInput>.GetInputSize(data.XTest) > 0)
+            && HasSamples(data.XTest))
         {
             xSelected = data.XTest;
             ySelected = data.YTest;
@@ -936,6 +938,47 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     // rather than re-scanning every label each epoch.
     private object? _predictionTypeTargets;
     private PredictionType _predictionTypeForTargets;
+
+    /// <summary>
+    /// Whether a validation or test partition holds any sample to score.
+    /// </summary>
+    /// <remarks>
+    /// The sample count is the batch axis. The input size counts features, so an empty partition of a dataset too small
+    /// for every split (the splitter gives training priority) still reported a positive size and was scored as if it
+    /// held rows; the fallbacks below exist to score on the training data instead.
+    /// </remarks>
+    private static bool HasSamples(TInput partition)
+        => partition is not null
+            && InputHelper<T, TInput>.GetBatchSize(partition) > 0
+            && InputHelper<T, TInput>.GetInputSize(partition) > 0;
+
+    /// <summary>
+    /// The notice the fit detection result carries when the split the fitness calculator scores (validation by default)
+    /// has no samples, so the fitness, the best-solution choice and early stopping were judged on the training data; null
+    /// when the scored split holds samples.
+    /// </summary>
+    /// <remarks>
+    /// The fallback keeps a dataset too small for every partition trainable, but a score on the training data cannot
+    /// detect overfitting, so the user is told through the result's recommendations rather than left to read a training
+    /// score as a held-out one.
+    /// </remarks>
+    private string? ScoresHeldOutSplitOnTrainingData(OptimizationInputData<T, TInput, TOutput> data)
+    {
+        var preferred = FitnessCalculator is IPreferredDataSetFitnessCalculator<T, TInput, TOutput> pds
+            ? pds.PreferredDataSetType
+            : Enums.DataSetType.Validation;
+        string? split = preferred switch
+        {
+            Enums.DataSetType.Validation when !HasSamples(data.XValidation) => "validation",
+            Enums.DataSetType.Testing when !HasSamples(data.XTest) => "test",
+            _ => null,
+        };
+        return split is null
+            ? null
+            : $"The {split} set has no samples, so fitness, best-model selection and early stopping were judged on the "
+              + "training data, which cannot detect overfitting. Provide more data or a larger "
+              + $"{split} split for a held-out score.";
+    }
 
     private PredictionType InferPredictionTypeOnce(TOutput targets)
     {
@@ -984,7 +1027,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 trainingSet = CalculateDataSetStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
                 break;
             case Enums.DataSetType.Validation:
-                if (inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+                if (HasSamples(inputData.XValidation))
                 {
                     validationSet = CalculateDataSetStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
                 }
@@ -999,7 +1042,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
                 }
                 break;
             case Enums.DataSetType.Testing:
-                if (inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+                if (HasSamples(inputData.XTest))
                 {
                     testSet = CalculateDataSetStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
                 }
@@ -1024,9 +1067,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         // fully-computed preferred dataset.
         if (trainingSet is null)
             trainingSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTrain, inputData.YTrain, predictionType);
-        if (validationSet is null && inputData.XValidation != null && InputHelper<T, TInput>.GetInputSize(inputData.XValidation) > 0)
+        if (validationSet is null && HasSamples(inputData.XValidation))
             validationSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XValidation, inputData.YValidation, predictionType);
-        if (testSet is null && inputData.XTest != null && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0)
+        if (testSet is null && HasSamples(inputData.XTest))
             testSet = CalculateR2OnlyStatsForOptimizer(model, inputData.XTest, inputData.YTest, predictionType);
 
         // For model stats calculation, prefer whichever full set was computed

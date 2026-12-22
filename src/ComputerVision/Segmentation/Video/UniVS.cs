@@ -137,7 +137,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         // SetParameters — which silently skips any layer still in its lazy, shape-unresolved state,
         // dropping those weights (Clone_AfterTraining, #1221 class). Resolving here guarantees the
         // freshly-constructed clone target already has concrete-shaped layers to receive them.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
     }
 
     /// <summary>

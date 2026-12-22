@@ -195,6 +195,11 @@ public partial class OMGLLaVA<T> : Common.ReferringSegmentationBase<T>
     };
 
     /// <inheritdoc />
+    /// <remarks>In native mode the network's own <c>projector_text2vision</c> projects the segmentation token, so only the
+    /// ONNX path, which scores the graph's pixel embeddings, uses the shared projection.</remarks>
+    protected override bool UsesSharedSegProjection => !_useNativeMode;
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : ClassifyPixels(PredictOnnx(input));
 
     /// <summary>One <c>[SEG]</c> mask-logit channel per class name, at the input resolution.</summary>

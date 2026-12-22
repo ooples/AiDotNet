@@ -1551,4 +1551,250 @@ public class SegmentationTransUNetDiagnosticTests
         Log("end: " + State());
         AssertIdenticalBuilds(reference, seeded);
     }
+
+    // TEMPORARY (CI-only NonDeterministic diagnosis): one layer call of a traced forward.
+    private sealed record TracedCall(int Index, string Layer, long Input, long Output, long Weights);
+
+    // Static fields of the Tensors types that pick a CPU route or a thread count lazily, found by name so a missing or
+    // renamed type only drops out of the log.
+    private static readonly string[] RoutingTypeNames =
+    {
+        "BlasProvider", "CpuParallelSettings", "CpuParallelOptions", "CpuTopology", "BlasManaged", "MachineKernelGemm",
+        "JitGemmGenerator", "BackgroundAutotuner", "BlasManagedAutotune", "HardwareFingerprint", "StrategyDefaultTable",
+        "BlasGemmOptions", "CpuEngine", "AiDotNetEngine", "AutoTensorCache", "NativeLibraryDetector", "PlatformDetector",
+    };
+
+    private static Dictionary<string, string> RoutingState()
+    {
+        Type[] all;
+        try { all = typeof(AiDotNet.Tensors.Engines.AiDotNetEngine).Assembly.GetTypes(); }
+        catch (System.Reflection.ReflectionTypeLoadException ex) { all = ex.Types.OfType<Type>().ToArray(); }
+        var state = new Dictionary<string, string>();
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        foreach (var type in all.Where(t => !t.ContainsGenericParameters && RoutingTypeNames.Contains(t.Name)))
+        {
+            foreach (var field in type.GetFields(Flags))
+            {
+                if (field.IsLiteral) continue;
+                string entry;
+                try
+                {
+                    var value = field.GetValue(null);
+                    entry = value switch
+                    {
+                        null => "null",
+                        string text => "\"" + text + "\"",
+                        System.Collections.ICollection collection => $"{value.GetType().Name}[count {collection.Count}]",
+                        _ when value.GetType().IsPrimitive || value.GetType().IsEnum => value.ToString() ?? "?",
+                        _ => $"{value.GetType().Name}#{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value)}",
+                    };
+                }
+                catch (Exception ex)
+                {
+                    entry = "unreadable " + ex.GetType().Name;
+                }
+                state[$"{type.FullName}.{field.Name}"] = entry;
+            }
+        }
+        return state;
+    }
+
+    private static string ReadStatic(string typeName, string member)
+    {
+        try
+        {
+            var type = typeof(AiDotNet.Tensors.Engines.AiDotNetEngine).Assembly.GetTypes().FirstOrDefault(t => t.Name == typeName);
+            const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic;
+            var property = type?.GetProperty(member, Flags);
+            if (property is not null) return property.GetValue(null)?.ToString() ?? "null";
+            var field = type?.GetField(member, Flags);
+            return field is null ? "(absent)" : field.GetValue(null)?.ToString() ?? "null";
+        }
+        catch (Exception ex)
+        {
+            return "unreadable " + ex.GetType().Name;
+        }
+    }
+
+    private void LogEnvironment(string step, bool readRouting = true)
+    {
+        // Reading the routing properties runs their lazy initializers, so the start of the run leaves them alone.
+        string Read(string type, string member) => readRouting ? ReadStatic(type, member) : "(not read)";
+        Log($"{step}: os={System.Runtime.InteropServices.RuntimeInformation.OSDescription} "
+            + $"arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} "
+            + $"framework={System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} "
+            + $"processors={Environment.ProcessorCount} engine={AiDotNet.Tensors.Engines.AiDotNetEngine.Current.GetType().FullName} "
+            + $"blasDeterministic={AiDotNet.Tensors.Helpers.BlasProvider.IsDeterministicMode} "
+            + $"maxDegree={Read("CpuParallelSettings", "MaxDegreeOfParallelism")} "
+            + $"physicalCores={Read("CpuParallelSettings", "PhysicalCoreCount")} "
+            + $"hardwareKey={Read("HardwareFingerprint", "Key")} "
+            + $"mkFp64={Read("MachineKernelGemm", "IsFp64Available")} "
+            + $"autotuner={Read("BackgroundAutotuner", "Enabled")} | {State()}");
+        System.Threading.ThreadPool.GetMinThreads(out int minWorkers, out _);
+        System.Threading.ThreadPool.GetMaxThreads(out int maxWorkers, out _);
+        Log($"  threadPool min={minWorkers} max={maxWorkers} count={System.Threading.ThreadPool.ThreadCount}");
+        var variables = Environment.GetEnvironmentVariables().Keys.Cast<object>().Select(k => k.ToString() ?? string.Empty)
+            .Where(k => k.StartsWith("AIDOTNET", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase)
+                || k.StartsWith("OMP_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("MKL", StringComparison.OrdinalIgnoreCase))
+            .Where(k => k.IndexOf("KEY", StringComparison.OrdinalIgnoreCase) < 0 && k.IndexOf("SECRET", StringComparison.OrdinalIgnoreCase) < 0
+                && k.IndexOf("TOKEN", StringComparison.OrdinalIgnoreCase) < 0 && k.IndexOf("LICENSE", StringComparison.OrdinalIgnoreCase) < 0)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .Select(k => $"{k}={Environment.GetEnvironmentVariable(k)}");
+        Log("  env: " + string.Join(" ", variables));
+    }
+
+    private static long LayerWeights(AiDotNet.Interfaces.ILayer<double> layer)
+        => layer is AiDotNet.NeuralNetworks.Layers.LayerBase<double> b ? Hash(b.GetParameters().ToArray()) : 0;
+
+    // A forward under the layer observer, each call's input, output and weights hashed while the tensors are still live.
+    private static List<TracedCall> Trace(TransUNet<double> model, Tensor<double> input, out long output)
+    {
+        model.SetTrainingMode(false);
+        var calls = new List<TracedCall>();
+        long result = 0;
+        Seeded(() =>
+        {
+            using var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<double>();
+            result = Hash(model.Predict(input).ToArray());
+            for (int i = 0; i < trace.Calls.Count; i++)
+            {
+                var (layer, callInput, callOutput) = trace.Calls[i];
+                int position = model.Layers.FindIndex(l => ReferenceEquals(l, layer));
+                calls.Add(new TracedCall(i, $"{(position >= 0 ? position.ToString() : "sub")}:{layer.GetType().Name}",
+                    callInput is null ? 0 : Hash(callInput.ToArray()), callOutput is null ? 0 : Hash(callOutput.ToArray()), LayerWeights(layer)));
+            }
+            return 0;
+        });
+        output = result;
+        return calls;
+    }
+
+    private void CompareTraces(string step, List<TracedCall> a, List<TracedCall> b)
+    {
+        Log($"{step}: {a.Count} against {b.Count} layer calls");
+        int firstOutput = -1;
+        for (int i = 0; i < Math.Min(a.Count, b.Count); i++)
+        {
+            if (a[i].Layer != b[i].Layer)
+            {
+                Log($"  call {i}: different layers ({a[i].Layer} against {b[i].Layer}); the call sequences diverge here");
+                return;
+            }
+            bool input = a[i].Input == b[i].Input, weights = a[i].Weights == b[i].Weights, output = a[i].Output == b[i].Output;
+            if (input && weights && output) continue;
+            if (firstOutput < 0) firstOutput = i;
+            Log($"  call {i} {a[i].Layer}: input {(input ? "same" : "DIFFERS")}, weights {(weights ? "same" : "DIFFER")}, "
+                + $"output {(output ? "same" : "DIFFERS")}"
+                + (input && weights && !output ? "  <== FIRST-CAUSE CANDIDATE: same input and weights, different output" : string.Empty));
+            if (i - firstOutput >= 15)
+            {
+                Log("  (further differing calls omitted)");
+                break;
+            }
+        }
+        if (firstOutput < 0) Log("  every layer call matches");
+    }
+
+    private void CompareWeights(string step, TransUNet<double> a, TransUNet<double> b)
+    {
+        var differing = new List<string>();
+        int count = Math.Min(a.Layers.Count, b.Layers.Count);
+        for (int i = 0; i < count; i++)
+            if (LayerWeights(a.Layers[i]) != LayerWeights(b.Layers[i])) differing.Add($"{i}:{a.Layers[i].GetType().Name}");
+        Log($"{step}: layers {a.Layers.Count}/{b.Layers.Count}, weights differ in {differing.Count}"
+            + (differing.Count > 0 ? ": " + string.Join(", ", differing.Take(30)) : string.Empty));
+    }
+
+    /// <summary>
+    /// TEMPORARY, log-only (always passes): pins the first point where the option probe's first control build differs
+    /// from its second on CI. Follows the probe's sequence (unseeded shapeProbe, seeded source build, then two seeded
+    /// clone-plan control builds, each observed and then trained) and, for builds 1 and 2, logs per-layer weights and
+    /// a traced forward naming the first layer call whose output differs while its input and weights are equal. Build 1
+    /// is also re-observed before training, so a first-forward effect on one model shows apart from a cross-build one.
+    /// </summary>
+    [Fact]
+    public void Diag_TransUNet_FirstDifferenceLog()
+    {
+        try
+        {
+            RunFirstDifferenceLog();
+        }
+        catch (Exception ex)
+        {
+            Log("first-difference log stopped: " + ex);
+        }
+    }
+
+    private void RunFirstDifferenceLog()
+    {
+        var random = new Random(42);
+        var input = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < input.Length; i++) input[i] = random.NextDouble();
+        var target = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int i = 0; i < target.Length; i++) target[i] = random.Next(4);
+
+        LogEnvironment("start", readRouting: false);
+        var routing = RoutingState();
+        Log($"start routing statics ({routing.Count}): " + string.Join(", ", routing.Select(kv => kv.Key + "=" + kv.Value).Take(80)));
+
+        using (var shapeProbe = Create()) Log($"shapeProbe (unseeded) output {Observe(shapeProbe, input).Output}");
+        Seeded(Create).Dispose();
+        void RoutingChanges(string step)
+        {
+            var now = RoutingState();
+            var changed = now.Where(kv => !routing.TryGetValue(kv.Key, out var old) || old != kv.Value)
+                .Select(kv => $"{kv.Key}: {(routing.TryGetValue(kv.Key, out var old) ? old : "(not seen)")} -> {kv.Value}").ToList();
+            Log($"{step}: {changed.Count} routing static(s) changed" + (changed.Count > 0 ? ": " + string.Join("; ", changed.Take(40)) : string.Empty));
+            routing = now;
+        }
+        RoutingChanges("after shapeProbe and source build");
+
+        var first = Rebuild();
+        var second = default(TransUNet<double>);
+        try
+        {
+            var o1 = Observe(first, input);
+            Log($"build 1 observed: output {o1.Output} parameters {o1.Parameters}");
+            RoutingChanges("after build 1's first forward");
+            var o1Again = Observe(first, input);
+            Log($"build 1 re-observed: output {(o1Again.Output == o1.Output ? "same" : "DIFFERS")} ({o1Again.Output})");
+            var trace1 = Trace(first, input, out long traced1);
+            Log($"build 1 traced: output {traced1} ({(traced1 == o1.Output ? "same as" : "DIFFERS from")} its first observation)");
+            CompareTraces("build 1 traced forward against itself (sanity)", trace1, Trace(first, input, out _));
+            LogEnvironment("before build 1 training");
+            Train(first, input, target);
+            RoutingChanges("after build 1's training");
+
+            second = Rebuild();
+            var o2 = Observe(second, input);
+            Log($"build 2 observed: output {o2.Output} ({(o2.Output == o1.Output ? "same as" : "DIFFERS from")} build 1) "
+                + $"parameters {(o2.Parameters == o1.Parameters ? "same" : "DIFFER")}");
+            CompareWeights("build 2 weights against build 1's trained weights (expected to differ)", first, second);
+            var trace2 = Trace(second, input, out long traced2);
+            Log($"build 2 traced: output {traced2} ({(traced2 == o2.Output ? "same as" : "DIFFERS from")} its observation)");
+            CompareTraces("build 1 untrained trace against build 2 untrained trace", trace1, trace2);
+            var o1Untrained = o1;
+            var o2Layers = o2.Layers;
+            var differingWeights = Enumerable.Range(0, Math.Min(o1Untrained.Layers.Length, o2Layers.Length))
+                .Where(i => o1Untrained.Layers[i] != o2Layers[i]).Select(i => o2.Names[i]).ToList();
+            Log($"untrained weights, build 1 against build 2: {differingWeights.Count} layer(s) differ"
+                + (differingWeights.Count > 0 ? ": " + string.Join(", ", differingWeights.Take(30)) : string.Empty));
+            Train(second, input, target);
+            RoutingChanges("after build 2's training");
+
+            using var third = Rebuild();
+            var o3 = Observe(third, input);
+            var trace3 = Trace(third, input, out _);
+            Log($"build 3 observed: output {o3.Output} (build 1 {(o3.Output == o1.Output ? "same" : "differs")}, build 2 {(o3.Output == o2.Output ? "same" : "differs")})");
+            CompareTraces("build 2 trace against build 3 trace", trace2, trace3);
+            LogEnvironment("end");
+        }
+        finally
+        {
+            first.Dispose();
+            second?.Dispose();
+        }
+    }
 }
