@@ -533,8 +533,8 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (shardNorms is not null && shardNorms.IsSplit(param))
             {
                 var (wholeParamNorm, wholeGradNorm) = shardNorms.Norms(param);
-                paramNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.FromDouble(wholeParamNorm));
-                gradNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), NumOps.FromDouble(wholeGradNorm));
+                paramNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), wholeParamNorm);
+                gradNorm = Engine.TensorAddScalar(new Tensor<T>(new[] { 1 }), wholeGradNorm);
             }
             else
             {

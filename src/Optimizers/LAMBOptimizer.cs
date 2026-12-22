@@ -673,7 +673,7 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         {
             using var scope = TensorScope.Begin();
             var (paramNorm, updateNorm) = shardNorms.Norms(param);
-            T stepScale = LambStepScale(baseLr, NumOps.FromDouble(paramNorm), NumOps.FromDouble(updateNorm), maxTrustRatio);
+            T stepScale = LambStepScale(baseLr, paramNorm, updateNorm, maxTrustRatio);
             var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, decay);
             Engine.TensorSubtractInPlace(param, Engine.TensorMultiplyScalar(fullUpdate, stepScale));
         }

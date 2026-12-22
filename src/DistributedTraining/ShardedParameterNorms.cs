@@ -86,10 +86,11 @@ internal sealed class ShardedParameterNorms<T>
     }
 
     /// <summary>The two norms of the whole parameter, after <see cref="Reduce"/>.</summary>
-    public (double First, double Second) Norms(Tensor<T> segment)
+    public (T First, T Second) Norms(Tensor<T> segment)
     {
         int slot = _splitSlots[_segments[segment]];
         ReadOnlySpan<T> squares = _squares.AsSpan();
-        return (Math.Sqrt(NumOps.ToDouble(squares[2 * slot])), Math.Sqrt(NumOps.ToDouble(squares[(2 * slot) + 1])));
+        return (NumOps.FromDouble(Math.Sqrt(NumOps.ToDouble(squares[2 * slot]))),
+            NumOps.FromDouble(Math.Sqrt(NumOps.ToDouble(squares[(2 * slot) + 1]))));
     }
 }
