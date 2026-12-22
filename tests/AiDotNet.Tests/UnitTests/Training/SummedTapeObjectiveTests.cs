@@ -60,8 +60,11 @@ public class SummedTapeObjectiveTests
                 {
                     using var noGrad = new NoGradScope<double>();
                     updates++;
-                    Assert.Single(context.Parameters);
+                    // The optimizer sees every trained parameter; the one the objective did not reach has no gradient.
+                    Assert.Equal(2, context.Parameters.Count);
                     Assert.Same(parameter, context.Parameters[0]);
+                    Assert.Same(disconnected, context.Parameters[1]);
+                    Assert.False(context.Gradients.ContainsKey(disconnected));
                     Assert.Single(context.Gradients);
                     engine.TensorSubtractInPlace(parameter, engine.TensorMultiplyScalar(context.Gradients[parameter], .1));
                 }

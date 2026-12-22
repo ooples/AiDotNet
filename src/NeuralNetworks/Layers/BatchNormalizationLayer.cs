@@ -1033,6 +1033,12 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 T unbiased = OverwriteRunningStatistics ? NumOps.One : NumOps.FromDouble(valuesPerFeature / (valuesPerFeature - 1.0));
                 AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningVariance, batchVariance,
                     momentum, NumOps.Multiply(oneMinusMomentum, unbiased));
+                // Bump tensor versions so ConvolutionBatchNormFolding's engine-side folded-weight cache
+                // (keyed on source tensor identity + version) rebuilds whenever running statistics change.
+                _runningMean.IncrementVersion();
+                _runningVariance.IncrementVersion();
+                Engine.InvalidatePersistentTensor(_runningMean);
+                Engine.InvalidatePersistentTensor(_runningVariance);
             }
 
             // Restore pre-flatten rank if we collapsed leading axes for the

@@ -42,7 +42,7 @@ public class Adam8BitOptimizerIntegrationTests
         for (int i = 0; i < 100; i++)
         {
             var gradient = new Vector<double>([2.0 * parameters[0]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should converge close to 0
@@ -72,7 +72,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             // Gradient of f(x,y) = x^2 + y^2 is [2x, 2y]
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Both parameters should converge close to 0
@@ -114,7 +114,7 @@ public class Adam8BitOptimizerIntegrationTests
             double dfdy = 2.0 * b * (y - x * x);
 
             var gradient = new Vector<double>([dfdx, dfdy]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should move closer to minimum at (1, 1)
@@ -169,8 +169,8 @@ public class Adam8BitOptimizerIntegrationTests
                 gradientAdam[j] = 2.0 * paramsAdam[j];
             }
 
-            params8Bit = adam8Bit.UpdateParameters(params8Bit, gradient8Bit);
-            paramsAdam = adam.UpdateParameters(paramsAdam, gradientAdam);
+            params8Bit = adam8Bit.StepJoined(params8Bit, gradient8Bit);
+            paramsAdam = adam.StepJoined(paramsAdam, gradientAdam);
         }
 
         // Assert - Results should be similar (within quantization tolerance)
@@ -218,7 +218,7 @@ public class Adam8BitOptimizerIntegrationTests
             {
                 gradient[i] = 2.0 * parameters[i]; // Gradient of x^2
             }
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should have moved towards 0
@@ -258,7 +258,7 @@ public class Adam8BitOptimizerIntegrationTests
 
             var parameters = new Vector<double>(new double[1024]);
             var gradients = new Vector<double>(new double[1024]);
-            optimizer.UpdateParameters(parameters, gradients);
+            optimizer.StepJoined(parameters, gradients);
 
             var stats = optimizer.GetMemoryUsage();
 
@@ -294,7 +294,7 @@ public class Adam8BitOptimizerIntegrationTests
         var zeroGradient = new Vector<double>([0.0, 0.0, 0.0, 0.0]);
 
         // Act - Should not throw
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         // Assert - Parameters should remain approximately the same
         for (int i = 0; i < parameters.Length; i++)
@@ -316,7 +316,7 @@ public class Adam8BitOptimizerIntegrationTests
         var largeGradient = new Vector<double>([1000.0, -1000.0, 500.0, -500.0]);
 
         // Act - Should not throw or produce NaN
-        var result = optimizer.UpdateParameters(parameters, largeGradient);
+        var result = optimizer.StepJoined(parameters, largeGradient);
 
         // Assert - Results should be finite
         for (int i = 0; i < result.Length; i++)
@@ -338,7 +338,7 @@ public class Adam8BitOptimizerIntegrationTests
         var smallGradient = new Vector<double>([1e-10, 1e-10, 1e-10, 1e-10]);
 
         // Act - Should not throw or produce NaN
-        var result = optimizer.UpdateParameters(parameters, smallGradient);
+        var result = optimizer.StepJoined(parameters, smallGradient);
 
         // Assert - Results should be finite and close to original
         for (int i = 0; i < result.Length; i++)
@@ -360,7 +360,7 @@ public class Adam8BitOptimizerIntegrationTests
         var gradient = new Vector<double>([1.0, -1.0, 0.5, -0.5, 0.1]);
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - All results should be finite
         for (int i = 0; i < result.Length; i++)
@@ -395,7 +395,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                 2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Serialize
@@ -409,8 +409,8 @@ public class Adam8BitOptimizerIntegrationTests
         var gradient1 = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                             2.0 * parameters[2], 2.0 * parameters[3]]);
 
-        var resultOriginal = optimizer.UpdateParameters(parameters, gradient1);
-        var resultRestored = restoredOptimizer.UpdateParameters(parameters, gradient1);
+        var resultOriginal = optimizer.StepJoined(parameters, gradient1);
+        var resultRestored = restoredOptimizer.StepJoined(parameters, gradient1);
 
         // Assert - Results should be very similar (allowing for minor floating point differences)
         for (int i = 0; i < resultOriginal.Length; i++)
@@ -423,8 +423,8 @@ public class Adam8BitOptimizerIntegrationTests
 
     /// <summary>
     /// A version-2 checkpoint stored LINEAR quantized moments. Loading it must re-encode them into the dynamic
-    /// codebook, for the flat state and for every per-parameter tape state; decoding the old bytes as codebook indices
-    /// would silently replace every moment with a different one.
+    /// codebook for every per-parameter state; decoding the old bytes as codebook indices would silently replace every
+    /// moment with a different one. The checkpoint also holds flat-vector moments, which the load skips.
     /// </summary>
     [Fact]
     public void Deserialize_LegacyLinearCheckpoint_ConvertsMomentsToDynamicCodebook()
@@ -439,13 +439,10 @@ public class Adam8BitOptimizerIntegrationTests
         };
         var optimizer = new Adam8BitOptimizer<double, Matrix<double>, Vector<double>>(null, options);
         var rng = RandomHelper.CreateSeededRandom(5);
-        var parameters = new Vector<double>(Enumerable.Range(0, 20).Select(_ => rng.NextDouble() * 4 - 2).ToArray());
         var tapeParameter = new Tensor<double>(new[] { 4, 5 });
         for (int i = 0; i < tapeParameter.Length; i++) tapeParameter[i] = rng.NextDouble() * 4 - 2;
         for (int step = 0; step < 6; step++)
         {
-            var gradient = new Vector<double>(parameters.Select(x => 2.0 * x + 0.3 * rng.NextDouble()).ToArray());
-            parameters = optimizer.UpdateParameters(parameters, gradient);
             var tapeGradient = new Tensor<double>(tapeParameter._shape);
             for (int i = 0; i < tapeGradient.Length; i++) tapeGradient[i] = 2.0 * tapeParameter[i] + 0.3 * rng.NextDouble();
             optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<double>(
@@ -486,15 +483,14 @@ public class Adam8BitOptimizerIntegrationTests
             expected.Add(values);
         }
 
-        ToLinear((Vector<byte>)Get(optimizer, "_mQuantized"), (Vector<double>)Get(optimizer, "_mScales"), 20, signed: true);
-        ToLinear((Vector<byte>)Get(optimizer, "_vQuantized"), (Vector<double>)Get(optimizer, "_vScales"), 20, signed: false);
         var tapeStates = (System.Collections.IDictionary)Get(optimizer, "_tapeStates");
         Assert.Equal(1, tapeStates.Count);
         object tapeState = (tapeStates[tapeParameter] ?? throw new InvalidOperationException("tapeStates[tapeParameter] is null where it is required."));
         ToLinear((Vector<byte>)Get((tapeState ?? throw new InvalidOperationException("tapeState is null where it is required.")), "MQuantized"), (Vector<double>)Get(tapeState, "MScales"), 20, signed: true);
         ToLinear((Vector<byte>)Get(tapeState, "VQuantized"), (Vector<double>)Get(tapeState, "VScales"), 20, signed: false);
 
-        byte[] checkpoint = DowngradeAdam8BitPayloadToVersion2(optimizer.Serialize());
+        byte[] checkpoint = DowngradeAdam8BitPayloadToVersion2(
+            WithFlatMoments(optimizer.Serialize(), length: 20, blockSize, FlatMoments.Compressed));
         var restored = new Adam8BitOptimizer<double, Matrix<double>, Vector<double>>(null, options);
         restored.Deserialize(checkpoint);
 
@@ -502,12 +498,10 @@ public class Adam8BitOptimizerIntegrationTests
         object restoredTape = (pending[0] ?? throw new InvalidOperationException("pending[0] is null where it is required."));
         var actual = new (Vector<byte> q, Vector<double> scales, bool signed)[]
         {
-            ((Vector<byte>)Get(restored, "_mQuantized"), (Vector<double>)Get(restored, "_mScales"), true),
-            ((Vector<byte>)Get(restored, "_vQuantized"), (Vector<double>)Get(restored, "_vScales"), false),
             ((Vector<byte>)Get((restoredTape ?? throw new InvalidOperationException("restoredTape is null where it is required.")), "MQuantized"), (Vector<double>)Get(restoredTape, "MScales"), true),
             ((Vector<byte>)Get(restoredTape, "VQuantized"), (Vector<double>)Get(restoredTape, "VScales"), false),
         };
-        string[] names = { "flat m", "flat v", "tape m", "tape v" };
+        string[] names = { "tape m", "tape v" };
         for (int k = 0; k < actual.Length; k++)
         {
             var (q, scales, signed) = actual[k];
@@ -523,6 +517,95 @@ public class Adam8BitOptimizerIntegrationTests
                     $"{names[k]}[{i}]: converted {decoded:R}, checkpoint held {expected[k][i]:R}, tolerance {tolerance:R}");
             }
         }
+    }
+
+    public enum FlatMoments { Compressed, FullPrecisionFirst, FullPrecisionBoth }
+
+    /// <summary>
+    /// Earlier releases saved flat-vector moments beside the per-parameter ones, in one of three layouts. A checkpoint
+    /// that holds them loads as if it did not.
+    /// </summary>
+    [Theory]
+    [InlineData(FlatMoments.Compressed)]
+    [InlineData(FlatMoments.FullPrecisionFirst)]
+    [InlineData(FlatMoments.FullPrecisionBoth)]
+    public void Deserialize_CheckpointWithFlatMoments_SkipsThem(FlatMoments layout)
+    {
+        const int blockSize = 8;
+        Adam8BitOptimizer<double, Matrix<double>, Vector<double>> Create() => new(null,
+            new Adam8BitOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                BlockSize = blockSize,
+                CompressBothMoments = layout != FlatMoments.FullPrecisionFirst,
+                Min8BitSize = 0,
+            });
+        var optimizer = Create();
+        var parameter = new Tensor<double>(new[] { 4, 5 });
+        var gradient = new Tensor<double>(new[] { 4, 5 });
+        for (int i = 0; i < gradient.Length; i++) gradient[i] = Math.Sin(i + 1);
+        optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<double>(
+            new[] { parameter }, new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient }, 0.0));
+        byte[] current = optimizer.Serialize();
+        byte[] old = WithFlatMoments(current, length: 20, blockSize, layout);
+        Assert.True(old.Length > current.Length);
+
+        var restored = Create();
+        restored.Deserialize(old);
+
+        Assert.Equal(current, restored.Serialize());
+    }
+
+    /// <summary>Puts the flat-vector moments an earlier release saved into a version-3 payload that has none.</summary>
+    private static byte[] WithFlatMoments(byte[] payload, int length, int blockSize, FlatMoments layout)
+    {
+        using var input = new System.IO.MemoryStream(payload);
+        using var reader = new System.IO.BinaryReader(input);
+        using var output = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(output);
+        int blocks = (length + blockSize - 1) / blockSize;
+        void Values(int count)
+        {
+            for (int i = 0; i < count; i++) writer.Write(0.25 * (i + 1));
+        }
+
+        void Moment(bool compressed)
+        {
+            writer.Write(true);
+            writer.Write(length);
+            if (compressed) writer.Write(Enumerable.Range(1, length).Select(i => (byte)i).ToArray());
+            Values(compressed ? blocks : length);
+        }
+
+        int baseLength = reader.ReadInt32();
+        writer.Write(baseLength);
+        writer.Write(reader.ReadBytes(baseLength));
+        writer.Write(reader.ReadString());
+        writer.Write(reader.ReadInt32()); // magic
+        writer.Write(reader.ReadInt32()); // version
+        for (int i = 0; i < 3; i++) Assert.Equal(0, reader.ReadInt32());
+        writer.Write(6);
+        writer.Write(length);
+        writer.Write(blocks);
+        writer.Write(reader.ReadBoolean()); // CompressBothMoments
+        for (int i = 0; i < 3; i++) Assert.False(reader.ReadBoolean());
+        if (layout == FlatMoments.FullPrecisionBoth)
+        {
+            writer.Write(false);
+            writer.Write(false);
+            writer.Write(true);
+            writer.Write(length);
+            Values(2 * length);
+        }
+        else
+        {
+            Moment(compressed: layout == FlatMoments.Compressed);
+            Moment(compressed: true);
+            writer.Write(false);
+        }
+
+        writer.Write(reader.ReadBytes((int)(input.Length - input.Position)));
+        writer.Flush();
+        return output.ToArray();
     }
 
     /// <summary>
@@ -545,7 +628,7 @@ public class Adam8BitOptimizerIntegrationTests
         writer.Write(reader.ReadInt32()); // magic
         Assert.Equal(3, reader.ReadInt32());
         writer.Write(2);
-        Copy(2 * sizeof(int)); // _t, _parameterLength
+        Copy(2 * sizeof(int)); // step count and length of the flat moments
         int numBlocks = reader.ReadInt32();
         writer.Write(numBlocks);
         bool compressBoth = reader.ReadBoolean();
@@ -630,7 +713,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should move towards 0
@@ -668,7 +751,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should converge
@@ -707,7 +790,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<float>([2.0f * parameters[0], 2.0f * parameters[1],
                                               2.0f * parameters[2], 2.0f * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should move towards 0

@@ -63,7 +63,7 @@ internal sealed class YoloSegmentationRuntime<T> : ILayerAliasOwner<T>
     /// </summary>
     internal Tensor<T> TrainingObjective(Tensor<T> input, YoloSegmentationTargets targets,
         double oneToManyWeight = YoloSegmentationLoss<T>.InitialOneToManyWeight)
-        => Loss.Compute(Network.ForwardTraining(input), targets, out _, oneToManyWeight);
+        => Loss.Objective(Network.ForwardTraining(input), targets, oneToManyWeight);
 
     internal YoloSegmentationNetwork<T> Network { get; }
 

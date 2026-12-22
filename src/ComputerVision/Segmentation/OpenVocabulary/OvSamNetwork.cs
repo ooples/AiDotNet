@@ -551,9 +551,9 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
     /// <summary>
     /// One whole-image box prompt per image of a raw batch <c>[B, C, h, w]</c> (h, w at most the encoder size): the mask
     /// logits at the image's size <c>[B, 1, h, w]</c>, the CLIP2SAM query embeddings <c>[B, E]</c>, the CLIP embeddings of
-    /// the box <c>[B, E]</c> and whether the mask covers a CLIP cell <c>[B]</c>.
+    /// the box <c>[B, E]</c> and whether the mask covers a CLIP cell <c>[B, 1]</c> (1 or 0).
     /// </summary>
-    internal (Tensor<T> Masks, Tensor<T> Query, Tensor<T> Clip, bool[] Valid) Forward(Tensor<T> images)
+    internal (Tensor<T> Masks, Tensor<T> Query, Tensor<T> Clip, Tensor<T> Valid) Forward(Tensor<T> images)
     {
         int b = images.Shape[0], h = images.Shape[2], w = images.Shape[3];
         var c = Configuration;
@@ -565,7 +565,8 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
         var masks = new Tensor<T>[b];
         var queries = new Tensor<T>[b];
         var clips = new Tensor<T>[b];
-        var valid = new bool[b];
+        var valid = new Tensor<T>[b];
+        double finest = c.OvSam.FinestScale;
         var promptBox = new Tensor<double>(new double[] { 0, 0, w, h }, new[] { 1, 4 }).Cast<T>();
         for (int i = 0; i < b; i++)
         {
@@ -575,32 +576,60 @@ internal sealed class OvSamNetwork<T> : ILayerAliasOwner<T>
             var labelToken = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, 0, 0 }, new[] { 1, 1, p }), new[] { 1, p });
             var label = LabelMlp[2].Forward(_engine.ReLU(LabelMlp[1].Forward(_engine.ReLU(LabelMlp[0].Forward(labelToken)))));
 
-            // gen_box: the box of sigmoid(logits) > 0.5 on the stride-4 logits, scaled to the encoder frame.
-            var values = logits.Contiguous().Cast<double>().ToArray();
-            int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
-            for (int y = 0; y < low; y++)
-                for (int x = 0; x < low; x++)
-                    if (values[y * low + x] > 0)
-                    {
-                        x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x + 1); y1 = Math.Max(y1, y + 1);
-                    }
-            var box = x1 < 0 ? new double[4] : new double[] { 4.0 * x0, 4.0 * y0, 4.0 * x1, 4.0 * y1 };
-            double scale = Math.Sqrt((box[2] - box[0]) * (box[3] - box[1]));
-            int level = Math.Max(0, Math.Min(3, (int)Math.Floor(Math.Log(scale / c.OvSam.FinestScale + 1e-6, 2))));
-            var roi = _engine.RoIAlign(_engine.TensorSlice(fpn[level], new[] { i, 0, 0, 0 }, new[] { 1, fpn[level].Shape[1], fpn[level].Shape[2], fpn[level].Shape[3] }),
-                Rois(box), r, r, (float)(1.0 / (4 << level)), 0, true);
+            // The mask's box, the FPN level it is read from and whether it covers a CLIP cell come from this step's mask,
+            // so a compiled plan computes them again on every replay.
+            var top = features[3];
+            var atClip = _engine.Interpolate(_engine.StopGradient(logits), new[] { top.Shape[2], top.Shape[3] }, InterpolateMode.Bilinear, false);
+            var region = Training.CompiledStepHostValue<T>.Compute("OvSamMaskRegion", new[] { _engine.StopGradient(logits), atClip },
+                new[] { 1, RegionLength }, (inputs, output) => MaskRegion(inputs[0], inputs[1], low, finest, output));
+            var rois = _engine.TensorSlice(region, new[] { 0, 0 }, new[] { 1, 5 });
+            valid[i] = _engine.TensorSlice(region, new[] { 0, RegionLength - 1 }, new[] { 1, 1 });
+            // The RoI of every level, of which only the box's own level counts; the others get a zero gradient, as in
+            // mmdet's single-level RoI extractor.
+            Tensor<T>? roi = null;
+            for (int l = 0; l < fpn.Count; l++)
+            {
+                var pooled = _engine.RoIAlign(_engine.TensorSlice(fpn[l], new[] { i, 0, 0, 0 }, new[] { 1, fpn[l].Shape[1], fpn[l].Shape[2], fpn[l].Shape[3] }),
+                    rois, r, r, (float)(1.0 / (4 << l)), 0, true);
+                var isLevel = _engine.Reshape(_engine.TensorSlice(region, new[] { 0, 5 + l }, new[] { 1, 1 }), new[] { 1, 1, 1, 1 });
+                pooled = _engine.TensorMultiply(pooled, _engine.TensorBroadcastTo(isLevel, pooled.Shape.ToArray()));
+                roi = roi is null ? pooled : _engine.TensorAdd(roi, pooled);
+            }
+            if (roi is null) throw new InvalidOperationException("CLIP2SAM's feature pyramid has no level.");
             var query = _engine.ReduceMean(_engine.ReLU(RoiConv.Forward(roi)), new[] { 2, 3 }, false);               // [1, E]
             queries[i] = _engine.TensorAdd(query, _engine.TensorMultiplyScalar(label, NumOps.Zero));
 
-            var top = features[3];
             var clipRoi = _engine.RoIAlign(_engine.TensorSlice(top, new[] { i, 0, 0, 0 }, new[] { 1, top.Shape[1], top.Shape[2], top.Shape[3] }),
                 Rois(new double[] { 0, 0, w, h }), r, r, (float)(1.0 / 32), 0, true);
             clips[i] = Encoder.AttentionPool(clipRoi);
-            var atClip = _engine.Interpolate(_engine.StopGradient(logits), new[] { top.Shape[2], top.Shape[3] }, InterpolateMode.Bilinear, false);
-            valid[i] = atClip.Contiguous().Cast<double>().ToArray().Any(v => v > 0);
             masks[i] = Sam.Postprocess(logits, h, w, h, w);
         }
-        return (_engine.TensorConcatenate(masks, 0), _engine.TensorConcatenate(queries, 0), _engine.TensorConcatenate(clips, 0), valid);
+        return (_engine.TensorConcatenate(masks, 0), _engine.TensorConcatenate(queries, 0), _engine.TensorConcatenate(clips, 0), _engine.TensorConcatenate(valid, 0));
+    }
+
+    // A mask's RoI row (image index, x0, y0, x1, y1), its FPN level one-hot (4) and whether it covers a CLIP cell.
+    private const int RegionLength = 10;
+
+    /// <summary>gen_box: the box of sigmoid(logits) &gt; 0.5 on the stride-4 logits, scaled to the encoder frame, with the
+    /// FPN level of its size.</summary>
+    private static void MaskRegion(Tensor<T> logits, Tensor<T> atClip, int low, double finestScale, Tensor<T> output)
+    {
+        var values = logits.Contiguous().Cast<double>().ToArray();
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
+        for (int y = 0; y < low; y++)
+            for (int x = 0; x < low; x++)
+                if (values[y * low + x] > 0)
+                {
+                    x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); x1 = Math.Max(x1, x + 1); y1 = Math.Max(y1, y + 1);
+                }
+        var box = x1 < 0 ? new double[4] : new double[] { 4.0 * x0, 4.0 * y0, 4.0 * x1, 4.0 * y1 };
+        double scale = Math.Sqrt((box[2] - box[0]) * (box[3] - box[1]));
+        int level = Math.Max(0, Math.Min(3, (int)Math.Floor(Math.Log(scale / finestScale + 1e-6, 2))));
+        var region = new double[RegionLength];
+        box.CopyTo(region, 1);
+        region[5 + level] = 1.0;
+        region[RegionLength - 1] = atClip.Contiguous().Cast<double>().ToArray().Any(v => v > 0) ? 1.0 : 0.0;
+        new Tensor<double>(region, new[] { RegionLength }).Cast<T>().AsSpan().CopyTo(output.AsWritableSpan());
     }
 
     private static Tensor<T> Rois(double[] box) => new Tensor<double>(new[] { 0.0, box[0], box[1], box[2], box[3] }, new[] { 1, 5 }).Cast<T>();

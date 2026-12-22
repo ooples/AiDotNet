@@ -271,23 +271,26 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
         var labels = OpenVocabOps.ClassIndexMap(expected, b, k);
         var masks = OpenVocabOps.OneHot(labels, k, _options.IgnoreIndex);                                    // [B, K, H, W]
         // Mask m of image i is labelled with class m when that class is present; absent classes get an all-zero row.
-        var target = new T[b * k * (k + 1)];
+        var present = new List<int>();
         var span = masks.Cast<double>().ToArray();
-        int hw = masks.Shape[2] * masks.Shape[3], valid = 0;
+        int hw = masks.Shape[2] * masks.Shape[3];
         for (int i = 0; i < b; i++)
             for (int m = 0; m < k; m++)
                 for (int p = 0; p < hw; p++)
                     if (span[(i * k + m) * hw + p] > 0)
                     {
-                        target[(i * k + m) * (k + 1) + m] = NumOps.One;
-                        valid++;
+                        present.Add((i * k + m) * (k + 1) + m);
                         break;
                     }
         var (features, dense) = Network.Encode(batched);
         var logits = Network.Classify(features, dense, masks, ClassText(), LogitScale);                    // [B, K, K + 1]
-        var oneHot = new Tensor<T>(new[] { b, k, k + 1 }, new Vector<T>(target));
-        var nll = Engine.TensorNegate(Engine.ReduceSum(Engine.TensorMultiply(oneHot, Engine.TensorLogSoftmax(logits, 2)), new[] { 0, 1, 2 }, false));
-        return Engine.TensorMultiplyScalar(nll, NumOps.FromDouble(valid == 0 ? 0.0 : 2.0 / valid));
+        // The 2 / count weight is part of the target tensor: as a host scalar it would change the objective's structure
+        // whenever a batch has another number of present classes, and a compiled plan could not be reused.
+        var target = new T[b * k * (k + 1)];
+        var weight = NumOps.FromDouble(2.0 / Math.Max(1, present.Count));
+        foreach (int entry in present) target[entry] = weight;
+        var weightedOneHot = new Tensor<T>(new[] { b, k, k + 1 }, new Vector<T>(target));
+        return Engine.TensorNegate(Engine.ReduceSum(Engine.TensorMultiply(weightedOneHot, Engine.TensorLogSoftmax(logits, 2)), new[] { 0, 1, 2 }, false));
     }
 
     /// <inheritdoc/>
@@ -335,11 +338,6 @@ public partial class MaskAdapter<T> : Common.OpenVocabSegmentationBase<T>, ITrai
             preparedTarget = Engine.Reshape(preparedTarget, new[] { 1, preparedTarget.Shape[0], preparedTarget.Shape[1] });
         return (preparedInput, preparedTarget);
     }
-
-    /// <summary>
-    /// Mask-Adapter derives the ground-truth masks and their labels from the target on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
 
     /// <inheritdoc />
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;

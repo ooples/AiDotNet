@@ -32,6 +32,12 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>Generated factory for a bounded, controlled positive fixture; normal defaults stay unchanged.</summary>
     protected abstract TextDetectorBase<T> CreatePositiveTextDetector(TextDetectionOptions<T> options);
 
+    /// <summary>
+    /// Adam learning rate of the overfit test, or null for the model's own optimizer. For a model whose reference rate
+    /// fine-tunes a pretrained backbone, while this test trains from random weights.
+    /// </summary>
+    protected virtual double? FromScratchLearningRate => null;
+
     /// <summary>Confidence threshold used when the test does not vary it.</summary>
     protected virtual double DetectConfidenceThreshold => 0.05;
 
@@ -201,6 +207,7 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
             Size = ModelSize.Nano
         });
         var image = new Tensor<T>(new[] { 1, 3, 64, 64 });
+        if (FromScratchLearningRate is { } rate) detector.UseAdamForTraining(rate);
         var words = new[]
         {
             // White text in the detectors' [0, 255] pixel domain; drawn at 1 it was 1/255 after preprocessing, a
@@ -266,6 +273,8 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
             batch[first.Length + i] = second[i];
         }
 
+        if (detector is CRAFT<T>) CenterCraftScores(detector, first);
+
         // Zero keeps every scored region, so the comparison sees as much decoder output as it can.
         var aloneFirst = detector.Detect(first, 0.0);
         var aloneSecond = detector.Detect(second, 0.0);
@@ -280,6 +289,22 @@ public abstract class TextDetectionTestBase<T> : DetectionModelTestBase<T>
 
         // One result cannot describe two images, so Detect refuses a batch instead of dropping one.
         Assert.Throws<ArgumentException>(() => detector.Detect(batch));
+    }
+
+    // CRAFT's scores are raw convolution outputs, and its decoder ignores every pixel below the reference's 0.4 text and
+    // link thresholds, so an untrained network usually gives no region. Shifting both score biases by one constant puts
+    // the image's median region score on the threshold: half of its map becomes text, and which half depends on the image.
+    private static void CenterCraftScores(TextDetectorBase<T> detector, Tensor<T> image)
+    {
+        // Predict concatenates the region map and the affinity map, each of the same size.
+        var scores = detector.Predict(image);
+        var region = Enumerable.Range(0, scores.Length / 2).Select(i => ToD(scores[i])).OrderBy(v => v).ToArray();
+        double shift = CRAFT<T>.LowTextThreshold - region[region.Length / 2];
+        var biases = detector.GetParameterStateChunks()
+            .Where(chunk => chunk.Role == ParameterSlotRole.Trainable && chunk.Tensor.Rank == 1 && chunk.Tensor.Length == 1)
+            .ToArray();
+        Assert.Equal(2, biases.Length);
+        foreach (var bias in biases) bias.Tensor[0] = ToT(ToD(bias.Tensor[0]) + shift);
     }
 
     private static void AssertSameRegions(TextDetectionResult<T> expected, TextDetectionResult<T> actual, string label)
