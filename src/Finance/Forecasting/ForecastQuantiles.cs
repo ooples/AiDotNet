@@ -12,6 +12,9 @@ internal static class ForecastQuantiles<T>
 {
     private const double LevelTolerance = 1e-9;
 
+    /// <summary>Close to single precision's epsilon, the floor the published heads use.</summary>
+    private const double MinimumScale = 1.2e-7;
+
     private static IEngine Engine => AiDotNetEngine.Current;
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
@@ -73,6 +76,77 @@ internal static class ForecastQuantiles<T>
             Engine.TensorMultiplyScalar(
                 Engine.TensorLog(Engine.TensorMultiplyScalar(degreesOfFreedom, NumOps.FromDouble(Math.PI))), half));
         return Engine.TensorSubtract(Engine.TensorSubtract(normalizer, Engine.TensorLog(scale)), tail);
+    }
+
+    /// <summary>A raw head output mapped to a positive scale: softplus, kept above zero.</summary>
+    public static Tensor<T> PositiveScale(Tensor<T> raw)
+        => Engine.TensorAddScalar(Engine.Softplus(raw), NumOps.FromDouble(MinimumScale));
+
+    /// <summary>A raw head output mapped to Student-t degrees of freedom above 2, so the variance is finite.</summary>
+    public static Tensor<T> DegreesOfFreedom(Tensor<T> raw)
+        => Engine.TensorAddScalar(PositiveScale(raw), NumOps.FromDouble(2.0));
+
+    /// <summary>The log-density of a normal distribution at every entry, recorded for training. All shapes agree.</summary>
+    public static Tensor<T> NormalLogDensity(Tensor<T> value, Tensor<T> mean, Tensor<T> standardDeviation)
+    {
+        var z = Engine.TensorDivide(Engine.TensorSubtract(value, mean), standardDeviation);
+        var quadratic = Engine.TensorMultiplyScalar(Engine.TensorSquare(z), NumOps.FromDouble(-0.5));
+        return Engine.TensorAddScalar(
+            Engine.TensorSubtract(quadratic, Engine.TensorLog(standardDeviation)), NumOps.FromDouble(-0.5 * Math.Log(2.0 * Math.PI)));
+    }
+
+    /// <summary>
+    /// The log-density of a log-normal distribution at every entry, recorded for training. Every value must be positive.
+    /// </summary>
+    public static Tensor<T> LogNormalLogDensity(Tensor<T> value, Tensor<T> logMean, Tensor<T> logStandardDeviation)
+    {
+        var logValue = Engine.TensorLog(value);
+        return Engine.TensorSubtract(NormalLogDensity(logValue, logMean, logStandardDeviation), logValue);
+    }
+
+    /// <summary>
+    /// The negative binomial log-probability at every entry, recorded for training, with the total count r and the logit of
+    /// the success probability p as PyTorch defines them: mean r x p / (1 - p). Values must not be negative.
+    /// </summary>
+    public static Tensor<T> NegativeBinomialLogProbability(Tensor<T> value, Tensor<T> totalCount, Tensor<T> logits)
+    {
+        // log(1 - p) = -softplus(logit) and log p = -softplus(-logit).
+        var weights = Engine.TensorNegate(Engine.TensorAdd(
+            Engine.TensorMultiply(totalCount, Engine.Softplus(logits)),
+            Engine.TensorMultiply(value, Engine.Softplus(Engine.TensorNegate(logits)))));
+        var coefficient = Engine.TensorSubtract(
+            Engine.TensorSubtract(
+                Engine.TensorLgamma(Engine.TensorAdd(totalCount, value)),
+                Engine.TensorLgamma(Engine.TensorAddScalar(value, NumOps.One))),
+            Engine.TensorLgamma(totalCount));
+        return Engine.TensorAdd(weights, coefficient);
+    }
+
+    /// <summary>
+    /// The log-density of a mixture: [..., K] weight logits and [..., K] component log-densities to [...], recorded for
+    /// training.
+    /// </summary>
+    public static Tensor<T> MixtureLogDensity(Tensor<T> weightLogits, Tensor<T> componentLogDensities)
+    {
+        int axis = componentLogDensities.Rank - 1;
+        return Engine.TensorLogSumExp(
+            Engine.TensorAdd(Engine.TensorLogSoftmax(weightLogits, axis: axis), componentLogDensities), axis, keepDims: false);
+    }
+
+    /// <summary>
+    /// One draw from a mixture: picks a component by its weight, then draws from it with <paramref name="sampleComponent"/>.
+    /// </summary>
+    /// <param name="weightLogits">The K weight logits.</param>
+    /// <param name="sampleComponent">Draws from the component with the given index.</param>
+    /// <param name="random">The random source, seeded by the model.</param>
+    public static double SampleMixture(IReadOnlyList<double> weightLogits, Func<int, Random, double> sampleComponent, Random random)
+    {
+        double max = weightLogits.Max();
+        double total = weightLogits.Sum(logit => Math.Exp(logit - max));
+        double remaining = random.NextDouble() * total;
+        int component = 0;
+        while (component < weightLogits.Count - 1 && (remaining -= Math.Exp(weightLogits[component] - max)) >= 0) component++;
+        return sampleComponent(component, random);
     }
 
     /// <summary>
