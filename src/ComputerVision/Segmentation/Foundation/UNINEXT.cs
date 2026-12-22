@@ -127,10 +127,9 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
     // at construction); null for pooled prompts.
     private Tensor<T>? _classMask;
     private Tensor<T>? _classMap;
-    // With a BertTextEncoder: UNINEXT's own trainable BERT (its layers in Layers), its layers (trained at LANG_LR) and the
-    // caption's token ids and valid tokens, re-encoded on every forward.
+    // With a BertTextEncoder: UNINEXT's own trainable BERT (its layers in Layers, trained at LANG_LR) and the caption's
+    // token ids and valid tokens, re-encoded on every forward.
     private BertNetwork<T>? _bert;
-    private List<LayerBase<T>>? _bertLayers;
     private int[]? _captionIds;
     private bool[]? _captionValid;
 
@@ -540,7 +539,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         var solver = new Common.DetectronSolver(2e-4, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.1, NoNormDecay: false, NoEmbeddingDecay: false,
             SamplingOffsetMultiplier: 0.1, LanguageMultiplier: 1e-5 / 2e-4);
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
-            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bertLayers));
+            Enumerable.Empty<ILayer<T>>(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules()), _bert?.OwnedLayers));
     }
 
     /// <summary>
@@ -672,7 +671,6 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 // FREEZE_TEXT_ENCODER = False: the model trains its own copy of BERT, re-encoding the caption every step.
                 var bertLayers = new List<LayerBase<T>>();
                 _bert = bertEncoder.CreateNetwork(Engine, bertLayers);
-                _bertLayers = bertLayers;
                 Layers.AddRange(bertLayers);
                 (_captionIds, _captionValid) = bertEncoder.Tokenize(string.Join(". ", names));
                 _classMask = TokenMask(_captionValid);
