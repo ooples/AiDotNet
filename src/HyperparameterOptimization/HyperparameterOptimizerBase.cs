@@ -33,6 +33,9 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     /// </summary>
     protected readonly bool Maximize;
 
+    /// <summary>The builder's view of <see cref="Maximize"/>.</summary>
+    internal bool LooksForHighest => Maximize;
+
     /// <summary>
     /// The search space being optimized.
     /// </summary>
