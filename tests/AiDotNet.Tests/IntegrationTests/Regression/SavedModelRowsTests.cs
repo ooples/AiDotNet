@@ -19,6 +19,7 @@ using AiDotNet.Clustering.Probabilistic;
 using AiDotNet.Clustering.Spectral;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.Regression;
