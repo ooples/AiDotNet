@@ -6,6 +6,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -58,12 +59,34 @@ public class DistillationOptionTechniqueTests
         UseEarlyStopping = false,
     };
 
-    /// <summary>Distills a fresh, identically initialized student and returns the loss of each epoch.</summary>
+    /// <summary>Distills a fresh, identically initialized student for every epoch and returns the loss of each.</summary>
     private static async Task<double[]> EpochLosses(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label)
     {
+        var run = await Distill(streaming, kd, label);
+        Assert.Equal(Epochs, run.Losses.Count);
+        return run.Losses.ToArray();
+    }
+
+    private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(double[] label) => new(
+        sampleCount: Rows,
+        sampleReader: (_, _) => Task.FromResult((
+            new Tensor<double>((double[])Row.Clone(), new[] { InDim }),
+            new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
+        batchSize: Rows,
+        prefetchCount: 1,
+        numWorkers: 1);
+
+    /// <summary>
+    /// Distills a fresh, identically initialized student: each epoch is one optimizer step. Returns every epoch's loss
+    /// and the weights it ended with, and the weights the build left in the student.
+    /// </summary>
+    private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
+        bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
+        bool validate = false)
+    {
         var losses = new List<double>();
-        kd.OnEpochComplete = (_, loss) => losses.Add(loss);
+        var weights = new List<double[]>();
         var student = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputSize: InDim, outputSize: Classes,
@@ -74,7 +97,13 @@ public class DistillationOptionTechniqueTests
             })
         {
             RandomSeed = 11,
-        });
+        },
+        lossFunction: new CrossEntropyWithLogitsLoss<double>());
+        kd.OnEpochComplete = (_, loss) =>
+        {
+            losses.Add(loss);
+            weights.Add(student.GetParameters().ToArray());
+        };
         var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(student)
             .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(
@@ -90,23 +119,25 @@ public class DistillationOptionTechniqueTests
         if (streaming)
         {
             await builder
-                .ConfigureDataLoader(new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
-                    sampleCount: Rows,
-                    sampleReader: (_, _) => Task.FromResult((
-                        new Tensor<double>((double[])Row.Clone(), new[] { InDim }),
-                        new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
-                    batchSize: Rows,
-                    prefetchCount: 1,
-                    numWorkers: 1))
+                .ConfigureDataLoader(Loader(label), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    ValidationLoader = validate ? Loader(label) : null,
+                    ValidateEveryNSteps = validate ? 1 : 0,
+                })
                 .BuildAsync();
         }
         else
         {
+            if (validate)
+            {
+                kd.ValidationInputs = new[] { Repeat(Row, 2) };
+                kd.ValidationLabels = new[] { Repeat(label, 2) };
+            }
+
             await builder.BuildAsync(Repeat(Row, Rows), Repeat(label, Rows));
         }
 
-        Assert.Equal(Epochs, losses.Count);
-        return losses.ToArray();
+        return (losses, weights, student.GetParameters().ToArray());
     }
 
     private static void AssertTrainAlike(double[] expected, double[] actual)
@@ -204,5 +235,66 @@ public class DistillationOptionTechniqueTests
 
         // With no weight on the hard labels, only the teacher's targets are left, and those are not smoothed.
         AssertTrainAlike(await Run(alpha: 0.0, smooth: false, label), await Run(alpha: 0.0, smooth: true, label));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Ema_ReturnsTheAverageOfTheWeights_AndLeavesTrainingAlone(bool streaming, bool validate)
+    {
+        await Task.Yield();
+        const double decay = 0.6;
+
+        async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Run(bool average)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.Teacher = new ConstantTeacher(FirstLogits);
+            kd.UseEMA = average;
+            kd.EMADecay = decay;
+            return await Distill(streaming, kd, OneHot, validate);
+        }
+
+        var plain = await Run(average: false);
+        var averaged = await Run(average: true);
+
+        // Neither the averaging nor validating the average changes a single optimizer step.
+        Assert.Equal(Epochs, averaged.Losses.Count);
+        AssertTrainAlike(plain.Losses.ToArray(), averaged.Losses.ToArray());
+        for (int epoch = 0; epoch < Epochs; epoch++) AssertTrainAlike(plain.Weights[epoch], averaged.Weights[epoch]);
+
+        var expected = averaged.Weights[0];
+        foreach (var weights in averaged.Weights.Skip(1))
+            expected = expected.Zip(weights, (mean, weight) => decay * mean + (1.0 - decay) * weight).ToArray();
+        AssertTrainAlike(expected, averaged.Final);
+        AssertTrainAlike(plain.Weights[Epochs - 1], plain.Final);
+        Assert.True(plain.Final.Zip(averaged.Final, (a, b) => Math.Abs(a - b)).Max() > 1e-3);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Ema_IsWhatValidationJudges(bool streaming)
+    {
+        await Task.Yield();
+        const int patience = 2;
+
+        async Task<int> EpochsRun(double decay)
+        {
+            var kd = Options(alpha: 1.0);
+            kd.Teacher = new ConstantTeacher(FirstLogits);
+            kd.UseEMA = true;
+            kd.EMADecay = decay;
+            kd.UseEarlyStopping = true;
+            kd.EarlyStoppingPatience = patience;
+            kd.EarlyStoppingMinDelta = 0.0;
+            return (await Distill(streaming, kd, OneHot, validate: true)).Losses.Count;
+        }
+
+        // A decay of 0 averages nothing: the validation loss follows training down, and every epoch runs. A decay of 1
+        // keeps the first step's weights, whose validation loss never improves, though training goes on improving.
+        Assert.Equal(Epochs, await EpochsRun(decay: 0.0));
+        Assert.Equal(1 + patience, await EpochsRun(decay: 1.0));
     }
 }

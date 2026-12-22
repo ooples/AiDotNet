@@ -383,19 +383,32 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double AttentionWeight { get; set; } = 0.3;
 
     /// <summary>
-    /// Gets or sets whether to use exponential moving average for teacher predictions (self-distillation).
+    /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
+    /// returned (default false).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> EMA smooths teacher predictions over time,
-    /// improving stability.</para>
+    /// <para>
+    /// After every optimizer step, <c>average = EMADecay * average + (1 - EMADecay) * weights</c>; the first step copies
+    /// the weights, as PyTorch's <c>AveragedModel</c> does, and there is no decay warm-up. The optimizer keeps training
+    /// the plain weights. Validation reads the average, and training ends with the average in the student: TensorFlow's
+    /// <c>ExponentialMovingAverage</c> documents both ("use the moving averages in place of the last trained values for
+    /// evaluations", "building an evaluation model"). The reported training loss is the plain weights'.
+    /// </para>
+    /// <para>
+    /// Checkpoints saved while training hold the plain weights, not the average, so a streaming run that uses this
+    /// option cannot be resumed. It is not supported with a privileged teacher.
+    /// </para>
+    /// <para><b>For Beginners:</b> Weights jitter from step to step. Their running average is steadier and often predicts
+    /// better, at no cost when the model is used.</para>
     /// </remarks>
     public bool UseEMA { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the EMA decay rate (if using EMA).
+    /// Gets or sets the decay of the averaged student weights when <see cref="UseEMA"/> is set, between 0 and 1.
     /// </summary>
     /// <remarks>
-    /// <para>Typical values: 0.99-0.999. Higher values give more weight to history.</para>
+    /// <para>The average covers roughly the last <c>1 / (1 - EMADecay)</c> optimizer steps, 100 at the default 0.99. Use a
+    /// lower value for a short run: with fewer steps than that, the average stays close to the first step's weights.</para>
     /// </remarks>
     public double EMADecay { get; set; } = 0.99;
 

@@ -137,6 +137,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return new ComputerVision.Segmentation.Foundation.PromptInTheLoopObjective<T>(samStudent, samTeacher, strategy.Options);
     }
 
+    /// <summary>The averaged weights of the streaming run's student, which its validation reads, or null when off.</summary>
+    private VisionLanguage.EmaTeacher<T>? _studentWeightAverage;
+
+    /// <summary>The average of the student's weights that <c>UseEMA</c> asks for, or null when it is off.</summary>
+    private static VisionLanguage.EmaTeacher<T>? CreateStudentWeightAverage(
+        KnowledgeDistillationOptions<T, TInput, TOutput> kd, IFullModel<T, TInput, TOutput>? student)
+    {
+        if (!kd.UseEMA) return null;
+        if (InterfaceGuard.TryParameterizable(student) is not { } parameters)
+            throw new NotSupportedException("UseEMA averages the student's weights; this student does not expose them.");
+        return new VisionLanguage.EmaTeacher<T>(
+            AiDotNetEngine.Current,
+            new (Func<Vector<T>> Read, Action<Vector<T>> Write)[] { (parameters.GetParameters, parameters.SetParameters) },
+            kd.EMADecay);
+    }
+
     /// <summary>
     /// Builds the per-batch training step for a streaming run configured with
     /// <see cref="ConfigureKnowledgeDistillation"/>, or returns <c>null</c> when distillation is not configured.
@@ -152,6 +168,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         endDistillationSession = null;
         accumulator = null;
+        _studentWeightAverage = null;
         if (_configuredDistillationStrategy is not null && _knowledgeDistillationOptions is null)
         {
             _knowledgeDistillationOptions = new KnowledgeDistillationOptions<T, TInput, TOutput>
@@ -229,6 +246,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     UseAMSGrad = false,
                 });
         }
+
+        var weightAverage = CreateStudentWeightAverage(kd, model);
+        _studentWeightAverage = weightAverage;
 
         // Every check that can refuse the configuration runs before the multi-token heads are attached: attaching them
         // adds layers and forward taps to the caller's student, which only the session's end removes again.
@@ -410,9 +430,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // Each micro-batch's forward rebinds the auxiliary objective to that micro-batch's inputs.
                         adapter.AuxiliaryObjective = auxiliaryObjective;
                         // The accumulated step is one optimizer update: under QAT it runs on fake-quantized weights.
-                        return streamingQat is null
+                        T loss = streamingQat is null
                             ? nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer)
                             : streamingQat.RunUpdate(model, () => nnStudent.TrainDistillationAccumulated(pending, adapter, tensorGradOptimizer));
+                        weightAverage?.Update();
+                        return loss;
                     }
                     finally
                     {
@@ -447,6 +469,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     streamingQat?.CommitStep(model, qatStep);
                 }
+
+                weightAverage?.Update();
             }, maxUpdates);
 
             return (lossBatches > 0 ? numOps.Divide(lossSum, numOps.FromDouble(lossBatches)) : numOps.Zero, updates);

@@ -1804,6 +1804,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int batches = 0;
         double localWeightedLossSum = 0.0;
         long localSampleCount = 0L;
+        // A distillation run that averages its student's weights returns the average, so that is what is validated.
+        var weightAverage = _studentWeightAverage;
+        var trainedWeights = weightAverage?.SwapIn();
         try
         {
             await foreach (var (inputs, outputs) in loader.GetBatchesAsync(shuffle: false).ConfigureAwait(false))
@@ -1862,6 +1865,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         finally
         {
+            if (trainedWeights is not null) weightAverage?.Restore(trainedWeights);
             if (network is not null && wasTraining)
             {
                 network.SetTrainingMode(true);

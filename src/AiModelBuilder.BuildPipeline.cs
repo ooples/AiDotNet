@@ -637,6 +637,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (kd.UseLabelSmoothing)
             throw new NotSupportedException(
                 "UseLabelSmoothing is not supported with a privileged teacher: its strategy owns the task loss.");
+        if (kd.UseEMA)
+            throw new NotSupportedException("UseEMA is not supported with a privileged teacher.");
         if (privileged.Shape[0] != observable.Shape[0])
             throw new InvalidOperationException(
                 $"{privileged.Shape[0]} privileged rows do not match {observable.Shape[0]} training rows.");
@@ -795,6 +797,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var heldOut = PrepareDistillationValidation(validatedKd, studentInputs.Rank, studentTargets.Rank);
         if (heldOut is not null && fullStudent is null)
             throw new NotSupportedException("Distillation validation needs a student that can predict (an IFullModel).");
+        var weightAverage = CreateStudentWeightAverage(validatedKd, fullStudent);
         var featureObjective = AttachFeatureDistillation(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var promptObjective = AttachPromptInTheLoop(validatedKd, student, nnStudent is not null && tensorGradOptimizer is not null);
         var rollout = validatedKd.EnableOnPolicyRollouts
@@ -1027,6 +1030,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     optimizerSteps++;
+                    weightAverage?.Update();
                     if (monitorEveryNSteps > 0 && optimizerSteps % monitorEveryNSteps == 0)
                         ReportInterval(epoch);
                     AutoSaveDistillationCheckpoint(optimizer, epoch, optimizerSteps, lastStepLoss);
@@ -1045,7 +1049,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
                     T monitoredLoss = validates && heldOut is { } held && fullStudent is not null
-                        ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                        ? weightAverage is null
+                            ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                            : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
                         : epochLoss;
                     validatedKd.OnEpochComplete?.Invoke(epoch, epochLoss);
                     var epochMetrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
@@ -1063,6 +1069,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
             }
+
+            // The averaged weights are the result. Written before the auxiliary heads are removed: they were averaged too.
+            if (optimizerSteps > 0) weightAverage?.SwapIn();
         }
         finally
         {
@@ -3683,6 +3692,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 _resumedStreamingQatState = null;
                 _activeStreamingQat = streamingQat;
+                if (_knowledgeDistillationOptions?.UseEMA == true && globalStep > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot resume streaming distillation at step {globalStep} with UseEMA: checkpoints do not record "
+                        + "the averaged student weights, so the resumed run would not continue the average. Restart the run "
+                        + "without ResumeFromLatestCheckpoint.");
+                }
 
                 distillationStep = CreateStreamingDistillationStep(
                     streamingDistillationMetrics,
@@ -4401,6 +4417,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         fitBatchSize: activeFitBatchSize);
                 }
 
+                // The averaged weights are the result. Written after the last checkpoint, which holds the trained weights,
+                // and before the session's end removes the auxiliary heads: they were averaged too.
+                if (globalStep > 0) _studentWeightAverage?.SwapIn();
             }
             finally
             {
@@ -4447,6 +4466,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             streamingPruning?.Detach();
             _activeStreamingQat = null;
             _resumedStreamingQatState = null;
+            _studentWeightAverage = null;
             if (_model is NeuralNetworks.NeuralNetworkBase<T> cleanupNet
                 && ReferenceEquals(cleanupNet.DistributedCoordinator, distCoordinator))
             {
