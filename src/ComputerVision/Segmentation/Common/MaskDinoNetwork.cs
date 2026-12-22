@@ -409,11 +409,19 @@ internal sealed class MaskDinoNetwork<T>
         if (c.DenoisingQueries > 0 && c.Uninext is null) tables.Add((LabelEmbeddingIndex, c.Classes));
         if (c.Uninext is not null)
         {
-            // tgt_embed falls under DeformableTransformer._reset_parameters' Xavier-uniform.
+            // tgt_embed (an nn.Embedding [K, D]: no bias) falls under DeformableTransformer._reset_parameters'
+            // Xavier-uniform, drawn in its row-major order. The bias-writing Linear helper overran the bias-free
+            // layer's zero-length bias.
             var table = (DenseLayer<T>)_heads[MixedTargetIndex];
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                table.Forward(new Tensor<T>(new[] { 1, c.SelectedQueries }));
+            var targetWeights = table.GetWeights();                                             // [K, D]
             double bound = Math.Sqrt(6.0 / (c.SelectedQueries + d));
-            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(_engine, table, c.SelectedQueries, d,
-                () => (random.NextDouble() * 2 - 1) * bound, () => 0.0);
+            var targetSpan = targetWeights.AsWritableSpan();
+            var ops = MathHelper.GetNumericOperations<T>();
+            for (int k = 0; k < targetSpan.Length; k++) targetSpan[k] = ops.FromDouble((random.NextDouble() * 2 - 1) * bound);
+            targetWeights.IncrementVersion();
+            _engine.InvalidatePersistentTensor(targetWeights);
             Fusion?.Initialize(random, 1.0 / c.Pixel.EncoderLayers);
             foreach (var head in _retrieval) head.Initialize(random);
             MaskHead?.Initialize(random);
