@@ -90,6 +90,13 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
         _modelSelector = modelSelector;
     }
 
+    /// <inheritdoc/>
+    internal override IEnumerable<Random> SplitGenerators
+        => new[] { Random }.Concat(GeneratorsOf(_outerValidator)).Concat(GeneratorsOf(_innerValidator)).Distinct();
+
+    private static IEnumerable<Random> GeneratorsOf(ICrossValidator<T, TInput, TOutput> validator)
+        => (validator as CrossValidatorBase<T, TInput, TOutput>)?.SplitGenerators ?? Enumerable.Empty<Random>();
+
     /// <summary>
     /// Performs the nested cross-validation process on the given model using the provided data and optimizer.
     /// </summary>

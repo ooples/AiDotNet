@@ -22,13 +22,15 @@ internal sealed class SearchJournal : IDisposable
     private const string HeaderName = "search.json";
     private readonly string _folder;
     private readonly FileStream _lock;
+    private readonly ISplitState? _splits;
     private int _next;
     private bool _abandoned;
 
-    private SearchJournal(string folder, FileStream folderLock, int seed)
+    private SearchJournal(string folder, FileStream folderLock, int seed, ISplitState? splits)
     {
         _folder = folder;
         _lock = folderLock;
+        _splits = splits;
         Seed = seed;
     }
 
@@ -41,10 +43,11 @@ internal sealed class SearchJournal : IDisposable
     /// <summary>Opens a folder: a new or empty one, or that of an earlier search with the same settings.</summary>
     /// <param name="settings">Everything that decides what the trials do.</param>
     /// <param name="seed">The seed for a new search.</param>
+    /// <param name="splits">The cross-validator whose random splits go on where they stopped, or null.</param>
     /// <exception cref="InvalidOperationException">
     /// The folder belongs to a search with other settings, or another search is using it.
     /// </exception>
-    public static SearchJournal Open(string folder, IReadOnlyDictionary<string, string> settings, int seed)
+    public static SearchJournal Open(string folder, IReadOnlyDictionary<string, string> settings, int seed, ISplitState? splits = null)
     {
         folder = Path.GetFullPath(folder);
         Directory.CreateDirectory(folder);
@@ -71,8 +74,13 @@ internal sealed class SearchJournal : IDisposable
                         "Choose an empty folder.");
                 }
 
-                Write(path, new Header { Seed = seed, Settings = settings.ToDictionary(entry => entry.Key, entry => entry.Value) });
-                return new SearchJournal(folder, folderLock, seed);
+                Write(path, new Header
+                {
+                    Seed = seed,
+                    Splits = splits?.Save(),
+                    Settings = settings.ToDictionary(entry => entry.Key, entry => entry.Value),
+                });
+                return new SearchJournal(folder, folderLock, seed, splits);
             }
 
             var header = Read<Header>(path) ?? throw new InvalidOperationException(
@@ -90,7 +98,8 @@ internal sealed class SearchJournal : IDisposable
                     "restore the settings.");
             }
 
-            return new SearchJournal(folder, folderLock, header.Seed);
+            if (header.Splits is { } state) splits?.Restore(state);
+            return new SearchJournal(folder, folderLock, header.Seed, splits);
 
             string Difference(string name)
             {
@@ -119,6 +128,7 @@ internal sealed class SearchJournal : IDisposable
             && settings.All(entry => trial.Settings.TryGetValue(entry.Key, out string? value) && value == entry.Value))
         {
             Replayed++;
+            if (trial.Splits is { } state) _splits?.Restore(state);
             return trial;
         }
 
@@ -132,6 +142,7 @@ internal sealed class SearchJournal : IDisposable
         => Write(PathOf(_next - 1), new Trial
         {
             Settings = Texts(values),
+            Splits = _splits?.Save(),
             Score = score.ToString("R", CultureInfo.InvariantCulture),
             Error = error?.Message,
             InvalidSettings = error is ArgumentException,
@@ -171,9 +182,20 @@ internal sealed class SearchJournal : IDisposable
             : null;
     }
 
+    /// <summary>The random numbers that a cross-validator draws its splits from.</summary>
+    internal interface ISplitState
+    {
+        byte[] Save();
+
+        void Restore(byte[] state);
+    }
+
     private sealed class Header
     {
         public int Seed { get; set; }
+
+        /// <summary>Where the cross-validator's random numbers stood before the first trial.</summary>
+        public byte[]? Splits { get; set; }
 
         public Dictionary<string, string> Settings { get; set; } = new();
     }
@@ -182,6 +204,9 @@ internal sealed class SearchJournal : IDisposable
     internal sealed class Trial
     {
         public Dictionary<string, string> Settings { get; set; } = new();
+
+        /// <summary>Where the cross-validator's random numbers stood after the trial.</summary>
+        public byte[]? Splits { get; set; }
 
         /// <summary>The score in the direction of its metric, as text that gives the same number back.</summary>
         public string Score { get; set; } = string.Empty;

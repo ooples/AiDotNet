@@ -30,11 +30,26 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var random = search as HyperparameterOptimizerBase<T, TInput, TOutput>;
         var journal = SearchJournal.Open(
             folder, DescribeSearch(search, searchSpace, options, model, optimizer, data).Values,
-            random?.Seed ?? RandomHelper.CreateSecureRandom().Next());
+            random?.Seed ?? RandomHelper.CreateSecureRandom().Next(),
+            options.CrossValidator is CrossValidators.CrossValidatorBase<T, TInput, TOutput> validator
+                ? new ValidatorSplits(validator)
+                : null);
 
         // Also without a folder of an earlier search: a search object that was used before has drawn already.
         random?.StartDrawing(journal.Seed);
         return journal;
+    }
+
+    /// <summary>A cross-validator keeps drawing from one stream, so trials that are not run again have to move it.</summary>
+    private sealed class ValidatorSplits : SearchJournal.ISplitState
+    {
+        private readonly CrossValidators.CrossValidatorBase<T, TInput, TOutput> _validator;
+
+        public ValidatorSplits(CrossValidators.CrossValidatorBase<T, TInput, TOutput> validator) => _validator = validator;
+
+        public byte[] Save() => _validator.SaveSplitState();
+
+        public void Restore(byte[] state) => _validator.RestoreSplitState(state);
     }
 
     // What code does cannot be compared, so the user has to say when it is the same.

@@ -143,6 +143,31 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
 
     private protected Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? FoldPreparation => _prepareFold;
 
+    /// <summary>The random generators the splits of this validator are drawn from.</summary>
+    internal virtual IEnumerable<Random> SplitGenerators => new[] { Random };
+
+    /// <summary>
+    /// The position in the random numbers that the next splits are drawn from. A continued search puts it back, because a
+    /// trial it takes from its folder draws none.
+    /// </summary>
+    internal byte[] SaveSplitState()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        foreach (var random in SplitGenerators) AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, random);
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    internal void RestoreSplitState(byte[] state)
+    {
+        using var reader = new BinaryReader(new MemoryStream(state));
+        foreach (var random in SplitGenerators)
+        {
+            AiDotNet.Models.ModelStateRegistry<T>.LoadRandomInto(reader, random, "cross-validation splits");
+        }
+    }
+
     private protected PreparedFold<T, TInput, TOutput> PrepareFold(TInput trainingFeatures, TOutput trainingTargets)
     {
         _foldsPrepared = true;

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
@@ -144,6 +145,30 @@ public sealed class SearchResumeTests : IDisposable
         var first = await Run(Unseeded(), Kept());
         AssertSame(first, await Run(Unseeded(), Kept()));
         Assert.Equal(0, _scored);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData(3)]
+    [InlineData(null)]
+    public async Task RandomSplitsOfACrossValidator_GoOnWhereTheyStopped(int? seed)
+    {
+        SearchOptions Folds()
+        {
+            var options = Kept();
+            options.CrossValidator = new MonteCarloValidator<double, Tensor<double>, Tensor<double>>(
+                new MonteCarloValidationOptions { NumberOfFolds = 2, ValidationSize = 0.25, Seed = seed });
+            return options;
+        }
+
+        var whole = await Run(Create("random"), Folds());
+        Assert.Equal(12, _scored);
+        File.Delete(Path.Combine(_folder, "trial-00000.json"));
+        File.Delete(Path.Combine(_folder, "trial-00004.json"));
+        var continued = await Run(Create("random"), Folds());
+        Assert.Equal(4, _scored);
+        Assert.Equal(
+            SearchOf(whole).AllTrials.Select(trial => trial.ObjectiveValue),
+            SearchOf(continued).AllTrials.Select(trial => trial.ObjectiveValue));
     }
 
     [Fact(Timeout = 120000)]
