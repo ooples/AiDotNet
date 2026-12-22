@@ -742,8 +742,8 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
             // weights and biases in turn restarted it on nearly every call, so every step was a first step
             // (lr * sign(g)) and same-sized tensors shared each other's moments. The fit barely moved
             // (R^2 ~ 0.01 on a linear target).
-            var updated = gradientOptimizer.UpdateParameters(
-                Vector<T>.Concatenate(parameterParts), Vector<T>.Concatenate(gradientParts));
+            var updated = JoinedParameterStep<T>.Run(
+                gradientOptimizer, Vector<T>.Concatenate(parameterParts), Vector<T>.Concatenate(gradientParts));
             int offset = 0;
             for (int i = 0; i < _weights.Count; i++)
             {

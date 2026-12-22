@@ -34,30 +34,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     private AMSGradOptimizerOptions<T, TInput, TOutput> _options => (AMSGradOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector (moving average of gradients).
-    /// </summary>
-    private Vector<T>? _m;
-
-    /// <summary>
-    /// The second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<T>? _v;
-
-    /// <summary>
-    /// The maximum of past second moments.
-    /// </summary>
-    private Vector<T>? _vHat;
-
-    /// <summary>
-    /// The current time step.
-    /// </summary>
-    private int _t;
-
-    private IGpuBuffer? _gpuM;
-    private IGpuBuffer? _gpuV;
-    private IGpuBuffer? _gpuVMax;
-
-    /// <summary>
     /// Initializes a new instance of the AMSGradOptimizer class.
     /// </summary>
     /// <param name="options">The options for configuring the AMSGrad optimizer.</param>
@@ -172,7 +148,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         base.InitializeAdaptiveParameters();
         // Learning rate is now set by base class from options.InitialLearningRate
-        _t = 0;
     }
 
     /// <inheritdoc/>
@@ -200,12 +175,7 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        _m = new Vector<T>(parameters.Length);
-        _v = new Vector<T>(parameters.Length);
-        _vHat = new Vector<T>(parameters.Length);
-        // Reset the NN tape-side state. The flat-vector path got fresh
-        // Vectors above; the tape path uses parameter-tensor-keyed
+        // Reset the NN tape-side state. It uses parameter-tensor-keyed
         // dictionaries (_tapeM/_tapeV/_tapeVHat) plus a separate
         // _tapeStep counter that PERSIST across Optimize calls on the
         // same optimizer instance. Without this clear, a second Optimize
@@ -227,7 +197,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                // Note: _t is incremented inside UpdateParameters, not here
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -276,91 +245,14 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // Use shared UpdateParameters method to eliminate duplication
-        var newCoefficients = UpdateParameters(parameters, gradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the AMSGrad optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// AMSGrad is a variant of Adam that uses the maximum of past second moments to ensure convergence.
-    /// This prevents the learning rate from becoming too large and helps with non-convex optimization.
-    /// </para>
-    /// <para><b>For Beginners:</b> AMSGrad is like Adam but keeps track of the largest variance
-    /// it has seen so far, preventing the optimizer from taking overly aggressive steps.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _v == null || _vHat == null
-            || _m.Length != parameters.Length
-            || _v.Length != parameters.Length
-            || _vHat.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _v = new Vector<T>(parameters.Length);
-            _vHat = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        _t++;
-
-        // === Vectorized AMSGrad Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(FirstMomentCorrection(_t));
-        T biasCorrection2 = NumOps.FromDouble(SecondMomentCorrection(_t));
-
-        // Update all three state vectors in place with whole-vector engine ops. This retains
-        // AMSGrad's raw-second-moment maximum (vHat = max(vHat, v)).
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var vState = _v.AsTensor();
-        var vHatState = _vHat.AsTensor();
-
-        var m = engine.TensorAdd(
-            engine.TensorMultiplyScalar(mState, beta1),
-            engine.TensorMultiplyScalar(g, oneMinusBeta1));
-        var v = engine.TensorAdd(
-            engine.TensorMultiplyScalar(vState, beta2),
-            engine.TensorMultiplyScalar(engine.TensorMultiply(g, g), oneMinusBeta2));
-        var vHat = engine.TensorMax(vHatState, v);
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(v, vState);
-        engine.TensorCopy(vHat, vHatState);
-
-        var mHat = engine.TensorDivideScalar(m, biasCorrection1);
-        var denominator = engine.TensorAddScalar(
-            engine.TensorSqrt(engine.TensorDivideScalar(vHat, biasCorrection2)), epsilon);
-        var update = engine.TensorDivide(engine.TensorMultiplyScalar(mHat, CurrentLearningRate), denominator);
-        return engine.TensorSubtract(parameters.AsTensor(), update).AsVector();
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter AMSGrad state for tape-based training
@@ -461,124 +353,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     }
 
     /// <summary>
-    /// Reverses an AMSGrad gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after AMSGrad update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// AMSGrad's reverse update requires the optimizer's internal state (_m, _v, _vHat, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It uses the maximum of past second moments to recalculate the update.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before an AMSGrad update.
-    /// AMSGrad remembers the largest variance seen for each parameter, which prevents taking too-large steps.
-    /// To reverse the update, we need this maximum variance history (_vHat) along with momentum (_m).
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _v == null || _vHat == null || _m.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "AMSGrad optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse AMSGrad Update using IEngine (Phase B: US-GPU-015) ===
-        // Recalculate bias-corrected first moment: mHat = m / (1 - beta1^t)
-        T biasCorrection1 = NumOps.FromDouble(FirstMomentCorrection(_t));
-        var biasCorrection1Vec = Vector<T>.CreateDefault(_m.Length, biasCorrection1);
-        var mHat = (Vector<T>)Engine.Divide(_m, biasCorrection1Vec);
-
-        // Recalculate the update: update = (lr * mHat) / (sqrt(vHat / bc2) + epsilon), bc2 = 1 for the paper variant
-        var currentLrVec = Vector<T>.CreateDefault(_m.Length, CurrentLearningRate);
-        var lrTimesMHat = (Vector<T>)Engine.Multiply(currentLrVec, mHat);
-
-        var biasCorrection2Vec = Vector<T>.CreateDefault(_vHat.Length, NumOps.FromDouble(SecondMomentCorrection(_t)));
-        var vHatSqrt = (Vector<T>)Engine.Sqrt((Vector<T>)Engine.Divide(_vHat, biasCorrection2Vec));
-        var epsilonVec = Vector<T>.CreateDefault(_vHat.Length, NumOps.FromDouble(_options.Epsilon));
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-
-        var update = (Vector<T>)Engine.Divide(lrTimesMHat, denominator);
-
-        // Reverse: original = updated + update
-        return (Vector<T>)Engine.Add(updatedParameters, update);
-    }
-
-    /// <inheritdoc />
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuV = backend.AllocateBuffer(zeros);
-        _gpuVMax = backend.AllocateBuffer(zeros);
-
-        base.InitializeGpuState(parameterCount, backend);
-    }
-
-    /// <summary>
-    /// GPU-accelerated parameter update for AMSGrad optimizer.
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuV == null || _gpuVMax == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        if (_gpuM is not { } gpuM || _gpuV is not { } gpuV || _gpuVMax is not { } gpuVMax)
-        {
-            throw new InvalidOperationException("AMSGrad GPU state was not allocated.");
-        }
-
-        _t++;
-
-        // backend.AmsgradUpdate is PyTorch's bias-corrected kernel; the rescaled lr and epsilon make it compute the
-        // configured variant exactly (KernelLearningRateAndEpsilon).
-        var (kernelLr, kernelEps) = KernelLearningRateAndEpsilon(NumOps.ToDouble(CurrentLearningRate), _t);
-        backend.AmsgradUpdate(
-            parameters,
-            gradients,
-            gpuM,
-            gpuV,
-            gpuVMax,
-            kernelLr,
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            kernelEps,
-            0.0f, // AMSGrad doesn't use weight decay in standard formulation
-            _t,
-            parameterCount);
-    }
-
-    /// <summary>
-    /// Disposes GPU-allocated optimizer state.
-    /// </summary>
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuM = null;
-        _gpuV?.Dispose();
-        _gpuV = null;
-        _gpuVMax?.Dispose();
-        _gpuVMax = null;
-        _gpuStateInitialized = false;
-    }
-
-    /// <summary>
     /// Updates the adaptive parameters of the optimizer based on the current and previous optimization steps.
     /// </summary>
     /// <param name="currentStepData">Data from the current optimization step.</param>
@@ -625,35 +399,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
         return _options;
     }
 
-    private void SerializeVector(BinaryWriter writer, Vector<T>? vector)
-    {
-        writer.Write(vector is not null);
-        if (vector is not null)
-        {
-            writer.Write(vector.Length);
-            for (int i = 0; i < vector.Length; i++)
-            {
-                writer.Write(NumOps.ToDouble(vector[i]));
-            }
-        }
-    }
-
-    private Vector<T>? DeserializeVector(BinaryReader reader)
-    {
-        bool hasVector = reader.ReadBoolean();
-        if (hasVector)
-        {
-            int length = reader.ReadInt32();
-            T[] data = new T[length];
-            for (int i = 0; i < length; i++)
-            {
-                data[i] = NumOps.FromDouble(reader.ReadDouble());
-            }
-            return new Vector<T>(data);
-        }
-        return null;
-    }
-
     /// <summary>
     /// Generates a unique key for caching gradients based on the current state of the optimizer and input data.
     /// </summary>
@@ -670,6 +415,6 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_AMSGrad_{_options.Beta1}_{_options.Beta2}_{_t}";
+        return $"{baseKey}_AMSGrad_{_options.Beta1}_{_options.Beta2}";
     }
 }

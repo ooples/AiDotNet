@@ -780,11 +780,9 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
             // single call, then scattered back.
             //
             // Calling the optimizer once per tensor — weights[0], biases[0], weights[1], biases[1] —
-            // is unsound for any stateful update rule. Adam keeps one pair of moment buffers and
-            // rebuilds them whenever the incoming length changes (AdamOptimizer.UpdateParameters
-            // resets _m, _v and the step counter t on a length mismatch), and these tensors have
-            // different lengths by construction. The moments were therefore discarded on every
-            // call, t never advanced past its first step, and each update collapsed to a fixed
+            // is unsound for any stateful update rule: a joined step starts over whenever the length
+            // changes, and these tensors have different lengths by construction. The moments would
+            // be discarded on every call, and each update would collapse to a fixed
             // step of the learning rate in the gradient's direction, independent of curvature or
             // gradient magnitude — which is not Adam at all, and left the network underfitting.
             //
@@ -814,7 +812,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 ? new Vector<T>(0)
                 : Engine.Multiply(Vector<T>.Concatenate(gradientParts), scaleFactor);
 
-            var updated = gradientOptimizer.UpdateParameters(flatParameters, flatGradients);
+            var updated = JoinedParameterStep<T>.Run(gradientOptimizer, flatParameters, flatGradients);
 
             int offset = 0;
             for (int i = 0; i < _weights.Count; i++)

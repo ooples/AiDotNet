@@ -458,7 +458,9 @@ public class PipelineParallelismIntegrationTests
         try
         {
             // Should not throw - 20 elements divided into 4 batches = 5 each
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -485,7 +487,9 @@ public class PipelineParallelismIntegrationTests
         try
         {
             // Should not throw - last batch gets remainder elements
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -624,7 +628,9 @@ public class PipelineParallelismIntegrationTests
         try
         {
             // Should not throw - even with limited activations, training should proceed
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -656,8 +662,9 @@ public class PipelineParallelismIntegrationTests
 
         try
         {
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
-            // No exception means checkpointing with interval works
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -690,7 +697,9 @@ public class PipelineParallelismIntegrationTests
 
         try
         {
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -719,7 +728,9 @@ public class PipelineParallelismIntegrationTests
 
         try
         {
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -789,7 +800,9 @@ public class PipelineParallelismIntegrationTests
         try
         {
             // This would throw InvalidOperationException if forward outputs were freed prematurely
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -816,7 +829,9 @@ public class PipelineParallelismIntegrationTests
 
         try
         {
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {
@@ -843,7 +858,9 @@ public class PipelineParallelismIntegrationTests
 
         try
         {
+            var before = pipelineModel.GatherFullParameters().ToArray();
             pipelineModel.Train(input, target);
+            Assert.NotEqual(before, pipelineModel.GatherFullParameters().ToArray());
         }
         finally
         {

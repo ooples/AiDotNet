@@ -277,11 +277,6 @@ public partial class SED<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
         return (preparedInput, preparedTarget);
     }
 
-    /// <summary>
-    /// SED builds the one-hot target on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc />
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 

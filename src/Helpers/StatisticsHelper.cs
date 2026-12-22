@@ -2106,33 +2106,48 @@ public static class StatisticsHelper<T>
         T mean = values.Average();
         T variance = CalculateVariance(values, mean);
 
-        // Initial guess for shape parameter
-        T shape = _numOps.Sqrt(_numOps.Divide(_numOps.Multiply(_numOps.FromDouble(Math.PI), _numOps.FromDouble(Math.PI)),
-                                      _numOps.Multiply(_numOps.FromDouble(6), variance)));
-
-        // Newton-Raphson method to refine shape estimate
-        for (int i = 0; i < 10; i++)
+        double meanD = Convert.ToDouble(mean);
+        double varD = Convert.ToDouble(variance);
+        if (meanD <= 0.0 || varD <= 0.0 || double.IsNaN(meanD) || double.IsNaN(varD))
         {
-            T g = Gamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.One, shape)));
-            T g2 = Gamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.FromDouble(2), shape)));
-            T f = _numOps.Subtract(_numOps.Subtract(_numOps.Divide(g2, _numOps.Multiply(g, g)), _numOps.One),
-                               _numOps.Divide(variance, _numOps.Multiply(mean, mean)));
-            T fPrime = _numOps.Subtract(
-                _numOps.Multiply(_numOps.FromDouble(2),
-                    _numOps.Divide(_numOps.Subtract(
-                        _numOps.Divide(Digamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.FromDouble(2), shape))), shape),
-                        _numOps.Divide(Digamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.One, shape))), shape)),
-                    _numOps.Divide(g2, _numOps.Multiply(g, g)))),
-                _numOps.Multiply(_numOps.FromDouble(2),
-                    _numOps.Multiply(_numOps.Subtract(_numOps.Divide(g2, _numOps.Multiply(g, g)), _numOps.One),
-                                 _numOps.Divide(Digamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.One, shape))), shape))));
-
-            shape = _numOps.Subtract(shape, _numOps.Divide(f, fPrime));
-
-            if (_numOps.LessThan(_numOps.Abs(f), _numOps.FromDouble(1e-6)))
-                break;
+            T fallbackShape = _numOps.One;
+            T fallbackScale = meanD > 0.0 ? mean : _numOps.One;
+            return (fallbackShape, fallbackScale);
         }
 
+        // Solve R(k) - 1 = var / mean^2 where R(k) = Gamma(1 + 2/k) / Gamma(1 + 1/k)^2.
+        // R(k) is strictly decreasing for k > 0 with derivative:
+        //   R'(k) = -(2 * R(k) / k^2) * (Digamma(1 + 2/k) - Digamma(1 + 1/k)) < 0.
+        double targetCvSq = varD / (meanD * meanD);
+        double shapeD = Math.Max(0.1, Math.Pow(Math.Sqrt(targetCvSq), -1.086));
+
+        for (int i = 0; i < 30; i++)
+        {
+            double invK = 1.0 / shapeD;
+            double g1 = Convert.ToDouble(Gamma(_numOps.FromDouble(1.0 + invK)));
+            double g2 = Convert.ToDouble(Gamma(_numOps.FromDouble(1.0 + 2.0 * invK)));
+            double ratio = g2 / (g1 * g1);
+            double f = (ratio - 1.0) - targetCvSq;
+            if (Math.Abs(f) < 1e-10)
+                break;
+
+            double psi1 = Convert.ToDouble(Digamma(_numOps.FromDouble(1.0 + invK)));
+            double psi2 = Convert.ToDouble(Digamma(_numOps.FromDouble(1.0 + 2.0 * invK)));
+            double fPrime = -2.0 * ratio * invK * invK * (psi2 - psi1);
+            if (Math.Abs(fPrime) < 1e-30 || double.IsNaN(fPrime) || double.IsInfinity(fPrime))
+                break;
+
+            double step = f / fPrime;
+            double nextShape = shapeD - step;
+            if (nextShape <= 0.0 || double.IsNaN(nextShape) || double.IsInfinity(nextShape))
+            {
+                nextShape = shapeD * 0.5;
+            }
+
+            shapeD = nextShape;
+        }
+
+        T shape = _numOps.FromDouble(shapeD);
         T scale = _numOps.Divide(mean, Gamma(_numOps.Add(_numOps.One, _numOps.Divide(_numOps.One, shape))));
 
         return (shape, scale);
