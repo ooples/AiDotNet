@@ -99,8 +99,6 @@ public class HyperparameterSearchFacadeTests
         yield return new object[] { "grid" };
         yield return new object[] { "random" };
         yield return new object[] { "bayesian" };
-        yield return new object[] { "hyperband" };
-        yield return new object[] { "asha" };
         yield return new object[] { "population" };
     }
 
@@ -130,6 +128,15 @@ public class HyperparameterSearchFacadeTests
         Assert.True(scores.Max() > scores.Min(), "The trials did not differ.");
         Assert.Equal(scores.Min(), result.BestObjectiveValue);
         Assert.Equal(scores.Min(), result.BestTrial?.ObjectiveValue);
+    }
+
+    [Theory]
+    [InlineData("hyperband")]
+    [InlineData("asha")]
+    public async Task ASearchThatSharesOutEpochs_RefusesAModelWithoutThem(string name)
+    {
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => Run(Create(name), AlphaSpace()));
+        Assert.Contains("RidgeRegression", refused.Message);
     }
 
     [Theory]

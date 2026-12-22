@@ -5091,7 +5091,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int epochs,
         EpochProgressBridge? epochBridge = null,
         IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
-        OptimizationInputData<T, TInput, TOutput>? evaluationData = null)
+        OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
+        int startEpoch = 0)
     {
         var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -5113,7 +5114,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        for (int epoch = 0; epoch < epochs; epoch++)
+        for (int epoch = startEpoch; epoch < epochs; epoch++)
         {
             T lossSum = numOps.Zero;
             int batches = 0;

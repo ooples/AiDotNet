@@ -1,3 +1,4 @@
+using System.Globalization;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
@@ -32,6 +33,12 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     /// Whether the search looks for the highest (true) or the lowest (false) objective value.
     /// </summary>
     public bool Maximize { get; }
+
+    /// <summary>
+    /// The budget of a fully trained trial, or <c>null</c> for a search that trains every trial fully. A search with a
+    /// budget adds a "resource" value to each trial: that trial's part of this maximum.
+    /// </summary>
+    internal virtual int? MaxResource => null;
 
     /// <summary>
     /// The search space being optimized.
@@ -176,7 +183,17 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
         if (completedTrials.Count == 0)
             throw new InvalidOperationException("No trials completed successfully.");
 
-        var bestTrial = FindBestTrial(completedTrials);
+        // Scores of partly trained trials do not compare with those of longer trained ones, so the winner comes from the
+        // trials with the largest budget.
+        var candidates = completedTrials;
+        if (MaxResource is not null)
+        {
+            int largest = completedTrials.Max(t => Convert.ToInt32(t.Parameters["resource"], CultureInfo.InvariantCulture));
+            candidates = completedTrials
+                .Where(t => Convert.ToInt32(t.Parameters["resource"], CultureInfo.InvariantCulture) == largest).ToList();
+        }
+
+        var bestTrial = FindBestTrial(candidates);
 
         return new HyperparameterOptimizationResult<T>
         {

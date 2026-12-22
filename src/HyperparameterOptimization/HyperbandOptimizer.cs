@@ -23,6 +23,11 @@ namespace AiDotNet.HyperparameterOptimization;
 ///
 /// Hyperband runs multiple brackets with different exploration/exploitation trade-offs,
 /// combining the best properties of random search with aggressive early stopping.
+///
+/// Through AiModelBuilder, a trial's resource is its share of the configured epochs. A neural network that trains with
+/// its own optimizer goes on from where it stopped when it survives a round. Everything else is trained again from the
+/// start with the larger budget: other models, a network with an optimizer from ConfigureOptimizer, and any search with a
+/// cross-validator or row data.
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>
@@ -32,6 +37,9 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
     private readonly Random _random;
     private readonly INumericOperations<T> _numOps;
     private readonly int _maxResource;
+
+    internal override int? MaxResource => _maxResource;
+
     private readonly int _reductionFactor;
     private readonly int _minResource;
 
@@ -71,7 +79,11 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         _minResource = minResource;
 
         // Calculate number of brackets: s_max = floor(log_eta(R / r))
-        NumBrackets = (int)Math.Floor(Math.Log(_maxResource / (double)_minResource) / Math.Log(_reductionFactor)) + 1;
+        NumBrackets = 1;
+        for (long resource = (long)_minResource * _reductionFactor; resource <= _maxResource; resource *= _reductionFactor)
+        {
+            NumBrackets++;
+        }
     }
 
     /// <summary>
@@ -137,7 +149,6 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
 
         // Calculate bracket parameters
         // n: initial number of configurations
-        // r: initial resource per configuration
         int sMax = NumBrackets - 1;
         double eta = _reductionFactor;
 
@@ -147,9 +158,6 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
             (sMax + 1.0) / (bracket + 1) * Math.Pow(eta, bracket)
         );
         n = Math.Max(1, Math.Min(n, trialsRemaining));
-
-        // r = R * eta^(-s)
-        int r = (int)Math.Max(_minResource, _maxResource * Math.Pow(eta, -bracket));
 
         // Initialize configurations
         var configurations = new List<(Dictionary<string, object> config, T? score, int trialIndex)>();
@@ -164,8 +172,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         int numRounds = bracket + 1;
         for (int round = 0; round < numRounds && configurations.Count > 0; round++)
         {
-            int currentResource = (int)(r * Math.Pow(eta, round));
-            currentResource = Math.Min(currentResource, _maxResource);
+            int currentResource = ResourceOfRound(bracket, round);
 
             // Evaluate all remaining configurations with current resource budget
             var evaluatedConfigs = new List<(Dictionary<string, object> config, T score, int trialIndex)>();
@@ -193,26 +200,27 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
             // Select top configurations to continue
             int numToKeep = (int)Math.Max(1, Math.Floor(configurations.Count / eta));
 
-            if (round < numRounds - 1 && evaluatedConfigs.Count > numToKeep)
-            {
-                // Sort by performance
-                var sorted = Maximize
-                    ? evaluatedConfigs.OrderByDescending(c => _numOps.ToDouble(c.score)).ToList()
-                    : evaluatedConfigs.OrderBy(c => _numOps.ToDouble(c.score)).ToList();
-
-                // Keep top performers
-                configurations = sorted.Take(numToKeep)
-                    .Select(c => (c.config, (T?)c.score, c.trialIndex))
-                    .ToList();
-            }
-            else
-            {
-                // Last round or too few configurations - stop
-                break;
-            }
+            // Every round is run, also with a single survivor: stopping early would leave a small search with trials
+            // that were only partly trained.
+            var sorted = Maximize
+                ? evaluatedConfigs.OrderByDescending(c => _numOps.ToDouble(c.score))
+                : evaluatedConfigs.OrderBy(c => _numOps.ToDouble(c.score));
+            configurations = sorted.Take(numToKeep).Select(c => (c.config, (T?)c.score, c.trialIndex)).ToList();
         }
 
         return bracketTrials;
+    }
+
+    /// <summary>
+    /// The budget of a round: R divided by the reduction factor once for every round that follows, so the last round
+    /// of a bracket always has the full budget R. Whole-number division, because a power of 1/3 can end just below the
+    /// integer it stands for.
+    /// </summary>
+    private int ResourceOfRound(int bracket, int round)
+    {
+        int resource = _maxResource;
+        for (int left = bracket - round; left > 0; left--) resource /= _reductionFactor;
+        return Math.Max(_minResource, resource);
     }
 
     /// <summary>
@@ -277,15 +285,14 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
             int n = (int)Math.Ceiling(
                 (sMax + 1.0) / (bracket + 1) * Math.Pow(eta, bracket)
             );
-            int r = (int)Math.Max(_minResource, _maxResource * Math.Pow(eta, -bracket));
+            int r = ResourceOfRound(bracket, 0);
 
             var rounds = new List<(int configs, int resource)>();
             int currentConfigs = n;
 
             for (int round = 0; round <= bracket; round++)
             {
-                int currentResource = (int)(r * Math.Pow(eta, round));
-                currentResource = Math.Min(currentResource, _maxResource);
+                int currentResource = ResourceOfRound(bracket, round);
                 rounds.Add((currentConfigs, currentResource));
                 currentConfigs = (int)Math.Max(1, Math.Floor(currentConfigs / eta));
             }

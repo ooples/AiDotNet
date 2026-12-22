@@ -83,6 +83,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var configured = (Model: _model, Optimizer: _optimizer);
         var ops = MathHelper.GetNumericOperations<T>();
+        var budget = TrialBudget.For(search, searchSpace);
+        if (budget is not null) RequireEpochs(model, optimizer, data);
         ExceptionDispatchInfo? firstFailure = null;
         bool stopped = false;
 
@@ -93,10 +95,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 trialStarted(values);
-                var (trialModel, trialOptimizer) = install(values);
-                double score = options.CrossValidator is { } validator
-                    ? ScoreFolds(validator, trialModel, trialOptimizer, data, scoring)
-                    : ScoreOnValidationRows(trialModel, trialOptimizer, data, scoring);
+                double score = budget is null
+                    ? ScoreTrial(install(values), options.CrossValidator, data, scoring)
+                    : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, data, scoring);
                 if (double.IsNaN(score) || double.IsInfinity(score))
                 {
                     throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.");
@@ -297,11 +298,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return model;
     }
 
-    private double ScoreOnValidationRows(
-        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer, SearchData data,
+    private double ScoreTrial(
+        (IFullModel<T, TInput, TOutput> Model, IOptimizer<T, TInput, TOutput> Optimizer) trial,
+        ICrossValidator<T, TInput, TOutput>? validator, SearchData data, TrialScoring scoring)
+        => validator is null
+            ? ScoreOnValidationRows(trial.Model, TrainTrial(trial.Model, trial.Optimizer, data), data, scoring)
+            : ScoreFolds(validator, trial.Model, trial.Optimizer, data, scoring);
+
+    private static double ScoreOnValidationRows(
+        IFullModel<T, TInput, TOutput> model, OptimizationResult<T, TInput, TOutput> trained, SearchData data,
         TrialScoring scoring)
     {
-        var trained = TrainTrial(model, optimizer, data);
         var validationX = data.Split.XValidation;
         var validationY = data.Split.YValidation;
 
