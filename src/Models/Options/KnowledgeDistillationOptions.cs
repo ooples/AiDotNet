@@ -277,6 +277,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether to use label smoothing.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Applies to the hard-label term of the training loss only: a label <c>y</c> over <c>K</c> classes becomes
+    /// <c>(1 - e) y + e / K</c> with <c>e</c> the <see cref="LabelSmoothingFactor"/> (Szegedy et al. 2016). It has no effect
+    /// when <see cref="Alpha"/> gives that term no weight. Validation reads the labels as they are. Class-index labels are
+    /// expanded to one row of <c>K</c> values each, which costs memory for a large vocabulary. Privileged distillation
+    /// refuses it.
+    /// </para>
     /// <para><b>For Beginners:</b> Label smoothing softens hard labels slightly,
     /// which can improve generalization. Usually not needed with distillation.</para>
     /// </remarks>
@@ -526,6 +533,16 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException(
                 "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
                 nameof(SparseTeacherForward));
+    }
+
+    /// <summary>The smoothing the hard-label loss uses: <see cref="LabelSmoothingFactor"/> when on, otherwise 0.</summary>
+    internal double ResolveLabelSmoothing()
+    {
+        if (!UseLabelSmoothing) return 0.0;
+        // Written so that NaN fails.
+        return LabelSmoothingFactor >= 0.0 && LabelSmoothingFactor <= 1.0
+            ? LabelSmoothingFactor
+            : throw new ArgumentException("LabelSmoothingFactor must be between 0 and 1", nameof(LabelSmoothingFactor));
     }
 
     /// <summary>

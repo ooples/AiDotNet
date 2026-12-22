@@ -198,6 +198,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var (teacherForward, scopedTeacherForward, teacherUsesCompiledPlan) = sparseTeacherForward is null
             ? ResolveTeacherForward(kd)
             : (new Func<Tensor<T>, Tensor<T>>(NoFullWidthTeacher), (Action<Tensor<T>, Action<Tensor<T>>>?)null, false);
+        double labelSmoothing = kd.ResolveLabelSmoothing();
         DistillationLossAdapter<T>? lossAdapterSlot = null;
         DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
             => lossAdapterSlot ??= new DistillationLossAdapter<T>(
@@ -207,6 +208,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     kd.SparseTopK, kd.SparseTopKMinimumClasses))
             {
                 ComponentAccumulator = componentMetrics?.Accumulator,
+                LabelSmoothing = labelSmoothing,
             };
 
         var numOps = MathHelper.GetNumericOperations<T>();

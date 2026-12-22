@@ -634,6 +634,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (student is not NeuralNetworks.NeuralNetworkBase<T> network)
             throw new NotSupportedException(
                 $"Privileged distillation needs a neural-network student; got '{student.GetType().Name}'.");
+        if (kd.UseLabelSmoothing)
+            throw new NotSupportedException(
+                "UseLabelSmoothing is not supported with a privileged teacher: its strategy owns the task loss.");
         if (privileged.Shape[0] != observable.Shape[0])
             throw new InvalidOperationException(
                 $"{privileged.Shape[0]} privileged rows do not match {observable.Shape[0]} training rows.");
@@ -761,6 +764,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? new KnowledgeDistillation.DistillationTrainingMetrics<T>(engine)
             : null;
 
+        double labelSmoothing = validatedKd.ResolveLabelSmoothing();
         KnowledgeDistillation.DistillationLossAdapter<T>? lossAdapterSlot = null;
         KnowledgeDistillation.DistillationLossAdapter<T> AdapterForClasses(int outputClasses)
             => lossAdapterSlot ??= new KnowledgeDistillation.DistillationLossAdapter<T>(
@@ -770,6 +774,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     validatedKd.SparseTopK, validatedKd.SparseTopKMinimumClasses))
             {
                 ComponentAccumulator = componentMetrics?.Accumulator,
+                LabelSmoothing = labelSmoothing,
             };
         int rows = studentInputs.Shape.Length > 0 ? studentInputs.Shape[0] : 0;
         int targetRows = studentTargets.Shape.Length > 0 ? studentTargets.Shape[0] : 0;
