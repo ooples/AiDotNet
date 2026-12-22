@@ -5,9 +5,13 @@ using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
@@ -199,6 +203,50 @@ public class FoundationModelTaskTests
             .BuildAsync();
 
         Assert.Equal(new[] { 2, Classes }, result.Predict(Series(2, 2)).Shape.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GPT4TS_FreezeBackbone_KeepsAttentionAndFeedForwardUnchanged(bool freeze)
+    {
+        Assert.False(new GPT4TSOptions<double>().FreezeBackbone);
+        using var model = new GPT4TS<double>(Arch(), new GPT4TSOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 2,
+            NumHeads = 2, DropoutRate = 0, Seed = 3, FreezeBackbone = freeze,
+        });
+        var input = Series(2, 1);
+        model.Predict(input);
+
+        static List<Tensor<double>> ParametersOf(ILayer<double> layer)
+        {
+            var tensors = new List<Tensor<double>>();
+            TapeTrainingStep<double>.CollectLayerParameters(
+                layer, tensors, new HashSet<Tensor<double>>(TensorReferenceComparer<Tensor<double>>.Instance), materializedOnly: true);
+            return tensors;
+        }
+
+        var blocks = model.LayersReadOnly.OfType<TransformerEncoderLayer<double>>().ToList();
+        Assert.Equal(2, blocks.Count);
+        var norms = blocks.SelectMany(block => block.GetLayerNormalizationTrainableParameters()).ToList();
+        var backbone = blocks.SelectMany(ParametersOf).Where(p => !norms.Any(n => ReferenceEquals(n, p))).ToList();
+        var others = model.LayersReadOnly.Where(layer => layer is DenseLayer<double>).SelectMany(ParametersOf).ToList();
+        Assert.NotEmpty(norms);
+        Assert.NotEmpty(backbone);
+        Assert.NotEmpty(others);
+
+        List<double[]> Values(List<Tensor<double>> tensors) => tensors.Select(t => t.ToArray()).ToList();
+        int Changed(List<Tensor<double>> tensors, List<double[]> old) =>
+            tensors.Where((t, i) => !t.ToArray().SequenceEqual(old[i])).Count();
+        var (normsBefore, backboneBefore, othersBefore) = (Values(norms), Values(backbone), Values(others));
+
+        var target = new Tensor<double>(new[] { 2, 2 }, new Vector<double>(new double[] { 1, 9, 3, 7 }));
+        for (int step = 0; step < 3; step++) model.Train(input, target);
+
+        Assert.Equal(freeze, Changed(backbone, backboneBefore) == 0);
+        Assert.True(Changed(norms, normsBefore) > 0, "the layer norms did not train");
+        Assert.True(Changed(others, othersBefore) > 0, "the patch embedding and the head did not train");
     }
 
     [Fact]

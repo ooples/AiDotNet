@@ -1162,7 +1162,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Foundation.CSDI`1::TimeEmbeddingDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1::TotalSteps", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Foundation.GPT4TS`1::FreezeBackbone", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.Kairos`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.Kronos`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Foundation.LLMTime`1::ModelSize", OptionSensitivityOutcome.Insensitive },

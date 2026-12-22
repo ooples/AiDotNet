@@ -12101,7 +12101,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Models.Options.GPT4TSOptions<double> { " +
                     "ContextLength = 64, ForecastHorizon = 8, PatchLength = 8, " +
                     "HiddenDimension = 32, NumLayers = 1, NumHeads = 4, " +
-                    "DropoutRate = 0.0, FreezeBackbone = true })";
+                    "DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "TEST" && model.TypeParameterCount == 1)
             {
