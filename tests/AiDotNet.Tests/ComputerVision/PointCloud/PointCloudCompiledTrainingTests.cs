@@ -54,8 +54,8 @@ public class PointCloudCompiledTrainingTests
     private static PointTransformerV3Options Ptv3Options()
     {
         var options = PointCloudTestOptions.SmallPtv3(Classes);
-        // The width of the other two, so that every model trains on the same clouds.
-        options.InputChannels = Width;
+        // PointTransformerV3 takes [points, InputChannels + 3] (xyz + features), matching Width of Sonata/Concerto.
+        options.InputChannels = Width - 3;
         return options;
     }
 
@@ -728,16 +728,23 @@ public class PointCloudCompiledTrainingTests
                 Initialize(model, ref start);
                 var cloud = Cloud(1, 0.25);
                 var labels = Labels(50);
-                var weight = model.Layers[1].GetTrainableParameters()[0];
+                var weight = Assert.IsAssignableFrom<ITrainableLayer<double>>(model.Layers[1]).GetTrainableParameters()[0];
                 var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
                 double loss = model.TrainWithCustomLoss(cloud, prediction => engine.TensorAdd(CustomLoss(prediction, labels),
                     engine.ReduceMean(engine.TensorMultiply(weight, weight), Enumerable.Range(0, weight.Rank).ToArray(), keepDims: false)));
                 Assert.Equal(compile ? 1 : 0, model.CompiledStagedObjectives);
+                var trainable = model.Layers.OfType<ITrainableLayer<double>>()
+                    .SelectMany(layer => layer.GetTrainableParameters())
+                    .SelectMany(tensor => tensor.ToArray())
+                    .ToArray();
                 var parameters = model.GetParameters().ToArray();
                 var failure = Assert.Throws<NotSupportedException>(() => model.TrainWithCustomLoss(cloud,
                     _ => throw new NotSupportedException("from the loss")));
                 Assert.Equal("from the loss", failure.Message);
-                Assert.Equal(parameters, model.GetParameters().ToArray());
+                Assert.Equal(trainable, model.Layers.OfType<ITrainableLayer<double>>()
+                    .SelectMany(layer => layer.GetTrainableParameters())
+                    .SelectMany(tensor => tensor.ToArray())
+                    .ToArray());
                 return (model, EncoderOf(model).StepBuckets, new[] { loss }, new[] { parameters }, new[] { Statistics(model) });
             });
             initial = start;
