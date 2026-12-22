@@ -33536,8 +33536,15 @@ public static partial class LayerHelper<T>
         => CreateDefaultTESTLayers(contextLength: contextLength, forecastHorizon: forecastHorizon, patchLength: patchLength, hiddenDimension: hiddenDimension, textEmbeddingDimension: textEmbeddingDimension, numLayers: numLayers, numHeads: numHeads, numPrototypes: numPrototypes, dropout: dropout);
 
     /// <summary>
-    /// Creates default layers for the TimeBridge non-stationarity foundation model.
+    /// Creates the layers of TimeBridge (Liu et al. 2024) for one variable: the patch embedding, the Integrated Attention
+    /// blocks, the patch sampling and the forecast head.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="numLayers"/> counts the Integrated Attention blocks (with several variables the model turns some of
+    /// them into Cointegrated Attention) and <paramref name="bridgeDimension"/> the patches the sampling leaves. The layers are not a plain chain. After the embedding and its dropout, each Integrated Attention block holds the
+    /// query, key, value and output projections, a norm, two feed-forward layers and a second norm. The patch sampling
+    /// puts two projections over the patch positions in front of the same eight.
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTimeBridgeLayers(
         int contextLength = 512, int forecastHorizon = 96, int patchLength = 16,
         int hiddenDimension = 512, int numLayers = 6, int numHeads = 8,
@@ -33545,36 +33552,58 @@ public static partial class LayerHelper<T>
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (patchLength < 1 || patchLength > contextLength) throw new ArgumentOutOfRangeException(nameof(patchLength));
+        if (numHeads < 1 || hiddenDimension % numHeads != 0) throw new ArgumentOutOfRangeException(nameof(numHeads));
 
-        int numPatches = contextLength / patchLength;
+        return CreateTimeBridgeLayers(
+            forecastHorizon, hiddenDimension, numLayers, cointegratedLayers: 0, intermediateSize, bridgeDimension, dropout);
+    }
 
-        // TimeBridge (Liu et al., 2024 "TimeBridge: Non-Stationarity Matters
-        // for Long-term Time Series Forecasting") — per-patch transformer
-        // encoder with a bridge module that encodes non-stationarity
-        // statistics and gates them back into the main hidden stream. The
-        // old helper had numPatches * hiddenDim bloat; rewrite to per-patch
-        // paper shape. The bridge step is retained but now operates on the
-        // flattened hidden state as a bottleneck (numPatches * hiddenDim →
-        // bridgeDimension → numPatches * hiddenDim), producing a tractable
-        // [flat_hidden, bridge_dim] weight rather than stacking the full
-        // bottleneck per block.
+    /// <summary>
+    /// <see cref="CreateDefaultTimeBridgeLayers(int, int, int, int, int, int, int, int, double)"/> with Cointegrated
+    /// Attention blocks after the patch sampling: two sets of attention projections, then the same norm, feed-forward
+    /// layers and norm.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateTimeBridgeLayers(
+        int forecastHorizon, int hiddenDimension, int integratedLayers, int cointegratedLayers,
+        int intermediateSize, int sampledPatches, double dropout)
+    {
+        IEnumerable<ILayer<T>> Projections() => Enumerable.Range(0, 4)
+            .Select(_ => (ILayer<T>)new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>?)null));
 
-        yield return new ReshapeLayer<T>(new[] { numPatches, patchLength });
-        yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: null);
-
-        for (int layer = 0; layer < numLayers; layer++)
+        IEnumerable<ILayer<T>> FeedForward() => new ILayer<T>[]
         {
-            yield return new TransformerEncoderLayer<T>( numHeads, intermediateSize);
-            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
+            new LayerNormalizationLayer<T>(hiddenDimension, 1e-5),
+            new DenseLayer<T>(intermediateSize, (IActivationFunction<T>)new GELUActivation<T>()),
+            new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>?)null),
+            new LayerNormalizationLayer<T>(hiddenDimension, 1e-5),
+        };
+
+        DenseLayer<T> WithoutBias(int outputSize) => new(outputSize, (IActivationFunction<T>?)null, biasMode: BiasMode.Never);
+
+        var layers = new List<ILayer<T>> { WithoutBias(hiddenDimension) };
+        if (dropout > 0) layers.Add(new DropoutLayer<T>(dropout));
+
+        for (int i = 0; i < integratedLayers; i++)
+        {
+            layers.AddRange(Projections());
+            layers.AddRange(FeedForward());
         }
 
-        // Flatten then bridge the non-stationarity bottleneck
-        yield return new FlattenLayer<T>();
-        yield return new DenseLayer<T>( outputSize: bridgeDimension, activationFunction: new GELUActivation<T>());
-        yield return new DenseLayer<T>( outputSize: numPatches * hiddenDimension, activationFunction: null);
+        layers.Add(WithoutBias(sampledPatches));
+        layers.Add(WithoutBias(sampledPatches));
+        layers.AddRange(Projections());
+        layers.AddRange(FeedForward());
 
-        // Forecast head
-        yield return new DenseLayer<T>( outputSize: forecastHorizon, activationFunction: null);
+        for (int i = 0; i < cointegratedLayers; i++)
+        {
+            layers.AddRange(Projections());
+            layers.AddRange(Projections());
+            layers.AddRange(FeedForward());
+        }
+
+        layers.Add(WithoutBias(forecastHorizon));
+        return layers;
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this

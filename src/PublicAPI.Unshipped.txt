@@ -30488,6 +30488,8 @@ AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.TS2VecOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.TS2VecOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeBridgeOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeBridgeOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!

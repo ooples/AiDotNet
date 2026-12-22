@@ -11,14 +11,14 @@ using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
 
-/// <summary>TimeMAE, TimeDiff, TimeGrad and TS2Vec forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
+/// <summary>TimeMAE, TimeDiff, TimeGrad, TS2Vec and TimeBridge forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
 public class FoundationNumFeaturesTests
 {
     private const int Context = 16;
     private const int Horizon = 4;
     private const int Features = 3;
 
-    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad", "TS2Vec" }.Select(name => new object[] { name });
+    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad", "TS2Vec", "TimeBridge" }.Select(name => new object[] { name });
 
     private static NeuralNetworkArchitecture<double> Arch(int steps = Context) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: steps);
@@ -37,8 +37,16 @@ public class FoundationNumFeaturesTests
         }),
         "TimeGrad" => TimeGradWith(features),
         "TS2Vec" => TS2VecWith(0.5, 0.5, features),
+        "TimeBridge" => TimeBridgeWith(features),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    private static TimeBridge<double> TimeBridgeWith(int features, int layers = 2, bool stationary = true, int sampled = 3, int patch = 4) =>
+        new(Arch(), new TimeBridgeOptions<double>
+        {
+            ContextLength = Context, ForecastHorizon = Horizon, PatchLength = patch, HiddenDimension = 8, NumLayers = layers, NumHeads = 2,
+            IntermediateSize = 12, BridgeDimension = sampled, UseStationarityGating = stationary, DropoutRate = 0, NumFeatures = features, Seed = 3,
+        });
 
     private static TS2Vec<double> TS2VecWith(double temporal, double instance, int features = Features) => new(Arch(), new TS2VecOptions<double>
     {
@@ -187,6 +195,53 @@ public class FoundationNumFeaturesTests
         Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => TS2VecWith(-0.1, 0.5));
         Assert.Throws<ArgumentOutOfRangeException>(() => TS2VecWith(0.5, -0.1));
+    }
+
+    [Fact]
+    public void TimeBridge_OneAttentionLayer_ForecastsEachFeatureAlone()
+    {
+        using var model = TimeBridgeWith(Features, layers: 1);
+        Assert.True(model.IsChannelIndependent);
+        var input = Series(1, Context, Features);
+        var changed = input.Clone();
+        for (int t = 0; t < Context; t += 3) changed[t * Features + 2] += 4;
+        var before = model.Predict(input);
+        var after = model.Predict(changed);
+        for (int t = 0; t < Horizon; t++) Assert.Equal(before[t * Features], after[t * Features], 9);
+        Assert.Contains(Enumerable.Range(0, Horizon), t => Math.Abs(before[t * Features + 2] - after[t * Features + 2]) > 1e-9);
+    }
+
+    [Fact]
+    public void TimeBridge_StationarityGating_ChangesTheForecastButNoWeight()
+    {
+        using var gated = TimeBridgeWith(Features);
+        using var plain = TimeBridgeWith(Features, stationary: false);
+        var input = Series(1, Context, Features);
+        gated.Predict(input);
+        plain.Predict(input);
+        Assert.Equal(gated.GetParameters().ToArray(), plain.GetParameters().ToArray());
+        Assert.NotEqual(gated.Predict(input).ToArray(), plain.Predict(input).ToArray());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(7)] // more patches than the context has
+    public void TimeBridge_SamplesTheGivenNumberOfPatches(int sampled)
+    {
+        using var model = TimeBridgeWith(5, sampled: sampled);
+        TrainBriefly(model, 2, Context, 5);
+        Assert.Equal(new[] { 2, Horizon, 5 }, model.Predict(Series(2, Context, 5)).Shape.ToArray());
+    }
+
+    [Fact]
+    public void TimeBridge_KeepsTheUnivariateShapes_AndRejectsQuantilesAndPartialPatches()
+    {
+        using var model = TimeBridgeWith(1);
+        Assert.Equal(new[] { Horizon }, model.Predict(Series(1, Context, 1).Reshape(new[] { Context })).Shape.ToArray());
+        Assert.Equal(new[] { 2, Horizon }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
+        Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
+        Assert.Throws<ArgumentException>(() => TimeBridgeWith(1, patch: 5));
     }
 
     [Fact]
