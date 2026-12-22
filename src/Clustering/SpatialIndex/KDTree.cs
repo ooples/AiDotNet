@@ -123,19 +123,15 @@ public class KDTree<T>
                 $"Query dimension ({query.Length}) must match tree dimension ({_dimensions}).");
         }
 
-        point = new double[query.Length];
-        for (int i = 0; i < point.Length; i++)
-        {
-            point[i] = _numOps.ToDouble(query[i]);
-            if (double.IsNaN(point[i]) || double.IsInfinity(point[i]))
-            {
-                throw new ArgumentException("The query contains NaN or Infinity values.", nameof(query));
-            }
-        }
+        point = HostDoubles.Of(query);
+        HostDoubles.RequireFinite(point, "The query contains NaN or Infinity values.");
 
         return index;
     }
 
     private (int Index, T Distance)[] ToPairs((int Index, double Distance)[] found)
-        => Array.ConvertAll(found, pair => (pair.Index, _numOps.FromDouble(pair.Distance)));
+    {
+        var distances = HostDoubles.ToVector<T>(Array.ConvertAll(found, pair => pair.Distance)).ToArray();
+        return found.Select((pair, i) => (pair.Index, distances[i])).ToArray();
+    }
 }

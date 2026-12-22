@@ -237,9 +237,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
                 "Call Train with initial data first, or use InitializeWithRandom.");
         }
 
-        var row = new Matrix<T>(1, point.Length);
-        for (int j = 0; j < point.Length; j++) row[0, j] = point[j];
-        point = TrainingColumns(row, continues: true).GetRow(0);
+        point = TrainingColumns(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), continues: true).GetRow(0);
 
         if (_totalPointsSeen == 0 && _options.LearningRate is double rate)
         {

@@ -1502,18 +1502,17 @@ internal static class FeatureScoringTensorOps
     /// </summary>
     public static int[] BestPerGroup<T>(Tensor<T> scores, int[] groups, int groupCount)
     {
-        // Compared one by one, not against an engine's maximum: a device that reduces in single precision returns a
-        // maximum equal to none of the double scores, and the group then has no best member.
-        var ops = MathHelper.GetNumericOperations<T>();
-        var values = scores.ToVector();
+        // Compared one by one, not against an engine's maximum: if that is not exact, it equals none of the scores and the
+        // group has no best member.
+        var values = HostDoubles.Of(scores.ToVector());
         var best = new int[groupCount];
         for (int g = 0; g < groupCount; g++) best[g] = -1;
         for (int i = 0; i < values.Length; i++)
         {
             int group = groups[i];
             if (group < 0 || group >= groupCount) continue;
-            if (best[group] < 0 || ops.GreaterThan(values[i], values[best[group]])
-                || (ops.IsNaN(values[best[group]]) && !ops.IsNaN(values[i])))
+            if (best[group] < 0 || values[i] > values[best[group]]
+                || (double.IsNaN(values[best[group]]) && !double.IsNaN(values[i])))
             {
                 best[group] = i;
             }

@@ -253,6 +253,11 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// </summary>
     private sealed class KMeansData
     {
+        private double[]? _hostRows;
+
+        /// <summary>The rows as given, in row-major doubles, converted on first use.</summary>
+        public double[] HostRows => _hostRows ??= HostDoubles.Of(X);
+
         public KMeansData(Matrix<T> x, bool euclidean, T tolerance, double[]? weights = null)
         {
             X = x;
@@ -390,11 +395,8 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             x, rows, columns, start, clusters, _options.MaxIterations, NumOps.ToDouble(data.Tolerance),
             data.Weights);
 
-        var centers = new Matrix<T>(clusters, columns);
-        for (int c = 0; c < clusters; c++)
-        {
-            for (int j = 0; j < columns; j++) centers[c, j] = NumOps.FromDouble(fitted[c * columns + j] + origin[j]);
-        }
+        for (int i = 0; i < fitted.Length; i++) fitted[i] += origin[i % columns];
+        var centers = HostDoubles.ToMatrix<T>(fitted, clusters, columns);
 
         return (centers, ClusteringTensorOps.FromIntArray<T>(labels), ComputeInertia(data, labels, centers), iterations);
     }
@@ -498,7 +500,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
 
         // Choose first center randomly
         chosen[0] = DrawRow(data);
-        var weights = data.Weights is null ? null : Vector<T>.FromEnumerable(data.Weights.Select(NumOps.FromDouble));
+        var weights = data.Weights is null ? null : HostDoubles.ToVector<T>(data.Weights);
 
         int trials = LocalTrials(_options.NumClusters);
 #if NET7_0_OR_GREATER
@@ -567,7 +569,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// </remarks>
     private void KMeansPlusPlusOfDoubles(KMeansData data, int[] chosen, int trials)
     {
-        var values = data.Values;
+        var values = data.HostRows;
         var rowNorms = data.RowNorms!;
         int rows = values.Shape[0];
         int columns = values.Shape[1];
@@ -883,12 +885,13 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         {
             centers = new double[clusters * columns];
             totals = new double[clusters];
+            var values = data.HostRows;
             for (int i = 0; i < labels.Length; i++)
             {
                 totals[labels[i]] += weights[i];
                 for (int j = 0; j < columns; j++)
                 {
-                    centers[labels[i] * columns + j] += weights[i] * NumOps.ToDouble(data.X[i, j]);
+                    centers[labels[i] * columns + j] += weights[i] * values[i * columns + j];
                 }
             }
         }
@@ -907,19 +910,10 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         // An emptied cluster moves to the row farthest from its own center (scikit-learn's rule)
         ElkanKMeans.AverageAndRelocate(
             centers, totals, labels,
-            (i, row) =>
-            {
-                for (int j = 0; j < columns; j++) row[j] = NumOps.ToDouble(data.X[i, j]);
-            },
+            (i, row) => Array.Copy(data.HostRows, i * columns, row, 0, columns),
             () => DistancesToOwnCenters(data, labels, oldCenters), clusters, columns, data.Weights);
 
-        var relocated = new Matrix<T>(clusters, columns);
-        for (int c = 0; c < clusters; c++)
-        {
-            for (int j = 0; j < columns; j++) relocated[c, j] = NumOps.FromDouble(centers[c * columns + j]);
-        }
-
-        return relocated;
+        return HostDoubles.ToMatrix<T>(centers, clusters, columns);
     }
 
     private double[] DistancesToOwnCenters(KMeansData data, int[] labels, Matrix<T> centers)
@@ -928,7 +922,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             ? ClusteringTensorOps.AssignedSquaredDistances(data.X, labels, centers)
             : ClusteringTensorOps.AssignedDistances(
                 _options.DistanceMetric ?? new EuclideanDistance<T>(), data.X, labels, centers);
-        return Array.ConvertAll(distances.ToArray(), NumOps.ToDouble);
+        return HostDoubles.Of(distances);
     }
 
     /// <summary>True when the sum over clusters of each center's squared shift is at most the absolute tolerance.</summary>

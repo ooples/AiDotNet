@@ -40,15 +40,8 @@ internal static class DistanceMetricState
         if (type == typeof(MahalanobisDistance<T>) && metric is MahalanobisDistance<T> mahalanobis)
         {
             if (mahalanobis.InverseCovarianceMatrix is not { } inverse) return "Mahalanobis";
-            var numOps = MathHelper.GetNumericOperations<T>();
             var parts = new List<string> { "Mahalanobis", inverse.Rows.ToString(CultureInfo.InvariantCulture) };
-            for (int i = 0; i < inverse.Rows; i++)
-            {
-                for (int j = 0; j < inverse.Columns; j++)
-                {
-                    parts.Add(numOps.ToDouble(inverse[i, j]).ToString("R", CultureInfo.InvariantCulture));
-                }
-            }
+            parts.AddRange(HostDoubles.Of(inverse).Select(value => value.ToString("R", CultureInfo.InvariantCulture)));
 
             return string.Join(Separator.ToString(), parts);
         }
@@ -70,18 +63,9 @@ internal static class DistanceMetricState
             case "Mahalanobis" when parts.Length == 1: return new MahalanobisDistance<T>();
             case "Mahalanobis":
             {
-                var numOps = MathHelper.GetNumericOperations<T>();
                 int size = int.Parse(parts[1], CultureInfo.InvariantCulture);
-                var inverse = new Matrix<T>(size, size);
-                for (int i = 0; i < size; i++)
-                {
-                    for (int j = 0; j < size; j++)
-                    {
-                        inverse[i, j] = numOps.FromDouble(double.Parse(parts[2 + i * size + j], CultureInfo.InvariantCulture));
-                    }
-                }
-
-                return new MahalanobisDistance<T>(inverse);
+                var inverse = parts.Skip(2).Select(part => double.Parse(part, CultureInfo.InvariantCulture)).ToArray();
+                return new MahalanobisDistance<T>(HostDoubles.ToMatrix<T>(inverse, size, size));
             }
 
             default:

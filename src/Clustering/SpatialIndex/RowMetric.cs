@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 
@@ -63,6 +64,7 @@ internal sealed class RowMetric
     public bool IsCustom => _form == Form.Custom;
 
     /// <summary>The row form of <paramref name="metric"/> (Euclidean when null).</summary>
+    [AiDotNet.Attributes.ScalarKernel("A caller's own metric takes one pair of short rows at a time, too few values for a bulk cast.")]
     public static RowMetric Of<T>(IDistanceMetric<T>? metric)
     {
         const double exact = 1e-9;
@@ -108,10 +110,7 @@ internal sealed class RowMetric
     }
 
     /// <summary>The matrix as row-major doubles.</summary>
-    public static double[] ToRowMajor<T>(Matrix<T> matrix)
-        => matrix.Rows == 0 || matrix.Columns == 0
-            ? Array.Empty<double>()
-            : Tensor<T>.FromMatrix(matrix).Contiguous().Cast<double>().ToArray();
+    public static double[] ToRowMajor<T>(Matrix<T> matrix) => HostDoubles.Of(matrix);
 
     /// <summary>Throws when the metric cannot measure rows of <paramref name="columns"/> features.</summary>
     public void ValidateColumns(int columns)

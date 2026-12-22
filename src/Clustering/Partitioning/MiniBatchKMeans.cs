@@ -338,14 +338,8 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     private void Publish(Batch data, double[] centers, RowMetric metric)
     {
         int clusters = centers.Length / data.Columns;
-        var matrix = new Matrix<T>(clusters, data.Columns);
-        for (int c = 0; c < clusters; c++)
-        {
-            for (int j = 0; j < data.Columns; j++) matrix[c, j] = NumOps.FromDouble(centers[c * data.Columns + j]);
-        }
-
         var (labels, inertia) = Assign(data, centers, metric);
-        ClusterCenters = matrix;
+        ClusterCenters = HostDoubles.ToMatrix<T>(centers, clusters, data.Columns);
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
         Inertia = NumOps.FromDouble(inertia);
         IsTrained = true;

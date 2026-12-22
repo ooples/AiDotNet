@@ -790,20 +790,16 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                 "The model has no training rows to measure on: saved files leave them out, so they are gone after loading. Train it again.");
         }
 
-        var importances = new Vector<T>(InputWidth);
+        var importances = new double[InputWidth];
         var random = RandomHelper.CreateSeededRandom(_importance.Seed);
         var agreement = new AiDotNet.Clustering.Evaluation.AdjustedRandIndex<T>();
-        var sample = new Matrix<T>(rows, columns);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < columns; j++) sample[i, j] = NumOps.FromDouble(_importance.Rows[i * columns + j]);
-        }
+        var sample = _importance.Rows;
 
         bool outer = s_assignByRule;
         s_assignByRule = true;
         try
         {
-            var before = Predict(sample);
+            var before = Predict(HostDoubles.ToMatrix<T>(sample, rows, columns));
             var order = Enumerable.Range(0, rows).ToArray();
             for (int j = 0; j < columns; j++)
             {
@@ -816,12 +812,12 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                         (order[i], order[other]) = (order[other], order[i]);
                     }
 
-                    var shuffled = sample.Clone();
-                    for (int i = 0; i < rows; i++) shuffled[i, j] = sample[order[i], j];
-                    change += 1.0 - agreement.Compute(before, Predict(shuffled));
+                    var shuffled = (double[])sample.Clone();
+                    for (int i = 0; i < rows; i++) shuffled[i * columns + j] = sample[order[i] * columns + j];
+                    change += 1.0 - agreement.Compute(before, Predict(HostDoubles.ToMatrix<T>(shuffled, rows, columns)));
                 }
 
-                importances[_activeFeatures?[j] ?? j] = NumOps.FromDouble(change / shuffles);
+                importances[_activeFeatures?[j] ?? j] = change / shuffles;
             }
         }
         finally
@@ -829,13 +825,13 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             s_assignByRule = outer;
         }
 
-        return importances;
+        return HostDoubles.ToVector<T>(importances);
     }
 
     /// <summary>The values of <see cref="GetFeatureImportances"/> by feature name.</summary>
     public virtual Dictionary<string, T> GetFeatureImportance()
     {
-        var importances = GetFeatureImportances();
+        var importances = GetFeatureImportances().ToArray();
         var result = new Dictionary<string, T>();
         for (int i = 0; i < importances.Length; i++)
         {
@@ -974,9 +970,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     private protected Vector<T> SelectedColumns(Vector<T> point)
     {
         if (_activeFeatures is null || point.Length == _activeFeatures.Length) return point;
-        var row = new Matrix<T>(1, point.Length);
-        for (int j = 0; j < point.Length; j++) row[0, j] = point[j];
-        return SelectedColumns(row).GetRow(0);
+        return SelectedColumns(ClusteringTensorOps.TileRow(point, 1).ToMatrix()).GetRow(0);
     }
 
     /// <summary>
@@ -1017,13 +1011,9 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
                 $"{(expectedColumns > 0 ? expectedColumns.ToString() : "(more than " + active.Max() + ")")} columns.", nameof(x));
         }
 
-        var selected = new Matrix<T>(x.Rows, active.Length);
-        for (int i = 0; i < x.Rows; i++)
-        {
-            for (int j = 0; j < active.Length; j++) selected[i, j] = x[i, active[j]];
-        }
-
-        return selected;
+        return x.Rows == 0
+            ? new Matrix<T>(0, active.Length)
+            : ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), active).ToMatrix();
     }
 
     /// <summary>Adds rows to the sample, in which every row seen so far has the same chance to be.</summary>
@@ -1037,21 +1027,23 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         int offset = sample.Rows.Length;
         int free = Math.Min(x.Rows, Math.Max(0, size - offset / columns));
         if (free > 0) Array.Resize(ref sample.Rows, offset + free * columns);
-        for (int i = 0; i < free; i++) Keep(i, offset + i * columns);
-
         int kept = sample.Rows.Length / columns;
+        var rowOfSlot = new SortedDictionary<int, int>();
+        for (int i = 0; i < free; i++) rowOfSlot[offset / columns + i] = i;
         var random = RandomHelper.CreateSeededRandom(unchecked(sample.Seed + sample.Seen));
         for (int i = free; i < x.Rows; i++)
         {
             int slot = random.Next((int)Math.Min(int.MaxValue, (long)sample.Seen + i + 1));
-            if (slot < kept) Keep(i, slot * columns);
+            if (slot < kept) rowOfSlot[slot] = i;
         }
 
         sample.Seen = (int)Math.Min(int.MaxValue, (long)sample.Seen + x.Rows);
-
-        void Keep(int row, int target)
+        var values = HostDoubles.Of(ClusteringTensorOps.SelectRows(x, rowOfSlot.Values.ToArray()));
+        int next = 0;
+        foreach (int slot in rowOfSlot.Keys)
         {
-            for (int j = 0; j < columns; j++) sample.Rows[target + j] = NumOps.ToDouble(x[row, j]);
+            Array.Copy(values, next * columns, sample.Rows, slot * columns, columns);
+            next++;
         }
     }
 
