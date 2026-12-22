@@ -71,7 +71,7 @@ public class ChronosBoltBatchForecastTests
         Assert.True(row1Mean > 10, $"Row 1's forecast mean {row1Mean} is not in the input's scale.");
 
         var quantiles = model.Forecast(ChronosFamilySeries.Batch(0, 1), new[] { 0.1, 0.5, 0.9 });
-        Assert.Equal(new[] { 2, Horizon * 3 }, quantiles.Shape.ToArray());
+        Assert.Equal(new[] { 2, Horizon, 3 }, quantiles.Shape.ToArray());
         var q = quantiles.ToArray();
         for (int h = 0; h < Horizon; h++)
             Assert.Equal(both[Horizon + h], q[Horizon * 3 + h * 3 + 1], 9);
