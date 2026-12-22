@@ -9461,6 +9461,19 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return (FusedReadoutObjective(fusedReadout, readoutIn, mbTarget, loss, mbInput), mbTarget);
         }
 
+        Tensor<T>? stagedTarget = null;
+        var stagedLoss = StagedObjective(mbInput, output =>
+        {
+            stagedTarget = AlignTargetToOutputShape(output, mbTarget);
+            return ApplyCompositeObjective(loss.ComputeTapeLoss(output, stagedTarget), mbInput);
+        });
+        if (stagedLoss is not null)
+        {
+            LastCompiledAccumulationMiss = LastStagedObjectiveMiss;
+            if (LastStagedObjectiveMiss is null) CompiledAccumulationMicroBatches++;
+            return (stagedLoss, stagedTarget ?? mbTarget);
+        }
+
         var prediction = GuardedTrainingForward(mbInput);
         var alignedTarget = AlignTargetToOutputShape(prediction, mbTarget);
         var lossTensor = ApplyCompositeObjective(loss.ComputeTapeLoss(prediction, alignedTarget), mbInput);
@@ -20669,23 +20682,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return EmitFusedMissAndFallback("a staged step compiles the model's own forward and loss only");
             if (!FusedSession.IsCommitted && ReferenceEquals(_stagingDeclinedFor, resolvedOptimizer))
                 return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "the fused path declined this optimizer's staged step");
-            // The closure runs only as the step itself, so lazy layers are sized first, as the eager step sizes them.
-            if (HasLazyUninitializedLayers())
-            {
-                bool wasTraining = IsTrainingMode;
-                if (wasTraining) SetTrainingMode(false);
-                try
-                {
-                    using (new NoGradScope<T>())
-                        ForwardForTraining(input);
-                }
-                finally
-                {
-                    if (wasTraining) SetTrainingMode(true);
-                    AfterShapeWarmupForward?.Invoke();
-                }
-            }
-
+            SizeLazyLayers(input);
             var staged = StageCompiledTrainingStep(input, expected);
             _stagedTrainingStep = staged;
             if (staged is null)
@@ -21008,7 +21005,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
 
             return StepOnSharedTape(
-                () => CheckedLoss(GuardedTrainingForward(input)),
+                () => StagedObjective(input, CheckedLoss) ?? CheckedLoss(GuardedTrainingForward(input)),
                 optimizer ?? GetOrCreateBaseOptimizer(),
                 input,
                 input,
@@ -21220,7 +21217,8 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // model anyway; when the plan then could not be built, the eager step that followed ran the objective a second
         // time, after the trace had already advanced the forward's per-step state (stochastic depth and SpecAugment
         // draws, batch-norm running statistics), and the model trained on a different trajectory than its eager step.
-        // A staged model's custom objective runs its unstaged forward, whose geometry a plan would keep.
+        // A staged model's custom loss compiles inside its eager step instead (StagedObjective): a closure session would
+        // hand the caller's loss the padded rows. An objective that runs the forward itself stays on the eager tape.
         if (!SupportsFusedCompiledTraining || StagesCompiledTrainingStep) return false;
         var declaredSession = LayerGraphBreakReason() is not null
             ? ObjectiveSession(ResolveCustomStepOptimizer(optimizer)) : null;

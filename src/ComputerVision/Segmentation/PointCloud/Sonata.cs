@@ -151,6 +151,10 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
         => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
 
     /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
+        => Encoder?.StageForward(input);
+
+    /// <inheritdoc />
     /// <remarks>Without the mask token: no point is masked in supervised training, and a plan would decay it.</remarks>
     private protected override IReadOnlyList<Tensor<T>> StagedStepParameters()
     {
@@ -466,7 +470,7 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
     /// <see cref="StudentParameters"/> without what the configured losses never reach. The eager step skips those tensors;
     /// a plan would apply weight decay to them.
     /// </summary>
-    private IReadOnlyList<Tensor<T>> ReachedStudentParameters()
+    internal IReadOnlyList<Tensor<T>> ReachedStudentParameters()
     {
         var encoder = RequireEncoder();
         var token = TrainsMaskedViews ? null : encoder.MaskToken;

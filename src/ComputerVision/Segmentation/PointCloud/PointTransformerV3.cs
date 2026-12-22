@@ -129,6 +129,10 @@ public partial class PointTransformerV3<T> : Common.SemanticSegmentationBase<T>
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
         => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
 
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
+        => Encoder?.StageForward(input);
+
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;
 

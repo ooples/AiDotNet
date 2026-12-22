@@ -526,9 +526,9 @@ public class PointCloudCompiledTrainingTests
     // A scene whose points all lie within a few cells: each cell's mean position depends on which points a view has, so no
     // cell of a local view is within the tiny matching radius of one of the global view. In the sparse scene every cell
     // holds one point, whose position is the same in every view.
-    private static (Run Run, int Fused, int Hybrid) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
+    private static (Run Run, int Fused, int Hybrid, string[] State) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
     {
-        IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer = momentum
+        GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = momentum
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
@@ -541,6 +541,7 @@ public class PointCloudCompiledTrainingTests
                 });
         var scenes = new List<Tensor<double>> { Cloud(1, 2.0), Cloud(2, 0.02) };
         if (!endsUnmatched) scenes.Add(Cloud(3, 2.0));
+        var state = Array.Empty<string>();
         var run = Record(compile, () =>
         {
             var options = PointCloudTestOptions.SmallSonata(Classes);
@@ -552,12 +553,33 @@ public class PointCloudCompiledTrainingTests
             options.MatchMaxRadius = 1e-7;
             var model = new Sonata<double>(Architecture(), options: options);
             double loss = model.Pretrain(scenes, optimizer);
+            if (!momentum) state = OptimizerState(optimizer, model);
             var teacher = model.Teacher ?? throw new InvalidOperationException("Pretraining creates the teacher.");
             return (model, model.PretrainingBuckets, new[] { loss }, new[] { Flatten(model.StudentParameters()) },
                 new[] { Flatten(teacher.GetTrainableParameters()) });
         });
         var stepper = TapeTrainingStepper<double>.ForOwner(optimizer);
-        return (run, stepper.FusedStepCount, stepper.HybridStepCount);
+        return (run, stepper.FusedStepCount, stepper.HybridStepCount, state);
+    }
+
+    // Every student tensor's saved state, and the steps that updated it. A plan's state is moved to the eager optimizer first.
+    private static string[] OptimizerState(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer, Sonata<double> model)
+    {
+        var parameters = model.StudentParameters();
+        optimizer.CarryLiveFusedStateToNextPlan();
+        optimizer.MaterializePendingFusedOptimizerStateToEager(model.ReachedStudentParameters(), parameters);
+        var lines = new List<string>();
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            lines.Add($"{i} missed {optimizer.MissedStepsOf(parameters[i], i)}");
+            foreach (string key in optimizer.GetSortedTapeStateKeyNames())
+            {
+                var values = optimizer.TryExtractShardTapeStateTensor(key, parameters[i], i, parameters[i].Length, out _)?.ToArray();
+                if (values is not null)
+                    lines.Add($"{i} {key} norm {Math.Sqrt(values.Sum(value => value * value)):R}");
+            }
+        }
+        return lines.ToArray();
     }
 
     [Theory(Timeout = 120000)]
@@ -565,6 +587,8 @@ public class PointCloudCompiledTrainingTests
     [InlineData(true, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
     [InlineData(false, true)]
+    // And its bias correction afterwards counts the head's own updates, not the optimizer's steps.
+    [InlineData(false, false)]
     public async Task SonataPretraining_AStepWithoutLocalMatches_LeavesThatHeadAloneAsEagerDoes(bool momentum, bool endsUnmatched)
     {
         await Task.Yield();
@@ -577,6 +601,153 @@ public class PointCloudCompiledTrainingTests
         AssertSameValues("student", eager.Run.Parameters[0], compiled.Run.Parameters[0], LaterLossTolerance);
         AssertSameValues("teacher", eager.Run.RunningStatistics[0], compiled.Run.RunningStatistics[0], LaterLossTolerance);
         Assert.Equal(eager.Run.NextDraw, compiled.Run.NextDraw);
+        if (momentum) return;
+        AssertSameState(eager.State, compiled.State);
+        Assert.Contains(eager.State, line => line.EndsWith(" missed 1", StringComparison.Ordinal));
+    }
+
+    private static void AssertSameState(string[] eager, string[] compiled)
+    {
+        Assert.NotEmpty(eager);
+        Assert.Equal(eager.Length, compiled.Length);
+        for (int i = 0; i < eager.Length; i++)
+        {
+            int norm = eager[i].LastIndexOf(" norm ", StringComparison.Ordinal);
+            if (norm < 0)
+            {
+                Assert.Equal(eager[i], compiled[i]);
+                continue;
+            }
+
+            Assert.Equal(eager[i].Substring(0, norm), compiled[i].Substring(0, norm));
+            double expected = double.Parse(eager[i].Substring(norm + 6)), actual = double.Parse(compiled[i].Substring(norm + 6));
+            Assert.True(Math.Abs(expected - actual) <= UpdateTolerance * Math.Abs(expected), $"eager '{eager[i]}', compiled '{compiled[i]}'");
+        }
+    }
+
+    // Labels are read from the closure and every row counts, also through a mean over all of them: a padded row would show.
+    private static Tensor<double> CustomLoss(Tensor<double> prediction, Tensor<double> labels)
+    {
+        Assert.Equal(labels.Shape.ToArray(), prediction.Shape.ToArray());
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var difference = engine.TensorSubtract(prediction, labels);
+        return engine.ReduceMean(engine.TensorMultiply(difference, difference), new[] { 0, 1 }, keepDims: false);
+    }
+
+    // One update per batch with a caller's loss, or per three batches accumulated under the model's own loss.
+    private static (Run Run, long Compiled, int Compiles, int Plans, string? Miss) TrainStaged(
+        string name, bool compile, bool accumulate, Tensor<double>[] batches, ref double[]? initial)
+    {
+        double[]? start = initial;
+        long objectives = 0;
+        int compiles = 0, plans = 0;
+        string? miss = null;
+        var run = Record(compile, () =>
+        {
+            var model = Build(name);
+            Initialize(model, ref start);
+            int group = accumulate ? 3 : 1, steps = batches.Length / group;
+            var losses = new double[steps];
+            var parameters = new double[steps][];
+            var statistics = new double[steps][];
+            for (int step = 0; step < steps; step++)
+            {
+                var clouds = Enumerable.Range(step * group, group).ToArray();
+                if (accumulate)
+                {
+                    model.TrainWithTapeAccumulated(clouds.Select(i => (batches[i], Labels(50 + i, batches[i].Shape[0]))).ToList());
+                    losses[step] = model.GetLastLoss();
+                }
+                else
+                {
+                    var labels = Labels(50 + step, batches[step].Shape[0]);
+                    losses[step] = model.TrainWithCustomLoss(batches[step], prediction => CustomLoss(prediction, labels));
+                }
+                parameters[step] = model.GetParameters().ToArray();
+                statistics[step] = Statistics(model);
+            }
+
+            objectives = model.CompiledStagedObjectives;
+            compiles = model.StagedObjectivePlans?.Compiles ?? 0;
+            plans = model.StagedObjectivePlans?.PlanCount ?? 0;
+            miss = model.LastStagedObjectiveMiss;
+            return (model, EncoderOf(model).StepBuckets, losses, parameters, statistics);
+        });
+        initial = start;
+        return (run, objectives, compiles, plans, miss);
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("PointTransformerV3", false)]
+    [InlineData("PointTransformerV3", true)]
+    [InlineData("Sonata", false)]
+    [InlineData("Sonata", true)]
+    [InlineData("Concerto", false)]
+    [InlineData("Concerto", true)]
+    public async Task CustomLossAndAccumulation_WithAnotherPointCountEveryBatch_ReuseAFewPlansAndMatchEager(string model, bool accumulate)
+    {
+        await Task.Yield();
+        var batches = VaryingClouds(12, 0.35);
+        double[]? initial = null;
+        var eager = TrainStaged(model, false, accumulate, batches, ref initial);
+        double[] start = initial ?? throw new InvalidOperationException("Initialize records the weights.");
+        var compiled = TrainStaged(model, true, accumulate, batches, ref initial);
+        _output.WriteLine($"{model} {(accumulate ? "accumulation" : "custom loss")}: {batches.Length} batches of 51 to 77 points, "
+            + $"{compiled.Compiles} plans compiled, {compiled.Run.Hits} bucket hits, {compiled.Run.Misses} misses");
+        Assert.Equal(0, eager.Compiled);
+        Assert.True(compiled.Compiled == batches.Length,
+            $"{model}: {compiled.Compiled} of {batches.Length} batches ran on a plan; last miss: {compiled.Miss}");
+        Assert.Equal(compiled.Run.Misses, compiled.Compiles);
+        Assert.True(compiled.Compiles <= 3, $"{model}: {compiled.Compiles} plans were compiled.");
+        Assert.True(compiled.Plans <= PointCloudBuckets.MaxBuckets);
+        for (int step = 0; step < eager.Run.Losses.Length; step++)
+        {
+            string what = $"{model} step {step}";
+            AssertSameLoss(what, eager.Run.Losses[step], compiled.Run.Losses[step], step == 0 ? FirstLossTolerance : LaterLossTolerance);
+            AssertSameUpdate(what, step == 0 ? start : eager.Run.Parameters[step - 1], eager.Run.Parameters[step],
+                step == 0 ? start : compiled.Run.Parameters[step - 1], compiled.Run.Parameters[step]);
+            for (int i = 0; i < eager.Run.RunningStatistics[step].Length; i++)
+                AssertSameLoss($"{what} running statistic {i}", eager.Run.RunningStatistics[step][i],
+                    compiled.Run.RunningStatistics[step][i], LaterLossTolerance);
+        }
+        Assert.Equal(eager.Run.NextDraw, compiled.Run.NextDraw);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_ThatReadsWeights_AndThatThrows_BehavesAsEager()
+    {
+        await Task.Yield();
+        double[]? initial = null;
+        var results = new List<double[]>();
+        foreach (bool compile in new[] { false, true })
+        {
+            double[]? start = initial;
+            var run = Record(compile, () =>
+            {
+                var model = Build("PointTransformerV3");
+                Initialize(model, ref start);
+                var cloud = Cloud(1, 0.25);
+                var labels = Labels(50);
+                var weight = model.Layers[1].GetTrainableParameters()[0];
+                var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+                double loss = model.TrainWithCustomLoss(cloud, prediction => engine.TensorAdd(CustomLoss(prediction, labels),
+                    engine.ReduceMean(engine.TensorMultiply(weight, weight), Enumerable.Range(0, weight.Rank).ToArray(), keepDims: false)));
+                Assert.Equal(compile ? 1 : 0, model.CompiledStagedObjectives);
+                var parameters = model.GetParameters().ToArray();
+                var failure = Assert.Throws<NotSupportedException>(() => model.TrainWithCustomLoss(cloud,
+                    _ => throw new NotSupportedException("from the loss")));
+                Assert.Equal("from the loss", failure.Message);
+                Assert.Equal(parameters, model.GetParameters().ToArray());
+                return (model, EncoderOf(model).StepBuckets, new[] { loss }, new[] { parameters }, new[] { Statistics(model) });
+            });
+            initial = start;
+            results.Add(run.Losses);
+            results.Add(run.Parameters[0]);
+        }
+
+        AssertSameLoss("weight penalty", results[0][0], results[2][0], FirstLossTolerance);
+        double[] from = initial ?? throw new InvalidOperationException("Initialize records the weights.");
+        AssertSameUpdate("weight penalty", from, results[1], from, results[3]);
     }
 
     [Theory(Timeout = 120000)]
