@@ -20,6 +20,9 @@ internal sealed class TreeGrowthSettings
     /// <summary>Smallest hessian sum of a child.</summary>
     public double MinHessian { get; set; } = 1e-3;
 
+    /// <summary>Gradient sums move this far towards 0 before they count, as with LightGBM's lambda_l1.</summary>
+    public double L1 { get; set; }
+
     public double L2 { get; set; }
 
     /// <summary>Share of the allowed features drawn for each node.</summary>
@@ -685,13 +688,14 @@ internal sealed class TreeGrower
         int countCell = _countCell;
         double minRows = _settings.MinSamplesLeaf;
         double minHessian = _settings.MinHessian;
-        double penalty = _settings.L2;
+        double l1 = _settings.L1;
+        double l2 = _settings.L2;
         double gradientSum = node.GradientSum;
         double hessianSum = node.HessianSum;
         double rowCount = node.RowCount;
         double lower = node.Lower;
         double upper = node.Upper;
-        double nodeLoss = gradientSum * node.Value;
+        double nodeLoss = Shrink(gradientSum, l1) * node.Value;
         double bestGain = Math.Max(best.Gain, 0);
 
         // With missing values on the right, a split after the last bin puts only them there.
@@ -716,10 +720,11 @@ internal sealed class TreeGrower
             if (!ordered)
             {
                 // The gain that Consider computes; only a candidate that beats the best goes there.
-                double rightGradient = gradientSum - left.Gradient;
-                double leftValue = Bounded(-left.Gradient / (left.Hessian + penalty + 1e-15), lower, upper);
-                double rightValue = Bounded(-rightGradient / (rightHessian + penalty + 1e-15), lower, upper);
-                if (!(nodeLoss - left.Gradient * leftValue - rightGradient * rightValue > bestGain)) continue;
+                double leftGradient = Shrink(left.Gradient, l1);
+                double rightGradient = Shrink(gradientSum - left.Gradient, l1);
+                double leftValue = Bounded(-leftGradient / (left.Hessian + l2 + 1e-15), lower, upper);
+                double rightValue = Bounded(-rightGradient / (rightHessian + l2 + 1e-15), lower, upper);
+                if (!(nodeLoss - leftGradient * leftValue - rightGradient * rightValue > bestGain)) continue;
             }
 
             if (Consider(feature, node, left, bin, missingGoesLeft, ref best)) bestGain = best.Gain;
@@ -728,14 +733,15 @@ internal sealed class TreeGrower
 
     private bool Consider(int feature, GrowingNode node, in Running left, int bin, bool missingGoesLeft, ref SplitCandidate best)
     {
-        double rightGradient = node.GradientSum - left.Gradient;
-        double leftValue = LeafValue(left.Gradient, left.Hessian, node);
+        double leftGradient = Shrink(left.Gradient, _settings.L1);
+        double rightGradient = Shrink(node.GradientSum - left.Gradient, _settings.L1);
+        double leftValue = LeafValue(leftGradient, left.Hessian, node);
         double rightValue = LeafValue(rightGradient, node.HessianSum - left.Hessian, node);
         int direction = _settings.Monotonic is null ? 0 : _settings.Monotonic[feature];
         if ((direction > 0 && leftValue > rightValue) || (direction < 0 && leftValue < rightValue)) return false;
 
-        // A node's loss is its gradient sum times its bounded value.
-        double gain = node.GradientSum * node.Value - left.Gradient * leftValue - rightGradient * rightValue;
+        // A node's loss is its shrunk gradient sum times its bounded value.
+        double gain = Shrink(node.GradientSum, _settings.L1) * node.Value - leftGradient * leftValue - rightGradient * rightValue;
         if (!(gain > best.Gain) || !(gain > 0)) return false;
 
         best = new SplitCandidate
@@ -752,7 +758,15 @@ internal sealed class TreeGrower
         return true;
     }
 
-    // Children stay within the node's bounds, which monotonic constraints above it have set.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Shrink(double gradient, double l1)
+    {
+        if (l1 == 0) return gradient;
+        if (gradient > l1) return gradient - l1;
+        return gradient < -l1 ? gradient + l1 : 0;
+    }
+
+    // The gradient is already shrunk. Children stay within the node's bounds, which monotonic constraints above it have set.
     private double LeafValue(double gradient, double hessian, GrowingNode node)
         => Bounded(-gradient / (hessian + _settings.L2 + 1e-15), node.Lower, node.Upper);
 

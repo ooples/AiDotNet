@@ -55,6 +55,13 @@ public class HistGradientBoostingOptions : ModelOptions
     /// <value>Defaults to 20. Use less for datasets of a few hundred rows or fewer.</value>
     public int MinSamplesLeaf { get; set; } = 20;
 
+    /// <summary>Gets or sets the L1 penalty on leaf values: weak leaves become 0 and the others smaller.</summary>
+    /// <value>
+    /// Defaults to 0. Gradient sums move this far towards 0 before they count, as with LightGBM's lambda_l1.
+    /// With the absolute and quantile losses it affects the splits only, as <see cref="L2Regularization"/> does.
+    /// </value>
+    public double L1Regularization { get; set; }
+
     /// <summary>Gets or sets the L2 penalty on leaf values.</summary>
     /// <value>Defaults to 0.</value>
     public double L2Regularization { get; set; }
@@ -127,6 +134,7 @@ public class HistGradientBoostingOptions : ModelOptions
         MaxDepth = other.MaxDepth;
         MaxLeafNodes = other.MaxLeafNodes;
         MinSamplesLeaf = other.MinSamplesLeaf;
+        L1Regularization = other.L1Regularization;
         L2Regularization = other.L2Regularization;
         MaxFeatures = other.MaxFeatures;
         CategoricalFeatures = (int[]?)other.CategoricalFeatures?.Clone();

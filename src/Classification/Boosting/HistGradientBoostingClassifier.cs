@@ -217,6 +217,7 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         MaxDepth = _options.MaxDepth,
         MaxLeafNodes = _options.MaxLeafNodes,
         MinSamplesLeaf = _options.MinSamplesLeaf,
+        L1Regularization = _options.L1Regularization,
         L2Regularization = _options.L2Regularization,
         MaxFeatures = _options.MaxFeatures,
         CategoricalFeatures = _options.CategoricalFeatures,

@@ -30146,3 +30146,7 @@ override AiDotNet.Regression.HistGradientBoostingRegression<T>.RegisterState(AiD
 *REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.PredictLogProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Models.Options.HistGradientBoostingOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.HistGradientBoostingOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.HistGradientBoostingClassifierOptions<T>.L1Regularization.set -> void

@@ -20,6 +20,8 @@ internal sealed class HistogramBoostingSettings
 
     public int MinSamplesLeaf { get; set; }
 
+    public double L1Regularization { get; set; }
+
     public double L2Regularization { get; set; }
 
     public double MaxFeatures { get; set; }
@@ -285,6 +287,7 @@ internal static class HistogramBooster
             MaxLeafNodes = settings.MaxLeafNodes,
             MaxDepth = settings.MaxDepth,
             MinSamplesLeaf = settings.MinSamplesLeaf,
+            L1 = settings.L1Regularization,
             L2 = settings.L2Regularization,
             FeatureShare = settings.MaxFeatures,
             LearningRate = settings.LearningRate,
@@ -324,6 +327,7 @@ internal static class HistogramBooster
         Require(settings.MaxDepth is null or >= 1, nameof(settings.MaxDepth), "null or at least 1", settings.MaxDepth);
         Require(settings.MaxLeafNodes is null or >= 2, nameof(settings.MaxLeafNodes), "null or at least 2", settings.MaxLeafNodes);
         Require(settings.MinSamplesLeaf >= 1, nameof(settings.MinSamplesLeaf), "at least 1", settings.MinSamplesLeaf);
+        Require(settings.L1Regularization >= 0, nameof(settings.L1Regularization), "at least 0", settings.L1Regularization);
         Require(settings.L2Regularization >= 0, nameof(settings.L2Regularization), "at least 0", settings.L2Regularization);
         Require(settings.MaxFeatures is > 0 and <= 1, nameof(settings.MaxFeatures), "above 0 and at most 1", settings.MaxFeatures);
         Require(settings.ValidationFraction is >= 0 and < 1, nameof(settings.ValidationFraction), "from 0 to below 1", settings.ValidationFraction);
