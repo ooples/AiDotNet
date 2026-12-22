@@ -2455,14 +2455,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TInput preparedX, TOutput preparedY,
         IOptimizer<T, TInput, TOutput>? optimizer)
     {
-        if (_crossValidator is null || _model is null || optimizer is null)
+        var untrained = _untrainedForFolds ?? _model;
+        _untrainedForFolds = null;
+        if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
         }
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
+            result.CrossValidationResult = _crossValidator.Validate(
+                untrained, preparedX, preparedY, CreateFoldOptimizer(untrained, optimizer));
         }
         catch (Exception ex)
         {
@@ -2478,6 +2481,43 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // "never performed" (a null CrossValidationResult reads the same for both otherwise).
             result.CrossValidationError = ex;
         }
+    }
+
+    // The model as it was before a search or the final training, which see the rows that the folds are scored on. A model
+    // that fits completely in Train starts over each time and needs no copy.
+    private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
+
+    private void KeepUntrainedModelForFolds()
+        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+            ? _model.DeepCopy()
+            : null;
+
+    /// <summary>
+    /// A copy of the optimizer for the folds, so that the returned model's optimizer keeps the state of the final
+    /// training. An optimizer that cannot be copied is lent to the folds.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateFoldOptimizer(
+        IFullModel<T, TInput, TOutput> untrained, IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> trained) return optimizer;
+        GradientBasedOptimizerBase<T, TInput, TOutput> copy;
+        try
+        {
+            copy = (GradientBasedOptimizerBase<T, TInput, TOutput>)CloneEngine.RebuildOptimizer(trained, untrained);
+        }
+        catch (InvalidOperationException)
+        {
+            return optimizer;
+        }
+
+        if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
+        if (_regularization is not null) copy.SetRegularization(_regularization);
+        if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
+        {
+            copy.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
+        }
+
+        return copy;
     }
 
     /// <summary>
@@ -5859,6 +5899,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ["start_time"] = trainingStartTime
                 });
         }
+
+        KeepUntrainedModelForFolds();
 
         // ============================================================================
         // Hyperparameter Optimization (if configured)

@@ -160,7 +160,13 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             // before the arena's scratch is released (the copied params are plain-heap).
             using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
             {
-                var optimizationResult = optimizer.Optimize(optimizationInput);
+                // Trained on this outer fold's rows only: the optimizer's own model may have seen the others.
+                var optimizationResult = WithItsOwnModel(optimizer, model, () =>
+                {
+                    optimizer.Reset();
+                    optimizer.SetModel(bestModel);
+                    return optimizer.Optimize(optimizationInput);
+                });
 
                 // Throw exception if optimization failed to prevent evaluating untrained models
                 if (optimizationResult.BestSolution == null)
@@ -171,7 +177,10 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                         "This indicates the optimizer was unable to find a valid solution.");
                 }
 
-                AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                if (!ReferenceEquals(optimizationResult.BestSolution, bestModel))
+                {
+                    AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(bestModel));
+                }
             }
 
             var validationIndices = outerFoldResult.ValidationIndices ?? throw new InvalidOperationException(

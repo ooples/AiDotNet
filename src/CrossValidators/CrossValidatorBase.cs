@@ -1,3 +1,4 @@
+using AiDotNet.Optimizers;
 using AiDotNet.Helpers;
 using AiDotNet.NeuralNetworks;
 namespace AiDotNet.CrossValidators;
@@ -126,6 +127,28 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     protected CrossValidationResult<T, TInput, TOutput> PerformCrossValidation(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
         IOptimizer<T, TInput, TOutput> optimizer)
+        => WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer));
+
+    /// <summary>
+    /// Runs a training that binds the optimizer to other models, and gives the optimizer its own model back afterwards.
+    /// </summary>
+    private protected static TResult WithItsOwnModel<TResult>(
+        IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model, Func<TResult> train)
+    {
+        var own = optimizer is OptimizerBase<T, TInput, TOutput> known ? known.Model : model;
+        try
+        {
+            return train();
+        }
+        finally
+        {
+            if (own is not null) optimizer.SetModel(own);
+        }
+    }
+
+    private CrossValidationResult<T, TInput, TOutput> RunFolds(
+        IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IEnumerable<(int[] trainIndices, int[] validationIndices)> folds, IOptimizer<T, TInput, TOutput> optimizer)
     {
         var foldResults = new List<FoldResult<T, TInput, TOutput>>();
         var totalTimer = Stopwatch.StartNew();
@@ -137,8 +160,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             // This prevents state contamination (accumulated fitness lists, cache, learning rates)
             optimizer.Reset();
 
-            // Create a deep copy of the model for this fold to prevent state leakage
+            // A fold trains a copy of its own. The optimizer has to be given that copy: left with the model it was built
+            // for, it would train the same weights in every fold, and those have seen the rows a later fold is scored on.
             var foldModel = model.DeepCopy();
+            optimizer.SetModel(foldModel);
 
             // Use InputHelper to subset data generically
             var XTrain = InputHelper<T, TInput>.GetBatch(X, trainIndices);
@@ -200,7 +225,10 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
                         "This indicates the optimizer was unable to find a valid solution.");
                 }
 
-                AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
+                if (!ReferenceEquals(optimizationResult.BestSolution, foldModel))
+                {
+                    AiDotNet.Models.Parameters.ParameterTransfer.Copy(InterfaceGuard.Parameterizable(optimizationResult.BestSolution), InterfaceGuard.Parameterizable(foldModel));
+                }
             }
 
             trainingTimer.Stop();
