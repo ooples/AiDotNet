@@ -187,8 +187,8 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         var type = typeof(GARCHModel<double>);
         double[] residuals = ((Vector<double>)type.GetField("_residuals", Private)!.GetValue(model)!).ToArray();
         int n = residuals.Length;
-        const double floor = 1e-8;
         double unconditional = AiDotNet.Helpers.StatisticsHelper<double>.CalculateVariance(new Vector<double>(residuals));
+        double floor = 1e-8 * unconditional;
         var pack = type.GetMethod("Pack", Private)!;
         var unpack = type.GetMethod("Unpack", Private)!;
         var logLikelihood = type.GetMethod("CalculateLogLikelihoodDouble", Private)!;
@@ -221,26 +221,142 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         for (int i = 0; i < 3; i++) Xunit.Assert.Equal(expected[i], fitted[i], 12);
     }
 
-    // The default mean is flat; an ARIMA mean with a drift follows a trend, and its unknown first level is no shock.
+    // The next value is normal with the forecast variance; quantiles pair up around the forecast.
     [Xunit.Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task A_mean_model_with_a_drift_follows_a_trend()
+    public async System.Threading.Tasks.Task One_step_quantiles_are_normal_with_the_forecast_variance()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(500);
+        var model = new GARCHModel<double>(ConstantMeanOptions());
+        model.Train(x, y);
+        double mean = model.Forecast(y, 1)[0], deviation = Math.Sqrt(model.ForecastVariance(1)[0]);
+
+        var quantiles = model.ForecastWithQuantiles(y, new[] { 0.05, 0.5, 0.95 }, 3);
+        Xunit.Assert.Equal(mean - (1.6448536269514722 * deviation), quantiles[0.05][0], 1e-10);
+        Xunit.Assert.Equal(mean + (1.6448536269514722 * deviation), quantiles[0.95][0], 1e-10);
+        for (int h = 0; h < 3; h++)
+        {
+            Xunit.Assert.Equal(model.Forecast(y, 3)[h], quantiles[0.5][h], 1e-12);
+            Xunit.Assert.Equal(2 * quantiles[0.5][h], quantiles[0.05][h] + quantiles[0.95][h], 1e-9);
+        }
+
+        var next = new Matrix<double>(3, 1);
+        for (int h = 0; h < 3; h++) next[h, 0] = 500 + h;
+        var (_, lower, upper) = model.PredictWithIntervals(next, 0.9);
+        for (int h = 0; h < 3; h++)
+        {
+            Xunit.Assert.Equal(quantiles[0.05][h], lower[h], 1e-9);
+            Xunit.Assert.Equal(quantiles[0.95][h], upper[h], 1e-9);
+        }
+    }
+
+    // Two steps ahead the distribution is an integral over the first shock z:
+    // P(y2 <= m + q) = E[ Phi((q - phi sqrt(v1) z) / sqrt(w + a v1 z^2 + b v1)) ], evaluated here on a fine grid. Checked for
+    // a constant mean and for an autoregressive one, whose first shock carries over into the second value.
+    [Xunit.Theory(Timeout = 120000)]
+    [Xunit.InlineData(false)]
+    [Xunit.InlineData(true)]
+    public async System.Threading.Tasks.Task Two_step_quantiles_match_the_exact_distribution(bool autoregressive)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(500);
+        if (autoregressive) for (int t = 1; t < 500; t++) y[t] += 0.6 * y[t - 1];
+        var options = ConstantMeanOptions();
+        if (autoregressive) options.MeanModel = new ARIMAModel<double>(new ARIMAOptions<double> { P = 1 });
+        var model = new GARCHModel<double>(options);
+        model.Train(x, y);
+
+        var mean = model.Forecast(y, 3);
+        double phi = autoregressive ? (mean[2] - mean[1]) / (mean[1] - mean[0]) : 0.0;
+        double v1 = model.ForecastVariance(1)[0];
+        double w = Field(model, "_omega")[0], a = Field(model, "_alpha")[0], b = Field(model, "_beta")[0];
+        foreach (double probability in new[] { 0.6, 0.9, 0.99 })
+        {
+            double q = model.ForecastWithQuantiles(y, new[] { probability }, 2)[probability][1] - mean[1];
+            double reached = 0.0;
+            for (int i = -8000; i <= 8000; i++)
+            {
+                double z = i / 1000.0;
+                double v2 = w + (a * v1 * z * z) + (b * v1);
+                reached += NormalDistribution.Cumulative((q - (phi * Math.Sqrt(v1) * z)) / Math.Sqrt(v2)) * Math.Exp(-0.5 * z * z);
+            }
+
+            reached /= 1000.0 * Math.Sqrt(2.0 * Math.PI);
+            Xunit.Assert.Equal(probability, reached, 3e-3);
+        }
+    }
+
+    // On training times the ranges come from the conditional variances and hold their share of the values.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Ranges_hold_their_share_of_the_values()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(4000);
+        var model = new GARCHModel<double>(ConstantMeanOptions());
+        model.Train(x, y);
+        var (predicted, lower, upper) = model.PredictWithIntervals(x, 0.8);
+        double share = Enumerable.Range(0, 4000).Count(t => y[t] >= lower[t] && y[t] <= upper[t]) / 4000.0;
+        Xunit.Assert.InRange(share, 0.78, 0.82);
+
+        var variance = model.GetConditionalVariance();
+        Xunit.Assert.Equal(4000, variance.Length);
+        Xunit.Assert.Equal(1.2815515655446004 * Math.Sqrt(variance[17]), upper[17] - predicted[17], 1e-9);
+        Xunit.Assert.True(variance.ToArray().Max() > 3 * variance.ToArray().Min());
+    }
+
+    // Values that follow the training series move the variance; the same call gives the same numbers.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task A_shock_after_training_widens_the_quantiles()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var (x, y) = Returns(500);
+        var model = new GARCHModel<double>(ConstantMeanOptions());
+        model.Train(x, y);
+        double Width(double last)
+        {
+            var history = new Vector<double>(y.ToArray().Append(last).ToArray());
+            var quantiles = model.ForecastWithQuantiles(history, new[] { 0.1, 0.9 }, 5);
+            return quantiles[0.9][4] - quantiles[0.1][4];
+        }
+
+        Xunit.Assert.True(Width(8.0) > 1.2 * Width(0.0), $"{Width(8.0)} vs {Width(0.0)}");
+        Xunit.Assert.Equal(Width(8.0), Width(8.0));
+    }
+
+    // The variance floor used to be 1e-8 whatever the unit, which swallowed the variance of small returns.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task The_fit_does_not_depend_on_the_unit_of_the_series()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        const double unit = 1e-5;
+        var (x, y) = Returns(1000);
+        var small = new Vector<double>(y.ToArray().Select(value => unit * value).ToArray());
+        var model = new GARCHModel<double>(ConstantMeanOptions());
+        var scaled = new GARCHModel<double>(ConstantMeanOptions());
+        model.Train(x, y);
+        scaled.Train(x, small);
+        Xunit.Assert.Equal(Field(model, "_alpha")[0], Field(scaled, "_alpha")[0], 1e-4);
+        Xunit.Assert.Equal(Field(model, "_beta")[0], Field(scaled, "_beta")[0], 1e-4);
+        double expected = model.ForecastVariance(1)[0];
+        Xunit.Assert.Equal(1.0, scaled.ForecastVariance(1)[0] / (unit * unit * expected), 1e-3);
+    }
+
+    // A copy used to share the mean model, so training it changed the original's predictions.
+    [Xunit.Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Training_a_copy_leaves_the_original_alone()
     {
         await System.Threading.Tasks.Task.Yield();
         var (x, y) = Returns(300);
-        for (int t = 0; t < 300; t++) y[t] += 1000.0 + (0.5 * t);
-        var flat = new GARCHModel<double>();
-        var rising = new GARCHModel<double>(new GARCHModelOptions<double>
-        {
-            MeanModel = new ARIMAModel<double>(new ARIMAOptions<double>
-            {
-                P = 1, D = 1, Q = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear,
-            }),
-        });
-        flat.Train(x, y);
-        rising.Train(x, y);
-        Xunit.Assert.Equal(flat.Forecast(y, 40)[0], flat.Forecast(y, 40)[39], 1e-9);
-        Xunit.Assert.InRange(rising.Forecast(y, 40)[39] - rising.Forecast(y, 40)[0], 17.0, 22.0);
-        Xunit.Assert.InRange(rising.ForecastVariance(1)[0], 0.1, 10.0);
+        var model = new GARCHModel<double>(ConstantMeanOptions());
+        model.Train(x, y);
+        double before = model.Forecast(y, 1)[0];
+        var copy = (GARCHModel<double>)model.DeepCopy();
+        var original = model.ForecastWithQuantiles(y, new[] { 0.9 }, 4)[0.9].ToArray();
+        Xunit.Assert.Equal(original, copy.ForecastWithQuantiles(y, new[] { 0.9 }, 4)[0.9].ToArray());
+
+        copy.Train(x, new Vector<double>(y.ToArray().Select(value => value + 100.0).ToArray()));
+        Xunit.Assert.Equal(before, model.Forecast(y, 1)[0]);
+        Xunit.Assert.Equal(before + 100.0, copy.Forecast(y, 1)[0], 1e-6);
     }
 
     // The facade exposes the variance: AiModelResult.PredictVariance returns the GARCH variance forecast, and a

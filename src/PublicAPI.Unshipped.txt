@@ -30468,3 +30468,7 @@ AiDotNet.Models.Options.STLDecompositionOptions<T>.DayOfWeekFactors.get -> AiDot
 AiDotNet.Models.Options.STLDecompositionOptions<T>.MonthOfYearFactors.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 *REMOVED*AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod
 AiDotNet.Models.Options.STLDecompositionOptions<T>.OutlierDetectionMethod.get -> AiDotNet.Enums.OutlierDetectionMethod?
+AiDotNet.TimeSeries.GARCHModel<T>.ForecastVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TimeSeries.GARCHModel<T>.ForecastWithQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, double[]! quantiles, int steps) -> System.Collections.Generic.Dictionary<double, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.TimeSeries.GARCHModel<T>.GetConditionalVariance() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.TimeSeries.GARCHModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, double confidence = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! Predictions, AiDotNet.Tensors.LinearAlgebra.Vector<T>! LowerBound, AiDotNet.Tensors.LinearAlgebra.Vector<T>! UpperBound)
