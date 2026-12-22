@@ -147,7 +147,7 @@ public partial class FoundationLayerPartsTests
         void Refused(Func<IEnumerable<ILayer<double>>> factory)
             => Assert.Contains(named, Assert.Throws<ArgumentException>(() => Create(name, option, factory)).Message);
 
-        Refused(() => new IEnumerable<ILayer<double>>[1][0]);
+        Refused(() => new IEnumerable<ILayer<double>>[1].First());
         Refused(() => Array.Empty<ILayer<double>>());
         Refused(() => new ILayer<double>[1]);
         var twice = Dense(width);
