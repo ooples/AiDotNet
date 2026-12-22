@@ -456,7 +456,7 @@ public class DistributedTrainingDeepMathIntegrationTests
         var refModel = NewZeroModel();
         var p0 = refModel.GetParameters();
         var g = refModel.ComputeGradients(new Vector<double>(new double[ZeroN]), new Vector<double>(new double[ZeroN]));
-        var expected = NewAdam().UpdateParameters(p0.Clone(), g.Clone());
+        var expected = NewAdam().StepJoined(p0.Clone(), g.Clone());
 
         // ZeRO-1 sharded step.
         var model = NewZeroModel();

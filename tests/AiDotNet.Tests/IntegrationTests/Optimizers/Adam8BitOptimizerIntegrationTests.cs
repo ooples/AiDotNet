@@ -42,7 +42,7 @@ public class Adam8BitOptimizerIntegrationTests
         for (int i = 0; i < 100; i++)
         {
             var gradient = new Vector<double>([2.0 * parameters[0]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should converge close to 0
@@ -72,7 +72,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             // Gradient of f(x,y) = x^2 + y^2 is [2x, 2y]
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Both parameters should converge close to 0
@@ -114,7 +114,7 @@ public class Adam8BitOptimizerIntegrationTests
             double dfdy = 2.0 * b * (y - x * x);
 
             var gradient = new Vector<double>([dfdx, dfdy]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should move closer to minimum at (1, 1)
@@ -169,8 +169,8 @@ public class Adam8BitOptimizerIntegrationTests
                 gradientAdam[j] = 2.0 * paramsAdam[j];
             }
 
-            params8Bit = adam8Bit.UpdateParameters(params8Bit, gradient8Bit);
-            paramsAdam = adam.UpdateParameters(paramsAdam, gradientAdam);
+            params8Bit = adam8Bit.StepJoined(params8Bit, gradient8Bit);
+            paramsAdam = adam.StepJoined(paramsAdam, gradientAdam);
         }
 
         // Assert - Results should be similar (within quantization tolerance)
@@ -218,7 +218,7 @@ public class Adam8BitOptimizerIntegrationTests
             {
                 gradient[i] = 2.0 * parameters[i]; // Gradient of x^2
             }
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should have moved towards 0
@@ -258,7 +258,7 @@ public class Adam8BitOptimizerIntegrationTests
 
             var parameters = new Vector<double>(new double[1024]);
             var gradients = new Vector<double>(new double[1024]);
-            optimizer.UpdateParameters(parameters, gradients);
+            optimizer.StepJoined(parameters, gradients);
 
             var stats = optimizer.GetMemoryUsage();
 
@@ -294,7 +294,7 @@ public class Adam8BitOptimizerIntegrationTests
         var zeroGradient = new Vector<double>([0.0, 0.0, 0.0, 0.0]);
 
         // Act - Should not throw
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         // Assert - Parameters should remain approximately the same
         for (int i = 0; i < parameters.Length; i++)
@@ -316,7 +316,7 @@ public class Adam8BitOptimizerIntegrationTests
         var largeGradient = new Vector<double>([1000.0, -1000.0, 500.0, -500.0]);
 
         // Act - Should not throw or produce NaN
-        var result = optimizer.UpdateParameters(parameters, largeGradient);
+        var result = optimizer.StepJoined(parameters, largeGradient);
 
         // Assert - Results should be finite
         for (int i = 0; i < result.Length; i++)
@@ -338,7 +338,7 @@ public class Adam8BitOptimizerIntegrationTests
         var smallGradient = new Vector<double>([1e-10, 1e-10, 1e-10, 1e-10]);
 
         // Act - Should not throw or produce NaN
-        var result = optimizer.UpdateParameters(parameters, smallGradient);
+        var result = optimizer.StepJoined(parameters, smallGradient);
 
         // Assert - Results should be finite and close to original
         for (int i = 0; i < result.Length; i++)
@@ -360,7 +360,7 @@ public class Adam8BitOptimizerIntegrationTests
         var gradient = new Vector<double>([1.0, -1.0, 0.5, -0.5, 0.1]);
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - All results should be finite
         for (int i = 0; i < result.Length; i++)
@@ -395,7 +395,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                 2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Serialize
@@ -409,8 +409,8 @@ public class Adam8BitOptimizerIntegrationTests
         var gradient1 = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                             2.0 * parameters[2], 2.0 * parameters[3]]);
 
-        var resultOriginal = optimizer.UpdateParameters(parameters, gradient1);
-        var resultRestored = restoredOptimizer.UpdateParameters(parameters, gradient1);
+        var resultOriginal = optimizer.StepJoined(parameters, gradient1);
+        var resultRestored = restoredOptimizer.StepJoined(parameters, gradient1);
 
         // Assert - Results should be very similar (allowing for minor floating point differences)
         for (int i = 0; i < resultOriginal.Length; i++)
@@ -445,7 +445,7 @@ public class Adam8BitOptimizerIntegrationTests
         for (int step = 0; step < 6; step++)
         {
             var gradient = new Vector<double>(parameters.Select(x => 2.0 * x + 0.3 * rng.NextDouble()).ToArray());
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             var tapeGradient = new Tensor<double>(tapeParameter._shape);
             for (int i = 0; i < tapeGradient.Length; i++) tapeGradient[i] = 2.0 * tapeParameter[i] + 0.3 * rng.NextDouble();
             optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<double>(
@@ -630,7 +630,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should move towards 0
@@ -668,7 +668,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<double>([2.0 * parameters[0], 2.0 * parameters[1],
                                                2.0 * parameters[2], 2.0 * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - Should converge
@@ -707,7 +707,7 @@ public class Adam8BitOptimizerIntegrationTests
         {
             var gradient = new Vector<float>([2.0f * parameters[0], 2.0f * parameters[1],
                                               2.0f * parameters[2], 2.0f * parameters[3]]);
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         // Assert - All parameters should move towards 0

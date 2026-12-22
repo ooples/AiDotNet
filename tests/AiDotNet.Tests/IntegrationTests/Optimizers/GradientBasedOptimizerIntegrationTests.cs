@@ -166,7 +166,7 @@ public class GradientBasedOptimizerIntegrationTests
         var expected = new double[] { 0.95, 2.025, 2.9 };
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert
         for (int i = 0; i < expected.Length; i++)
@@ -198,7 +198,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -229,7 +229,7 @@ public class GradientBasedOptimizerIntegrationTests
         var zeroGradient = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         // Assert
         for (int i = 0; i < parameters.Length; i++)
@@ -260,8 +260,8 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
         // Act
-        var resultSmall = optimizerSmall.UpdateParameters(parameters, gradient);
-        var resultLarge = optimizerLarge.UpdateParameters(parameters, gradient);
+        var resultSmall = optimizerSmall.StepJoined(parameters, gradient);
+        var resultLarge = optimizerLarge.StepJoined(parameters, gradient);
 
         // Assert - Larger LR should produce larger update
         double updateSmall = Math.Abs(parameters[0] - resultSmall[0]);
@@ -300,7 +300,7 @@ public class GradientBasedOptimizerIntegrationTests
         var expectedFirst = new double[] { 0.9, 1.9, 2.9 };
 
         // Act
-        var resultFirst = optimizer.UpdateParameters(parameters, gradient);
+        var resultFirst = optimizer.StepJoined(parameters, gradient);
 
         // Assert first update
         for (int i = 0; i < expectedFirst.Length; i++)
@@ -313,7 +313,7 @@ public class GradientBasedOptimizerIntegrationTests
         // params = [0.9, 1.9, 2.9] - [0.19, 0.19, 0.19] = [0.71, 1.71, 2.71]
         var expectedSecond = new double[] { 0.71, 1.71, 2.71 };
 
-        var resultSecond = optimizer.UpdateParameters(resultFirst, gradient);
+        var resultSecond = optimizer.StepJoined(resultFirst, gradient);
 
         for (int i = 0; i < expectedSecond.Length; i++)
         {
@@ -342,7 +342,7 @@ public class GradientBasedOptimizerIntegrationTests
         var current = parameters;
         for (int i = 0; i < 10; i++)
         {
-            var next = optimizer.UpdateParameters(current, gradient);
+            var next = optimizer.StepJoined(current, gradient);
             differences.Add(Math.Abs(current[0] - next[0]));
             current = next;
         }
@@ -386,8 +386,8 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 10; i++)
         {
             var grad = i % 2 == 0 ? gradientPos : gradientNeg;
-            currentNoMom = optimizerNoMom.UpdateParameters(currentNoMom, grad);
-            currentWithMom = optimizerWithMom.UpdateParameters(currentWithMom, grad);
+            currentNoMom = optimizerNoMom.StepJoined(currentNoMom, grad);
+            currentWithMom = optimizerWithMom.StepJoined(currentWithMom, grad);
         }
 
         // Assert - With momentum, the accumulated velocity should show damping effect
@@ -432,8 +432,8 @@ public class GradientBasedOptimizerIntegrationTests
             var gradVecSGD = new Vector<double>(gradSGD);
             var gradVecMom = new Vector<double>(gradMom);
 
-            var updatedSGD = sgd.UpdateParameters(paramsSGD, gradVecSGD);
-            var updatedMom = momentum.UpdateParameters(paramsMom, gradVecMom);
+            var updatedSGD = sgd.StepJoined(paramsSGD, gradVecSGD);
+            var updatedMom = momentum.StepJoined(paramsMom, gradVecMom);
 
             xSGD = new double[] { updatedSGD[0], updatedSGD[1] };
             xMom = new double[] { updatedMom[0], updatedMom[1] };
@@ -489,7 +489,7 @@ public class GradientBasedOptimizerIntegrationTests
         // params_new = 0.5 - 0.001 = 0.499
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - The update should be approximately 0.001
         double expectedUpdate = lr * 2.0 / (Math.Sqrt(4.0) + epsilon);
@@ -521,7 +521,7 @@ public class GradientBasedOptimizerIntegrationTests
         var current = parameters;
         for (int i = 0; i < 5; i++)
         {
-            var next = optimizer.UpdateParameters(current, gradient);
+            var next = optimizer.StepJoined(current, gradient);
             updates.Add(Math.Abs(current[0] - next[0]));
             current = next;
         }
@@ -553,8 +553,8 @@ public class GradientBasedOptimizerIntegrationTests
         var current = parameters;
         for (int i = 0; i < 20; i++)
         {
-            current = optimizer.UpdateParameters(current, smallGradient);
-            current = optimizer.UpdateParameters(current, largeGradient);
+            current = optimizer.StepJoined(current, smallGradient);
+            current = optimizer.StepJoined(current, largeGradient);
         }
 
         // The effective learning rate for param[0] should be higher than param[1]
@@ -591,7 +591,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = RosenbrockGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             x = new double[] { updated[0], updated[1] };
         }
@@ -624,13 +624,13 @@ public class GradientBasedOptimizerIntegrationTests
         // Build up state in optimizer1
         for (int i = 0; i < 10; i++)
         {
-            optimizer1.UpdateParameters(parameters, gradient);
+            optimizer1.StepJoined(parameters, gradient);
         }
 
         // Act - Reset and compare with fresh optimizer
         optimizer1.Reset();
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         // Assert - Should produce identical results after reset
         for (int i = 0; i < parameters.Length; i++)
@@ -659,7 +659,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Build state
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         // Act - Serialize and deserialize
@@ -668,8 +668,8 @@ public class GradientBasedOptimizerIntegrationTests
         optimizer2.Deserialize(serialized);
 
         // Continue updating with both optimizers
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         // Assert - Should produce identical results
         for (int i = 0; i < parameters.Length; i++)
@@ -714,7 +714,7 @@ public class GradientBasedOptimizerIntegrationTests
         // params_new = 1.0 - 0.03162 ≈ 0.96838
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert
         double expectedV = (1 - decay) * 4.0;
@@ -745,7 +745,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 20; i++)
         {
             var gradient = new Vector<double>(new double[] { 0.1, 10.0 });
-            current = optimizer.UpdateParameters(current, gradient);
+            current = optimizer.StepJoined(current, gradient);
         }
 
         // The accumulated v for param[1] is much larger, so effective LR is smaller
@@ -774,7 +774,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -823,7 +823,7 @@ public class GradientBasedOptimizerIntegrationTests
         // params_new = 1.0 - 0.1 = 0.9
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert
         double expectedG = 4.0;
@@ -853,7 +853,7 @@ public class GradientBasedOptimizerIntegrationTests
         var current = parameters;
         for (int i = 0; i < 10; i++)
         {
-            var next = optimizer.UpdateParameters(current, gradient);
+            var next = optimizer.StepJoined(current, gradient);
             updateMagnitudes.Add(Math.Abs(next[0] - current[0]));
             current = next;
         }
@@ -893,7 +893,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 30; i++)
         {
             var grad = gradients[i % 3];
-            current = optimizer.UpdateParameters(current, grad);
+            current = optimizer.StepJoined(current, grad);
         }
 
         // Assert - All parameters should have moved from initial position
@@ -932,7 +932,7 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 2.0 });
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // AdaDelta doesn't require learning rate - it adapts automatically
         // The update should be non-zero and in the opposite direction of gradient
@@ -961,7 +961,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1004,7 +1004,7 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 1.0 });
 
         // Act - First update
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Should move in negative gradient direction
         Assert.True(result[0] < parameters[0],
@@ -1046,8 +1046,8 @@ public class GradientBasedOptimizerIntegrationTests
             var paramsMom = new Vector<double>(xMom);
             var paramsNAG = new Vector<double>(xNAG);
 
-            var updatedMom = momentum.UpdateParameters(paramsMom, new Vector<double>(gradMom));
-            var updatedNAG = nag.UpdateParameters(paramsNAG, new Vector<double>(gradNAG));
+            var updatedMom = momentum.StepJoined(paramsMom, new Vector<double>(gradMom));
+            var updatedNAG = nag.StepJoined(paramsNAG, new Vector<double>(gradNAG));
 
             xMom = new double[] { updatedMom[0], updatedMom[1] };
             xNAG = new double[] { updatedNAG[0], updatedNAG[1] };
@@ -1091,7 +1091,7 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 2.0 });
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Should move opposite to gradient
         Assert.True(result[0] < parameters[0],
@@ -1120,15 +1120,15 @@ public class GradientBasedOptimizerIntegrationTests
         var current = parameters;
         for (int i = 0; i < 10; i++)
         {
-            current = optimizer.UpdateParameters(current, normalGradient);
+            current = optimizer.StepJoined(current, normalGradient);
         }
         var beforeSpike = current[0];
 
-        current = optimizer.UpdateParameters(current, hugeGradient);
+        current = optimizer.StepJoined(current, hugeGradient);
 
         for (int i = 0; i < 10; i++)
         {
-            current = optimizer.UpdateParameters(current, normalGradient);
+            current = optimizer.StepJoined(current, normalGradient);
         }
 
         // Assert - Should handle the spike without NaN or extreme values
@@ -1161,7 +1161,7 @@ public class GradientBasedOptimizerIntegrationTests
 
         // Act - Apply large gradient first, then small gradients
         var current = parameters;
-        current = optimizer.UpdateParameters(current, largeGradient);
+        current = optimizer.StepJoined(current, largeGradient);
 
         // Store update magnitude after large gradient
         var afterLargeGrad = current[0];
@@ -1169,7 +1169,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Apply several small gradients
         for (int i = 0; i < 10; i++)
         {
-            current = optimizer.UpdateParameters(current, smallGradient);
+            current = optimizer.StepJoined(current, smallGradient);
         }
 
         // Assert - Updates should remain bounded even after small gradients
@@ -1215,8 +1215,8 @@ public class GradientBasedOptimizerIntegrationTests
             var paramsAdam = new Vector<double>(xAdam);
             var paramsAMSGrad = new Vector<double>(xAMSGrad);
 
-            var updatedAdam = adam.UpdateParameters(paramsAdam, new Vector<double>(gradAdam));
-            var updatedAMSGrad = amsgrad.UpdateParameters(paramsAMSGrad, new Vector<double>(gradAMSGrad));
+            var updatedAdam = adam.StepJoined(paramsAdam, new Vector<double>(gradAdam));
+            var updatedAMSGrad = amsgrad.StepJoined(paramsAMSGrad, new Vector<double>(gradAMSGrad));
 
             xAdam = new double[] { updatedAdam[0], updatedAdam[1] };
             xAMSGrad = new double[] { updatedAMSGrad[0], updatedAMSGrad[1] };
@@ -1276,14 +1276,14 @@ public class GradientBasedOptimizerIntegrationTests
             var gradNadam = SphereGradient(xNadam);
             var paramsNadam = new Vector<double>(xNadam);
             var gradVecNadam = new Vector<double>(gradNadam);
-            var updatedNadam = nadam.UpdateParameters(paramsNadam, gradVecNadam);
+            var updatedNadam = nadam.StepJoined(paramsNadam, gradVecNadam);
             for (int i = 0; i < xNadam.Length; i++) xNadam[i] = updatedNadam[i];
 
             // Adam update
             var gradAdam = SphereGradient(xAdam);
             var paramsAdam = new Vector<double>(xAdam);
             var gradVecAdam = new Vector<double>(gradAdam);
-            var updatedAdam = adam.UpdateParameters(paramsAdam, gradVecAdam);
+            var updatedAdam = adam.StepJoined(paramsAdam, gradVecAdam);
             for (int i = 0; i < xAdam.Length; i++) xAdam[i] = updatedAdam[i];
         }
 
@@ -1321,27 +1321,27 @@ public class GradientBasedOptimizerIntegrationTests
             case "SGD":
                 var sgd = new GradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
                     new GradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = sgd.UpdateParameters(parameters, zeroGradient);
+                result = sgd.StepJoined(parameters, zeroGradient);
                 break;
             case "Momentum":
                 var mom = new MomentumOptimizer<double, Vector<double>, Vector<double>>(null,
                     new MomentumOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1, InitialMomentum = 0.9 });
-                result = mom.UpdateParameters(parameters, zeroGradient);
+                result = mom.StepJoined(parameters, zeroGradient);
                 break;
             case "Adam":
                 var adam = new AdamOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdamOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = adam.UpdateParameters(parameters, zeroGradient);
+                result = adam.StepJoined(parameters, zeroGradient);
                 break;
             case "RMSProp":
                 var rmsprop = new RootMeanSquarePropagationOptimizer<double, Vector<double>, Vector<double>>(null,
                     new RootMeanSquarePropagationOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = rmsprop.UpdateParameters(parameters, zeroGradient);
+                result = rmsprop.StepJoined(parameters, zeroGradient);
                 break;
             case "Adagrad":
                 var adagrad = new AdagradOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdagradOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = adagrad.UpdateParameters(parameters, zeroGradient);
+                result = adagrad.StepJoined(parameters, zeroGradient);
                 break;
             default:
                 throw new ArgumentException($"Unknown optimizer: {optimizerName}");
@@ -1375,27 +1375,27 @@ public class GradientBasedOptimizerIntegrationTests
             case "SGD":
                 var sgd = new GradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
                     new GradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 1e-8 });
-                result = sgd.UpdateParameters(parameters, largeGradient);
+                result = sgd.StepJoined(parameters, largeGradient);
                 break;
             case "Momentum":
                 var mom = new MomentumOptimizer<double, Vector<double>, Vector<double>>(null,
                     new MomentumOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 1e-8, InitialMomentum = 0.9 });
-                result = mom.UpdateParameters(parameters, largeGradient);
+                result = mom.StepJoined(parameters, largeGradient);
                 break;
             case "Adam":
                 var adam = new AdamOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdamOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.001 });
-                result = adam.UpdateParameters(parameters, largeGradient);
+                result = adam.StepJoined(parameters, largeGradient);
                 break;
             case "RMSProp":
                 var rmsprop = new RootMeanSquarePropagationOptimizer<double, Vector<double>, Vector<double>>(null,
                     new RootMeanSquarePropagationOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.001 });
-                result = rmsprop.UpdateParameters(parameters, largeGradient);
+                result = rmsprop.StepJoined(parameters, largeGradient);
                 break;
             case "Adagrad":
                 var adagrad = new AdagradOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdagradOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.001 });
-                result = adagrad.UpdateParameters(parameters, largeGradient);
+                result = adagrad.StepJoined(parameters, largeGradient);
                 break;
             default:
                 throw new ArgumentException($"Unknown optimizer: {optimizerName}");
@@ -1429,27 +1429,27 @@ public class GradientBasedOptimizerIntegrationTests
             case "SGD":
                 var sgd = new GradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
                     new GradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = sgd.UpdateParameters(parameters, smallGradient);
+                result = sgd.StepJoined(parameters, smallGradient);
                 break;
             case "Momentum":
                 var mom = new MomentumOptimizer<double, Vector<double>, Vector<double>>(null,
                     new MomentumOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1, InitialMomentum = 0.9 });
-                result = mom.UpdateParameters(parameters, smallGradient);
+                result = mom.StepJoined(parameters, smallGradient);
                 break;
             case "Adam":
                 var adam = new AdamOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdamOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = adam.UpdateParameters(parameters, smallGradient);
+                result = adam.StepJoined(parameters, smallGradient);
                 break;
             case "RMSProp":
                 var rmsprop = new RootMeanSquarePropagationOptimizer<double, Vector<double>, Vector<double>>(null,
                     new RootMeanSquarePropagationOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = rmsprop.UpdateParameters(parameters, smallGradient);
+                result = rmsprop.StepJoined(parameters, smallGradient);
                 break;
             case "Adagrad":
                 var adagrad = new AdagradOptimizer<double, Vector<double>, Vector<double>>(null,
                     new AdagradOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 });
-                result = adagrad.UpdateParameters(parameters, smallGradient);
+                result = adagrad.StepJoined(parameters, smallGradient);
                 break;
             default:
                 throw new ArgumentException($"Unknown optimizer: {optimizerName}");
@@ -1477,23 +1477,23 @@ public class GradientBasedOptimizerIntegrationTests
         {
             ["SGD"] = () => new GradientDescentOptimizer<double, Vector<double>, Vector<double>>(null,
                 new GradientDescentOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 })
-                .UpdateParameters(parameters, positiveGradient),
+                .StepJoined(parameters, positiveGradient),
 
             ["Momentum"] = () => new MomentumOptimizer<double, Vector<double>, Vector<double>>(null,
                 new MomentumOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1, InitialMomentum = 0.9 })
-                .UpdateParameters(parameters, positiveGradient),
+                .StepJoined(parameters, positiveGradient),
 
             ["Adam"] = () => new AdamOptimizer<double, Vector<double>, Vector<double>>(null,
                 new AdamOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 })
-                .UpdateParameters(parameters, positiveGradient),
+                .StepJoined(parameters, positiveGradient),
 
             ["RMSProp"] = () => new RootMeanSquarePropagationOptimizer<double, Vector<double>, Vector<double>>(null,
                 new RootMeanSquarePropagationOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 })
-                .UpdateParameters(parameters, positiveGradient),
+                .StepJoined(parameters, positiveGradient),
 
             ["Adagrad"] = () => new AdagradOptimizer<double, Vector<double>, Vector<double>>(null,
                 new AdagradOptimizerOptions<double, Vector<double>, Vector<double>> { InitialLearningRate = 0.1 })
-                .UpdateParameters(parameters, positiveGradient),
+                .StepJoined(parameters, positiveGradient),
         };
 
         foreach (var (name, getResult) in optimizers)
@@ -1530,7 +1530,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < iterations; i++)
         {
             var grad = SphereGradient(xSGD);
-            var updated = sgd.UpdateParameters(new Vector<double>(xSGD), new Vector<double>(grad));
+            var updated = sgd.StepJoined(new Vector<double>(xSGD), new Vector<double>(grad));
             for (int j = 0; j < xSGD.Length; j++) xSGD[j] = updated[j];
         }
         results["SGD"] = SphereFunction(xSGD);
@@ -1542,7 +1542,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < iterations; i++)
         {
             var grad = SphereGradient(xMom);
-            var updated = momentum.UpdateParameters(new Vector<double>(xMom), new Vector<double>(grad));
+            var updated = momentum.StepJoined(new Vector<double>(xMom), new Vector<double>(grad));
             for (int j = 0; j < xMom.Length; j++) xMom[j] = updated[j];
         }
         results["Momentum"] = SphereFunction(xMom);
@@ -1554,7 +1554,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < iterations; i++)
         {
             var grad = SphereGradient(xAdam);
-            var updated = adam.UpdateParameters(new Vector<double>(xAdam), new Vector<double>(grad));
+            var updated = adam.StepJoined(new Vector<double>(xAdam), new Vector<double>(grad));
             for (int j = 0; j < xAdam.Length; j++) xAdam[j] = updated[j];
         }
         results["Adam"] = SphereFunction(xAdam);
@@ -1566,7 +1566,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < iterations; i++)
         {
             var grad = SphereGradient(xRMS);
-            var updated = rmsprop.UpdateParameters(new Vector<double>(xRMS), new Vector<double>(grad));
+            var updated = rmsprop.StepJoined(new Vector<double>(xRMS), new Vector<double>(grad));
             for (int j = 0; j < xRMS.Length; j++) xRMS[j] = updated[j];
         }
         results["RMSProp"] = SphereFunction(xRMS);
@@ -1607,7 +1607,7 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 0.5, -0.3, 0.8 });
 
         // Act
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Lion uses sign-based updates
         // First iteration: m = [0, 0, 0]
@@ -1643,7 +1643,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1681,8 +1681,8 @@ public class GradientBasedOptimizerIntegrationTests
         var optimizer2 = new LionOptimizer<double, Vector<double>, Vector<double>>(null, options);
 
         // Act
-        var result1 = optimizer.UpdateParameters(params1, smallGrad);
-        var result2 = optimizer2.UpdateParameters(params1, largeGrad);
+        var result1 = optimizer.StepJoined(params1, smallGrad);
+        var result2 = optimizer2.StepJoined(params1, largeGrad);
 
         // Assert - Both should move by lr * sign(grad) = 0.1 * 1 = 0.1 in magnitude
         double move1 = Math.Abs(result1[0] - params1[0]);
@@ -1719,7 +1719,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1757,7 +1757,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = RosenbrockGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1838,7 +1838,7 @@ public class GradientBasedOptimizerIntegrationTests
         var gradient = new Vector<double>(new double[] { 0.1, 0.2, 0.3 });
 
         // Act - First update
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Parameters should change (AdamW with weight decay should reduce magnitudes)
         Assert.NotEqual(parameters[0], result[0]);
@@ -1869,7 +1869,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1907,7 +1907,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = new double[] { 0.0, 0.0, 0.0 };
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1948,7 +1948,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -1985,7 +1985,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = new double[] { 0.01, -0.01, 0.005 };
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2026,7 +2026,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2061,7 +2061,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 100.0, 100.0, 100.0 });
         var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Should make reasonable progress
         Assert.True(result[0] < parameters[0], "LAMB should update parameters in the right direction");
@@ -2097,7 +2097,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2129,7 +2129,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 100.0, 100.0, 100.0 });
         var gradient = new Vector<double>(new double[] { 0.1, 0.1, 0.1 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Assert - Should make progress
         Assert.True(result[0] < parameters[0], "LARS should update parameters");
@@ -2155,7 +2155,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Expected: [1.0 - 0.05, 2.0 + 0.025, 3.0 - 0.1] = [0.95, 2.025, 2.9]
         var expected = new double[] { 0.95, 2.025, 2.9 };
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         for (int i = 0; i < expected.Length; i++)
         {
@@ -2180,7 +2180,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2216,7 +2216,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2252,7 +2252,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2283,7 +2283,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = RosenbrockGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2319,7 +2319,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2354,7 +2354,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2461,7 +2461,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2497,7 +2497,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2546,7 +2546,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = new double[] { 0.01, -0.01, 0.005 };
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2584,7 +2584,7 @@ public class GradientBasedOptimizerIntegrationTests
         };
         var optimizer = new ProximalGradientDescentOptimizer<double, Vector<double>, Vector<double>>(null, options);
 
-        var updated = optimizer.UpdateParameters(parameters, gradient);
+        var updated = optimizer.StepJoined(parameters, gradient);
 
         // Soft-thresholded at 0.3, not at 0.01.
         Assert.Equal(0.7, updated[0], 12);
@@ -2599,7 +2599,7 @@ public class GradientBasedOptimizerIntegrationTests
                 new RegularizationOptions { Strength = 0.01 }),
         };
         var untouched = new ProximalGradientDescentOptimizer<double, Vector<double>, Vector<double>>(null, untouchedOptions);
-        var unchanged = untouched.UpdateParameters(parameters, gradient);
+        var unchanged = untouched.StepJoined(parameters, gradient);
         Assert.Equal(0.99, unchanged[0], 12);
     }
 
@@ -2626,7 +2626,7 @@ public class GradientBasedOptimizerIntegrationTests
             var gradient = SphereGradient(x);
             var parameters = new Vector<double>(x);
             var gradVector = new Vector<double>(gradient);
-            var updated = optimizer.UpdateParameters(parameters, gradVector);
+            var updated = optimizer.StepJoined(parameters, gradVector);
 
             for (int i = 0; i < x.Length; i++)
             {
@@ -2659,7 +2659,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Build state
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         // Serialize and deserialize
@@ -2668,8 +2668,8 @@ public class GradientBasedOptimizerIntegrationTests
         optimizer2.Deserialize(serialized);
 
         // Continue updating with both optimizers
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2693,7 +2693,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Build state - Adagrad accumulates squared gradients
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         // Serialize and deserialize
@@ -2701,8 +2701,8 @@ public class GradientBasedOptimizerIntegrationTests
         var optimizer2 = new AdagradOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2726,15 +2726,15 @@ public class GradientBasedOptimizerIntegrationTests
         // Build state - AdaDelta has running average of gradients and updates
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new AdaDeltaOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2759,15 +2759,15 @@ public class GradientBasedOptimizerIntegrationTests
         // Build state
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new RootMeanSquarePropagationOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2791,15 +2791,15 @@ public class GradientBasedOptimizerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new AdaMaxOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2823,15 +2823,15 @@ public class GradientBasedOptimizerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new AMSGradOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2855,15 +2855,15 @@ public class GradientBasedOptimizerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new NadamOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2887,15 +2887,15 @@ public class GradientBasedOptimizerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new LionOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2918,15 +2918,15 @@ public class GradientBasedOptimizerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new MomentumOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2949,15 +2949,15 @@ public class GradientBasedOptimizerIntegrationTests
         // Build Hessian approximation
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new BFGSOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -2981,15 +2981,15 @@ public class GradientBasedOptimizerIntegrationTests
         // Build history for L-BFGS
         for (int i = 0; i < 5; i++)
         {
-            parameters = optimizer1.UpdateParameters(parameters, gradient);
+            parameters = optimizer1.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer1.Serialize();
         var optimizer2 = new LBFGSOptimizer<double, Vector<double>, Vector<double>>(null, options);
         optimizer2.Deserialize(serialized);
 
-        var result1 = optimizer1.UpdateParameters(parameters, gradient);
-        var result2 = optimizer2.UpdateParameters(parameters, gradient);
+        var result1 = optimizer1.StepJoined(parameters, gradient);
+        var result2 = optimizer2.StepJoined(parameters, gradient);
 
         for (int i = 0; i < result1.Length; i++)
         {
@@ -3022,7 +3022,7 @@ public class GradientBasedOptimizerIntegrationTests
         // Build some state
         for (int i = 0; i < 3; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
         }
 
         var serialized = optimizer.Serialize();
@@ -3043,7 +3043,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var zeroGradient = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -3059,7 +3059,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var zeroGradient = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         // Adam might have small numerical differences due to epsilon term
         for (int i = 0; i < parameters.Length; i++)
@@ -3077,7 +3077,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var zeroGradient = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
 
-        var result = optimizer.UpdateParameters(parameters, zeroGradient);
+        var result = optimizer.StepJoined(parameters, zeroGradient);
 
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -3097,7 +3097,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var smallGradient = new Vector<double>(new double[] { 1e-10, 1e-10, 1e-10 });
 
-        var result = optimizer.UpdateParameters(parameters, smallGradient);
+        var result = optimizer.StepJoined(parameters, smallGradient);
 
         // Updates should be tiny but non-zero
         for (int i = 0; i < parameters.Length; i++)
@@ -3120,7 +3120,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 1.0, 2.0, 3.0 });
         var largeGradient = new Vector<double>(new double[] { 1000.0, 1000.0, 1000.0 });
 
-        var result = optimizer.UpdateParameters(parameters, largeGradient);
+        var result = optimizer.StepJoined(parameters, largeGradient);
 
         // Parameters should decrease but not go to extreme values
         for (int i = 0; i < parameters.Length; i++)
@@ -3142,7 +3142,7 @@ public class GradientBasedOptimizerIntegrationTests
         var result = parameters;
         for (int step = 0; step < 10; step++)
         {
-            result = optimizer.UpdateParameters(result, smallGradient);
+            result = optimizer.StepJoined(result, smallGradient);
         }
 
         // Result should not contain NaN or Infinity
@@ -3165,7 +3165,7 @@ public class GradientBasedOptimizerIntegrationTests
         var result = parameters;
         for (int step = 0; step < 10; step++)
         {
-            result = optimizer.UpdateParameters(result, smallGradient);
+            result = optimizer.StepJoined(result, smallGradient);
         }
 
         // Result should not contain NaN or Infinity
@@ -3188,7 +3188,7 @@ public class GradientBasedOptimizerIntegrationTests
         var result = parameters;
         for (int step = 0; step < 10; step++)
         {
-            result = optimizer.UpdateParameters(result, smallGradient);
+            result = optimizer.StepJoined(result, smallGradient);
         }
 
         // Result should not contain NaN or Infinity
@@ -3211,7 +3211,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
         var mixedGradient = new Vector<double>(new double[] { 1.0, -1.0, 0.5 });
 
-        var result = optimizer.UpdateParameters(parameters, mixedGradient);
+        var result = optimizer.StepJoined(parameters, mixedGradient);
 
         // Positive gradient -> negative update (descent)
         Assert.True(result[0] < 0, "Positive gradient should cause negative update");
@@ -3229,7 +3229,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 0.0, 0.0, 0.0 });
         var negativeGradient = new Vector<double>(new double[] { -1.0, -1.0, -1.0 });
 
-        var result = optimizer.UpdateParameters(parameters, negativeGradient);
+        var result = optimizer.StepJoined(parameters, negativeGradient);
 
         // Negative gradient -> positive update (descent in negative gradient direction)
         for (int i = 0; i < result.Length; i++)
@@ -3255,7 +3255,7 @@ public class GradientBasedOptimizerIntegrationTests
         var parameters = new Vector<double>(new double[] { 10.0, 10.0, 10.0 });
         var gradient = new Vector<double>(new double[] { 1.0, 1.0, 1.0 });
 
-        var result = optimizer.UpdateParameters(parameters, gradient);
+        var result = optimizer.StepJoined(parameters, gradient);
 
         // Update = learning_rate * gradient = learningRate * 1.0
         var expectedUpdate = learningRate;
@@ -3282,7 +3282,7 @@ public class GradientBasedOptimizerIntegrationTests
         var result = parameters;
         for (int i = 0; i < 10; i++)
         {
-            result = optimizer.UpdateParameters(result, gradient);
+            result = optimizer.StepJoined(result, gradient);
         }
 
         // Total change should be approximately 10 * 0.1 * 1.0 = 1.0
@@ -3311,7 +3311,7 @@ public class GradientBasedOptimizerIntegrationTests
         var result = parameters;
         for (int i = 0; i < 5; i++)
         {
-            var newResult = optimizer.UpdateParameters(result, gradient);
+            var newResult = optimizer.StepJoined(result, gradient);
             updates.Add(result[0] - newResult[0]);
             result = newResult;
         }
@@ -3340,7 +3340,7 @@ public class GradientBasedOptimizerIntegrationTests
 
         foreach (var optimizer in optimizers)
         {
-            var result = optimizer.UpdateParameters(parameter, gradient);
+            var result = optimizer.StepJoined(parameter, gradient);
 
             Assert.False(double.IsNaN(result[0]), $"{optimizer.GetType().Name} produced NaN for single dimension");
             Assert.False(double.IsInfinity(result[0]), $"{optimizer.GetType().Name} produced Infinity for single dimension");
@@ -3372,7 +3372,7 @@ public class GradientBasedOptimizerIntegrationTests
 
         foreach (var optimizer in optimizers)
         {
-            var result = optimizer.UpdateParameters(parameters, gradient);
+            var result = optimizer.StepJoined(parameters, gradient);
 
             Assert.Equal(dimensions, result.Length);
             for (int i = 0; i < dimensions; i++)
@@ -3426,7 +3426,7 @@ public class GradientBasedOptimizerIntegrationTests
 
         var p = new Vector<double>(new double[] { 2.0, -2.0 });
         var g = new Vector<double>(new double[] { 4.0, -4.0 });
-        var updated = optimizer.UpdateParameters(p, g);
+        var updated = optimizer.StepJoined(p, g);
 
         Assert.Equal(1.96, updated[0], 1e-10);
         Assert.Equal(-1.96, updated[1], 1e-10);
@@ -3476,7 +3476,7 @@ public class GradientBasedOptimizerIntegrationTests
         double initialValue = BenchmarkFunctions.Rastrigin(x);
         var grad = BenchmarkFunctions.RastriginGradient(x);
 
-        var xNew = optimizer.UpdateParameters(x, grad);
+        var xNew = optimizer.StepJoined(x, grad);
 
         // Verify the UpdateParameters formula is applied correctly: x_new = x - lr * grad
         double expectedX0 = 2.5 - 0.01 * grad[0];
@@ -3652,7 +3652,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 100; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3679,7 +3679,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3705,7 +3705,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3732,7 +3732,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 100; i++)
         {
             var grad = BenchmarkFunctions.RastriginGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Rastrigin(x);
@@ -3760,7 +3760,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.RastriginGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Rastrigin(x);
@@ -3787,7 +3787,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 100; i++)
         {
             var grad = BenchmarkFunctions.AckleyGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Ackley(x);
@@ -3814,7 +3814,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.AckleyGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Ackley(x);
@@ -3841,7 +3841,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 500; i++)
         {
             var grad = BenchmarkFunctions.BealeGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Beale(x);
@@ -3868,7 +3868,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 500; i++)
         {
             var grad = BenchmarkFunctions.BealeGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Beale(x);
@@ -3896,7 +3896,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 2000; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3920,7 +3920,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3963,7 +3963,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -3988,7 +3988,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -4010,7 +4010,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 200; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
@@ -4034,7 +4034,7 @@ public class GradientBasedOptimizerIntegrationTests
         for (int i = 0; i < 1000; i++)
         {
             var grad = BenchmarkFunctions.SphereGradient(x);
-            x = optimizer.UpdateParameters(x, grad);
+            x = optimizer.StepJoined(x, grad);
         }
 
         double finalValue = BenchmarkFunctions.Sphere(x);
