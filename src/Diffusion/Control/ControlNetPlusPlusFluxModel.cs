@@ -141,7 +141,8 @@ public partial class ControlNetPlusPlusFluxModel<T> : LatentDiffusionModelBase<T
             seed: seed);
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: FLUX_LATENT_CHANNELS, baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2, seed: seed);
+            channelMultipliers: new[] { 1, 2, 4, 4 }, numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
+            latentScaleFactor: 0.3611, seed: seed);
         // A quarter of the double- and single-stream blocks, rounded up (5 and 10 at FLUX.1 scale).
         _controlNet = new TransformerControlNetBranch<T>(
             _predictor,

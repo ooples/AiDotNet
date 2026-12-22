@@ -20,20 +20,26 @@ import tempfile
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-# Layers, heads, position table, query and key norms, blocks with dual attention: the published transformer configurations.
+# Layers, heads, position table, query and key norms, blocks with dual attention, single-stream blocks (FLUX.1 only): the
+# published transformer configurations.
 NETWORKS = {
-    "sd3_medium": dict(layers=24, heads=24, position_table=192, qk_norm=False, dual_layers=0),
-    "sd35_medium": dict(layers=24, heads=24, position_table=384, qk_norm=True, dual_layers=13),
-    "sd35_large": dict(layers=38, heads=38, position_table=192, qk_norm=True, dual_layers=0),
+    "sd3_medium": dict(layers=24, heads=24, position_table=192, qk_norm=False, dual_layers=0, single_layers=0),
+    "sd35_medium": dict(layers=24, heads=24, position_table=384, qk_norm=True, dual_layers=13, single_layers=0),
+    "sd35_large": dict(layers=38, heads=38, position_table=192, qk_norm=True, dual_layers=0, single_layers=0),
+    "flux1_dev": dict(layers=19, heads=24, position_table=0, qk_norm=True, dual_layers=0, single_layers=38),
 }
 
 
 def run_torch(case, output):
     import torch
-    from diffusers import SD3Transformer2DModel
+    from diffusers import FluxPipeline, FluxTransformer2DModel, SD3Transformer2DModel
     device = case["device"]
     torch.manual_seed(1)
-    model = SD3Transformer2DModel(
+    flux = case["single_layers"] > 0
+    pooled_width = 768 if flux else 2048
+    model = FluxTransformer2DModel(
+        num_layers=case["layers"], num_single_layers=case["single_layers"], num_attention_heads=case["heads"],
+        guidance_embeds=True).to(device) if flux else SD3Transformer2DModel(
         sample_size=128, patch_size=2, in_channels=16, out_channels=16, num_layers=case["layers"], attention_head_dim=64,
         num_attention_heads=case["heads"], joint_attention_dim=4096, caption_projection_dim=64 * case["heads"],
         pooled_projection_dim=2048, pos_embed_max_size=case["position_table"], qk_norm="rms_norm" if case["qk_norm"] else None,
@@ -46,10 +52,22 @@ def run_torch(case, output):
         return torch.sin(0.37 * torch.arange(torch.Size(shape).numel(), dtype=torch.float64)).float().reshape(shape).to(device)
 
     latent, target = (wave(case["batch"], 16, case["side"], case["side"]) for _ in range(2))
-    text, pooled = wave(case["batch"], case["text_tokens"], 4096), wave(case["batch"], 2048)
+    text, pooled = wave(case["batch"], case["text_tokens"], 4096), wave(case["batch"], pooled_width)
     timestep = torch.full((case["batch"],), 500.0, device=device)
 
+    if flux:
+        half = case["side"] // 2
+        places = FluxPipeline._prepare_latent_image_ids(case["batch"], half, half, device, torch.float32)
+        no_places = torch.zeros(case["text_tokens"], 3, device=device)
+        guidance = torch.full((case["batch"],), 3.5, device=device)
+
     def forward():
+        if flux:
+            tokens = compiled(
+                hidden_states=FluxPipeline._pack_latents(latent, case["batch"], 16, case["side"], case["side"]),
+                encoder_hidden_states=text, pooled_projections=pooled, timestep=timestep / 1000, img_ids=places, txt_ids=no_places,
+                guidance=guidance, return_dict=False)[0]
+            return FluxPipeline._unpack_latents(tokens, 8 * case["side"], 8 * case["side"], 8)
         return compiled(hidden_states=latent, encoder_hidden_states=text, pooled_projections=pooled, timestep=timestep, return_dict=False)[0]
 
     def predict():
@@ -113,6 +131,8 @@ def main():
                 warmup=args.warmup, steps=args.steps)
     if args.layers:
         case["layers"], case["dual_layers"] = args.layers, min(args.layers, case["dual_layers"])
+        # FLUX.1 has two single-stream blocks for every joint one.
+        case["single_layers"] = 2 * args.layers if case["single_layers"] else 0
     program = HERE / "bin/Release/net10.0/AiDotNet.DiffusionTransformerSpeed.dll"
     commands = {
         "aidotnet": lambda out: ["dotnet", str(program), json.dumps(case), out],

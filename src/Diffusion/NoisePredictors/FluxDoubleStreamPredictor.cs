@@ -5,31 +5,22 @@ using AiDotNet.LinearAlgebra;
 
 namespace AiDotNet.Diffusion.NoisePredictors;
 
-/// <summary>
-/// FLUX.1 double-stream transformer noise predictor (Black Forest Labs).
-/// </summary>
+/// <summary>The transformer of FLUX.1 (Black Forest Labs), which predicts the flow of an image latent.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// FLUX.1 is a 12B rectified-flow transformer with a hybrid MMDiT design:
-/// <b>19 double-stream blocks</b> (separate image/text streams with joint
-/// concatenated self-attention and per-stream MLPs, à la SD3 MMDiT) followed by
-/// <b>38 single-stream blocks</b> (text and image concatenated into one sequence
-/// through a unified path), at hidden size 3072 with 24 attention heads and
-/// adaptive-LayerNorm timestep modulation throughout. It is realized on the
-/// faithful <see cref="MMDiTNoisePredictor{T}"/> backbone, which natively supports
-/// the joint-block + single-block split (numJointLayers + numSingleLayers). This
-/// replaces the previous Dense-only placeholder that had no attention, no
-/// timestep conditioning, and no dual stream.
+/// 19 joint blocks give text and image weights of their own and one joint attention. 38 single-stream blocks then run over text
+/// and image as one sequence, with attention and feed-forward network side by side. Queries and keys are normalized and turned by
+/// the row and column of their patch. The timestep, CLIP's pooled text and, in FLUX.1 [dev], the guidance scale steer every
+/// block. <see cref="FluxTransformerOptions"/> sets every size.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> FLUX first lets image and text tokens interact in two
-/// separate "lanes" that still attend to each other (double-stream), then merges
-/// them into one lane for deeper fusion (single-stream). Every layer is steered by
-/// the diffusion timestep. This is the real architecture, not a stand-in.
+/// The text states and the pooled text come from <see cref="Conditioning.DualTextConditioner{T}"/>, or from the caller through
+/// <see cref="PredictNoise(Tensor{T}, int, Tensor{T}, Tensor{T}, double)"/>. Without conditioning both are zeros.
 /// </para>
 /// <para>
-/// Reference: Black Forest Labs, "FLUX.1", 2024.
+/// <b>For Beginners:</b> The network first lets the words and the picture talk to each other in two lanes, then merges them into
+/// one. It gets a noisy picture and answers in which direction the clean one lies.
 /// </para>
 /// </remarks>
 /// <example>
@@ -49,9 +40,6 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 [ResearchPaper("FLUX.1", "https://blackforestlabs.ai/announcing-black-forest-labs/")]
 public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
 {
-    // FLUX.1 scale: 19 double-stream (joint) + 38 single-stream blocks,
-    // hidden 3072, 24 heads (3072 / 24 = 128 per head).
-
     /// <summary>FLUX.1's transformer width (3072).</summary>
     internal const int PaperHiddenSize = 3072;
 
@@ -75,14 +63,11 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
     private readonly int _fluxContextDim;
     private readonly int? _fluxSeed;
 
-    /// <summary>
-    /// Initializes a new FLUX.1 predictor on the faithful MMDiT dual-stream
-    /// backbone (19 joint + 38 single blocks, hidden 3072, 24 heads).
-    /// </summary>
-    /// <param name="variant">FLUX variant (Dev / Schnell). Default: Dev.</param>
-    /// <param name="inputChannels">Latent channels (default: 16).</param>
-    /// <param name="contextDim">Text-conditioning dimension (default: 4096, T5-XXL).</param>
-    /// <param name="seed">Optional random seed.</param>
+    /// <summary>Initializes the published network of a variant.</summary>
+    /// <param name="variant">Schnell reads no guidance scale; V2 reads no pooled text. Default: Dev.</param>
+    /// <param name="inputChannels">The latent channels (default: 16).</param>
+    /// <param name="contextDim">The width of the text states (default: 4096, T5-XXL's).</param>
+    /// <param name="seed">Seed of the random numbers.</param>
     public FluxDoubleStreamPredictor(
         FluxPredictorVariant variant = FluxPredictorVariant.Dev,
         int inputChannels = 16,
@@ -96,18 +81,19 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
     }
 
     /// <summary>
-    /// Initializes a configurable FLUX double-stream predictor while retaining paper-scale defaults
-    /// on the established constructor.
+    /// Initializes a variant's network at other sizes.
+    /// <see cref="FluxDoubleStreamPredictor{T}(FluxTransformerOptions, ILossFunction{T}, int?)"/> sets everything else as well.
     /// </summary>
-    /// <param name="inputChannels">Latent channel count.</param>
-    /// <param name="hiddenSize">Transformer width.</param>
-    /// <param name="numJointLayers">Number of double-stream blocks.</param>
-    /// <param name="numSingleLayers">Number of single-stream blocks.</param>
-    /// <param name="numHeads">Attention head count.</param>
-    /// <param name="patchSize">Latent patch size (default: 2).</param>
-    /// <param name="contextDim">Text-conditioning dimension (default: 4096, T5-XXL).</param>
-    /// <param name="variant">FLUX variant (Dev / Schnell). Default: Dev.</param>
-    /// <param name="seed">Optional random seed.</param>
+    /// <param name="inputChannels">The latent channels.</param>
+    /// <param name="hiddenSize">The width of the network.</param>
+    /// <param name="numJointLayers">The number of joint blocks.</param>
+    /// <param name="numSingleLayers">The number of single-stream blocks.</param>
+    /// <param name="numHeads">The number of attention heads.</param>
+    /// <param name="patchSize">The side of a latent patch (default: 2).</param>
+    /// <param name="contextDim">The width of the text states (default: 4096, T5-XXL's).</param>
+    /// <param name="variant">Schnell reads no guidance scale; V2 reads no pooled text. Default: Dev.</param>
+    /// <param name="seed">Seed of the random numbers.</param>
+    /// <remarks>The rotary axes keep FLUX.1's proportions, 16:56:56 of a head's channels.</remarks>
     public FluxDoubleStreamPredictor(
         int inputChannels,
         int hiddenSize,
@@ -118,29 +104,51 @@ public class FluxDoubleStreamPredictor<T> : MMDiTNoisePredictor<T>
         int contextDim = 4096,
         FluxPredictorVariant variant = FluxPredictorVariant.Dev,
         int? seed = null)
-        : base(
-            new MMDiTOptions
-            {
-                InputChannels = inputChannels,
-                NumLayers = numJointLayers,
-                NumHeads = numHeads,
-                HeadDimension = MMDiTOptions.HeadWidth(hiddenSize, numHeads),
-                PatchSize = patchSize,
-                ContextDimension = contextDim,
-                PooledTextDimension = 0,
-                SampleSize = 64 * patchSize,
-            },
-            numSingleLayers: numSingleLayers, lossFunction: null, seed: seed)
+        : this(
+            new FluxTransformerOptions(variant) { InputChannels = inputChannels, PatchSize = patchSize, ContextDimension = contextDim }
+                .With(hiddenSize, numJointLayers, numSingleLayers, numHeads),
+            lossFunction: null, seed)
     {
         _variant = variant;
-        _fluxInputChannels = inputChannels;
-        _fluxHiddenSize = hiddenSize;
-        _fluxNumJointLayers = numJointLayers;
-        _fluxNumSingleLayers = numSingleLayers;
-        _fluxNumHeads = numHeads;
-        _fluxPatchSize = patchSize;
-        _fluxContextDim = contextDim;
-        _fluxSeed = seed;
     }
 
+    /// <summary>Initializes the network of <paramref name="options"/>.</summary>
+    /// <param name="options">The network to build. The defaults are FLUX.1 [dev]'s.</param>
+    /// <param name="lossFunction">The training loss. Null uses the mean squared error.</param>
+    /// <param name="seed">Seed of the random numbers. Null uses the options' seed.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
+    /// <exception cref="ArgumentException">The options do not describe a network.</exception>
+    /// <exception cref="InvalidDataException">The published weights lack a tensor of this network, hold another shape, or hold
+    /// a tensor this network has no place for.</exception>
+    public FluxDoubleStreamPredictor(FluxTransformerOptions options, ILossFunction<T>? lossFunction = null, int? seed = null)
+        : base((options ?? throw new ArgumentNullException(nameof(options))).Network(), options.Design(), lossFunction, seed)
+    {
+        _variant = options.UseGuidanceEmbedding ? FluxPredictorVariant.Dev : FluxPredictorVariant.Schnell;
+        _fluxInputChannels = options.InputChannels;
+        _fluxHiddenSize = options.NumHeads * options.HeadDimension;
+        _fluxNumJointLayers = options.NumJointLayers;
+        _fluxNumSingleLayers = options.NumSingleLayers;
+        _fluxNumHeads = options.NumHeads;
+        _fluxPatchSize = options.PatchSize;
+        _fluxContextDim = options.ContextDimension;
+        _fluxSeed = seed ?? options.Seed;
+    }
+
+    /// <summary>Predicts the noise from text states, the pooled text that belongs to them and a guidance scale.</summary>
+    /// <param name="noisySample">The noisy latent, <c>[batch, channels, height, width]</c>.</param>
+    /// <param name="timestep">The timestep.</param>
+    /// <param name="conditioning">The text states, <c>[batch, tokens, ContextDimension]</c>.</param>
+    /// <param name="pooledText">The pooled text, <c>[batch, PooledTextDimension]</c>.</param>
+    /// <param name="guidanceScale">The scale the network embeds in place of <see cref="FluxTransformerOptions.GuidanceScale"/>.</param>
+    /// <returns>The prediction, shaped like the latent.</returns>
+    /// <exception cref="InvalidOperationException">The network reads no guidance scale.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="guidanceScale"/> is not a finite number.</exception>
+    public Tensor<T> PredictNoise(Tensor<T> noisySample, int timestep, Tensor<T> conditioning, Tensor<T> pooledText, double guidanceScale)
+    {
+        if (double.IsNaN(guidanceScale) || double.IsInfinity(guidanceScale))
+            throw new ArgumentOutOfRangeException(nameof(guidanceScale), guidanceScale, "The guidance scale must be finite.");
+        using var guidance = BeginGuidance(guidanceScale) ?? throw new InvalidOperationException(
+            "This network reads no guidance scale (FluxTransformerOptions.UseGuidanceEmbedding is false).");
+        return PredictNoise(noisySample, timestep, conditioning, pooledText);
+    }
 }

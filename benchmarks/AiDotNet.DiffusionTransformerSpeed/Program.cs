@@ -18,7 +18,14 @@ if (AiDotNetEngine.Current is DirectGpuTensorEngine { IsGpuAvailable: false })
     throw new InvalidOperationException("--device cuda was asked for, and no GPU is available.");
 var engine = AiDotNetEngine.Current;
 
-using var model = new MMDiTNoisePredictor<float>(new MMDiTOptions
+bool flux = run.SingleLayers > 0;
+using MMDiTNoisePredictor<float> model = flux ? new FluxDoubleStreamPredictor<float>(new FluxTransformerOptions
+{
+    NumJointLayers = run.Layers,
+    NumSingleLayers = run.SingleLayers,
+    NumHeads = run.Heads,
+    UseQueryKeyNormalization = run.QkNorm,
+}, seed: 1) : new MMDiTNoisePredictor<float>(new MMDiTOptions
 {
     NumLayers = run.Layers,
     NumHeads = run.Heads,
@@ -29,7 +36,7 @@ using var model = new MMDiTNoisePredictor<float>(new MMDiTOptions
 var latent = Wave(run.Batch, 16, run.Side, run.Side);
 var target = Wave(run.Batch, 16, run.Side, run.Side);
 var text = Wave(run.Batch, run.TextTokens, 4096);
-var pooled = Wave(run.Batch, 2048);
+var pooled = Wave(run.Batch, flux ? 768 : 2048);
 
 var predict = Measure(() =>
 {
@@ -81,5 +88,5 @@ static Tensor<float> Wave(params int[] shape) => new(
     Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(i => (float)Math.Sin(0.37 * i)).ToArray(), shape);
 
 internal sealed record Case(
-    string Device, int Layers, int Heads, int PositionTable, bool QkNorm, int DualLayers,
+    string Device, int Layers, int Heads, int PositionTable, bool QkNorm, int DualLayers, int SingleLayers,
     int Batch, int Side, int TextTokens, int Warmup, int Steps);

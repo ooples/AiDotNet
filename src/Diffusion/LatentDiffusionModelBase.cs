@@ -493,6 +493,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
@@ -579,6 +581,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var latents = EncodeToLatent(inputImage, sampleMode: false);
@@ -666,6 +670,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
         var useCFG = effectiveGuidanceScale > 1.0 && NoisePredictor.SupportsCFG;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
 
         // Encode input image to latent
         var originalLatents = EncodeToLatent(inputImage, sampleMode: false);
@@ -759,6 +765,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T>? promptEmbedding = null;
         Tensor<T>? negativeEmbedding = null;
         var effectiveGuidanceScale = guidanceScale ?? GuidanceScale;
+        // A guidance-distilled denoiser reads the scale itself.
+        using var guidance = (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.BeginGuidance(effectiveGuidanceScale);
         if (Conditioner != null)
         {
             promptEmbedding = Conditioner.EncodeText(Conditioner.Tokenize(prompt));

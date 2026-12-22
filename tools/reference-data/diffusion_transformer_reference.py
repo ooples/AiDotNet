@@ -19,9 +19,10 @@ TOLERANCE = 1e-9
 
 
 def patch_float64():
-    """diffusers computes the sinusoids and RMSNorm in float32 whatever the model's precision is."""
+    """diffusers computes the sinusoids, the rotary angles and RMSNorm in float32 whatever the model's precision is."""
     import torch
     import diffusers.models.embeddings as embeddings
+    import diffusers.models.transformers.transformer_flux as transformer_flux
     from diffusers.models.normalization import RMSNorm
 
     def get_timestep_embedding(timesteps, embedding_dim, flip_sin_to_cos=False, downscale_freq_shift=1, scale=1, max_period=10000):
@@ -34,7 +35,20 @@ def patch_float64():
     def forward(self, x):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
 
+    def get_1d_rotary_pos_embed(dim, pos, theta=10000.0, use_real=False, repeat_interleave_real=True, freqs_dtype=None):
+        assert use_real and repeat_interleave_real
+        angles = torch.outer(pos.double(), theta ** (-torch.arange(0, dim, 2, dtype=torch.float64) / dim))
+        return angles.cos().repeat_interleave(2, dim=1), angles.sin().repeat_interleave(2, dim=1)
+
+    def apply_rotary_emb(x, freqs_cis, sequence_dim=2):
+        assert sequence_dim == 1
+        cos, sin = (part[None, :, None, :] for part in freqs_cis)
+        real, imaginary = x.reshape(*x.shape[:-1], -1, 2).unbind(-1)
+        return x * cos + torch.stack([-imaginary, real], dim=-1).flatten(3) * sin
+
     embeddings.get_timestep_embedding = get_timestep_embedding
+    transformer_flux.get_1d_rotary_pos_embed = get_1d_rotary_pos_embed
+    transformer_flux.apply_rotary_emb = apply_rotary_emb
     RMSNorm.forward = forward
 
 
@@ -42,7 +56,7 @@ def flat(t):
     return t.detach().flatten().tolist()
 
 
-def randomize(model, generator):
+def randomize(model, generator, scale=0.3):
     """Unit norms and zero biases would hide wiring mistakes."""
     import torch
     with torch.no_grad():
@@ -52,10 +66,10 @@ def randomize(model, generator):
             elif p.dim() == 1:
                 p.copy_(1 + 0.1 * torch.randn(p.shape, generator=generator))
             else:
-                p.copy_(0.3 * torch.randn(p.shape, generator=generator))
+                p.copy_(scale * torch.randn(p.shape, generator=generator))
 
 
-def record(model, inputs, predict, generator):
+def record(model, inputs, predict, generator, learning_rate=LEARNING_RATE):
     """`predict(timesteps)` runs the network on `inputs`."""
     import torch
     parameters = dict(model.named_parameters())
@@ -64,7 +78,7 @@ def record(model, inputs, predict, generator):
         "state": {k: flat(v) for k, v in model.state_dict().items()},
         "shapes": {k: list(v.shape) for k, v in model.state_dict().items()},
         "inputs": {k: {"shape": list(v.shape), "values": flat(v)} for k, v in inputs.items()},
-        "learning_rate": LEARNING_RATE,
+        "learning_rate": learning_rate,
     }
     with torch.no_grad():
         output = predict(inputs["timesteps"])
@@ -78,7 +92,7 @@ def record(model, inputs, predict, generator):
         result["loss"] = loss.item()
         result["gradients"] = {name: flat(p.grad) for name, p in parameters.items()}
         for p in parameters.values():
-            p -= LEARNING_RATE * p.grad
+            p -= learning_rate * p.grad
         result["loss_after"] = ((predict(inputs["timesteps"]) - target) ** 2).mean().item()
     return result
 
@@ -116,6 +130,43 @@ def stable_diffusion_3(seed, **config):
         hidden_states=inputs["sample"], encoder_hidden_states=inputs["text"], pooled_projections=inputs["pooled"], timestep=t).sample, generator)
 
 
+def flux(seed, guided):
+    """FluxPipeline's inputs around the transformer: it packs the latent, numbers the patches and unpacks the prediction."""
+    import torch
+    from diffusers import FluxPipeline, FluxTransformer2DModel
+    generator = torch.Generator().manual_seed(seed)
+    channels, height, width = 4, 8, 4
+    model = FluxTransformer2DModel(
+        patch_size=1, in_channels=4 * channels, num_layers=2, num_single_layers=2, attention_head_dim=16, num_attention_heads=2,
+        joint_attention_dim=6, pooled_projection_dim=5, guidance_embeds=guided, axes_dims_rope=(4, 6, 6)).double()
+    randomize(model, generator, scale=0.12)
+    # Not square, so that swapped rows and columns show.
+    inputs = {
+        "sample": torch.randn(2, channels, height, width, generator=generator, dtype=torch.float64),
+        "text": torch.randn(2, 3, 6, generator=generator, dtype=torch.float64),
+        "pooled": torch.randn(2, 5, generator=generator, dtype=torch.float64),
+        "timesteps": torch.tensor([125.5, 731.0], dtype=torch.float64),
+    }
+    places = FluxPipeline._prepare_latent_image_ids(2, height // 2, width // 2, "cpu", torch.float64)
+
+    def predict(t, scale=3.5):
+        # The transformer multiplies the timestep and the scale by 1000.
+        tokens = model(
+            hidden_states=FluxPipeline._pack_latents(inputs["sample"], 2, channels, height, width),
+            encoder_hidden_states=inputs["text"], pooled_projections=inputs["pooled"], timestep=t / 1000, img_ids=places,
+            txt_ids=torch.zeros(3, 3, dtype=torch.float64),
+            guidance=torch.full((2,), scale, dtype=torch.float64) if guided else None).sample
+        return FluxPipeline._unpack_latents(tokens, 8 * height, 8 * width, 8)
+
+    with torch.no_grad():
+        other_scale = flat(predict(inputs["timesteps"], 1.5))
+    result = record(model, inputs, predict, generator, learning_rate=0.01)
+    if guided:
+        # Taken before the training step, like "output".
+        result["output_at_scale_1_5"] = other_scale
+    return result
+
+
 def compute():
     import torch
     torch.set_num_threads(4)
@@ -125,6 +176,8 @@ def compute():
         "sd3_medium": stable_diffusion_3(1, out_channels=4),
         "sd35_medium": stable_diffusion_3(2, out_channels=4, qk_norm="rms_norm", dual_attention_layers=(0,)),
         "sd35_large": stable_diffusion_3(3, out_channels=3, qk_norm="rms_norm"),
+        "flux_dev": flux(4, True),
+        "flux_schnell": flux(5, False),
     }
 
 

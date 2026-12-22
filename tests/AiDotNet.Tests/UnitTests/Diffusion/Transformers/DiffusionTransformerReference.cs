@@ -34,6 +34,8 @@ internal sealed class DiffusionTransformerReference : IDisposable
     }
 
     public double[] Output => TextEncoderReference.Values(_case, "output");
+    /// <summary>FLUX.1 [dev]'s output at guidance scale 1.5 instead of 3.5.</summary>
+    public double[] OutputAtOtherScale => TextEncoderReference.Values(_case, "output_at_scale_1_5");
     public double[] OutputAt300 => TextEncoderReference.Values(_case, "output_at_300");
 
     public Tensor<double> Input(string name)

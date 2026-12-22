@@ -105,7 +105,7 @@ public partial class FluxSchnellModel<T> : LatentDiffusionModelBase<T>
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
     {
-        _conditioner = conditioner;
+        _conditioner = TextToImage.FluxOptions<T>.Apply(conditioner, options, schnell: true);
         // Resolve null → a concrete seed so Clone() can reconstruct identical lazy weights from it.
         _layerSeed = seed ?? RandomGenerator.Next();
         InitializeLayers(predictor, vae, _layerSeed);

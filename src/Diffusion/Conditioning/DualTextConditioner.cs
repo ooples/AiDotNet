@@ -37,6 +37,9 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     /// </summary>
     private readonly T5TextConditioner<T> _t5Encoder;
 
+    // The T5 tokens of a prompt.
+    private readonly int _t5Length;
+
     /// <summary>
     /// Gets the combined context dimension (T5 embedding dimension for cross-attention).
     /// </summary>
@@ -53,7 +56,7 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     /// <summary>
     /// Gets the number of T5 tokens, which is the length of the text states.
     /// </summary>
-    public int MaxSequenceLength => _t5Encoder.MaxSequenceLength;
+    public int MaxSequenceLength => _t5Length;
 
     /// <summary>
     /// Gets the CLIP encoder's embedding dimension (for pooled embeddings).
@@ -83,7 +86,18 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     {
         _clipEncoder = clipEncoder ?? throw new ArgumentNullException(nameof(clipEncoder));
         _t5Encoder = t5Encoder ?? throw new ArgumentNullException(nameof(t5Encoder));
+        _t5Length = t5Encoder.MaxSequenceLength;
     }
+
+    internal DualTextConditioner(CLIPTextConditioner<T> clipEncoder, T5TextConditioner<T> t5Encoder, int t5Length)
+        : this(clipEncoder, t5Encoder)
+    {
+        _t5Length = t5Length;
+    }
+
+    /// <summary>This conditioner with prompts of <paramref name="t5Length"/> T5 tokens. It shares the encoders.</summary>
+    internal DualTextConditioner<T> With(int t5Length) =>
+        t5Length == _t5Length ? this : new DualTextConditioner<T>(_clipEncoder, _t5Encoder, t5Length);
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
@@ -117,7 +131,7 @@ public class DualTextConditioner<T> : IConditioningModule<T>
     }
 
     private (Tensor<T> Sequence, Tensor<T> Pooled) EncodeTexts(string[] texts) =>
-        Join(_clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts));
+        Join(_clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts, _t5Length));
 
     /// <summary>
     /// Encodes text using both CLIP and T5 encoders.
@@ -158,5 +172,5 @@ public class DualTextConditioner<T> : IConditioningModule<T>
 
     /// <inheritdoc />
     public Tensor<T> TokenizeBatch(string[] texts) =>
-        Engine.TensorConcatenate(new[] { _clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts) }, axis: 1);
+        Engine.TensorConcatenate(new[] { _clipEncoder.TokenizeBatch(texts), _t5Encoder.TokenizeBatch(texts, _t5Length) }, axis: 1);
 }

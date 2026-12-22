@@ -1856,6 +1856,12 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IModel
         }
     }
 
+    /// <summary>
+    /// Gives a guidance-distilled network the scale it embeds, until the result is disposed. Null, for a network without such an
+    /// input: guidance then combines two predictions.
+    /// </summary>
+    internal virtual IDisposable? BeginGuidance(double scale) => null;
+
     /// <summary>Receives every prediction. Tests use it to see that a comparison had something to compare.</summary>
     [Scratch]
     internal Action<Tensor<T>>? PredictionObserver;
