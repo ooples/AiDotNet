@@ -98,6 +98,39 @@ internal sealed class YoloSegmentationLoss<T>
         return engine.TensorAdd(Scale(many, oneToManyWeight), Scale(one, Math.Max(1.0 - oneToManyWeight, 0.0)));
     }
 
+    /// <summary>
+    /// <see cref="Compute"/> as a training objective. Which anchors are positives, and how many, depends on the step's
+    /// predictions, so a compiled plan evaluates the loss again on every replay
+    /// (<see cref="Training.CompiledStepHostObjective{T}"/>); the network and the optimizer stay compiled.
+    /// </summary>
+    internal Tensor<T> Objective(YoloSegmentationTrainingOutputs<T> outputs, YoloSegmentationTargets targets, double oneToManyWeight)
+    {
+        if (outputs is null) throw new ArgumentNullException(nameof(outputs));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        int classes = _numClasses, regMax = _regMax;
+        bool endToEnd = _endToEnd, hasOneToOne = outputs.OneToOne is not null, hasSemantic = outputs.Semantic is not null;
+        var levelSides = outputs.Levels.SelectMany(l => new[] { l.Height, l.Width }).ToArray();
+        var predictions = new List<Tensor<T>>
+        {
+            outputs.OneToMany.Boxes, outputs.OneToMany.Scores, outputs.OneToMany.Coefficients, outputs.Prototypes,
+        };
+        if (outputs.OneToOne is { } one) predictions.AddRange(new[] { one.Boxes, one.Scores, one.Coefficients });
+        if (outputs.Semantic is { } semantic) predictions.Add(semantic);
+        var (objects, masks) = targets.ToTensors<T>();
+        var weight = Training.CompiledStepHostObjective<T>.Pack(new[] { oneToManyWeight });
+        return Training.CompiledStepHostObjective<T>.Compute("YoloSegmentationLoss", predictions.ToArray(), new[] { objects, masks, weight },
+            (p, data) =>
+            {
+                var step = new YoloSegmentationTrainingOutputs<T>(
+                    new YoloSegmentationRawOutputs<T>(p[0], p[1], p[2]),
+                    hasOneToOne ? new YoloSegmentationRawOutputs<T>(p[4], p[5], p[6]) : null,
+                    p[3], hasSemantic ? p[p.Length - 1] : null,
+                    Enumerable.Range(0, levelSides.Length / 2).Select(l => (levelSides[2 * l], levelSides[2 * l + 1])).ToArray());
+                return new YoloSegmentationLoss<T>(classes, regMax, endToEnd).Compute(step,
+                    YoloSegmentationTargets.FromTensors(data[0], data[1]), out _, Training.CompiledStepHostObjective<T>.Unpack(data[2])[0]);
+            });
+    }
+
     private static Tensor<T> Scale(Tensor<T> x, double factor)
         => AiDotNetEngine.Current.TensorMultiplyScalar(x, MathHelper.GetNumericOperations<T>().FromDouble(factor));
 
@@ -183,6 +216,7 @@ internal sealed class YoloSegmentationLoss<T>
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(raw.Boxes, null), 0));
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(raw.Coefficients, null), 0));
             total = engine.TensorAdd(total, Scale(engine.ReduceSum(prototypes, null), 0));
+            if (semantic is not null) total = engine.TensorAdd(total, Scale(engine.ReduceSum(semantic, null), 0));
         }
         items = lossItems;
         return Scale(total, batch);

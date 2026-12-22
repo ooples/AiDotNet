@@ -7835,9 +7835,15 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         var tfliteConfig = new ExportConfiguration
         {
             ModelName = exportConfig.ModelName,
+            ModelVersion = exportConfig.ModelVersion,
+            ModelDescription = exportConfig.IncludeMetadata ? exportConfig.ModelDescription : null,
+            IncludeMetadata = exportConfig.IncludeMetadata,
             TargetPlatform = exportConfig.TargetPlatform,
             OptimizeModel = exportConfig.OptimizeModel,
-            BatchSize = exportConfig.BatchSize
+            BatchSize = exportConfig.BatchSize,
+            ModelCard = exportConfig.IncludeMetadata
+                ? AiDotNet.Helpers.ModelFileMetadata.FromExportConfig(exportConfig, typeof(T))
+                : null
         };
 
         tfliteConfig.SelectedFeatureIndices = ModelLevelExportFeatureSelection();

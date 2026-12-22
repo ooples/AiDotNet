@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -15,6 +17,16 @@ namespace AiDotNetTests.UnitTests.Optimizers;
 /// </summary>
 public class MuonOptimizerTests
 {
+    /// <summary>One tape step on a copy of the matrix <paramref name="w"/>.</summary>
+    private static Tensor<double> StepOn(
+        MuonOptimizer<double, Tensor<double>, Tensor<double>> optimizer, Tensor<double> w, Tensor<double> gradient)
+    {
+        var parameter = w.Clone();
+        optimizer.Step(new TapeStepContext<double>(
+            new[] { parameter }, new Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient }, 0.0));
+        return parameter;
+    }
+
     private static Tensor<double> RandomMatrix(int rows, int cols, int seed)
     {
         var rng = RandomHelper.CreateSeededRandom(seed);
@@ -160,7 +172,7 @@ public class MuonOptimizerTests
 
         var w = RandomMatrix(4, 6, seed: 11);
         var g = RandomMatrix(4, 6, seed: 12);
-        var updated = opt.UpdateParameters(w.ToMatrix(), g.ToMatrix());
+        var updated = StepOn(opt, w, g);
 
         // First step from zero momentum: M = G and the Nesterov look-ahead G + mu M = (1 + mu) G, which normalizes to
         // the same direction as G, so the step is lr * 0.2 * sqrt(max(m, n)) * NS(G).
@@ -186,7 +198,7 @@ public class MuonOptimizerTests
                 UseAdaptiveLearningRate = false,
             });
 
-        var updated = opt.UpdateParameters(w.ToMatrix(), zeroGrad.ToMatrix());
+        var updated = StepOn(opt, w, zeroGrad);
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
                 Assert.Equal(w[i, j] * (1.0 - 0.1 * 0.5), updated[i, j], 9);

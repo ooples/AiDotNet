@@ -362,6 +362,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
@@ -1103,6 +1104,10 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     #endregion
 
     #region Inference Methods
+
+    /// <inheritdoc />
+    /// <remarks>MQCNN transposes channels and time around its causal convolutions.</remarks>
+    private protected override bool ForwardIsLayerChain => false;
 
     /// <summary>
     /// Performs native mode forecasting.

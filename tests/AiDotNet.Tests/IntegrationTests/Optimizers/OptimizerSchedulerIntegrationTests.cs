@@ -37,9 +37,9 @@ public class OptimizerSchedulerIntegrationTests
 
         // Act - Step the optimizer multiple times to trigger scheduler decay
         double initialLR = scheduler.CurrentLearningRate;
-        optimizer.UpdateParameters(parameters, gradient);
+        optimizer.StepJoined(parameters, gradient);
         optimizer.StepScheduler(); // Epoch 1
-        optimizer.UpdateParameters(parameters, gradient);
+        optimizer.StepJoined(parameters, gradient);
         optimizer.StepScheduler(); // Epoch 2 - should trigger decay
 
         // Assert
@@ -70,7 +70,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 10; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
             learningRates.Add(scheduler.CurrentLearningRate);
         }
@@ -108,7 +108,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 5; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
             learningRates.Add(scheduler.CurrentLearningRate);
         }
@@ -146,7 +146,7 @@ public class OptimizerSchedulerIntegrationTests
 
         // Act
         double lrBeforeStep = scheduler.CurrentLearningRate;
-        optimizer.UpdateParameters(parameters, gradient);
+        optimizer.StepJoined(parameters, gradient);
         optimizer.StepScheduler();
         double lrAfterStep = scheduler.CurrentLearningRate;
 
@@ -175,7 +175,7 @@ public class OptimizerSchedulerIntegrationTests
         // Act - Step to completion
         for (int i = 0; i < 10; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -208,7 +208,7 @@ public class OptimizerSchedulerIntegrationTests
         double initialLR = scheduler.CurrentLearningRate;
         for (int i = 0; i < 5; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
         double finalLR = scheduler.CurrentLearningRate;
@@ -241,7 +241,7 @@ public class OptimizerSchedulerIntegrationTests
         // Act - 3 batches should trigger decay
         for (int i = 0; i < 3; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -270,7 +270,7 @@ public class OptimizerSchedulerIntegrationTests
         {
             for (int batch = 0; batch < 5; batch++)
             {
-                optimizer.UpdateParameters(parameters, gradient);
+                optimizer.StepJoined(parameters, gradient);
             }
             optimizer.StepScheduler(); // Only step at epoch end
         }
@@ -302,7 +302,7 @@ public class OptimizerSchedulerIntegrationTests
         // Step several times to decay LR
         for (int i = 0; i < 5; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -338,7 +338,7 @@ public class OptimizerSchedulerIntegrationTests
         var initialParams = parameters;
         for (int i = 0; i < 10; i++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler(); // Should be no-op without scheduler
         }
 
@@ -373,7 +373,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 2; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -405,7 +405,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 2; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -437,7 +437,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 2; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 
@@ -475,7 +475,7 @@ public class OptimizerSchedulerIntegrationTests
 
         for (int i = 0; i < 20; i++)
         {
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
             learningRates.Add(scheduler.CurrentLearningRate);
         }
@@ -518,7 +518,7 @@ public class OptimizerSchedulerIntegrationTests
         for (int i = 0; i < 10; i++)
         {
             learningRates.Add(scheduler.CurrentLearningRate);
-            optimizer.UpdateParameters(parameters, gradient);
+            optimizer.StepJoined(parameters, gradient);
             optimizer.StepScheduler();
         }
 

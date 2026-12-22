@@ -296,6 +296,145 @@ public static class ConcertoCrossModalObjective<T>
         return Engine.TensorSum(CrossModalLoss(pointFeatures, pointCoordinates, views, depthToleranceMeters));
     }
 
+    /// <summary>
+    /// The host half of the objective for one sample: which patch every point falls in, the weight of each point in its
+    /// patch's mean, and the normalised image features. None of it depends on the point features. A point added to pad each
+    /// of <paramref name="clouds"/> clouds to <paramref name="pointCapacity"/> joins the points no patch sees, with no weight.
+    /// </summary>
+    internal static ConcertoStagedMatches<T> Stage(Tensor<T> pointCoordinates, IReadOnlyList<ConcertoPairedView<T>> views,
+        double depthToleranceMeters, int clouds, int pointCapacity)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int numPoints = pointCoordinates.Shape[0];
+        var patchOf = new int[views.Count][];
+        var occupied = new int[views.Count][];
+        int matched = 0;
+        for (int v = 0; v < views.Count; v++)
+        {
+            int patchCount = views[v].PatchGridSize * views[v].PatchGridSize;
+            patchOf[v] = AssignPointsToPatches(pointCoordinates, views[v], depthToleranceMeters, numPoints).ToArray();
+            occupied[v] = new int[patchCount + 1];
+            foreach (int patch in patchOf[v]) occupied[v][patch]++;
+            for (int p = 0; p < patchCount; p++)
+                if (occupied[v][p] > 0) matched++;
+        }
+
+        var staged = new List<ConcertoStagedView<T>>(views.Count);
+        for (int v = 0; v < views.Count; v++)
+        {
+            int patchCount = occupied[v].Length - 1, width = views[v].ImagePatchFeatures.Shape[1];
+            var share = new double[numPoints];
+            for (int i = 0; i < numPoints; i++) share[i] = 1.0 / occupied[v][patchOf[v][i]];
+            var weights = new double[patchCount];
+            var seen = new double[patchCount * width];
+            for (int p = 0; p < patchCount; p++)
+            {
+                weights[p] = occupied[v][p] > 0 ? 1.0 / matched : 0.0;
+                if (occupied[v][p] > 0) for (int c = 0; c < width; c++) seen[p * width + c] = 1.0;
+            }
+
+            // A patch no point falls in has no part in the loss, whatever its features hold: a zero weight would still
+            // turn a NaN there into a NaN loss.
+            var features = Engine.TensorSlice(views[v].ImagePatchFeatures, new[] { 0, 0 }, new[] { patchCount, width });
+            features = Engine.TensorWhere(
+                Engine.TensorGreaterThan(PointCloudLeaves.Values<T>(seen, new[] { patchCount, width }), NumOps.Zero),
+                features, new Tensor<T>(new[] { patchCount, width }));
+            staged.Add(new ConcertoStagedView<T>(patchCount,
+                PointCloudLeaves.Rows(PointCloudLeaves.PadPoints(patchOf[v], clouds, pointCapacity, 1, patchCount)),
+                PointCloudLeaves.Column<T>(PointCloudLeaves.PadPoints(share, clouds, pointCapacity, 1, 0.0), clouds * pointCapacity),
+                PointCloudLeaves.Values<T>(new double[(patchCount + 1) * width], new[] { patchCount + 1, width }),
+                PointCloudLeaves.Copy(NormalizeRows(features, RepresentableEpsilon(CosineEpsilon * CosineEpsilon))),
+                PointCloudLeaves.Column<T>(weights, patchCount)));
+        }
+
+        return new ConcertoStagedMatches<T>(staged, PointCloudLeaves.Values<T>(new[] { matched > 0 ? 1.0 : 0.0 }, new[] { 1 }));
+    }
+
+    /// <summary>
+    /// <see cref="ComputeTapeLoss"/> for a sample <see cref="Stage"/> prepared. Every patch is pooled and an unseen one is
+    /// weighted zero, so the graph is the same whichever patches the points fall in.
+    /// </summary>
+    internal static Tensor<T> ComputeStagedLoss(Tensor<T> pointFeatures, ConcertoStagedMatches<T> matches)
+    {
+        var engine = Engine;
+        var shape = pointFeatures.Shape.ToArray();
+        T epsilonSquared = RepresentableEpsilon(CosineEpsilon * CosineEpsilon);
+        var loss = matches.Offset;
+        foreach (var view in matches.Views)
+        {
+            var weighted = engine.TensorMultiply(pointFeatures, engine.TensorBroadcastTo(view.PointShares, shape));
+            var pooled = engine.TensorSlice(engine.TensorScatterAdd(view.Empty, view.PatchOfPoint, weighted, 0),
+                new[] { 0, 0 }, new[] { view.PatchCount, shape[1] });
+            var similarity = engine.ReduceSum(
+                engine.TensorMultiply(NormalizeStagedRows(pooled, epsilonSquared), view.Targets), new[] { 1 }, true);
+            var total = engine.ReduceSum(engine.TensorMultiply(similarity, view.PatchWeights), new[] { 0, 1 }, false);
+            loss = engine.TensorSubtract(loss, engine.Reshape(total, new[] { 1 }));
+        }
+
+        return loss;
+    }
+
+    // NormalizeRows with each row divided by its L1 norm instead of its largest entry. The divisor only keeps the squares
+    // in range and cancels: a row it changes has a scaled squared norm of at least 1 / width, far above the clamp, and a row
+    // small enough for the clamp to matter has a divisor of one in both.
+    private static Tensor<T> NormalizeStagedRows(Tensor<T> rows, T epsilonSquared)
+    {
+        var engine = Engine;
+        int[] shape = rows.Shape.ToArray();
+        var scale = engine.StopGradient(engine.TensorClampMin(
+            engine.ReduceSum(engine.TensorAbs(rows), new[] { 1 }, true), NumOps.One));
+        var scaled = engine.TensorDivide(rows, engine.TensorBroadcastTo(scale, shape));
+        var norm = engine.TensorSqrt(engine.TensorClampMin(
+            engine.ReduceSum(engine.TensorSquare(scaled), new[] { 1 }, true), epsilonSquared));
+        return engine.TensorDivide(scaled, engine.TensorBroadcastTo(norm, shape));
+    }
+
     private static Tensor<TValue> Column<TValue>(Tensor<TValue> matrix, int column, int rows)
         => Engine.Reshape(Engine.TensorSlice(matrix, new[] { 0, column }, new[] { rows, 1 }), new[] { rows });
+}
+
+/// <summary>A sample's views as <see cref="ConcertoCrossModalObjective{T}.Stage"/> prepared them.</summary>
+internal sealed class ConcertoStagedMatches<T>
+{
+    internal ConcertoStagedMatches(IReadOnlyList<ConcertoStagedView<T>> views, Tensor<T> offset)
+    {
+        Views = views;
+        Offset = offset;
+    }
+
+    internal IReadOnlyList<ConcertoStagedView<T>> Views { get; }
+
+    /// <summary>The one of <c>1 - mean similarity</c>, or zero when no view sees a point.</summary>
+    internal Tensor<T> Offset { get; }
+}
+
+/// <summary>One view: the last of its <c>PatchCount + 1</c> bins holds the points it does not see.</summary>
+internal sealed class ConcertoStagedView<T>
+{
+    internal ConcertoStagedView(int patchCount, Tensor<int> patchOfPoint, Tensor<T> pointShares, Tensor<T> empty,
+        Tensor<T> targets, Tensor<T> patchWeights)
+    {
+        PatchCount = patchCount;
+        PatchOfPoint = patchOfPoint;
+        PointShares = pointShares;
+        Empty = empty;
+        Targets = targets;
+        PatchWeights = patchWeights;
+    }
+
+    internal int PatchCount { get; }
+
+    internal Tensor<int> PatchOfPoint { get; }
+
+    /// <summary><c>[points, 1]</c>: one over the number of points in the point's bin.</summary>
+    internal Tensor<T> PointShares { get; }
+
+    /// <summary><c>[patches + 1, channels]</c> zeros the pooled sums are added to.</summary>
+    internal Tensor<T> Empty { get; }
+
+    /// <summary>The image features, each row of unit length.</summary>
+    internal Tensor<T> Targets { get; }
+
+    /// <summary><c>[patches, 1]</c>: one over the matched patches of all views, or zero for a patch without points.</summary>
+    internal Tensor<T> PatchWeights { get; }
 }

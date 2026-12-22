@@ -619,11 +619,14 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     protected override void TrainCore(Tensor<T> input, Tensor<T> target, Tensor<T> output)
     {
         SetTrainingMode(true);
-
-        // Update parameters
-        _optimizer.UpdateParameters(Layers);
-
-        SetTrainingMode(false);
+        try
+        {
+            TrainWithTape(input, target, optimizer: _optimizer);
+        }
+        finally
+        {
+            SetTrainingMode(false);
+        }
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks

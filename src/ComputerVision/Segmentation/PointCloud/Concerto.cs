@@ -91,8 +91,23 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// <remarks>Read from the layer list, so it follows a deserialized or cloned model.</remarks>
     internal PointTransformerV3Encoder<T>? Encoder => _useNativeMode && Layers.Count > 0 ? Layers[0] as PointTransformerV3Encoder<T> : null;
 
-    /// <summary>The data-dependent serialization and pooling indices cannot be fused into a compiled plan.</summary>
-    protected override bool SupportsFusedCompiledTraining => false;
+    /// <inheritdoc />
+    /// <remarks>
+    /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's
+    /// shuffles, never from a weight. The encoder computes them before the step (<see
+    /// cref="PointTransformerV3Encoder{T}.StageTrainingStep"/>) and the compiled plan reads them as inputs.
+    /// </remarks>
+    private protected override bool StagesCompiledTrainingStep => true;
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
+        => _useNativeMode
+            ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageTrainingStep(input, expected, LossFunction, _numClasses)
+            : null;
+
+    /// <inheritdoc />
+    private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
+        => _useNativeMode ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageForward(input) : null;
 
     /// <summary>Per-point logits are not an image-aligned map, so Predict does not resample them.</summary>
     private protected override bool ResamplesToInputResolution => false;
@@ -257,36 +272,48 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
                         UpdateParameters(studentParameters);
                     }
 
-                    // The student objective on the shared eager tape step. The teacher logits and the center are
-                    // this sample's constants, so a line-searching optimizer's re-evaluation sees the same objective.
-                    var teacherTargets = teacherLogits;
-                    var currentCenter = center;
-                    Tensor<T> StudentObjective()
+                    if (CompilesPretraining)
                     {
-                        var studentIntra = ForwardToUpcastLevel(sample.Input, _options.IntraModalUpcastLevel);
-                        var studentCross = ForwardToUpcastLevel(sample.Input, _options.CrossModalUpcastLevel);
+                        // The same objective with everything the host decides computed up front, on a compiled plan.
+                        var staged = StagePretrainingObjective(sample, teacherLogits, center);
+                        MarkTrainMutationStarted();
+                        sampleLosses[sampleIndex] = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                            EncoderParameters, staged, opt);
+                    }
+                    else
+                    {
+                        // The student objective on the shared eager tape step. The teacher logits and the center are
+                        // this sample's constants, so a line-searching optimizer's re-evaluation sees the same objective.
+                        var teacherTargets = teacherLogits;
+                        var currentCenter = center;
+                        Tensor<T> StudentObjective()
+                        {
+                            var studentIntra = ForwardToUpcastLevel(sample.Input, _options.IntraModalUpcastLevel);
+                            var studentCross = ForwardToUpcastLevel(sample.Input, _options.CrossModalUpcastLevel);
 
-                        ValidateCrossModalWidth(studentCross, sample);
-                        ValidatePointCount(studentCross, sample);
-                        ValidateViewCount(sample);
+                            ValidateCrossModalWidth(studentCross.Shape[^1], sample);
+                            ValidatePointCount(studentCross.Shape[0], sample);
+                            ValidateViewCount(sample);
 
-                        var intraLoss = ConcertoIntraModalObjective<T>.ComputeTapeLoss(
-                            studentIntra, teacherTargets, currentCenter);
-                        var crossLoss = ConcertoCrossModalObjective<T>.ComputeTapeLoss(
-                            studentCross, sample.PointCoordinates, sample.Views,
-                            _options.VisibilityDepthToleranceMeters);
+                            var intraLoss = ConcertoIntraModalObjective<T>.ComputeTapeLoss(
+                                studentIntra, teacherTargets, currentCenter);
+                            var crossLoss = ConcertoCrossModalObjective<T>.ComputeTapeLoss(
+                                studentCross, sample.PointCoordinates, sample.Views,
+                                _options.VisibilityDepthToleranceMeters);
 
-                        return Engine.TensorAdd(
-                            Engine.TensorMultiplyScalar(intraLoss, intraModalWeight),
-                            Engine.TensorMultiplyScalar(crossLoss, crossModalWeight));
+                            return Engine.TensorAdd(
+                                Engine.TensorMultiplyScalar(intraLoss, intraModalWeight),
+                                Engine.TensorMultiplyScalar(crossLoss, crossModalWeight));
+                        }
+
+                        T lossValue = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+                            CollectModelTrainableTensors,
+                            StudentObjective,
+                            opt,
+                            beforeUpdate: MarkTrainMutationStarted);
+                        sampleLosses[sampleIndex] = lossValue;
                     }
 
-                    T lossValue = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                        CollectModelTrainableTensors,
-                        StudentObjective,
-                        opt,
-                        beforeUpdate: MarkTrainMutationStarted);
-                    sampleLosses[sampleIndex] = lossValue;
                     InvalidateWeightCachesAfterSuccessfulWeightUpdate();
 
                     // EMA teacher and DINO centering, both AFTER the student moved -- updating the
@@ -350,8 +377,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// </remarks>
     private Tensor<T> ForwardToUpcastLevel(Tensor<T> input, int upcastLevel)
     {
-        var encoder = Encoder ?? throw new InvalidOperationException(
-            "Pretraining needs the built-in Concerto encoder, not custom architecture layers.");
+        var encoder = RequireEncoder();
         var (level, _, _, voxelInverse) = encoder.PrepareInput(input, IsTrainingMode);
         var levels = encoder.Encode(level, IsTrainingMode);
         int steps = Math.Max(0, Math.Min(upcastLevel, levels.Count - 1));
@@ -371,6 +397,81 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
         return voxelInverse is null ? features : Engine.TensorIndexSelect(features, PtOps.Indices(voxelInverse), 0);
     }
 
+    /// <summary>Whether a pretraining step can run on a compiled plan; otherwise it takes the eager tape as it is.</summary>
+    private static bool CompilesPretraining
+        => AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double));
+
+    /// <summary>The buckets of the compiled pretraining step, with their hit and miss counts.</summary>
+    internal PointCloudBuckets PretrainingBuckets { get; } = new();
+
+    // The linear probe takes no part in pretraining, and a plan would apply weight decay to it.
+    private IReadOnlyList<Tensor<T>> EncoderParameters() => RequireEncoder().GetTrainableParameters();
+
+    private PointTransformerV3Encoder<T> RequireEncoder() => Encoder ?? throw new InvalidOperationException(
+        "Pretraining needs the built-in Concerto encoder, not custom architecture layers.");
+
+    /// <summary>
+    /// The student objective of one sample as a function of the weights alone: both student forwards' geometry and draws
+    /// (intra-modal first, as the eager objective runs them), the teacher's probabilities and the points each image patch
+    /// sees are computed here, so every sample of a bucket is the same graph over other tensors.
+    /// </summary>
+    private Func<Tensor<T>> StagePretrainingObjective(ConcertoPretrainingSample<T> sample, Tensor<T> teacherLogits,
+        Tensor<T>? center)
+    {
+        var encoder = RequireEncoder();
+        var (intra, _, pointsPerCloud) = encoder.StageInput(sample.Input);
+        var (cross, _, _) = encoder.StageInput(sample.Input);
+        int deepest = intra.Levels.Count - 1;
+        int intraSteps = Math.Max(0, Math.Min(_options.IntraModalUpcastLevel, deepest));
+        int crossSteps = Math.Max(0, Math.Min(_options.CrossModalUpcastLevel, deepest));
+        int crossWidth = 0;
+        for (int s = deepest - crossSteps; s <= deepest; s++) crossWidth += encoder.EncoderChannels[s];
+        ValidateCrossModalWidth(crossWidth, sample);
+        ValidatePointCount(cross.Points, sample);
+        ValidateViewCount(sample);
+
+        int clouds = intra.BatchCount;
+        var sizes = new[] { pointsPerCloud }.Concat(intra.Sizes()).ToArray();
+        var limits = Enumerable.Repeat(int.MaxValue, sizes.Length).ToArray();
+        // Both forwards see the same voxels and differ only in their shuffles and drop paths.
+        var capacities = PretrainingBuckets.Select(new[] { clouds }, sizes, limits,
+            new[] { 1 }.Concat(intra.SizeLimits(1)).ToArray());
+        int pointCapacity = capacities[0];
+        var intraCloud = new PaddedPointCloud<T>(intra, capacities, offset: 1, pointCapacity);
+        var crossCloud = new PaddedPointCloud<T>(cross, capacities, offset: 1, pointCapacity);
+        // A padded point has no teacher probabilities and no weight in either objective's mean.
+        int teacherWidth = teacherLogits.Shape[^1];
+        var teacherProbabilities = PointCloudLeaves.PadPoints(ConcertoIntraModalObjective<T>.StageTeacher(teacherLogits, center),
+            clouds, pointCapacity, teacherWidth, NumOps.Zero, new[] { clouds * pointCapacity, teacherWidth });
+        var pointWeights = PointCloudLeaves.Values<T>(PointCloudLeaves.PadPoints(
+            Enumerable.Repeat(1.0 / intra.Points, intra.Points).ToArray(), clouds, pointCapacity, 1, 0.0),
+            new[] { clouds * pointCapacity, 1 });
+        var matches = ConcertoCrossModalObjective<T>.Stage(sample.PointCoordinates, sample.Views,
+            _options.VisibilityDepthToleranceMeters, clouds, pointCapacity);
+        T intraModalWeight = NumOps.FromDouble(_options.IntraModalLossWeight);
+        T crossModalWeight = NumOps.FromDouble(_options.CrossModalLossWeight);
+
+        return () =>
+        {
+            var studentIntra = PointFeatures(encoder, intraCloud, intraSteps);
+            var loss = Engine.TensorMultiplyScalar(Engine.Reshape(
+                ConcertoIntraModalObjective<T>.CrossEntropy(studentIntra, teacherProbabilities, pointWeights), new[] { 1 }), intraModalWeight);
+            if (matches.Views.Count == 0) return loss;
+            var studentCross = PointFeatures(encoder, crossCloud, crossSteps);
+            return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
+                ConcertoCrossModalObjective<T>.ComputeStagedLoss(studentCross, matches), crossModalWeight));
+        };
+    }
+
+    // ForwardToUpcastLevel on a padded cloud: the up-cast features of every input point.
+    private Tensor<T> PointFeatures(PointTransformerV3Encoder<T> encoder, PaddedPointCloud<T> cloud, int steps)
+    {
+        var features = encoder.ForwardPadded(cloud);
+        return Engine.TensorIndexSelect(encoder.UpCastPadded(cloud, features, steps),
+            cloud.PointRows(features.Length - 1 - steps), 0);
+    }
+
     /// <summary>
     /// Rejects a sample whose coordinate count does not match the points of its input.
     /// </summary>
@@ -379,9 +480,8 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// one-to-one. Without this check the mismatch surfaces deep inside the engine as "Source array was
     /// not long enough", which says nothing about the real cause.
     /// </remarks>
-    private static void ValidatePointCount(Tensor<T> studentCross, ConcertoPretrainingSample<T> sample)
+    private static void ValidatePointCount(int positions, ConcertoPretrainingSample<T> sample)
     {
-        int positions = studentCross.Shape[0];
         int points = sample.PointCoordinates.Shape[0];
         if (positions == points) return;
 
@@ -420,11 +520,10 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// Rejects a sample whose paired views carry a different feature width than the decoder level
     /// feeding the cross-modal objective.
     /// </summary>
-    private static void ValidateCrossModalWidth(Tensor<T> studentCross, ConcertoPretrainingSample<T> sample)
+    private static void ValidateCrossModalWidth(int pointWidth, ConcertoPretrainingSample<T> sample)
     {
         if (sample.Views.Count == 0) return;
 
-        int pointWidth = studentCross.Shape[^1];
         int patchWidth = sample.Views[0].ImagePatchFeatures.Shape[^1];
         if (pointWidth == patchWidth) return;
 

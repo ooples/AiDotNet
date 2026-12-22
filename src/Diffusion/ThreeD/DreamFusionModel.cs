@@ -1115,8 +1115,10 @@ public class NeRFNetwork<T> : IParameterSource<T>
             {
                 using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
                 foreach (var parameter in context.Parameters)
-                    Engine.TensorSubtractInPlace(parameter,
-                        Engine.TensorMultiplyScalar(context.Gradients[parameter], rate));
+                {
+                    if (context.Gradients.TryGetValue(parameter, out var gradient))
+                        Engine.TensorSubtractInPlace(parameter, Engine.TensorMultiplyScalar(gradient, rate));
+                }
             },
             directions, pixelGradient, Forward, Loss, objectiveTerms: objectives);
     }

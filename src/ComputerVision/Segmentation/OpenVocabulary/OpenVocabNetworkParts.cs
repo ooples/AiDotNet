@@ -390,6 +390,8 @@ internal sealed class PromptEnsemble<T>
             foreach (var template in _templates) texts.Add(template.Replace("{}", name));
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // The first step may fill the cache while a compiled plan is traced: the values are needed now, not on replay.
+        using var noTrace = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
         var rows = Common.TextEmbeddingClassifier.EncodeNormalized(_encoder, texts);                   // [K * P, D]
         int d = rows.Shape[1];
         var perTemplate = engine.Reshape(rows, new[] { k, p, d });

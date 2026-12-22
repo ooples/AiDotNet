@@ -30,7 +30,7 @@ namespace AiDotNet.Optimizers;
 /// {
 ///     // Train on this batch
 ///     var gradient = CalculateGradient(xBatch, yBatch);
-///     UpdateParameters(gradient);
+///     UpdateSolution(solution, gradient);
 /// }
 /// </code>
 /// </para>

@@ -70,6 +70,21 @@ public class AnomalyDetectorReferenceTests
         }
     }
 
+    [Fact]
+    public void RobustPCA_CentersInsideThePlaneOfItsInliers()
+    {
+        // Every row satisfies z = x + y. The last is a gross outlier of the first column only; averaging each column over
+        // other rows would put the centre off the plane and let the subspace cover all three directions.
+        var plane = new Matrix<double>(new double[,]
+        {
+            { -2, 2, 0 }, { -1, 1, 0 }, { 0, 0, 0 }, { 1, -1, 0 }, { 2, -2, 0 }, { 10, 0, 10 },
+        });
+        var detector = new RobustPCADetector<double>(lambda: 1);
+        detector.Fit(plane);
+        var score = detector.ScoreAnomalies(new Matrix<double>(new double[,] { { 0, 0, 1 } }));
+        Assert.Equal(1.0 / Math.Sqrt(3.0), score[0], 1e-4);
+    }
+
     private static Matrix<double> GaussianBlobs(int seed, double scale)
     {
         var random = new Random(seed);
