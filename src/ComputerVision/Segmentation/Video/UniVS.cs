@@ -93,7 +93,7 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
     // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
     // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
     // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     private bool _usesSetPredictionLoss => _lossFunction is null;
     private bool _lazyShapesWarmed;
     #endregion
@@ -270,6 +270,10 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interf
         EnsureLayerRandomSeedsWired();
         return Forward(input);
     }
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>Trains with Mask2Former's set-prediction loss (UniVS's segmentation loss) when no loss function was given.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
