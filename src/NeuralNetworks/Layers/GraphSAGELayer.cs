@@ -252,6 +252,12 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
             RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
     }
 
+    /// <summary>Whether the tensor belongs to the pooling aggregators' dense layer or to the LSTM.</summary>
+    internal bool IsInnerAggregatorWeight(Tensor<T> tensor)
+        => (HasPooling && (ReferenceEquals(tensor, _poolingWeights) || ReferenceEquals(tensor, _poolingBias)))
+            || (HasLstm && (ReferenceEquals(tensor, _lstmInputWeights) || ReferenceEquals(tensor, _lstmRecurrentWeights)
+                || ReferenceEquals(tensor, _lstmBias)));
+
     private void InitializeTensor(Tensor<T> tensor, int fanIn, int fanOut)
     {
         InitializeLayerWeights(tensor, fanIn, fanOut);

@@ -30304,6 +30304,8 @@ AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LearningRate.get -> double
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.LearningRate.set -> void
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.WeightDecay.get -> double
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.WeightDecay.set -> void
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.DecayInnerAggregatorWeights.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.DecayInnerAggregatorWeights.set -> void
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.get -> double
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.GradientClipValue.set -> void
 AiDotNet.NeuralNetworks.Options.GraphSAGEOptions.NeighborSampleSizes.get -> int[]!

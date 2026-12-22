@@ -215,7 +215,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
         NumLayers = _options.NumLayers;
         DropoutRate = _options.DropoutRate;
 
-        // supervised_models.py: Adam, with every gradient value clipped to [-5, 5] and an L2 term over all weights.
+        // supervised_models.py: Adam, with every gradient value clipped to [-5, 5] and an L2 term over DecayedWeights.
         var adamOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = _options.LearningRate,
@@ -228,13 +228,28 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>
             adamOpts.MaxGradientValue = _options.GradientClipValue;
         if (_options.WeightDecay > 0.0)
         {
-            adamOpts.Regularization = new AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>>(
-                new RegularizationOptions { Type = RegularizationType.L2, Strength = _options.WeightDecay });
+            adamOpts.Regularization = new AiDotNet.Regularization.SelectedWeightsL2Regularization<T>(
+                _options.WeightDecay, () => Layers, DecayedWeights);
         }
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOpts));
 
         InitializeLayers();
+    }
+
+    // The authors' penalty covers aggregator.vars and the class head. The dense layer of the pooling aggregators and
+    // the LSTM cell are layers of their own there, which the penalty reaches only with DecayInnerAggregatorWeights.
+    private IEnumerable<Tensor<T>> DecayedWeights(IReadOnlyList<ILayer<T>> layers)
+    {
+        foreach (var layer in layers)
+        {
+            var graphLayer = (layer is GraphConvolutionalLoRAAdapter<T> adapter ? adapter.BaseLayer : layer) as GraphSAGELayer<T>;
+            foreach (var tensor in layer.GetTrainableParameters())
+            {
+                if (_options.DecayInnerAggregatorWeights || graphLayer is null || !graphLayer.IsInnerAggregatorWeight(tensor))
+                    yield return tensor;
+            }
+        }
     }
 
     /// <summary>
