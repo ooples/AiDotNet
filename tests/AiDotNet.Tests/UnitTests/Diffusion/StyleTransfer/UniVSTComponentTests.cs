@@ -265,14 +265,14 @@ public class UniVSTComponentTests
     [Fact]
     public void LatentAdaInAppliesOnlyInItsNarrowLateWindow()
     {
-        // [0.1T, 0.15T]. Applying latent AdaIN across the whole trajectory overwhelms content
+        // [0.1T, 0.2T]. Applying latent AdaIN across the whole trajectory overwhelms content
         // structure, so the narrowness is the design.
         var s = new UniVSTAdaInStylization<double>();
         Assert.True(s.IsLatentAdaInActive(0.10));
-        Assert.True(s.IsLatentAdaInActive(0.125));
         Assert.True(s.IsLatentAdaInActive(0.15));
+        Assert.True(s.IsLatentAdaInActive(0.2));
         Assert.False(s.IsLatentAdaInActive(0.09));
-        Assert.False(s.IsLatentAdaInActive(0.16));
+        Assert.False(s.IsLatentAdaInActive(0.21));
         Assert.False(s.IsLatentAdaInActive(0.5));
     }
 
@@ -421,11 +421,11 @@ public class UniVSTComponentTests
     public void SmoothingAppliesOnlyInsideItsTimestepWindow()
     {
         var sm = new UniVSTConsistentSmoothing<double>();
-        Assert.False(sm.IsActive(0.29));
-        Assert.True(sm.IsActive(0.3));
-        Assert.True(sm.IsActive(0.35));
-        Assert.True(sm.IsActive(0.4));
-        Assert.False(sm.IsActive(0.41));
+        Assert.False(sm.IsActive(0.49));
+        Assert.True(sm.IsActive(0.5));
+        Assert.True(sm.IsActive(0.55));
+        Assert.True(sm.IsActive(0.6));
+        Assert.False(sm.IsActive(0.61));
     }
 
     [Fact]
@@ -492,18 +492,18 @@ public class UniVSTComponentTests
         Assert.Equal(16, o.NumFrames);
         Assert.Equal(0.4, o.MaskFeatureTimestepFraction, 10);
         Assert.Equal(2, o.MaskFeatureUpBlockIndex);
-        Assert.Equal(10, o.MaskMatchNeighbors);
+        Assert.Equal(15, o.MaskMatchNeighbors);
         Assert.Equal(9, o.MaskAnchorHistory);
-        Assert.Equal(0.5, o.MaskDownsampleRate, 10);
+        Assert.Equal(0.3, o.MaskDownsampleRate, 10);
         Assert.Equal(0.10, o.LatentAdaInStartFraction, 10);
-        Assert.Equal(0.15, o.LatentAdaInEndFraction, 10);
+        Assert.Equal(0.2, o.LatentAdaInEndFraction, 10);
         Assert.Equal(0.35, o.QueryBlendGamma, 10);
         Assert.Equal(0.4, o.KeyValueAdaInStartFraction, 10);
         Assert.Equal(1.0, o.KeyValueAdaInEndFraction, 10);
         Assert.Equal(0.1, o.BetaAtRampStart, 10);
         Assert.Equal(0.9, o.BetaAtRampEnd, 10);
-        Assert.Equal(0.3, o.SmoothingStartFraction, 10);
-        Assert.Equal(0.4, o.SmoothingEndFraction, 10);
+        Assert.Equal(0.5, o.SmoothingStartFraction, 10);
+        Assert.Equal(0.6, o.SmoothingEndFraction, 10);
         o.Validate();
     }
 
@@ -651,5 +651,73 @@ public class UniVSTComponentTests
             var += d * d;
         }
         return (mean, Math.Sqrt(var / count));
+    }
+
+    // ------------------------------------------------------------ mask propagation from a video
+
+    private static UniVSTModel<double> SmallModel(UniVSTOptions<double> options) => new(
+        options: options,
+        predictor: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(
+            inputChannels: 4, outputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1, 2, 2 },
+            numResBlocks: 1, attentionResolutions: Array.Empty<int>(), contextDim: 16, seed: 42),
+        vae: new AiDotNet.Diffusion.VAE.StandardVAE<double>(
+            inputChannels: 3, latentChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1, 2 },
+            numResBlocksPerLevel: 1, seed: 42),
+        seed: 42);
+
+    private static UniVSTOptions<double> FewSteps() => new()
+    {
+        DdimSteps = 4, MaskFeatureTimestepFraction = 0.25, MaskDownsampleRate = 1.0, MaskMatchNeighbors = 1, NumFrames = 2,
+    };
+
+    // The same still picture in every frame: a bright square on a textured ground.
+    private static (Tensor<double> Frames, Tensor<double> Mask) StillVideo(int frames)
+    {
+        const int size = 16;
+        var video = new Tensor<double>(new[] { frames, 3, size, size });
+        var mask = new Tensor<double>(new[] { size, size });
+        for (int row = 0; row < size; row++)
+            for (int column = 0; column < size; column++)
+            {
+                bool inside = row >= 4 && row < 12 && column >= 4 && column < 12;
+                mask[row, column] = inside ? 1 : 0;
+                for (int frame = 0; frame < frames; frame++)
+                    for (int channel = 0; channel < 3; channel++)
+                        video[frame, channel, row, column] = (inside ? 0.8 : -0.6) + (0.15 * Math.Sin((row * 1.3) + (column * 2.1) + channel));
+            }
+
+        return (video, mask);
+    }
+
+    [Fact]
+    public void PropagateMask_KeepsTheRegionOfAVideoThatStandsStill()
+    {
+        var (frames, mask) = StillVideo(3);
+        var masks = SmallModel(FewSteps()).PropagateMask(frames, mask);
+        Assert.Equal(new[] { 3, 16, 16 }, masks.Shape.ToArray());
+        // Every point's nearest neighbour is itself in the first frame, so the region stays, up to resizing at its edge.
+        for (int frame = 0; frame < 3; frame++)
+        {
+            Assert.Equal(1.0, masks[frame, 7, 7]);
+            Assert.Equal(1.0, masks[frame, 8, 8]);
+            Assert.Equal(0.0, masks[frame, 0, 0]);
+            Assert.Equal(0.0, masks[frame, 15, 15]);
+        }
+    }
+
+    [Fact]
+    public void PropagateMask_ReadsTheLevelTheStepAndTheBatchSize()
+    {
+        var (frames, mask) = StillVideo(3);
+        var options = FewSteps();
+        options.MaskFeatureUpBlockIndex = 3;
+        Assert.Throws<ArgumentOutOfRangeException>(() => SmallModel(options).PropagateMask(frames, mask));
+
+        // The number of frames per batch changes memory, not the result.
+        var expected = SmallModel(FewSteps()).PropagateMask(frames, mask).ToArray();
+        options = FewSteps();
+        options.NumFrames = 3;
+        Assert.Equal(expected, SmallModel(options).PropagateMask(frames, mask).ToArray());
+        Assert.Throws<ArgumentException>(() => SmallModel(FewSteps()).PropagateMask(frames, new Tensor<double>(new[] { 8, 8 })));
     }
 }
