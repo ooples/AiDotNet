@@ -431,8 +431,8 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
             new[] { sampled, Engine.ReduceMean(positionsLast, new[] { 2 }, keepDims: true) }, 2);
         sampled = Engine.TensorPermute(
             Engine.TensorAdd(sampling[1].Forward(withMean), sampled), new[] { 0, 2, 1 }).Contiguous();
-        hidden = FeedForward(
-            Take(4), Engine.TensorAdd(Attend(Take(4), sampled, hidden, hidden, Drop), Drop(sampled)), Drop);
+        var condensed = Attend(Take(4), sampled, hidden, hidden, Drop);
+        hidden = FeedForward(Take(4), Engine.TensorAdd(condensed, Drop(sampled)), Drop);
 
         // Cointegrated Attention, over the variables at each patch (Sec. 3.4).
         for (int i = 0; i < CointegratedLayers; i++)
