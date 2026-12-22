@@ -601,9 +601,27 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
         }
 
         // The predictive mean, shaped like the targets the process was conditioned on; for classification the class
-        // logits, [rows, classes].
-        return NeuralProcessHead<T>.ToOutput<TOutput>(
-            PredictDistribution(input).Mean, NeuralProcessClasses<T>.PredictionShape(_supportOutput, _head.Classes));
+        // logits, [rows, classes], or in a Vector, which has no class axis, the predicted class of each row.
+        var mean = PredictDistribution(input).Mean;
+        if (_head.Classes > 0 && typeof(TOutput) == typeof(Vector<T>))
+            return (TOutput)(object)AiDotNetEngine.Current.TensorArgMax(mean, 1).Cast<T>().ToVector();
+        return NeuralProcessHead<T>.ToOutput<TOutput>(mean, NeuralProcessClasses<T>.PredictionShape(_supportOutput, _head.Classes));
+    }
+
+    /// <summary>
+    /// The cross-entropy of the class logits on labeled examples, as meta-training computes it, and the fraction of rows
+    /// whose highest logit is the row's label; null for a regression process.
+    /// </summary>
+    internal (T Loss, T Accuracy)? ScoreClasses(TInput input, TOutput expected)
+    {
+        if (_head?.ClassLoss is not { } loss) return null;
+        using var noGrad = new NoGradScope<T>();
+        var engine = AiDotNetEngine.Current;
+        var logits = PredictDistribution(input).Mean;
+        var oneHot = NeuralProcessClasses<T>.Targets(expected, _head.Classes);
+        int correct = engine.TensorArgMax(logits, 1).ToArray().Zip(engine.TensorArgMax(oneHot, 1).ToArray(), (p, y) => p == y).Count(hit => hit);
+        return (NeuralProcessClasses<T>.Loss(loss, logits, oneHot)[0],
+            MathHelper.GetNumericOperations<T>().FromDouble((double)correct / Math.Max(1, oneHot.Shape[0])));
     }
 
     /// <inheritdoc />

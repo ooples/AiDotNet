@@ -415,8 +415,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             var adaptedModel = Adapt(task);
 
             // Evaluate on query set
-            var queryPredictions = adaptedModel.Predict(task.QueryInput);
-            queryLosses.Add(ComputeLossFromOutput(queryPredictions, task.QueryOutput));
+            queryLosses.Add(ScoreClasses(adaptedModel, task.QueryInput, task.QueryOutput) is { } score
+                ? score.Loss
+                : ComputeLossFromOutput(adaptedModel.Predict(task.QueryInput), task.QueryOutput));
         }
 
         // Return average loss
@@ -579,17 +580,25 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     /// <summary>
     /// The loss and accuracy of an adapted model on labelled examples. A few-shot head scores with its own class
     /// mapping (its columns are the support classes in ascending label order, and a Vector output is one predicted
-    /// class per row); a neural process scores its predictive mean as a regression; any other model goes through
+    /// class per row); a neural process scores its class logits on a classification task; any other model goes through
     /// <see cref="ComputeLossFromOutput"/> and <see cref="ComputeAccuracy"/>.
     /// </summary>
     private (T Loss, T Accuracy) ScoreAdaptedModel(IModel<TInput, TOutput, ModelMetadata<T>> adaptedModel, TInput input, TOutput expected)
     {
-        if (adaptedModel is AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head)
-            return head.Score(input, expected, LossFunction);
+        if (ScoreClasses(adaptedModel, input, expected) is { } score) return score;
 
         var predictions = adaptedModel.Predict(input);
         return (ComputeLossFromOutput(predictions, expected), ComputeAccuracy(predictions, expected));
     }
+
+    // The score of a model that knows its own classes, or null for any other.
+    private (T Loss, T Accuracy)? ScoreClasses(IModel<TInput, TOutput, ModelMetadata<T>> adaptedModel, TInput input, TOutput expected)
+        => adaptedModel switch
+        {
+            AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head => head.Score(input, expected, LossFunction),
+            AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput> process => process.ScoreClasses(input, expected),
+            _ => null,
+        };
 
     /// <inheritdoc/>
     public virtual MetaAdaptationResult<T> AdaptAndEvaluate(MetaLearningTask<T, TInput, TOutput> task)

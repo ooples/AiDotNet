@@ -122,6 +122,25 @@ public class NeuralProcessClassificationTests
         for (int i = 0; i < indexLogits.Length; i++) Assert.Equal(oneHotLogits[i], indexLogits[i], 12);
     }
 
+    /// <summary>Evaluating a batch gives the mean cross-entropy of the query rows' class logits.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_is_the_cross_entropy_of_the_class_logits(bool oneHot)
+    {
+        var learner = Cnp();
+        var task = Task(Relabel, oneHot);
+        var logits = learner.Adapt(task).Predict(T(QueryX)).ToArray();
+        double expected = Enumerable.Range(0, QueryY.Length).Average(i =>
+            Math.Log(Enumerable.Range(0, Ways).Sum(c => Math.Exp(logits[(i * Ways) + c]))) - logits[(i * Ways) + Relabel[QueryY[i]]]);
+
+        double loss = learner.Evaluate(new TaskBatch<double, Tensor<double>, Tensor<double>>(
+            new IMetaLearningTask<double, Tensor<double>, Tensor<double>>[] { task }));
+
+        Assert.Equal(expected, loss, 10);
+    }
+
     /// <summary>Regression stays the default: continuous targets keep one Gaussian mean per query.</summary>
     [Fact]
     [Trait("category", "unit")]
