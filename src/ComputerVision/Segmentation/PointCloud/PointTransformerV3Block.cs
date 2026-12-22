@@ -74,4 +74,29 @@ internal sealed class PointTransformerV3Block<T>
         if (!_preNorm) x = _norm2.Forward(x, training);
         return x;
     }
+
+    /// <summary>This step's drop-path factors, drawn as <see cref="Forward"/> draws them: attention, then MLP.</summary>
+    internal PointCloudBlockDraws Draw(int rows)
+    {
+        var attention = PtOps.DropPathFactors(_ctx, rows, _dropPath);
+        return new PointCloudBlockDraws(attention, PtOps.DropPathFactors(_ctx, rows, _dropPath));
+    }
+
+    /// <summary>The training forward over a padded level, with the factors <see cref="Draw"/> gave.</summary>
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> level, Tensor<T> x, Tensor<T>? attentionFactors,
+        Tensor<T>? mlpFactors)
+    {
+        var engine = _ctx.Engine;
+        if (_cpeConv is not null && _cpeLinear is not null && _cpeNorm is not null)
+            x = engine.TensorAdd(x, _cpeNorm.Forward(_cpeLinear.Forward(_cpeConv.ForwardPadded(level, x)), true));
+
+        var branch = _preNorm ? _norm1.Forward(x, true) : x;
+        x = engine.TensorAdd(x, PtOps.Scale(engine, Attention.ForwardPadded(level, branch, OrderIndex), attentionFactors));
+        if (!_preNorm) x = _norm1.Forward(x, true);
+
+        branch = _preNorm ? _norm2.Forward(x, true) : x;
+        branch = _fc2.Forward(engine.TensorGELU(_fc1.Forward(branch)));
+        x = engine.TensorAdd(x, PtOps.Scale(engine, branch, mlpFactors));
+        return _preNorm ? x : _norm2.Forward(x, true);
+    }
 }

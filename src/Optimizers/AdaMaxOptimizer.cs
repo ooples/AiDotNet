@@ -70,67 +70,6 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     private AdaMaxOptimizerOptions<T, TInput, TOutput> _options => (AdaMaxOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// The first moment vector that tracks the exponentially weighted moving average of gradients.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector maintains an exponentially decaying average of past gradients, which provides
-    /// momentum to the optimization process and helps smooth out noisy gradient updates.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like the optimizer's memory of which direction it's been moving.
-    /// 
-    /// Imagine you're walking through a foggy forest:
-    /// - Each step, you get a hint about which way to go (the gradient)
-    /// - But instead of just following the latest hint, you remember a weighted average of all past hints
-    /// - This helps you stay on a consistent path even if some hints are misleading
-    /// 
-    /// This "memory" helps the optimizer move more steadily toward the solution.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _m; // First moment vector
-
-    /// <summary>
-    /// The exponentially weighted infinity norm of past gradients.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This vector tracks the maximum magnitude of gradients seen so far (with exponential decay),
-    /// which AdaMax uses to scale the learning rate for each parameter individually.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like the optimizer's memory of how dramatic the changes have been.
-    /// 
-    /// Continuing our forest analogy:
-    /// - For each direction you might walk, you remember the strongest hint you've ever received
-    /// - This helps you decide how big or small your steps should be in each direction
-    /// - If you've received strong hints to go north, you might take bigger steps north
-    /// - If hints about going east have always been mild, you take smaller steps east
-    /// 
-    /// This adaptive step sizing helps the optimizer learn efficiently across different parameters.
-    /// </para>
-    /// </remarks>
-    private Vector<T>? _u; // Exponentially weighted infinity norm
-
-    /// <summary>
-    /// The current time step or iteration counter.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This counter tracks how many optimization steps have been performed, which is used
-    /// to correct the bias in the moment estimates during the early iterations.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is like a counter that keeps track of how many learning steps we've taken.
-    /// 
-    /// It serves two important purposes:
-    /// 1. It helps us know when to stop (if we've taken too many steps without improvement)
-    /// 2. It's used in calculations to make the early learning steps more accurate
-    /// 
-    /// Without this counter, the optimizer might behave poorly in the first few iterations
-    /// because it doesn't have enough history to make good decisions yet.
-    /// </para>
-    /// </remarks>
-    private int _t; // Time step
-
-    /// <summary>
     /// Initializes a new instance of the AdaMaxOptimizer class.
     /// </summary>
     /// <param name="model">The model to optimize.</param>
@@ -209,7 +148,6 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     {
         base.InitializeAdaptiveParameters();
         // Learning rate is now set by base class from options.InitialLearningRate
-        _t = 0;
     }
 
     /// <inheritdoc/>
@@ -249,15 +187,11 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
         ValidationHelper<T>.ValidateInputData(inputData);
 
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
         var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
 
-        _m = new Vector<T>(parameters.Length);
-        _u = new Vector<T>(parameters.Length);
         // Reset the NN tape-side accumulators + bias-correction step count.
-        // The flat-vector path gets fresh Vectors above; the tape path
-        // uses parameter-tensor-keyed dictionaries (_tapeM/_tapeU) and a
+        // They use parameter-tensor-keyed dictionaries (_tapeM/_tapeU) and a
         // separate _tapeStep counter that PERSIST across Optimize calls
         // on the same optimizer instance. Without this clear, a second
         // Optimize call on the same optimizer would carry the prior run's
@@ -275,7 +209,6 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -336,115 +269,14 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        // Initialize state vectors if needed
-        if (_m == null || _u == null || _m.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _u = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        // === Vectorized AdaMax Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(_m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        _m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update exponentially weighted infinity norm: u = max(beta2 * u, |gradient|)
-        // Fully vectorized using IEngine (Phase B: US-GPU-015)
-        var uScaled = (Vector<T>)Engine.Multiply(_u, beta2);
-        var absGradient = (Vector<T>)Engine.Abs(gradient);
-        _u = (Vector<T>)Engine.Max(uScaled, absGradient);
-
-        // Compute bias-corrected learning rate
-        T alpha = NumOps.Divide(CurrentLearningRate, NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t)));
-
-        // Update parameters: params = params - (alpha * m) / (u + epsilon)
-        // Add epsilon to prevent 0/0 division when gradients are always zero
-        T epsilon = NumOps.FromDouble(1e-8);
-        var epsilonVec = Vector<T>.CreateDefault(_u.Length, epsilon);
-        var uSafe = (Vector<T>)Engine.Add(_u, epsilonVec);
-        var alphaMScaled = (Vector<T>)Engine.Multiply(_m, alpha);
-        var update = (Vector<T>)Engine.Divide(alphaMScaled, uSafe);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the AdaMax optimization algorithm.
-    /// </summary>
-    /// <param name="parameters">The current parameter vector to be updated.</param>
-    /// <param name="gradient">The gradient vector corresponding to the parameters.</param>
-    /// <returns>The updated parameter vector.</returns>
-    /// <remarks>
-    /// <para>
-    /// AdaMax is a variant of Adam based on the infinity norm, which can be more stable than Adam for
-    /// some problems. It adapts the learning rate using the maximum absolute value of gradients.
-    /// </para>
-    /// <para><b>For Beginners:</b> AdaMax adjusts step sizes by tracking the largest gradient magnitude
-    /// seen so far for each parameter. This makes it robust to large, occasional gradient spikes.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_m == null || _u == null || _m.Length != parameters.Length || _u.Length != parameters.Length)
-        {
-            _m = new Vector<T>(parameters.Length);
-            _u = new Vector<T>(parameters.Length);
-            _t = 0;
-        }
-
-        _t++;
-
-        // === Vectorized AdaMax Update using IEngine (Phase B: US-GPU-015) ===
-        T beta1 = NumOps.FromDouble(_options.Beta1);
-        T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
-        T beta2 = NumOps.FromDouble(_options.Beta2);
-
-        // Update biased first moment estimate: m = beta1 * m + (1 - beta1) * gradient
-        // Whole-vector engine ops with scalar operands (no broadcast constant vectors).
-        //
-        // Per-element operand and association order preserved exactly (Kingma & Ba 2015 sec. 7.1,
-        // the infinity-norm variant): u is a running MAX, not an exponential average of squares.
-        //   m = b1*m + (1-b1)*g ;  u = max(b2*u, |g|) ;  out = p - (alpha*m) / (u + eps)
-        T alpha = NumOps.Divide(CurrentLearningRate, NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t)));
-        T epsilon = NumOps.FromDouble(1e-8);
-
-        var engine = Engine;
-        var g = gradient.AsTensor();
-        var mState = _m.AsTensor();
-        var uState = _u.AsTensor();
-
-        var m = engine.TensorAddScaled(mState, g, beta1, oneMinusBeta1);
-        var u = engine.TensorMax(engine.TensorMultiplyScalar(uState, beta2), engine.TensorAbs(g));
-        engine.TensorCopy(m, mState);
-        engine.TensorCopy(u, uState);
-
-        var update = engine.TensorDivide(
-            engine.TensorMultiplyScalar(m, alpha),
-            engine.TensorAddScalar(u, epsilon));
-        return engine.TensorSubtract(parameters.AsTensor(), update).AsVector();
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     // Per-parameter AdaMax state for tape-based training
@@ -522,59 +354,6 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
             var update = Engine.TensorDivide(Engine.TensorMultiplyScalar(m, alpha), denom);
             Engine.TensorSubtractInPlace(param, update);
         }
-    }
-
-    /// <summary>
-    /// Reverses an AdaMax gradient update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after AdaMax update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// AdaMax's reverse update requires the optimizer's internal state (_m, _u, _t) from the forward pass.
-    /// This method must be called immediately after UpdateParameters while the state is fresh.
-    /// It recalculates the bias-corrected learning rate and the infinity-norm-scaled update.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before an AdaMax update.
-    /// AdaMax uses the maximum gradient magnitude to scale updates, so we need to remember those
-    /// maximum values (_u) and the momentum (_m) to reverse the step accurately.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        if (_m == null || _u == null || _m.Length != updatedParameters.Length)
-        {
-            throw new InvalidOperationException(
-                "AdaMax optimizer state is not initialized. ReverseUpdate must be called after UpdateParameters.");
-        }
-
-        // === Vectorized Reverse AdaMax Update using IEngine (Phase B: US-GPU-015) ===
-        // Recalculate the bias-corrected learning rate (same for all elements)
-        T alpha = NumOps.Divide(CurrentLearningRate, NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _t)));
-        var alphaVec = Vector<T>.CreateDefault(updatedParameters.Length, alpha);
-
-        // Recalculate the update that was applied: update = (alpha * m) / (u + epsilon)
-        T epsilon = NumOps.FromDouble(1e-8);
-        var epsilonVec = Vector<T>.CreateDefault(_u.Length, epsilon);
-        var uSafe = (Vector<T>)Engine.Add(_u, epsilonVec);
-        var alphaTimes_m = (Vector<T>)Engine.Multiply(alphaVec, _m);
-        var update = (Vector<T>)Engine.Divide(alphaTimes_m, uSafe);
-
-        // Reverse: original = updated + update
-        return (Vector<T>)Engine.Add(updatedParameters, update);
     }
 
     /// <summary>
@@ -670,61 +449,10 @@ public partial class AdaMaxOptimizer<T, TInput, TOutput> : GradientBasedOptimize
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_AdaMax_{_options.Beta1}_{_options.Beta2}_{_t}";
+        return $"{baseKey}_AdaMax_{_options.Beta1}_{_options.Beta2}";
     }
 
     #region GPU Training Support
-
-    private IGpuBuffer? _gpuM;
-    private IGpuBuffer? _gpuU;
-
-    /// <inheritdoc />
-    public override void InitializeGpuState(int parameterCount, IDirectGpuBackend backend)
-    {
-        _gpuM?.Dispose();
-        _gpuU?.Dispose();
-
-        var zeros = new float[parameterCount];
-        _gpuM = backend.AllocateBuffer(zeros);
-        _gpuU = backend.AllocateBuffer(zeros);
-
-        base.InitializeGpuState(parameterCount, backend);
-    }
-
-    /// <inheritdoc />
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        if (!_gpuStateInitialized || _gpuM == null || _gpuU == null)
-        {
-            InitializeGpuState(parameterCount, backend);
-        }
-
-        _t++;
-
-        backend.AdamaxUpdate(
-            parameters,
-            gradients,
-            (_gpuM ?? throw new InvalidOperationException("_gpuM is null where it is required.")),
-            (_gpuU ?? throw new InvalidOperationException("_gpuU is null where it is required.")),
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            (float)_options.Beta1,
-            (float)_options.Beta2,
-            1e-8f,
-            0.0f, // AdaMax doesn't have weight decay in these options
-            _t,
-            parameterCount
-        );
-    }
-
-    /// <inheritdoc />
-    public override void DisposeGpuState()
-    {
-        _gpuM?.Dispose();
-        _gpuU?.Dispose();
-        _gpuM = null;
-        _gpuU = null;
-        base.DisposeGpuState();
-    }
 
     #endregion
 }

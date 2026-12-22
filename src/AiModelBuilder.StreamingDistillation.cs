@@ -469,7 +469,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     var gradients = student.ComputeGradients(typedInput, (TOutput)(object)effectiveTeacherOutput, lossAdapter);
                     if (typedGradOptimizer is not null)
                     {
-                        typedGradOptimizer.ApplyGradients(gradients, model);
+                        StepDistilledModel(typedGradOptimizer, model, gradients);
                     }
                     else
                     {

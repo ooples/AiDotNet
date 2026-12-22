@@ -38,7 +38,7 @@ public class ScheduleFreeAdamWTests
         Vector<double> start, Vector<double> gradient, int steps)
     {
         var parameters = start;
-        for (int i = 0; i < steps; i++) parameters = optimizer.UpdateParameters(parameters, gradient);
+        for (int i = 0; i < steps; i++) parameters = optimizer.StepJoined(parameters, gradient);
         return parameters;
     }
 
@@ -123,11 +123,11 @@ public class ScheduleFreeAdamWTests
         var start = new Vector<double>(new[] { 1.0 });
         var gradient = new Vector<double>(new[] { 1.0 });
 
-        double firstMove = Math.Abs(optimizer.UpdateParameters(start, gradient)[0] - 1.0);
+        double firstMove = Math.Abs(optimizer.StepJoined(start, gradient)[0] - 1.0);
 
         var current = start;
-        for (int i = 0; i < 20; i++) current = optimizer.UpdateParameters(current, gradient);
-        double afterWarmup = Math.Abs(optimizer.UpdateParameters(current, gradient)[0] - current[0]);
+        for (int i = 0; i < 20; i++) current = optimizer.StepJoined(current, gradient);
+        double afterWarmup = Math.Abs(optimizer.StepJoined(current, gradient)[0] - current[0]);
 
         Assert.True(firstMove < afterWarmup,
             $"the first step moved {firstMove} and a post-warmup step moved {afterWarmup}; the ramp "
@@ -144,7 +144,7 @@ public class ScheduleFreeAdamWTests
             o.WeightDecay = 0.5;
         });
 
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             new Vector<double>(new[] { 2.0, -2.0 }),
             new Vector<double>(new[] { 0.0, 0.0 }));
 

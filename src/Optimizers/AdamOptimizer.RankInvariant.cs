@@ -33,12 +33,14 @@ public partial class AdamOptimizer<T, TInput, TOutput>
         var updates = new List<(Tensor<T> Tensor, float[] Values)>();
         foreach (var parameter in context.Parameters)
         {
+            // No gradient on any rank: neither the weights nor the state change.
+            if (!context.Gradients.TryGetValue(parameter, out var parameterGradient) || parameterGradient is null) continue;
             var m = GetOrCreateShapedOptimizerStateTensor(_tapeM, parameter, createStateOnDevice: false);
             var v = GetOrCreateShapedOptimizerStateTensor(_tapeV, parameter, createStateOnDevice: false);
             var weights = (float[])(object)parameter.ToArray();
             var first = (float[])(object)m.ToArray();
             var second = (float[])(object)v.ToArray();
-            var gradient = (float[])(object)context.Gradients[parameter].ToArray();
+            var gradient = (float[])(object)parameterGradient.ToArray();
             if (device is null)
             {
                 for (int i = 0; i < weights.Length; i++)

@@ -436,31 +436,6 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         return (batchedInput, batchedTarget);
     }
     /// <summary>
-    /// Updates the parameters of the network based on the calculated gradients.
-    /// </summary>
-    /// <param name="gradients">A list of tensors containing the gradients for each layer.</param>
-    /// <remarks>
-    /// <para>
-    /// This method applies gradient clipping to prevent exploding gradients and then uses the optimizer
-    /// to update the parameters of each layer in the network.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is where the network actually learns. After calculating how wrong
-    /// the network was (the gradients), this method carefully adjusts the network's internal settings.
-    /// It first makes sure the adjustments aren't too big (gradient clipping), then uses a smart
-    /// adjustment strategy (the optimizer) to make the network a little bit better at its job.
-    /// </para>
-    /// </remarks>
-    private void UpdateParameters(List<Tensor<T>> gradients)
-    {
-        // Apply gradient clipping
-        ClipGradients(gradients);
-
-        // Use the optimizer to update parameters
-        _optimizer.UpdateParameters(Layers);
-    }
-
-    /// <summary>
     /// Calculates the gradient of the loss with respect to the network's output.
     /// </summary>
     /// <param name="prediction">The predicted output tensor from the network.</param>

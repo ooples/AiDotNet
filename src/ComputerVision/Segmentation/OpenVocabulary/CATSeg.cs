@@ -296,11 +296,6 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
         return (preparedInput, preparedTarget);
     }
 
-    /// <summary>
-    /// CAT-Seg builds the one-hot target on the host and, past 256 classes, picks the classes to aggregate from the cost volume on the host, which a compiled training plan would replay as constants, so this model trains on the eager tape.
-    /// </summary>
-    protected override bool SupportsFusedCompiledTraining => false;
-
     /// <inheritdoc />
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
