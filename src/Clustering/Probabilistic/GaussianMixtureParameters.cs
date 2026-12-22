@@ -7,15 +7,13 @@ namespace AiDotNet.Clustering.Probabilistic;
 /// <c>GaussianMixture</c>. Covariances are kept in the shape of their type: [k, d, d] full, [d, d] tied, [k, d] diagonal
 /// and [k] spherical, all row-major.
 /// </summary>
-internal sealed class GaussianMixtureParameters
+internal class GaussianMixtureParameters
 {
     private const string IllDefined =
         "A component's covariance is not positive definite, for instance because it holds a single row or copies of one row. " +
         "Use fewer components, raise RegularizationCovariance, or scale the data; with float data, double may also help.";
 
     private readonly CovarianceType _type;
-    private readonly int _k;
-    private readonly int _d;
 
     // Factors P with P P^T = the precision matrix (its square roots for the diagonal types), and log det P per component.
     private readonly double[] _factors;
@@ -30,15 +28,21 @@ internal sealed class GaussianMixtureParameters
         CovarianceType type, double[] weights, double[] means, double[] covariances, double[] factors)
     {
         _type = type;
-        _k = weights.Length;
-        _d = means.Length / weights.Length;
+        Components = weights.Length;
+        Features = means.Length / weights.Length;
         Weights = weights;
         Means = means;
         Covariances = covariances;
         _factors = factors;
-        _logDeterminants = new double[_k];
-        for (int c = 0; c < _k; c++) _logDeterminants[c] = LogDeterminant(c);
+        _logDeterminants = new double[Components];
+        for (int c = 0; c < Components; c++) _logDeterminants[c] = LogDeterminant(c);
     }
+
+    /// <summary>The number of components.</summary>
+    protected int Components { get; }
+
+    /// <summary>The number of features.</summary>
+    protected int Features { get; }
 
     public double[] Weights { get; }
 
@@ -91,18 +95,18 @@ internal sealed class GaussianMixtureParameters
     /// </summary>
     public double[] Expect(double[] x, double[] logResponsibilities)
     {
-        int n = x.Length / _d;
+        int n = x.Length / Features;
         var logDensities = new double[n];
         if (n == 0) return logDensities;
-        double constant = -0.5 * _d * Math.Log(2.0 * Math.PI);
+        double constant = -0.5 * Features * Math.Log(2.0 * Math.PI);
         SquaredDistances(x, n, logResponsibilities);
-        var offsets = new double[_k];
-        for (int c = 0; c < _k; c++) offsets[c] = constant + _logDeterminants[c] + Math.Log(Weights[c]);
+        var offsets = new double[Components];
+        for (int c = 0; c < Components; c++) offsets[c] = constant + _logDeterminants[c] + LogWeight(c);
         for (int i = 0; i < n; i++)
         {
-            int row = i * _k;
+            int row = i * Components;
             double highest = double.NegativeInfinity;
-            for (int c = 0; c < _k; c++)
+            for (int c = 0; c < Components; c++)
             {
                 double value = offsets[c] - 0.5 * logResponsibilities[row + c];
                 logResponsibilities[row + c] = value;
@@ -110,14 +114,20 @@ internal sealed class GaussianMixtureParameters
             }
 
             double sum = 0.0;
-            for (int c = 0; c < _k; c++) sum += Math.Exp(logResponsibilities[row + c] - highest);
+            for (int c = 0; c < Components; c++) sum += Math.Exp(logResponsibilities[row + c] - highest);
             double logDensity = highest + Math.Log(sum);
             logDensities[i] = logDensity;
-            for (int c = 0; c < _k; c++) logResponsibilities[row + c] -= logDensity;
+            for (int c = 0; c < Components; c++) logResponsibilities[row + c] -= logDensity;
         }
 
         return logDensities;
     }
+
+    /// <summary>What a component adds to its log density in <see cref="Expect"/>: the logarithm of its weight.</summary>
+    protected virtual double LogWeight(int component) => Math.Log(Weights[component]);
+
+    /// <summary>The logarithm of the determinant of P for a component; see <see cref="FactorsOfInverse"/>.</summary>
+    protected double LogDeterminantOfFactor(int component) => _logDeterminants[component];
 
     /// <summary>
     /// The M step from the responsibilities [n, k]. The weights are the summed responsibilities, not yet divided by their
@@ -125,6 +135,14 @@ internal sealed class GaussianMixtureParameters
     /// </summary>
     public static GaussianMixtureParameters Maximize(
         double[] x, double[] responsibilities, int k, CovarianceType type, double regularization, Func<double[], double[]> toWeights)
+    {
+        var (totals, means, covariances) = Estimate(x, responsibilities, k, type, regularization);
+        return new GaussianMixtureParameters(type, toWeights(totals), means, covariances);
+    }
+
+    /// <summary>The summed responsibilities, weighted means and weighted covariances of the components.</summary>
+    public static (double[] Totals, double[] Means, double[] Covariances) Estimate(
+        double[] x, double[] responsibilities, int k, CovarianceType type, double regularization)
     {
         int n = responsibilities.Length / k;
         int d = x.Length / n;
@@ -193,8 +211,30 @@ internal sealed class GaussianMixtureParameters
             }
         }
 
-        return new GaussianMixtureParameters(type, toWeights(totals), means, covariances);
+        return (totals, means, covariances);
     }
+
+    /// <summary>The mean of each column.</summary>
+    public static double[] Mean(double[] x, int d)
+    {
+        var mean = new double[d];
+        for (int i = 0; i < x.Length; i++) mean[i % d] += x[i];
+        for (int j = 0; j < d; j++) mean[j] /= x.Length / d;
+        return mean;
+    }
+
+    /// <summary>The unbiased covariance of the data, in the shape one component has.</summary>
+    public static double[] Covariance(CovarianceType type, double[] x, int d)
+    {
+        int n = x.Length / d;
+        var matrix = Array.ConvertAll(Scatter(x, n, d, Mean(x, d), 0, null), value => value / (n - 1));
+        if (type is CovarianceType.Full or CovarianceType.Tied) return matrix;
+        var variances = Enumerable.Range(0, d).Select(j => matrix[j * d + j]).ToArray();
+        return type == CovarianceType.Diagonal ? variances : new[] { variances.Average() };
+    }
+
+    /// <summary>Whether each [d, d] block has a Cholesky factor.</summary>
+    public static bool ArePositiveDefinite(double[] matrices, int d) => TryCholesky(matrices, d, out _);
 
     /// <summary>
     /// Fills <paramref name="samples"/> [count, d], which holds standard normal draws, with draws from the components
@@ -202,47 +242,66 @@ internal sealed class GaussianMixtureParameters
     /// </summary>
     public void Shape(double[] samples, int[] components)
     {
-        var roots = _type is CovarianceType.Full or CovarianceType.Tied ? Cholesky(Covariances, _d) : Array.Empty<double>();
-        var drawn = new double[_d];
+        var roots = _type is CovarianceType.Full or CovarianceType.Tied ? Cholesky(Covariances, Features) : Array.Empty<double>();
+        var drawn = new double[Features];
         for (int i = 0; i < components.Length; i++)
         {
             int c = components[i];
-            Array.Copy(samples, i * _d, drawn, 0, _d);
-            for (int j = 0; j < _d; j++)
+            Array.Copy(samples, i * Features, drawn, 0, Features);
+            for (int j = 0; j < Features; j++)
             {
                 double value;
-                if (_type == CovarianceType.Diagonal) value = Math.Sqrt(Covariances[c * _d + j]) * drawn[j];
+                if (_type == CovarianceType.Diagonal) value = Math.Sqrt(Covariances[c * Features + j]) * drawn[j];
                 else if (_type == CovarianceType.Spherical) value = Math.Sqrt(Covariances[c]) * drawn[j];
                 else
                 {
                     value = 0.0;
-                    int root = (_type == CovarianceType.Full ? c * _d * _d : 0) + j * _d;
+                    int root = (_type == CovarianceType.Full ? c * Features * Features : 0) + j * Features;
                     for (int m = 0; m <= j; m++) value += roots[root + m] * drawn[m];
                 }
 
-                samples[i * _d + j] = Means[c * _d + j] + value;
+                samples[i * Features + j] = Means[c * Features + j] + value;
             }
         }
     }
 
+    /// <summary>
+    /// For diagonal covariances, the squared distance to the mean over the variance [rows, components, features].
+    /// </summary>
+    protected double[] StandardizedSquares(double[] x)
+    {
+        int n = x.Length / Features;
+        var squares = new double[n * Means.Length];
+        for (int i = 0; i < n; i++)
+        {
+            for (int m = 0; m < Means.Length; m++)
+            {
+                double standardized = (x[i * Features + m % Features] - Means[m]) * _factors[m];
+                squares[i * Means.Length + m] = standardized * standardized;
+            }
+        }
+
+        return squares;
+    }
+
     /// <summary>Squared Mahalanobis distances [n, k] of the rows to the components.</summary>
-    private void SquaredDistances(double[] x, int n, double[] distances)
+    protected void SquaredDistances(double[] x, int n, double[] distances)
     {
         if (_type is CovarianceType.Diagonal or CovarianceType.Spherical)
         {
             for (int i = 0; i < n; i++)
             {
-                for (int c = 0; c < _k; c++)
+                for (int c = 0; c < Components; c++)
                 {
                     double sum = 0.0;
-                    for (int j = 0; j < _d; j++)
+                    for (int j = 0; j < Features; j++)
                     {
-                        double difference = (x[i * _d + j] - Means[c * _d + j])
-                            * _factors[_type == CovarianceType.Diagonal ? c * _d + j : c];
+                        double difference = (x[i * Features + j] - Means[c * Features + j])
+                            * _factors[_type == CovarianceType.Diagonal ? c * Features + j : c];
                         sum += difference * difference;
                     }
 
-                    distances[i * _k + c] = sum;
+                    distances[i * Components + c] = sum;
                 }
             }
 
@@ -250,19 +309,19 @@ internal sealed class GaussianMixtureParameters
         }
 
         var engine = AiDotNetEngine.Current;
-        for (int c = 0; c < _k; c++)
+        for (int c = 0; c < Components; c++)
         {
             var centered = new double[x.Length];
-            for (int i = 0; i < centered.Length; i++) centered[i] = x[i] - Means[c * _d + i % _d];
-            var factor = new double[_d * _d];
-            Array.Copy(_factors, _type == CovarianceType.Full ? c * _d * _d : 0, factor, 0, factor.Length);
+            for (int i = 0; i < centered.Length; i++) centered[i] = x[i] - Means[c * Features + i % Features];
+            var factor = new double[Features * Features];
+            Array.Copy(_factors, _type == CovarianceType.Full ? c * Features * Features : 0, factor, 0, factor.Length);
             var whitened = engine.TensorMatMul(
-                new Tensor<double>(centered, new[] { n, _d }), new Tensor<double>(factor, new[] { _d, _d })).ToArray();
+                new Tensor<double>(centered, new[] { n, Features }), new Tensor<double>(factor, new[] { Features, Features })).ToArray();
             for (int i = 0; i < n; i++)
             {
                 double sum = 0.0;
-                for (int j = 0; j < _d; j++) sum += whitened[i * _d + j] * whitened[i * _d + j];
-                distances[i * _k + c] = sum;
+                for (int j = 0; j < Features; j++) sum += whitened[i * Features + j] * whitened[i * Features + j];
+                distances[i * Components + c] = sum;
             }
         }
     }
@@ -325,13 +384,13 @@ internal sealed class GaussianMixtureParameters
     private double LogDeterminant(int c)
     {
         double sum = 0.0;
-        for (int j = 0; j < _d; j++)
+        for (int j = 0; j < Features; j++)
         {
             sum += Math.Log(_type switch
             {
-                CovarianceType.Full => _factors[c * _d * _d + j * _d + j],
-                CovarianceType.Tied => _factors[j * _d + j],
-                CovarianceType.Diagonal => _factors[c * _d + j],
+                CovarianceType.Full => _factors[c * Features * Features + j * Features + j],
+                CovarianceType.Tied => _factors[j * Features + j],
+                CovarianceType.Diagonal => _factors[c * Features + j],
                 _ => _factors[c]
             });
         }
@@ -369,8 +428,11 @@ internal sealed class GaussianMixtureParameters
 
     /// <summary>The lower Cholesky factor of each [d, d] block.</summary>
     private static double[] Cholesky(double[] matrices, int d)
+        => TryCholesky(matrices, d, out var lower) ? lower : throw new InvalidOperationException(IllDefined);
+
+    private static bool TryCholesky(double[] matrices, int d, out double[] lower)
     {
-        var lower = new double[matrices.Length];
+        lower = new double[matrices.Length];
         for (int offset = 0; offset < matrices.Length; offset += d * d)
         {
             for (int i = 0; i < d; i++)
@@ -385,12 +447,12 @@ internal sealed class GaussianMixtureParameters
                         continue;
                     }
 
-                    if (!(value > 0.0) || double.IsInfinity(value)) throw new InvalidOperationException(IllDefined);
+                    if (!(value > 0.0) || double.IsInfinity(value)) return false;
                     lower[offset + i * d + i] = Math.Sqrt(value);
                 }
             }
         }
 
-        return lower;
+        return true;
     }
 }

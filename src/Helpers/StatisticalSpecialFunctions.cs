@@ -50,6 +50,18 @@ internal static class StatisticalSpecialFunctions
         return HalfLogTwoPi + (x + 0.5) * Math.Log(t) - t + Math.Log(a);
     }
 
+    /// <summary>The derivative of log Γ(x) for x &gt; 0: the recurrence up to 10, then the asymptotic series.</summary>
+    public static double Digamma(double x)
+    {
+        if (!(x > 0.0)) return double.NaN;
+        double shift = 0.0;
+        for (; x < 10.0; x += 1.0) shift -= 1.0 / x;
+        double square = 1.0 / (x * x);
+        double series = square * (1.0 / 12 - square * (1.0 / 120 - square * (1.0 / 252 - square * (1.0 / 240
+            - square * (1.0 / 132 - square * (691.0 / 32760 - square / 12))))));
+        return shift + Math.Log(x) - 0.5 / x - series;
+    }
+
     /// <summary>log B(a, b).</summary>
     public static double LogBeta(double a, double b)
     {
