@@ -30061,5 +30061,17 @@ override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.Res
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.get -> double
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointDirectory.get -> string?
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointDirectory.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointFrequency.get -> int
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.CheckpointFrequency.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OutputDimension.get -> int?
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.OutputDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveCheckpoints.get -> bool
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveCheckpoints.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveOnlyBestCheckpoint.get -> bool
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.SaveOnlyBestCheckpoint.set -> void
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.get -> AiDotNet.Enums.TeacherModelType
+*REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void

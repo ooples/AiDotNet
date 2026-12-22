@@ -19,7 +19,7 @@ namespace AiDotNet.Models.Options;
 /// <code>
 /// var options = new KnowledgeDistillationOptions&lt;double, Vector&lt;double&gt;, Vector&lt;double&gt;&gt;
 /// {
-///     TeacherModelType = TeacherModelType.NeuralNetwork,
+///     Teacher = teacher,  // the trained model to learn from
 ///     Strategy = null,    // null =&gt; response-based (standard Hinton) default
 ///     Temperature = 3.0,  // Soft predictions
 ///     Alpha = 0.3,        // 30% hard labels, 70% teacher
@@ -28,26 +28,16 @@ namespace AiDotNet.Models.Options;
 /// };
 /// </code>
 /// </para>
+/// <para>To save checkpoints while distilling, use the builder's <c>ConfigureCheckpointManager</c> and
+/// <c>ConfigureAutoCheckpointing</c>.</para>
 /// </remarks>
 public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
 {
     /// <summary>
-    /// Gets or sets the type of teacher model to use.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The teacher is the "expert" model. Choose:
-    /// - NeuralNetwork: Standard pre-trained model
-    /// - Ensemble: Multiple teachers for better knowledge
-    /// - Self: Model teaches itself (no separate teacher needed)</para>
-    /// </remarks>
-    public TeacherModelType TeacherModelType { get; set; } = TeacherModelType.NeuralNetwork;
-
-    /// <summary>
     /// Gets or sets the teacher model instance (if using pre-instantiated teacher).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.
-    /// If null, one will be created based on TeacherModelType.</para>
+    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.</para>
     /// </remarks>
     public ITeacherModel<TInput, TOutput>? Teacher { get; set; }
 
@@ -55,6 +45,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets multiple teacher models (for ensemble distillation).
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The student learns from the <see cref="EnsembleWeights"/>-weighted average of the teachers' logits. Its softmax is
+    /// the normalized weighted geometric mean of the teachers' predictions, one of the two combinations Hinton et al.
+    /// (2015) use: "an arithmetic or geometric mean of their individual predictive distributions as the soft targets".
+    /// Cannot be combined with another teacher source.
+    /// </para>
     /// <para><b>For Ensemble Distillation:</b> Provide multiple teacher models.
     /// They will be automatically combined into an ensemble.</para>
     /// </remarks>
@@ -121,7 +117,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets ensemble weights (if using multiple teachers).
     /// </summary>
     /// <remarks>
-    /// <para>Optional weights for each teacher. Must sum to 1.0.
+    /// <para>Optional weights for each of the <see cref="Teachers"/>, between 0 and 1. Must sum to 1.0.
     /// If null, uniform weights are used.</para>
     /// </remarks>
     public Vector<double>? EnsembleWeights { get; set; }
@@ -269,6 +265,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether to use label smoothing.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Applies to the hard-label term of the training loss only: a label <c>y</c> over <c>K</c> classes becomes
+    /// <c>(1 - e) y + e / K</c> with <c>e</c> the <see cref="LabelSmoothingFactor"/> (Szegedy et al. 2016). It has no effect
+    /// when <see cref="Alpha"/> gives that term no weight. Validation reads the labels as they are. Class-index labels are
+    /// expanded to one row of <c>K</c> values each, which costs memory for a large vocabulary. Privileged distillation
+    /// refuses it.
+    /// </para>
     /// <para><b>For Beginners:</b> Label smoothing softens hard labels slightly,
     /// which can improve generalization. Usually not needed with distillation.</para>
     /// </remarks>
@@ -448,48 +451,6 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     private double _earlyStoppingMinDelta = 0.001;
 
     /// <summary>
-    /// Gets or sets whether to save checkpoints during training.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Production:</b> Saves best model automatically.
-    /// Essential for long-running training and recovery from failures.</para>
-    /// </remarks>
-    public bool SaveCheckpoints { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets checkpoint directory path (if checkpoints are enabled).
-    /// </summary>
-    /// <remarks>
-    /// <para>If null, uses "./checkpoints" by default.</para>
-    /// </remarks>
-    public string? CheckpointDirectory { get; set; }
-
-    /// <summary>
-    /// Gets or sets checkpoint frequency (save every N epochs).
-    /// </summary>
-    /// <remarks>
-    /// <para>Set to 1 to save after every epoch. Higher values save less frequently.</para>
-    /// </remarks>
-    public int CheckpointFrequency { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets whether to only save the best model checkpoint.
-    /// </summary>
-    /// <remarks>
-    /// <para>If true, only keeps the checkpoint with best validation loss.
-    /// If false, keeps all checkpoints.</para>
-    /// </remarks>
-    public bool SaveOnlyBestCheckpoint { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets output dimension for models (if not inferrable from teacher).
-    /// </summary>
-    /// <remarks>
-    /// <para>Usually inferred automatically. Set manually if needed.</para>
-    /// </remarks>
-    public int? OutputDimension { get; set; }
-
-    /// <summary>
     /// Gets or sets the number of multi-token prediction (MTP) lookahead steps <c>D</c> trained on the student during
     /// distillation (default <c>0</c> = off).
     /// </summary>
@@ -540,11 +501,28 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             && (SparseTeacherForward is not null || TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null))
             throw new ArgumentException(
                 "PrivilegedTeacher cannot be combined with another teacher source; set only one teacher.", nameof(PrivilegedTeacher));
+        if (Teachers is not null && (TeacherForward is not null || TeacherModel is not null || Teacher is not null))
+            throw new ArgumentException(
+                "Teachers cannot be combined with TeacherForward, TeacherModel or Teacher; set only one teacher source.", nameof(Teachers));
+        if (Teachers is { Length: 0 })
+            throw new ArgumentException("Teachers must hold at least one teacher.", nameof(Teachers));
+        if (EnsembleWeights is not null && Teachers is null)
+            throw new ArgumentException("EnsembleWeights weighs the teachers of an ensemble; set Teachers.", nameof(EnsembleWeights));
         if (SparseTeacherForward is null) return;
         if (TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null)
             throw new ArgumentException(
                 "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
                 nameof(SparseTeacherForward));
+    }
+
+    /// <summary>The smoothing the hard-label loss uses: <see cref="LabelSmoothingFactor"/> when on, otherwise 0.</summary>
+    internal double ResolveLabelSmoothing()
+    {
+        if (!UseLabelSmoothing) return 0.0;
+        // Written so that NaN fails.
+        return LabelSmoothingFactor >= 0.0 && LabelSmoothingFactor <= 1.0
+            ? LabelSmoothingFactor
+            : throw new ArgumentException("LabelSmoothingFactor must be between 0 and 1", nameof(LabelSmoothingFactor));
     }
 
     /// <summary>
