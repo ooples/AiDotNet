@@ -104,9 +104,9 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     private readonly Random _lossRandom;
     // Retained verbatim (including null) so ClonePlanGenerator passes null on default-objective clones rather than
     // NeuralNetworkBase.LossFunction's non-null fallback, keeping _usesSetPredictionLoss true across clones.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     // True when no loss function was supplied: training then uses the paper's set-prediction loss.
-    private readonly bool _usesSetPredictionLoss;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     #endregion
 
     #region Properties
@@ -154,7 +154,6 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
         (_decoderShape, _semanticShape, _lossSettings, _lossRandom) = DecoderSettings(_options, _pixelDim);
         (_backboneConfiguration, _channelDims, _pixelDecoderShape) = ArchitectureSettings(_options, _channels);
         _lossFunction = lossFunction;
-        _usesSetPredictionLoss = lossFunction is null;
         InitializeLayers();
     }
 
@@ -215,6 +214,10 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>
     /// Trains with kMaX-DeepLab's loss (Hungarian matching, PQ-style loss, mask-ID cross-entropy, pixel-wise instance
