@@ -343,6 +343,10 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     private int _tapeStep;
 
     /// <inheritdoc />
+    /// <remarks>Rprop has no formula of the step count.</remarks>
+    private protected override bool CountsStepsPerParameter => false;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         PrepareTapeState(context);

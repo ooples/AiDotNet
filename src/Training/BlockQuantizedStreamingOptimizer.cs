@@ -70,6 +70,12 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
     protected readonly bool UseBf16Moments;
     /// <summary>Parameters shorter than this keep FP32 moments (bitsandbytes' <c>min_8bit_size</c>); 0 quantizes all.</summary>
     protected readonly int Min8BitSize;
+    private readonly StreamingParameterSteps<T> _parameterSteps = new();
+
+    /// <summary>
+    /// The number of updates the parameter being updated has taken, this one included. Bias correction uses it, as
+    /// torch.optim does: a step that brought a parameter no gradient does not count for that parameter.
+    /// </summary>
     protected int Step { get; private set; }
     protected double LearningRate { get; private set; }
 
@@ -130,6 +136,8 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
         }
     }
 
+    /// <summary>Stages the gradient for <see cref="EndStep"/> when staging is active; otherwise the update runs now, and
+    /// <see cref="Step"/> becomes this parameter's update number.</summary>
     protected bool TryStageIfActive(Tensor<T> param, Tensor<T> grad)
     {
         if (!_flushingStagedEndStep && _stagedBuffer is { IsStagedActive: true } staged)
@@ -137,6 +145,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
             staged.Stage(param, grad);
             return true;
         }
+        Step = _parameterSteps.UpdateNumber(param);
         return false;
     }
 
@@ -144,7 +153,7 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
 
     public void BeginStep()
     {
-        Step++;
+        _parameterSteps.BeginStep();
         _stagedBuffer?.ResetStep();
         if (_stepParameters is not null)
         {
@@ -222,13 +231,13 @@ internal abstract class BlockQuantizedStreamingOptimizer<T>
             return;
         }
 
-        if (TryApplyBatchOnGpu(parameters, gradients))
-            return;
-
-        for (int i = 0; i < count; i++)
+        // Each call takes one Step, so a batch whose parameters were updated different numbers of times is split.
+        _parameterSteps.ForEachUpdateNumber(parameters, gradients, (step, groupParameters, groupGradients) =>
         {
-            Apply(parameters[i], gradients[i]);
-        }
+            Step = step;
+            if (TryApplyBatchOnGpu(groupParameters, groupGradients)) return;
+            for (int i = 0; i < groupParameters.Count; i++) Apply(groupParameters[i], groupGradients[i]);
+        });
     }
 
     /// <summary>
