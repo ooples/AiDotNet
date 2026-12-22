@@ -151,7 +151,7 @@ internal sealed class VevoAutoregressive<T>
         Network = new LlamaNetwork<T>(engine, layers, new LlamaConfiguration
         {
             VocabSize = inputVocabulary + outputVocabulary + 20, Hidden = hidden, Intermediate = intermediate, Layers = depth, Heads = heads,
-            KeyValueHeads = heads, RmsEpsilon = 1e-6, RopeTheta = 10000,
+            KeyValueHeads = heads, RmsEpsilon = 1e-6, RopeTheta = 10000, PaddingToken = inputVocabulary + outputVocabulary,
         });
         Network.InitializeLikeReference(random);
     }

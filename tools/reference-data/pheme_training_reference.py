@@ -9,6 +9,8 @@ Three updates of each of Pheme's two networks, in float64 on the CPU with dropou
   torch.randint, so the module's own code turns them into a mask.
 The warm-up is 2 steps, so the first update has rate 0, the second half the peak and the third the peak.
 
+start: how the two trainers build their networks (_weight_start.py); the speaker encoder and the codec are pretrained and frozen.
+
 Stored: the text network's logits, each network's first loss and gradients, then for each update its loss and every tensor's change divided by the
 peak rate (as _fixture.digest). A tensor that a step does not use has no gradient and must not move, not even by weight
 decay.
@@ -36,6 +38,7 @@ from safetensors.torch import load as load_safetensors
 from safetensors.torch import save as save_safetensors
 
 import _fixture
+import _weight_start
 import pheme_s2a_reference as base
 
 FIXTURE = "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/pheme_training_reference.json"
@@ -192,12 +195,25 @@ class Draws:
         return torch.tensor(values, dtype=torch.float64).reshape(size)
 
 
+def acoustic_network(pheme):
+    hp = argparse.Namespace(**base.HP, label_smoothing=0.0, pretrained_path=None, only_inference=False, lr=PEAK, adam_beta1=0.9,
+                            adam_beta2=0.98, training_step=TOTAL, warmup_step=WARMUP, optim_flat_percent=0.0, first_n_lvls=7)
+    return pheme.s2a.Pheme(hp)
+
+
+def starts(pheme, vocabulary):
+    def build():
+        return {**_weight_start.weights_of(text_network(pheme, vocabulary)[0], "t."),
+                **_weight_start.weights_of(acoustic_network(pheme), "a.")}
+
+    return {"source": "official", "code": "PolyAI-LDN/pheme 3a520340: T2S (train_t2s.py) and Pheme (train_s2a.py), built without a checkpoint",
+            "weights": _weight_start.collect(build, 200)}
+
+
 def train_acoustic(pheme, folder, values, speaker, state):
     batch = acoustic_batch(pheme, folder, values, speaker)
     batch["speaker"] = batch["speaker"].double()
-    hp = argparse.Namespace(**base.HP, label_smoothing=0.0, pretrained_path=None, only_inference=False, lr=PEAK, adam_beta1=0.9,
-                            adam_beta2=0.98, training_step=TOTAL, warmup_step=WARMUP, optim_flat_percent=0.0, first_n_lvls=7)
-    model = pheme.s2a.Pheme(hp)
+    model = acoustic_network(pheme)
     for module in model.modules():
         if hasattr(module, "flash"):
             module.flash = False
@@ -237,9 +253,9 @@ def main():
     values, speaker = codes()
     acoustic_state = {k: v.double() for k, v in load_safetensors(base64.b64decode(_fixture.load(base.FIXTURE)["safetensors_base64"])).items()}
     with tempfile.TemporaryDirectory() as folder:
+        _, vocabulary = text_item(pheme, folder, values[:, 0])
         if args.write:
             torch.manual_seed(2401)
-            _, vocabulary = text_item(pheme, folder, values[:, 0])
             network, _ = text_network(pheme, vocabulary)
             text_state = {n: v.float().contiguous() for n, v in _fixture.shifted(
                 {n: p.detach() for n, p in network.named_parameters()}).items()}
@@ -250,7 +266,8 @@ def main():
         data = {"codes": values.tolist(), "phonemes": PHONEMES, "speaker": [float(v) for v in speaker], "peak": PEAK, "warmup": WARMUP,
                 "total": TOTAL, "script": SCRIPT, "uniforms": UNIFORMS, "text_safetensors_base64": encoded,
                 "text": train_text(pheme, folder, values[:, 0], text_state),
-                "acoustic": train_acoustic(pheme, os.path.join(folder, "s2a"), values, speaker, acoustic_state)}
+                "acoustic": train_acoustic(pheme, os.path.join(folder, "s2a"), values, speaker, acoustic_state),
+                "start": starts(pheme, vocabulary)}
     if args.write:
         _fixture.save(FIXTURE, data, __file__)
         print("wrote " + FIXTURE)

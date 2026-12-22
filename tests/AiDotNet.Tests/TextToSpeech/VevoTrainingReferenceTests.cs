@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tests.ModelDone;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
@@ -29,6 +31,28 @@ public class VevoTrainingReferenceTests
         Compare(evidence, VevoStage.ContentToContentStyle, "ar_vc");
         Compare(evidence, VevoStage.Acoustic, "fmt");
         evidence.Complete();
+    }
+
+    [Fact(Timeout = 600000)]
+    [Trait("Category", "ModelDone")]
+    public async Task Weights_StartAsTheReleasedTrainersStartThem()
+    {
+        await Task.Yield();
+        var released = Fixture(Folder + "vevo_reference.json");
+        static IReadOnlyList<Tensor<double>> Weights(Vevo<double> model) =>
+            AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.LayersIncludingComponents()).ToList();
+        ModelDoneEvidence.Start(GetType(), typeof(Vevo<>), Folder + "vevo_training_reference.json",
+            seed =>
+            {
+                using var model = new Vevo<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+                    NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1) { RandomSeed = seed }, VevoPaperTests.Options());
+                return Weights(model);
+            },
+            tags =>
+            {
+                using var model = VevoPaperTests.Load(released, VevoPaperTests.Options(), change: (key, values) => tags(key) ?? values);
+                return Weights(model);
+            });
     }
 
     private static void Compare(ModelDoneEvidence evidence, VevoStage stage, string network)

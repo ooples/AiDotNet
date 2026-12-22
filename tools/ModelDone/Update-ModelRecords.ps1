@@ -3,7 +3,7 @@
     Builds the "done" record of every recorded model from one test run, and fails when a committed record differs.
 
 .DESCRIPTION
-    verification/<model>.json says which of the first seven points of the definition of done (issue #3182) are proven for a
+    verification/<model>.json says which of the eight points of the definition of done (issue #3182) are proven for a
     model and by which test. Nobody writes one by hand: this script builds it from what a run left behind, so a record
     that claims more than the run shows differs from the rebuilt one and fails.
 
@@ -42,11 +42,12 @@ $recordFolder = 'verification'
 $speedRepository = 'ooples/AiDotNet'
 $speedWorkflow = "$speedRepository/.github/workflows/speed-receipts.yml"
 $speedGpu = 'NVIDIA GeForce RTX 3090 Ti'
-$points = 'output', 'trainingStep', 'options', 'features', 'builder', 'speed', 'lists'
+$points = 'output', 'trainingStep', 'options', 'features', 'builder', 'speed', 'lists', 'start'
 # What a measurement of the point has to cover. A model without gradients compares its fitted state instead.
 $required = @{
     output       = @(, @('output'))
     trainingStep = @(@('loss', 'gradients', 'weights'), @('fittedState', 'predictions'))
+    start        = @(, @('weights'))
     builder      = @(, @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad'))
 }
 # Strongest first; a model is only as verified as its weakest comparison.
@@ -115,6 +116,16 @@ function Get-MeasuredPoint([string] $Point, [object[]] $Evidence) {
             $path = if ($fixture) { Join-Path $Repository $fixture } else { '' }
             if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { $missing.Add("$($row.test) names no committed fixture"); continue }
             if ((Get-TextHash $path) -cne (Get-Field $row 'fixtureSha256')) { $missing.Add("$fixture is not the file $($row.test) read"); continue }
+            if ($Point -ceq 'start') {
+                # The fixture, not the test, says who states the start.
+                $start = Get-Field ([IO.File]::ReadAllText($path) | ConvertFrom-Json) 'start'
+                $source = if ($null -ne $start) { Get-Field $start 'source' } else { $null }
+                if ($source -cne (Get-Field $row 'startSource') -or $kind -cne @{ official = 'official'; paper = 'paper'; assumed = 'approximation' }["$source"]) {
+                    $missing.Add("$($row.test) claims another source of the start than $fixture"); continue
+                }
+                if ($source -ceq 'assumed') { $missing.Add("the start is assumed: $(Get-Field $start 'reason')") }
+                elseif (-not (Get-Field $start 'code')) { $missing.Add("$fixture does not say where the start is stated") }
+            }
             $fixtures[$fixture] = [ordered]@{ path = $fixture; sha256 = $row.fixtureSha256; referenceKind = $kind }
         }
         foreach ($quantity in @($row.quantities)) { [void] $covered.Add($quantity) }
@@ -225,11 +236,12 @@ function Get-Record([string] $Model) {
         builder      = Get-MeasuredPoint 'builder' $evidence
         speed        = Get-SpeedPoint $Model
         lists        = Get-ListPoint $Model $inventory
+        start        = Get-MeasuredPoint 'start' $evidence
     }
     $done = @($points | Where-Object { -not $result[$_].proven }).Count -eq 0
     $status = 'NotYetVerified'
     if ($done) {
-        $used = @(@($result.output.fixtures) + @($result.trainingStep.fixtures) | ForEach-Object { $kinds.IndexOf($_.referenceKind) })
+        $used = @(@($result.output.fixtures) + @($result.trainingStep.fixtures) + @($result.start.fixtures) | ForEach-Object { $kinds.IndexOf($_.referenceKind) })
         $status = $statusOf[$kinds[($used | Measure-Object -Maximum).Maximum]]
     }
     return [ordered]@{ model = $Model; status = $status; done = $done; points = $result }

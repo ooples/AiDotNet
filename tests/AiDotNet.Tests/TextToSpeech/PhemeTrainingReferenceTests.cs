@@ -22,12 +22,12 @@ public class PhemeTrainingReferenceTests
     private const string Folder = "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/";
 
     /// <summary>A model of the fixtures' sizes, without dropout.</summary>
-    private static Pheme<double> Model(JObject reference)
+    private static Pheme<double> Model(JObject reference, int seed = 7)
     {
         var config = At(At(reference, "text"), "config");
         int warmup = (int)At(reference, "warmup"), total = (int)At(reference, "total");
         return new Pheme<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            inputSize: 1, outputSize: 1) { RandomSeed = 7 }, new PhemeOptions
+            inputSize: 1, outputSize: 1) { RandomSeed = seed }, new PhemeOptions
         {
             TextModelDim = (int)At(config, "d_model"), TextFeedForwardDim = (int)At(config, "d_ff"), TextKeyValueDim = (int)At(config, "d_kv"),
             NumHeads = (int)At(config, "num_heads"), NumEncoderLayers = (int)At(config, "num_layers"),
@@ -39,6 +39,38 @@ public class PhemeTrainingReferenceTests
                 Filters = 4, Dimension = 8, SemanticDimension = 6, LstmLayers = 1, NumQuantizers = 3, CodebookSize = 16, TargetBandwidthKbps = 0.6,
             },
         });
+    }
+
+    /// <summary>The two networks Pheme trains. Its speaker encoder and codec are pretrained and frozen.</summary>
+    [Fact(Timeout = 600000)]
+    [Trait("Category", "ModelDone")]
+    public async Task Weights_StartAsTheReleasedTrainersStartThem()
+    {
+        await Task.Yield();
+        var reference = Fixture(Folder + "pheme_training_reference.json");
+        var released = Fixture(Folder + "pheme_s2a_reference.json");
+        static IReadOnlyList<Tensor<double>> Trained(Pheme<double> model)
+        {
+            static IEnumerable<Tensor<double>> Weights(IEnumerable<ILayer<double>> layers) =>
+                AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(layers.ToList());
+            var pretrained = new HashSet<Tensor<double>>(Weights(model.SpeakerEncoderLayers.Append(Assert.IsType<AudioCodecLayer<double>>(model.CodecLayer))),
+                AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+            return Weights(model.LayersIncludingComponents()).Where(weight => !pretrained.Contains(weight)).ToList();
+        }
+
+        ModelDoneEvidence.Start(GetType(), typeof(Pheme<>), Folder + "pheme_training_reference.json",
+            seed =>
+            {
+                using var model = Model(reference, seed);
+                return Trained(model);
+            },
+            tags =>
+            {
+                using var model = Model(reference);
+                Safetensors(Replaced(At(reference, "text_safetensors_base64"), name => tags("t." + name)), model.LoadTextToSemanticWeights);
+                Safetensors(Replaced(At(released, "safetensors_base64"), name => tags("a." + name)), model.LoadSemanticToAcousticWeights);
+                return Trained(model);
+            });
     }
 
     [Fact(Timeout = 600000)]

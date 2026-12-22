@@ -21,6 +21,21 @@ Each model that is being verified has a record in `verification/`. The record sa
 only when all eight are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
 the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
 
+## Starting weights
+
+The other comparisons load equal weights into both models, so they do not show how a new model starts. Point 8 does. The
+official training code builds its model many times; the fixture stores each weight's fixed value, or the mean, scale and kind
+(uniform or normal) of its draws. A test builds our model with several seeds and compares. The allowed difference is five
+standard errors for the number of values drawn, and the weights that share a rule are judged together over enough seeds to know
+their scale to 2.5 percent. Biases, embeddings and normalisation layers count like any other weight.
+
+Weights that the official training loads from another checkpoint and freezes have no start of their own; the fixture lists them.
+Only the default start is compared, so options may offer others.
+
+A fixture names the source of the start. `official` is the training code, including the defaults of its framework. `paper` means
+that only the paper states it. With `assumed`, neither does: the point stays open, the model stays `NotYetVerified`, and the
+record gives the reason.
+
 ## Speed
 
 A model is fast enough when training and inference take no longer than the fastest compiled PyTorch configuration on the same
@@ -50,9 +65,7 @@ compares a run with the results of the last merged pull request.
 
 ## What a reviewer still has to check
 
-Point 8, the starting weights, has no check yet, and the records do not list it. The other checks compare models with equal
-weights, so they do not show that a new model starts training as the official one does. Until the check exists, a reviewer must
-not accept a model as done. A model whose official start is unknown will stay `NotYetVerified`, with the reason in its record.
+CI cannot tell whether a start called `official` in a fixture really comes from the official training code.
 
 CI cannot tell whether a test asks the right question, whether the reference is the right version of the official code, or
 whether a change to the test harness weakens it (`tests/AiDotNet.Tests/ModelDone/`).

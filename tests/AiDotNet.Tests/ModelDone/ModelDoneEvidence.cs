@@ -24,6 +24,9 @@ public enum ModelDonePoint
 
     /// <summary>The model trains, predicts, saves, loads and clones through <c>AiModelBuilder</c>.</summary>
     Builder,
+
+    /// <summary>An untrained model's weights start as the official training code starts them.</summary>
+    Start,
 }
 
 /// <summary>Where a reference value comes from, strongest first.</summary>
@@ -61,6 +64,7 @@ public sealed class ModelDoneEvidence
     private readonly string? _fixture;
     private readonly SortedSet<string> _quantities = new(StringComparer.Ordinal);
     private readonly List<string> _failures = new();
+    private (string Source, string Stated)? _start;
 
     /// <summary>Starts a measurement against stored reference values.</summary>
     /// <param name="testClass">The test class; use <c>GetType()</c>.</param>
@@ -80,6 +84,30 @@ public sealed class ModelDoneEvidence
         _kind = kind;
         _fixture = fixture;
         _test = $"{testClass.FullName}.{test}";
+    }
+
+    /// <summary>Measures how a model's weights start. The fixture's <c>start</c> says who states the start: <c>official</c> (the
+    /// training code, named in <c>code</c>), <c>paper</c>, or <c>assumed</c> with a <c>reason</c>, which leaves the point open.</summary>
+    internal static void Start(Type testClass, Type model, string fixture, Func<int, IReadOnlyList<Tensor<double>>> build,
+        Func<Func<string, double[]?>, IReadOnlyList<Tensor<double>>> load, [CallerMemberName] string test = "")
+    {
+        var start = (JObject)TrainingStepComparison.At(TrainingStepComparison.Fixture(fixture), "start");
+        string source = TrainingStepComparison.At(start, "source").ToString();
+        var kind = source switch
+        {
+            "official" => ModelReferenceKind.Official,
+            "paper" => ModelReferenceKind.Paper,
+            "assumed" => ModelReferenceKind.Approximation,
+            _ => throw new InvalidDataException($"{fixture}: unknown source '{source}' of the start."),
+        };
+        string stated = TrainingStepComparison.At(start, source == "assumed" ? "reason" : "code").ToString();
+        if (string.IsNullOrWhiteSpace(stated)) throw new InvalidDataException($"{fixture}: the start does not say where it is stated.");
+        var evidence = new ModelDoneEvidence(testClass, model, ModelDonePoint.Start, kind, fixture, test) { _start = (source, stated) };
+        var comparison = new WeightStartComparison(start);
+        comparison.Run(build, load);
+        evidence._quantities.Add("weights");
+        evidence._failures.AddRange(comparison.Failures);
+        evidence.Complete();
     }
 
     /// <summary>What did not match so far.</summary>
@@ -143,6 +171,12 @@ public sealed class ModelDoneEvidence
         {
             line["fixture"] = _fixture;
             line["fixtureSha256"] = Hash(_fixture);
+        }
+
+        if (_start is { } start)
+        {
+            line["startSource"] = start.Source;
+            line["startStated"] = start.Stated;
         }
 
         PaperFidelityResultLog.Write(line.ToString(Formatting.None));

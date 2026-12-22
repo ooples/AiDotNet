@@ -214,4 +214,27 @@ internal sealed class TrainingStepComparison
             File.Delete(path);
         }
     }
+
+    /// <summary>The same safetensors file with other values: those of <paramref name="values"/>, or the file's own where it
+    /// gives null.</summary>
+    public static string Replaced(JToken encoded, Func<string, double[]?> values)
+    {
+        var bytes = Convert.FromBase64String(encoded.ToString());
+        int header = checked((int)BitConverter.ToInt64(bytes, 0));
+        foreach (var tensor in JObject.Parse(System.Text.Encoding.UTF8.GetString(bytes, 8, header)).Properties())
+        {
+            if (tensor.Name == "__metadata__" || values(tensor.Name) is not { } replacement) continue;
+            bool wide = At(tensor.Value, "dtype").ToString() == "F64";
+            if (!wide && At(tensor.Value, "dtype").ToString() != "F32") throw new NotSupportedException($"{tensor.Name}: only F32 and F64.");
+            var span = Ints(At(tensor.Value, "data_offsets"));
+            if (replacement.Length * (wide ? 8 : 4) != span[1] - span[0]) throw new ArgumentException($"{tensor.Name} has another size.", nameof(values));
+            for (int i = 0; i < replacement.Length; i++)
+            {
+                var value = wide ? BitConverter.GetBytes(replacement[i]) : BitConverter.GetBytes((float)replacement[i]);
+                value.CopyTo(bytes, 8 + header + span[0] + i * value.Length);
+            }
+        }
+
+        return Convert.ToBase64String(bytes);
+    }
 }

@@ -32,6 +32,9 @@ internal enum LlamaLoraTargets
 /// <summary>The shape of a LLaMA decoder; the defaults are LLaMA 2 7B (Vicuna-7B v1.5).</summary>
 internal sealed record LlamaConfiguration
 {
+    /// <summary>The padding token, whose embedding starts at zero (null: none).</summary>
+    public int? PaddingToken { get; init; }
+
     /// <summary>Token vocabulary; 0 builds no token table and no <c>lm_head</c>, a bare <c>LlamaModel</c> whose input
     /// embeddings come from elsewhere.</summary>
     public int VocabSize { get; init; } = 32000;
@@ -751,6 +754,9 @@ internal sealed class LlamaNetwork<T>
             }
             bool norm = name.EndsWith("layernorm.weight", StringComparison.Ordinal) || name.EndsWith("norm.weight", StringComparison.Ordinal);
             for (int i = 0; i < values.Length; i++) values[i] = norm ? 1.0 : 0.02 * Normal();
+            if (Configuration.PaddingToken is not { } padding || !name.EndsWith("embed_tokens.weight", StringComparison.Ordinal)) return;
+            for (int i = 0; i < values.Length; i++)
+                if ((offset + i) / shape[1] == padding) values[i] = 0;
         }));
     }
 }

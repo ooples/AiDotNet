@@ -142,6 +142,17 @@ def greedy(ar):
     return ar
 
 
+def trained_networks():
+    """The networks Vevo trains, as the release's classes start them."""
+    ar_tts = AutoregressiveTransformer(input_vocab_size=TTS_VOCAB, output_vocab_size=CODES, hidden_size=16, intermediate_size=32,
+                                       num_hidden_layers=2, num_attention_heads=2)
+    ar_vc = AutoregressiveTransformer(input_vocab_size=TTS_VOCAB + CONTENT_CODES, output_vocab_size=CODES, hidden_size=16,
+                                      intermediate_size=24, num_hidden_layers=2, num_attention_heads=2)
+    fmt = FlowMatchingTransformer(mel_dim=MEL["num_mels"], hidden_size=16, num_layers=2, num_heads=2, cfg_scale=0.2, cond_codebook_size=CODES,
+                                  sigma=1e-5, time_scheduler="cos")
+    return ar_tts, ar_vc, fmt
+
+
 def networks():
     """The release's classes at the fixture's sizes, filled with the closed-form weights, in evaluation mode."""
     h = HUBERT
@@ -159,12 +170,7 @@ def networks():
                            code_dim=h["dim"], codebook_num=1, codebook_size=CONTENT_CODES)
     fill(content, buffers=("embed",))
     content.quantizer.initial()
-    ar_tts = AutoregressiveTransformer(input_vocab_size=TTS_VOCAB, output_vocab_size=CODES, hidden_size=16, intermediate_size=32,
-                                       num_hidden_layers=2, num_attention_heads=2)
-    ar_vc = AutoregressiveTransformer(input_vocab_size=TTS_VOCAB + CONTENT_CODES, output_vocab_size=CODES, hidden_size=16,
-                                      intermediate_size=24, num_hidden_layers=2, num_attention_heads=2)
-    fmt = FlowMatchingTransformer(mel_dim=MEL["num_mels"], hidden_size=16, num_layers=2, num_heads=2, cfg_scale=0.2, cond_codebook_size=CODES,
-                                  sigma=1e-5, time_scheduler="cos")
+    ar_tts, ar_vc, fmt = trained_networks()
     vocos = Vocos(input_channels=MEL["num_mels"], dim=16, intermediate_dim=32, num_layers=2, n_fft=64, hop_size=30, padding="same")
     for m in (ar_tts, ar_vc, fmt, vocos):
         fill(m)

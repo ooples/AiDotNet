@@ -16,7 +16,7 @@ Differences from the released code: .float() keeps float64 values in float64 (th
 otherwise). Not covered: VCEmiliaDataset's reading, padding and resampling of audio files.
 
 Stored per network: the first step's gradients before clipping, their norm, each update's loss and every tensor's change
-divided by the peak rate (as _fixture.digest).
+divided by the peak rate (as _fixture.digest). start: how the three networks start (_weight_start.py).
 
 Usage: AMPHION=<checkout> python vevo_training_reference.py [--write]; needs vevo_reference.py's packages and accelerate.
 """
@@ -33,6 +33,7 @@ import torch
 import torchaudio
 
 import _fixture
+import _weight_start
 import vevo_reference as base
 
 FIXTURE = "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_training_reference.json"
@@ -140,6 +141,19 @@ def train(network, model, networks, mel_model, batch, trainers, statistics):
 CODE_FRAMES = [0]
 
 
+def starts(shapes):
+    """How the three networks start: the trainers build them (_build_model) and load nothing."""
+    def build():
+        out = {}
+        for name, network in zip(RATES, base.trained_networks()):
+            out.update(_weight_start.weights_of(network, name + "."))
+        return out
+
+    return {"source": "official", "code": "open-mmlab/Amphion 26f6883 models/vc: AutoregressiveTransformer and FlowMatchingTransformer, built by their trainers",
+            "weights": _weight_start.collect(build, 200),
+            "pretrained": {name: shape for name, shape in shapes.items() if name.split(".")[0] not in RATES}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="regenerate the fixture (default: verify it)")
@@ -165,6 +179,7 @@ def main():
         data[network] = train(network, getattr(networks, network), networks, mel_model, collate([item] * (2 if network == "fmt" else 1)),
                               trainers, statistics)
         print(network, data[network]["losses"], data[network]["gradient_norm"], len(data[network]["gradients"]), len(data[network]["updates"][0]))
+    data["start"] = starts(released["shapes"])
     if args.write:
         _fixture.save(FIXTURE, data, __file__)
         print("wrote " + FIXTURE)

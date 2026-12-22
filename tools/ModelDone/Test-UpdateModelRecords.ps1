@@ -23,7 +23,7 @@ function Invoke-TestGit { & git -C (Join-Path $root 'repo') -c user.name=test -c
 function Get-Hash([string] $Text) { return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
 
 $sourceText = "class Foo<T> { }`n"
-$fixtureText = "{ `"output`": [1] }`n"
+$fixtureText = "{ `"output`": [1], `"start`": { `"source`": `"official`", `"code`": `"foo/train.py`" } }`n"
 function New-Evidence {
     $hash = Get-Hash $fixtureText
     $reference = @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; referenceKind = 'official'; fixture = 'tests/foo.json'; fixtureSha256 = $hash }
@@ -34,11 +34,12 @@ function New-Evidence {
         @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
             options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
         @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive' },
-        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' })
+        @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' },
+        ($reference + @{ point = 'start'; test = 'N.T.Start'; quantities = @('weights'); startSource = 'official' }))
 }
 function Write-Run([object[]] $Evidence, [hashtable] $Outcomes = @{}) {
     Write-File 'run/a/results.jsonl' ((($Evidence | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress -Depth 6 }) -join "`n") + "`n")
-    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature') {
+    $rows = foreach ($test in 'Output', 'Step', 'Builder', 'Inventory', 'Feature', 'Start') {
         $outcome = if ($Outcomes.ContainsKey($test)) { $Outcomes[$test] } else { 'Passed' }
         if ($outcome) { "<UnitTestResult testName=`"N.T.$test`" outcome=`"$outcome`" />" }
     }
@@ -61,6 +62,17 @@ function Assert-Case([string] $Name, [int] $Expected, [scriptblock] $Change, [st
         $failures.Add("${Name}: exit $($result.Exit), expected $Expected (must mention '$Mentions')`n$($result.Output)")
     }
     else { Write-Host "ok: $Name" }
+}
+# The fixture says who states the start; the evidence repeats it.
+function Write-Start([string] $Source, [string] $Kind, [string] $Claimed = $Source, [string] $Code = 'foo/train.py') {
+    $text = ConvertTo-Json -Compress -Depth 4 -InputObject @{ output = @(1); start = @{ source = $Source; code = $Code; reason = 'only the inference code is public' } }
+    Write-File 'repo/tests/foo.json' $text
+    Edit-Evidence {
+        param($e)
+        foreach ($i in 0, 1, 6) { $e[$i].fixtureSha256 = Get-Hash $text }
+        $e[6].referenceKind = $Kind
+        $e[6].startSource = $Claimed
+    }
 }
 # The run loses something and the author commits the record rebuilt from it: only the comparison with the base can object.
 # Stands in for the GitHub CLI: a signature is good when the file next to it says so.
@@ -85,8 +97,8 @@ function Assert-Speed([string] $Name, [bool] $Done, [scriptblock] $Change, [stri
     if ($result.Exit -ne 0 -or $record.done -ne $Done -or $record.status -cne $status -or -not $text.Contains($Mentions)) { $failures.Add("${Name}: $($result.Output)`n$text") }
     else { Write-Host "ok: $Name" }
 }
-function Assert-Lost([string] $Name, [string] $Point, [scriptblock] $Lose) {
-    Assert-Case $Name 1 { & $Lose; [void] (Invoke-Script @('-Write')) } "'$Point' was proven and no longer is"
+function Assert-Lost([string] $Name, [string] $Point, [scriptblock] $Lose, [string] $Why = '') {
+    Assert-Case $Name 1 { & $Lose; [void] (Invoke-Script @('-Write')) } "'$Point' was proven and no longer is: $Why"
 }
 function Edit-Evidence([scriptblock] $Edit) {
     $evidence = New-Evidence
@@ -136,6 +148,12 @@ try {
     Assert-Lost 'a public member without a test is a fault' 'features' { Edit-Evidence { param($e) $e[3].members += @{ name = 'Export'; tests = @() } } }
     Assert-Lost 'a member whose test fails is a fault' 'features' { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
     Assert-Lost 'a builder test without saving is incomplete' 'builder' { Edit-Evidence { param($e) $e[2].quantities = @('train', 'predict', 'clone', 'trainAfterLoad') } }
+    Assert-Lost 'a failed start test proves nothing' 'start' { Write-Run (New-Evidence) @{ Start = 'Failed' } }
+    Assert-Lost 'a start nobody measured is open' 'start' { Edit-Evidence { param($e) $e[6].point = 'other' } }
+    Assert-Lost 'an assumed start is not proven' 'start' { Write-Start 'assumed' 'approximation' } 'the start is assumed: only the inference code is public'
+    Assert-Lost 'an assumed start cannot be claimed as official' 'start' { Write-Start 'assumed' 'official' 'official' } 'N.T.Start claims another source'
+    Assert-Lost 'the reference kind must fit the source of the start' 'start' { Write-Start 'paper' 'official' } 'N.T.Start claims another source'
+    Assert-Lost 'an official start must name its code' 'start' { Write-Start 'official' 'official' -Code '' } 'tests/foo.json does not say where'
     Assert-Lost 'a list entry for the model is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n" }
     Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
     Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
