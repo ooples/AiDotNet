@@ -20157,6 +20157,7 @@ public static partial class LayerHelper<T>
     /// <item><description>Global average pooling + linear projection to embedding</description></item>
     /// </list>
     /// </remarks>
+    [Obsolete("NeuralFP builds the published network itself. These are dense layers over the flattened spectrogram.")]
     public static IEnumerable<ILayer<T>> CreateDefaultNeuralFPLayers(
         int numMels = 256,
         int baseFilters = 32,

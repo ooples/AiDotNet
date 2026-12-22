@@ -6572,6 +6572,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "SamWindowSize = 2, SamGlobalAttention = new[] { 1 }, SamPromptDim = 16, SamMaskInChannels = 8, " +
                     "SamDecoderHeads = 2, SamDecoderMlpDim = 32, SamIouHiddenDim = 16, ModelMaxLength = 256 })";
             }
+            else if (model.ClassName == "NeuralFP" && model.TypeParameterCount == 1)
+            {
+                // The published network with half the blocks and a thirtieth of the channels, on the published 32 steps of a second.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Fingerprinting.NeuralFPOptions { NumMels = 32, EmbeddingDim = 4, NumConvBlocks = 4, BaseFilters = 4, SliceHiddenDim = 8 })";
+            }
             else if (model.ClassName == "GraFPrint" && model.TypeParameterCount == 1)
             {
                 // The generated suite otherwise duplicates the focused GraFPrint regression

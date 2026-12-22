@@ -49,6 +49,24 @@ public class NeuralFPOptions : ModelOptions
     /// </summary>
     public double SegmentDurationSec { get; set; } = 1.0;
 
+    /// <summary>
+    /// Gets or sets the time from the start of one segment to the next, in seconds. Every segment of a recording has its own fingerprint.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe gives spectrograms, not recordings. NeuralFPPaperTests.Options_ChangeWhatTheProbeCannotSee checks it.")]
+    public double SegmentHopSec { get; set; } = 0.5;
+
+    /// <summary>
+    /// Gets or sets the lowest frequency of the spectrogram in Hz.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe gives spectrograms, not recordings. NeuralFPPaperTests.Options_ChangeWhatTheProbeCannotSee checks it.")]
+    public double FMin { get; set; } = 300;
+
+    /// <summary>
+    /// Gets or sets the highest frequency of the spectrogram in Hz.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe gives spectrograms, not recordings. NeuralFPPaperTests.Options_ChangeWhatTheProbeCannotSee checks it.")]
+    public double FMax { get; set; } = 4000;
+
     #endregion
 
     #region Model Architecture
@@ -61,16 +79,22 @@ public class NeuralFPOptions : ModelOptions
     /// <summary>
     /// Gets or sets the number of convolutional blocks in the encoder.
     /// </summary>
-    public int NumConvBlocks { get; set; } = 4;
+    public int NumConvBlocks { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the base filter count for convolutional layers.
     /// </summary>
-    public int BaseFilters { get; set; } = 32;
+    public int BaseFilters { get; set; } = 128;
+
+    /// <summary>
+    /// Gets or sets the hidden units of the small network that gives one value of the fingerprint from its slice of the features.
+    /// </summary>
+    public int SliceHiddenDim { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the temperature for contrastive loss during training.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the contrastive loss reads it. NeuralFPPaperTests.Options_ChangeWhatTheProbeCannotSee checks it.")]
     public double Temperature { get; set; } = 0.05;
 
     #endregion
@@ -108,6 +132,7 @@ public class NeuralFPOptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
+    [Obsolete("The fingerprinter has no dropout. This value is ignored.")]
     public double DropoutRate { get; set; } = 0.1;
 
     #endregion
