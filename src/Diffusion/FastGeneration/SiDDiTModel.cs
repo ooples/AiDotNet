@@ -30,7 +30,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// powerful transformer-based generators.
 /// </para>
 /// <para>
-/// Reference: Extended from "Score Identity Distillation" (Zhou et al., 2024) to DiT architectures
+/// Reference: Zhou et al., "Score Distillation of Flow Matching Models", 2025
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,7 +51,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Score Identity Distillation: Exponentially Fast Distillation of Pretrained Diffusion Models for One-Step Generation", "https://arxiv.org/abs/2404.04057", Year = 2024, Authors = "Zhou et al.")]
+[ResearchPaper("Score Distillation of Flow Matching Models", "https://arxiv.org/abs/2509.25127", Year = 2025, Authors = "Zhou et al.")]
 public partial class SiDDiTModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -75,8 +75,8 @@ public partial class SiDDiTModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
-    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
-    private protected override double DefaultUnconditionalProbability => 0.1;
+    /// <remarks>Samples without guidance: the generator is evaluated on the prompt alone, and guidance enters the scores that train it (Zhou et al. 2025, arXiv 2509.25127, Algorithm 1 and equation 15).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;

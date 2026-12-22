@@ -90,8 +90,8 @@ public partial class ImprovedConsistencyModel<T> : LatentDiffusionModelBase<T>
     public override IVAEModel<T> VAE => _vae;
 
     /// <inheritdoc />
-    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
-    private protected override double DefaultUnconditionalProbability => 0.1;
+    /// <remarks>Samples without guidance: one or two evaluations of the conditional model (Song and Dhariwal 2023, arXiv 2310.14189, section 2).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;

@@ -31,7 +31,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 /// destination directly instead of learning turn-by-turn directions.
 /// </para>
 /// <para>
-/// Reference: "FlowMap: Learning to Generate High-Quality Samples with a Single Step", 2024
+/// Reference: Boffi et al., "Flow Map Matching with Stochastic Interpolants: A Mathematical Framework for Consistency Models", 2024
 /// </para>
 /// </remarks>
 /// <example>
@@ -51,7 +51,7 @@ namespace AiDotNet.Diffusion.FastGeneration;
 [ModelTask(ModelTask.Generation)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("FlowMap: Learning to Generate High-Quality Samples with a Single Step", "https://arxiv.org/abs/2406.07507", Year = 2024, Authors = "Chen et al.")]
+[ResearchPaper("Flow Map Matching with Stochastic Interpolants: A Mathematical Framework for Consistency Models", "https://arxiv.org/abs/2406.07507", Year = 2024, Authors = "Boffi et al.")]
 public partial class FlowMapModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
@@ -75,8 +75,8 @@ public partial class FlowMapModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
     public override IVAEModel<T> VAE => _vae;
     /// <inheritdoc />
-    /// <remarks>Our choice: no published rate was found, nor a statement that the model samples without guidance.</remarks>
-    private protected override double DefaultUnconditionalProbability => 0.1;
+    /// <remarks>Samples without guidance: a sample is one or a few applications of the learned map (Boffi et al. 2024, arXiv 2406.07507).</remarks>
+    private protected override double DefaultUnconditionalProbability => 0.0;
 
     /// <inheritdoc />
     public override IConditioningModule<T>? Conditioner => _conditioner;
