@@ -30476,3 +30476,5 @@ override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Impute(AiDotNet.Tenso
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SupportedTasks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.TimeSeriesFoundationModelTask>!
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?

@@ -166,13 +166,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets whether to use adaptive patching.
     /// </summary>
-    /// <value>Defaults to null (auto-detect based on data characteristics).</value>
+    /// <value>Defaults to null, which like false uses one patch size, the default of the published configuration.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> When enabled, TTM automatically adjusts the patch size
-    /// based on the input data frequency. When null (default), the model decides based
-    /// on the data characteristics. Set to true to force adaptive patching or false to
-    /// use the fixed <see cref="PatchLength"/>.
-    /// </para>
+    /// <para>When true, the mixers form three levels, as in the released models: they read four times, twice and once as
+    /// many patches, each correspondingly narrower. Every level has <see cref="NumMixerLayers"/> mixers, so the model is
+    /// three times as deep, and <see cref="HiddenDimension"/> must be divisible by 4.</para>
+    /// <para><b>For Beginners:</b> Short patches show fine detail and long ones the broader shape. Adaptive patching
+    /// looks at the series at several patch sizes, one after the other.</para>
     /// </remarks>
     public bool? UseAdaptivePatching { get; set; }
 
