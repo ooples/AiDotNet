@@ -1,6 +1,8 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.NeuralNetworks.Layers;
 
@@ -13,7 +15,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <para>
 /// The paper's connector is not a lone 3D convolution. Its published structure is
 /// <c>RegStage -&gt; Conv3D downsampler -&gt; RegStage -&gt; MLP</c>. Each RegStage uses
-/// depthwise RegNet-style bottleneck blocks with LayerNorm2d and SiLU. The default
+/// depthwise RegNet bottleneck blocks with squeeze-and-excitation, LayerNorm2d and SiLU. The default
 /// constructor values reproduce the released connector: stage depth 4, a
 /// <c>2 x 2 x 2</c> convolution with stride 2 and padding 1, and a two-layer GELU MLP.
 /// </para>
@@ -246,7 +248,7 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
         for (int i = 0; i < mlpDepth; i++)
         {
             IActivationFunction<T> activation = i < mlpDepth - 1
-                ? new GELUActivation<T>()
+                ? new ExactGELUActivation<T>()
                 : new IdentityActivation<T>();
             _readout[i] = new DenseLayer<T>(decoderDim, activation);
         }
@@ -399,13 +401,23 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
         }
     }
 
-    private static Vector<T> Concatenate(IEnumerable<LayerBase<T>> layers, bool gradients)
+    /// <summary>Loads the authors' <c>STCConnector</c>, whose names follow <paramref name="source"/>'s prefix.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
     {
-        var vectors = layers
-            .Select(layer => gradients ? layer.GetParameterGradients() : layer.GetParameters())
-            .ToArray();
-        _ = checked(vectors.Sum(vector => vector.Length));
-        return Vector<T>.Concatenate(vectors);
+        MaterializeSublayers();
+        for (int i = 0; i < _stageDepth; i++)
+        {
+            _stage1[i].LoadTorchWeights(source.WithPrefix($"s1.b{i + 1}."));
+            _stage2[i].LoadTorchWeights(source.WithPrefix($"s2.b{i + 1}."));
+        }
+        var kernels = _sampler.GetFilters();
+        var biases = _sampler.GetBiases();
+        source.CopyTo("sampler.0.weight", new[] { _decoderDim, _decoderDim, _kernelSize, _kernelSize, _kernelSize }, kernels);
+        source.CopyTo("sampler.0.bias", new[] { _decoderDim }, biases);
+        Engine.InvalidatePersistentTensor(kernels);
+        Engine.InvalidatePersistentTensor(biases);
+        for (int i = 0; i < _mlpDepth; i++)
+            TorchParameters.Linear(Engine, _readout[i], _decoderDim, _decoderDim, source, $"readout.{2 * i}.weight", $"readout.{2 * i}.bias");
     }
 
     /// <inheritdoc/>
@@ -450,8 +462,9 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
 
     /// <summary>
     /// RegNet bottleneck used by the official connector's two spatial-interaction stages.
-    /// It follows timm's default RegStage bottleneck ratio/group-width behavior: 1x1 projection,
-    /// depthwise 3x3 spatial convolution, 1x1 projection, LayerNorm2d, SiLU, and a residual path.
+    /// It is timm's <c>Bottleneck</c> with <c>RegStage</c>'s defaults: a 1x1 projection, a depthwise 3x3 convolution,
+    /// squeeze-and-excitation (a quarter of the block's input channels) and a 1x1 projection, with LayerNorm2d and SiLU, and a
+    /// residual path. The convolutions next to a norm have no bias.
     /// </summary>
     // Rank 4 only, and batch is NOT optional: ForwardTraced opens with
     // "if (input.Rank != 4 || input.Shape[1] != _inputChannels) throw", so [C,H,W] is rejected outright
@@ -495,6 +508,9 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
             };
         }
 
+        // timm's LayerNormAct2d, which its ConvNormAct builds from LayerNorm2d.
+        private const double NormEpsilon = 1e-5;
+
         private readonly int _inputChannels;
         private readonly int _outputChannels;
         private readonly ConvolutionalLayer<T> _conv1;
@@ -503,6 +519,9 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
         private readonly ConvolutionalLayer<T> _conv2;
         private readonly LayerNormalizationLayer<T> _norm2;
         private readonly ActivationLayer<T> _act2;
+        private readonly ConvolutionalLayer<T> _squeeze;
+        private readonly ActivationLayer<T> _squeezeActivation;
+        private readonly ConvolutionalLayer<T> _excite;
         private readonly ConvolutionalLayer<T> _conv3;
         private readonly LayerNormalizationLayer<T> _norm3;
         private readonly ConvolutionalLayer<T>? _shortcutConv;
@@ -520,26 +539,29 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
             _outputChannels = outputChannels;
             var identity = (IActivationFunction<T>)new IdentityActivation<T>();
 
-            _conv1 = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity);
-            _norm1 = new LayerNormalizationLayer<T>(outputChannels, epsilon: 1e-6);
+            _conv1 = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity, biasMode: BiasMode.Never);
+            _norm1 = new LayerNormalizationLayer<T>(outputChannels, epsilon: NormEpsilon);
             _act1 = new ActivationLayer<T>((IActivationFunction<T>)new SiLUActivation<T>());
             _conv2 = new ConvolutionalLayer<T>(
-                outputChannels, 3, 1, 1, identity, groups: outputChannels);
-            _norm2 = new LayerNormalizationLayer<T>(outputChannels, epsilon: 1e-6);
+                outputChannels, 3, 1, 1, identity, groups: outputChannels, biasMode: BiasMode.Never);
+            _norm2 = new LayerNormalizationLayer<T>(outputChannels, epsilon: NormEpsilon);
             _act2 = new ActivationLayer<T>((IActivationFunction<T>)new SiLUActivation<T>());
-            _conv3 = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity);
-            _norm3 = new LayerNormalizationLayer<T>(outputChannels, epsilon: 1e-6);
+            _squeeze = new ConvolutionalLayer<T>(SqueezeChannels(inputChannels, outputChannels), 1, 1, 0, identity, biasMode: BiasMode.Always);
+            _squeezeActivation = new ActivationLayer<T>((IActivationFunction<T>)new SiLUActivation<T>());
+            _excite = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity, biasMode: BiasMode.Always);
+            _conv3 = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity, biasMode: BiasMode.Never);
+            _norm3 = new LayerNormalizationLayer<T>(outputChannels, epsilon: NormEpsilon);
             _outputActivation = new ActivationLayer<T>((IActivationFunction<T>)new SiLUActivation<T>());
 
             if (inputChannels != outputChannels)
             {
-                _shortcutConv = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity);
-                _shortcutNorm = new LayerNormalizationLayer<T>(outputChannels, epsilon: 1e-6);
+                _shortcutConv = new ConvolutionalLayer<T>(outputChannels, 1, 1, 0, identity, biasMode: BiasMode.Never);
+                _shortcutNorm = new LayerNormalizationLayer<T>(outputChannels, epsilon: NormEpsilon);
             }
 
             var parameterLayers = new List<LayerBase<T>>
             {
-                _conv1, _norm1, _conv2, _norm2, _conv3, _norm3
+                _conv1, _norm1, _conv2, _norm2, _squeeze, _excite, _conv3, _norm3
             };
             if (_shortcutConv is not null) parameterLayers.Add(_shortcutConv);
             if (_shortcutNorm is not null) parameterLayers.Add(_shortcutNorm);
@@ -547,7 +569,7 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
 
             var allLayers = new List<LayerBase<T>>
             {
-                _conv1, _norm1, _act1, _conv2, _norm2, _act2, _conv3, _norm3
+                _conv1, _norm1, _act1, _conv2, _norm2, _act2, _squeeze, _squeezeActivation, _excite, _conv3, _norm3
             };
             if (_shortcutConv is not null) allLayers.Add(_shortcutConv);
             if (_shortcutNorm is not null) allLayers.Add(_shortcutNorm);
@@ -577,8 +599,36 @@ public partial class STCConnectorLayer<T> : LayerBase<T>, IShapeContract
             output = _act1.Forward(NormalizeChannels(_norm1, output));
             output = _conv2.Forward(output);
             output = _act2.Forward(NormalizeChannels(_norm2, output));
+            var gate = _excite.Forward(_squeezeActivation.Forward(_squeeze.Forward(
+                Engine.ReduceMean(output, new[] { 2, 3 }, keepDims: true))));
+            output = Engine.TensorMultiply(output, Engine.TensorBroadcastTo(Engine.Sigmoid(gate), output._shape));
             output = NormalizeChannels(_norm3, _conv3.Forward(output));
             return _outputActivation.Forward(Engine.TensorAdd(output, residual));
+        }
+
+        // int(round(in_chs * 0.25)); timm falls back to its SEModule default when that is zero.
+        private static int SqueezeChannels(int inputChannels, int outputChannels)
+        {
+            int channels = (int)Math.Round(inputChannels * 0.25, MidpointRounding.ToEven);
+            return channels > 0 ? channels : Math.Max(8, (int)(outputChannels / 16.0 + 4) / 8 * 8);
+        }
+
+        /// <summary>Loads a timm <c>Bottleneck</c>.</summary>
+        internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+        {
+            int width = _outputChannels, squeezed = SqueezeChannels(_inputChannels, _outputChannels);
+            void Unit(ConvolutionalLayer<T> conv, LayerNormalizationLayer<T> norm, string name, params int[] shape)
+            {
+                TorchParameters.Conv2d(conv, source, $"{name}.conv.weight", shape, null);
+                TorchParameters.LayerNorm(Engine, norm, source, $"{name}.bn.weight", $"{name}.bn.bias");
+            }
+            Unit(_conv1, _norm1, "conv1", width, _inputChannels, 1, 1);
+            Unit(_conv2, _norm2, "conv2", width, 1, 3, 3);
+            TorchParameters.Conv2d(_squeeze, source, "se.fc1.weight", new[] { squeezed, width, 1, 1 }, "se.fc1.bias");
+            TorchParameters.Conv2d(_excite, source, "se.fc2.weight", new[] { width, squeezed, 1, 1 }, "se.fc2.bias");
+            Unit(_conv3, _norm3, "conv3", width, width, 1, 1);
+            if (_shortcutConv is not null && _shortcutNorm is not null)
+                Unit(_shortcutConv, _shortcutNorm, "downsample", width, _inputChannels, 1, 1);
         }
 
         private Tensor<T> NormalizeChannels(LayerNormalizationLayer<T> norm, Tensor<T> input)
