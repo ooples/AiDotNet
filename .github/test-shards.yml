@@ -1540,6 +1540,9 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.SKFlowPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.SEARAFTPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.NeuFlowV2PaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.FlowFormerPlusPlusPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.MemFlowPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.VideoFlowPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetInferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ConvolutionalLayerGroupsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02RegressionTests.|
