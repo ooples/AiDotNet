@@ -169,13 +169,19 @@ internal static class SvmReference
             for (int m = 0; m < machines; m++) multipliers[s * machines + m] = Math.Abs(parameters[m * rows + s]);
         }
 
-        string owner = model is NuSupportVectorClassifier<double> ? "NuSupportVectorClassifier" : "SupportVectorClassifier";
+        return InTheLayoutOf0238(model is NuSupportVectorClassifier<double> ? "NuSupportVectorClassifier" : "SupportVectorClassifier",
+            options, labels, support, targets, multipliers, new Vector<double>(parameters.Skip(rows * machines).ToArray()));
+    }
+
+    internal static byte[] InTheLayoutOf0238(string owner, SVMOptions<double> options, Vector<double> labels, Matrix<double> support,
+        Vector<double> targets, Vector<double> multipliers, Vector<double> intercepts)
+    {
         var state = new AiDotNet.Models.ModelStateRegistry<double>();
         state.DeclareOptions("ClassifierBase.Options", () => options);
         state.Declare("ClassifierBase.ClassLabels", () => labels, _ => { });
         state.DeclareInt32("ClassifierBase.NumClasses", () => labels.Length, _ => { });
-        state.DeclareInt32("ClassifierBase.NumFeatures", () => x.Columns, _ => { });
-        state.Declare("SVMBase._intercept", () => new Vector<double>(parameters.Skip(rows * machines).ToArray()), _ => { });
+        state.DeclareInt32("ClassifierBase.NumFeatures", () => support.Columns, _ => { });
+        state.Declare("SVMBase._intercept", () => intercepts, _ => { });
         state.DeclareBoolean("SVMBase._fitOneVsRest", () => options.OneVsRest, _ => { });
         state.Declare($"{owner}._xTrain", () => support, _ => { });
         state.Declare($"{owner}._yTrain", () => targets, _ => { });
@@ -185,7 +191,7 @@ internal static class SvmReference
             ModelData = System.Text.Encoding.UTF8.GetBytes(Newtonsoft.Json.JsonConvert.SerializeObject(new
             {
                 NumClasses = labels.Length,
-                NumFeatures = x.Columns,
+                NumFeatures = support.Columns,
                 TaskType = 0,
                 ClassLabels = labels.ToArray(),
             })),
@@ -451,8 +457,26 @@ public class SupportVectorClassifierPaperTests
 
     [Fact]
     public void AThreeClassFileOf0236_IsRefused_BecauseItHoldsOneMachine()
-        => Assert.Contains("only told the last class from the rest", Assert.Throws<InvalidDataException>(
+        => Assert.Contains("the predictions of that model were wrong as well", Assert.Throws<InvalidDataException>(
             () => new SupportVectorClassifier<double>().Deserialize(SvmReference.Old("ThreeClasses").File)).Message);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileOf0238WithoutSupportVectors_DecidesByItsIntercepts(bool oneVsRest)
+    {
+        var intercepts = new Vector<double>(new[] { 0.5, -0.4, 0.75 });
+        var model = new SupportVectorClassifier<double>();
+        model.Deserialize(SvmReference.InTheLayoutOf0238(
+            "SupportVectorClassifier", new SVMOptions<double> { OneVsRest = oneVsRest }, new Vector<double>(new[] { 1.0, 2.0, 7.0 }),
+            new Matrix<double>(0, 2), new Vector<double>(0), new Vector<double>(0), intercepts));
+        var query = new Matrix<double>(new[,] { { 0.0, 1.0 }, { 3.0, -2.0 } });
+        Assert.Equal(0, model.NSupportVectors);
+
+        // One against one: 1 beats 2, 7 beats 1 and 2 beats 7, and class 2 has the largest sum of decisions.
+        Assert.Equal(oneVsRest ? new[] { 7.0, 7.0 } : new[] { 2.0, 2.0 }, model.Predict(query).ToArray());
+        Assert.Equal(model.Predict(query).ToArray(), ((SupportVectorClassifier<double>)model.Clone()).Predict(query).ToArray());
+    }
 
     [Fact]
     public void TheReport_CountsStepsAndTellsWhyTrainingStopped()
