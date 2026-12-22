@@ -450,15 +450,10 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         switch (_aggregatorType)
         {
             case SAGEAggregatorType.MaxPool:
-                return ComputeMaxAggregation(messages, batchSize, numNodes, adjacency);
+                return GraphNeighborhood<T>.Max(messages, adjacency);
             case SAGEAggregatorType.Mean:
             case SAGEAggregatorType.MeanPool:
-                // Only an isolated node divides by 1. Clamping the sum at 1 would also catch fractional edge weights
-                // that sum to less than 1, whose neighbourhood would then not be averaged.
-                var degrees = Engine.ReduceSum(adjacency, [2], keepDims: true);
-                var divisor = Engine.TensorAdd(degrees, Engine.TensorEquals(degrees, NumOps.Zero));
-                return Engine.TensorDivide(
-                    Engine.BatchMatMul(adjacency, messages), Engine.TensorTile(divisor, [1, 1, AggregatedFeatures]));
+                return GraphNeighborhood<T>.Mean(messages, adjacency);
             default:
                 return Engine.BatchMatMul(adjacency, messages);
         }
@@ -566,46 +561,6 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
         var result = Engine.TensorMatMul(flattened, weights2D);
         // Unflatten: [batch * rows, output_cols] -> [batch, rows, output_cols]
         return Engine.Reshape(result, new[] { batch, rows, outputCols });
-    }
-
-    /// <summary>
-    /// Computes max aggregation over neighbors using masked reduce.
-    /// Stores max indices for proper backward pass gradient routing.
-    /// </summary>
-    private Tensor<T> ComputeMaxAggregation(Tensor<T> input, int batchSize, int numNodes, Tensor<T> adjForBatch)
-    {
-        int features = input.Shape[2];
-
-        // Expand input for broadcasting: [batch, 1, nodes, features]
-        var expanded = Engine.Reshape(input, new[] { batchSize, 1, numNodes, features });
-
-        // Tile to [batch, nodes, nodes, features]
-        var tiled = Engine.TensorTile(expanded, [1, numNodes, 1, 1]);
-
-        // Create mask from adjacency: [batch, nodes, nodes, 1]
-        var adjExpanded = Engine.Reshape(adjForBatch, new[] { batchSize, numNodes, numNodes, 1 });
-
-        // Mask non-neighbors with -inf
-        var negInf = new Tensor<T>(tiled._shape);
-        negInf.Fill(NumOps.MinValue);
-
-        var zeroTensor = new Tensor<T>(adjExpanded._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mask = Engine.TensorGreaterThan(adjExpanded, zeroTensor);
-
-        // Broadcast mask to feature dimension
-        var maskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
-        var masked = Engine.TensorWhere(maskBroadcast, tiled, negInf);
-
-        var result = Engine.ReduceMax(masked, [2], keepDims: false, out _);
-
-        // A node with no neighbour has every candidate masked, so its max is the MinValue fill (~-1.8e308 for
-        // double), which the neighbour weights would then scale to ~1e308. An empty neighbourhood aggregates to
-        // zero (PyG / DGL), so gate each row by whether it has any edge: [batch, nodes, 1], 1 or 0.
-        var rowHasNeighbor = Engine.TensorTile(
-            Engine.TensorGreaterThan(Engine.ReduceMax(adjForBatch, [2], keepDims: true), NumOps.Zero), [1, 1, features]);
-        // MinValue is finite, so MinValue * 0 is 0 (no inf * 0 NaN).
-        return Engine.TensorMultiply(result, rowHasNeighbor);
     }
 
     /// <summary>

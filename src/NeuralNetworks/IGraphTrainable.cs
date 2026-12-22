@@ -20,6 +20,9 @@ internal interface IGraphTrainable<T> : IOwnTrainingSetup<T>
     /// <summary>Whether the model's paper trains without the held-out nodes of a graph.</summary>
     bool HidesHeldOutNodes { get; }
 
+    /// <summary>Whether the model returns one row per graph, and so learns from graph labels, not one row per node.</summary>
+    bool PredictsWholeGraphs { get; }
+
     /// <summary>The seed in the model's options, or null.</summary>
     int? ModelSeed { get; }
 
@@ -28,7 +31,8 @@ internal interface IGraphTrainable<T> : IOwnTrainingSetup<T>
     /// <param name="graph">[nodes, nodes].</param>
     /// <param name="labels">[nodes, outputs].</param>
     /// <param name="labelledRows">The nodes whose labels count, or null for all of them.</param>
-    void TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows);
+    /// <param name="graphSizes">The nodes of each graph joined into <paramref name="graph"/>, in order.</param>
+    void TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes);
 
     /// <summary>The loss of predictions, without a training step.</summary>
     T LossOf(Tensor<T> predictions, Tensor<T> labels);

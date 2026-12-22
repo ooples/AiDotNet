@@ -57,9 +57,11 @@ public class GraphTrainingOptions : ModelOptions
     /// used for training either way.
     /// </para>
     /// <para>
-    /// Validation and prediction always use the full graph. The choice of the best epoch therefore depends on the validation
-    /// nodes and on the features around them, whatever this is set to. Nodes that no mask selects stay in training without
-    /// their labels. Several graphs are held out as a whole, so this changes nothing for them.
+    /// With null or false, validation uses the full graph, as the papers' programs do. Test nodes can then not change any
+    /// weight during training, but the features of a test node next to a validation node can affect which epoch is kept.
+    /// Setting this to true also hides the test nodes during validation, which rules that out. The final test score and
+    /// later predictions always use the full graph. Nodes that no mask selects stay in training without their labels.
+    /// Several graphs are held out as a whole, so this changes nothing for them.
     /// </para>
     /// </remarks>
     public bool? HideHeldOutNodes { get; set; }

@@ -8,7 +8,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 public class GraphIsomorphismNetworkTests : GraphNNModelTestBase<float>
 {
     protected override int[] InputShape => [10, 128];
-    protected override int[] OutputShape => [10, 7];
+    // Ten nodes are one graph, which gets one row of scores.
+    protected override int[] OutputShape => [1, 7];
 
     private static Vector<float>? _savedParams;
 

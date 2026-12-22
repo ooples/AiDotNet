@@ -605,7 +605,6 @@
 3	ADNELEM001|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TensorToMatrix(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 2	ADNELEM001|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.TensorToVector(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 2	ADNELEM001|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork<T>.VectorToTensor(AiDotNet.Tensors.LinearAlgebra.Vector<T>)
-2	ADNELEM001|AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.EvaluateGraphs(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM001|AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.IdentityGraph(int)
 1	ADNELEM001|AiDotNet.NeuralNetworks.GraphNeuralNetwork<T>.IsIdentity(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 3	ADNELEM001|AiDotNet.NeuralNetworks.HopfieldNetwork<T>.InitializeWeights()

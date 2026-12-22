@@ -2626,7 +2626,7 @@ public static partial class LayerHelper<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
     /// <param name="mlpHiddenDim">Hidden dimension for MLP within GIN layers (default: 64).</param>
-    /// <param name="numLayers">Number of GIN layers (default: 5).</param>
+    /// <param name="numLayers">Number of layers including the input, so one more than there are GIN layers (default: 5).</param>
     /// <param name="learnEpsilon">Whether to learn epsilon parameter (default: true).</param>
     /// <param name="initialEpsilon">Initial value for epsilon (default: 0.0).</param>
     /// <returns>A collection of layers configured for GIN processing.</returns>
@@ -2642,44 +2642,56 @@ public static partial class LayerHelper<T>
         int numLayers = 5,
         bool learnEpsilon = true,
         double initialEpsilon = 0.0)
+        => CreateDefaultGraphIsomorphismLayers(architecture, new AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions
+        {
+            MlpHiddenDim = mlpHiddenDim, NumLayers = numLayers, LearnEpsilon = learnEpsilon, InitialEpsilon = initialEpsilon,
+        });
+
+    /// <summary>
+    /// The layers of the authors' GraphCNN: per hidden layer a GIN layer, batch normalization and ReLU, then one linear
+    /// prediction layer for the input and for each hidden layer, then a dropout layer for each prediction layer.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGraphIsomorphismLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions options)
     {
-        if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
+        int inputSize = architecture.CalculatedInputSize;
+        if (inputSize <= 0 || architecture.OutputSize <= 0)
         {
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
-        int inputSize = architecture.CalculatedInputSize;
-        int outputSize = architecture.OutputSize;
-        int hiddenSize = 64;
-
-        int currentInputDim = inputSize;
-
-        // Add GIN layers
-        for (int i = 0; i < numLayers; i++)
+        for (int i = 0; i < options.NumLayers - 1; i++)
         {
-            bool isLastLayer = (i == numLayers - 1);
-            int outputDim = isLastLayer ? outputSize : hiddenSize;
-
             yield return new GraphIsomorphismLayer<T>(
-                inputFeatures: currentInputDim,
-                outputFeatures: outputDim,
-                mlpHiddenDim: mlpHiddenDim,
-                learnEpsilon: learnEpsilon,
-                epsilon: initialEpsilon,
-                activationFunction: isLastLayer ? null : new ReLUActivation<T>());
-
-            currentInputDim = outputDim;
+                i == 0 ? inputSize : options.HiddenSize,
+                options.HiddenSize,
+                options.MlpWidth,
+                options.LearnEpsilon,
+                options.InitialEpsilon,
+                options.NumMlpLayers,
+                options.NeighborPooling,
+                options.UseBatchNormalization,
+                activationFunction: null,
+                new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+            if (options.UseBatchNormalization)
+                yield return new BatchNormalizationLayer<T>(options.HiddenSize);
+            yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
         }
 
-        // Add final activation based on task type
-        if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
+        for (int i = 0; i < options.NumLayers; i++)
         {
-            yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IVectorActivationFunction<T>);
+            var scores = new DenseLayer<T>(
+                architecture.OutputSize, new IdentityActivation<T>() as IActivationFunction<T>,
+                new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+            // Sized here: these layers read different inputs, so a walk along the list could not size them.
+            scores.ResolveFromShape([i == 0 ? inputSize : options.HiddenSize]);
+            yield return scores;
         }
-        else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-        {
-            yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
+
+        if (options.FinalDropoutRate <= 0.0) yield break;
+        for (int i = 0; i < options.NumLayers; i++)
+            yield return new DropoutLayer<T>(options.FinalDropoutRate);
     }
 
     /// <summary>

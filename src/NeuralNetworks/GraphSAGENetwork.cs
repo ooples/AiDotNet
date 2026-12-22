@@ -343,6 +343,8 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
     public Tensor<T> ForwardOnGraph(Tensor<T> nodeFeatures)
         => Predict(nodeFeatures ?? throw new ArgumentNullException(nameof(nodeFeatures)));
 
+    bool IGraphTrainable<T>.PredictsWholeGraphs => false;
+
     Tensor<T>? IGraphTrainable<T>.ConfiguredTrainingGraph => ConfiguredGraph();
 
     int IGraphTrainable<T>.GraphLayerCount => Layers.Count(layer => layer is IGraphConvolutionLayer<T>);
@@ -354,7 +356,7 @@ public partial class GraphSAGENetwork<T> : GraphModelLayoutBase<T>, IGraphInfere
 
     int? IGraphTrainable<T>.ModelSeed => _options.Seed;
 
-    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows)
+    void IGraphTrainable<T>.TrainOnGraphStep(Tensor<T> nodeFeatures, Tensor<T> graph, Tensor<T> labels, int[]? labelledRows, int[] graphSizes)
     {
         _cachedAdjacencyMatrix = graph;
         TrainRows(nodeFeatures, labels, labelledRows);

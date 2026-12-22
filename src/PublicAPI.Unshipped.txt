@@ -30341,3 +30341,33 @@ AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.get -> bool?
 AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.set -> void
 AiDotNet.Models.Options.GraphTrainingOptions.Validate() -> void
 AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.ForwardOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.GetParameterCount() -> long
+*REMOVED*AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200, double learningRate = 0.01) -> void
+AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.TrainOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! adjacencyMatrix, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! labels, bool[]? trainMask = null, int epochs = 200) -> void
+*REMOVED*AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.TrainOnGraphs(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! graphs, System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! adjacencyMatrices, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! graphLabels, int epochs = 100, double learningRate = 0.01) -> void
+AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.TrainOnGraphs(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! graphs, System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! adjacencyMatrices, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! graphLabels, int epochs = 100) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.MlpHiddenDim.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.MlpHiddenDim.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.MlpHiddenDim.get -> int?
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.MlpHiddenDim.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.HiddenSize.get -> int
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.HiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.NumMlpLayers.get -> int
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.NumMlpLayers.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.FinalDropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.FinalDropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.GraphPooling.get -> AiDotNet.Enums.GraphPooling?
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.GraphPooling.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.NeighborPooling.get -> AiDotNet.Enums.GraphPooling
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.NeighborPooling.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.UseBatchNormalization.get -> bool
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.UseBatchNormalization.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRateDecaySteps.get -> int
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRateDecaySteps.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRateDecayFactor.get -> double
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.LearningRateDecayFactor.set -> void
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.BatchSize.get -> int
+AiDotNet.NeuralNetworks.Options.GraphIsomorphismNetworkOptions.BatchSize.set -> void
+override AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
