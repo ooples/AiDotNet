@@ -16,12 +16,9 @@ namespace AiDotNet.Tests.UnitTests.Helpers;
 /// method body exactly rather than guessing where a doc comment stops. As of 2026-11-02, 184
 /// public static factories take an architecture; all 89 that never reference it are obsolete.
 /// Of those, 88 forward to overloads without it; the historical FEDformer factory is retired in
-/// favour of the model's native network. The three covered here are the
+/// favour of the model's native network. The two covered here are the
 /// time-series transformers whose final projection IS the model's flat output width AND whose
-/// model agrees with it. TFT is different: its fixture passes an architecture
-/// whose <c>OutputSize</c> disagrees with <c>predictionHorizon * numFeatures</c>, and honouring it
-/// failed all 25 of TFT's own tests, so TFT needs the per-model reconciliation the issue's risk
-/// section describes rather than this mechanical change.
+/// model agrees with it. PatchTST, TSMixer, WaveNet, DeepState and TFT build their own layers and have no factory.
 /// </remarks>
 public sealed class LayerFactoryArchitectureTests
 {
@@ -37,7 +34,6 @@ public sealed class LayerFactoryArchitectureTests
     /// output projection, otherwise the model silently emits the option's width.
     /// </summary>
     [Theory(Timeout = 60000)]
-    [InlineData("PatchTST")]
     [InlineData("ITransformer")]
     [InlineData("ETSformer")]
     public async Task TheArchitecturesOutputSizeSizesTheOutputProjection(string factory)
@@ -59,10 +55,9 @@ public sealed class LayerFactoryArchitectureTests
     /// change cannot disturb a caller that passes no architecture sizing.
     /// </summary>
     /// <remarks>The expected widths are each factory's own fallback for the options <see cref="Build"/> passes:
-    /// <c>predictionHorizon</c> (8) for PatchTST and iTransformer, <c>predictionHorizon * numFeatures</c> (8 * 4) for
+    /// <c>predictionHorizon</c> (8) for iTransformer, <c>predictionHorizon * numFeatures</c> (8 * 4) for
     /// ETSformer.</remarks>
     [Theory(Timeout = 60000)]
-    [InlineData("PatchTST", 8)]
     [InlineData("ITransformer", 8)]
     [InlineData("ETSformer", 32)]
     public async Task AnUnsetOutputSizeLeavesTheOptionDefaultInCharge(string factory, int expectedWidth)
@@ -79,10 +74,6 @@ public sealed class LayerFactoryArchitectureTests
     private static List<ILayer<double>> Build(
         string factory, NeuralNetworkArchitecture<double> architecture) => factory switch
     {
-        "PatchTST" => LayerHelper<double>.CreateDefaultPatchTSTLayers(
-            architecture, sequenceLength: 32, predictionHorizon: 8, numFeatures: 4,
-            patchSize: 8, stride: 4, numLayers: 1, numHeads: 2, modelDimension: 8,
-            feedForwardDimension: 16).ToList(),
         "ITransformer" => LayerHelper<double>.CreateDefaultITransformerLayers(
             architecture, sequenceLength: 32, predictionHorizon: 8, numFeatures: 4,
             numLayers: 1, numHeads: 2, modelDimension: 8, feedForwardDimension: 16).ToList(),
