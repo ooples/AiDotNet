@@ -50,21 +50,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (!IsFull(values)) _trained.Add((values, state));
         }
 
-        /// <summary>
-        /// Remembers a trial whose score came from the folder of an interrupted search, which holds no training to go on
-        /// with.
-        /// </summary>
-        public void KeepReplayed(IReadOnlyDictionary<string, object> values)
-        {
-            Take(values, out object? _);
-            if (!IsFull(values)) _trained.Add((values, Interrupted));
-        }
-
-        /// <summary>Whether the last trial that was taken had been trained before the search was interrupted.</summary>
-        public bool TookInterrupted { get; private set; }
-
-        private static readonly object Interrupted = new();
-
         /// <summary>Takes what was kept of the longest training with these settings.</summary>
         /// <returns>Whether a smaller budget trained these settings before.</returns>
         public bool Take<TState>(IReadOnlyDictionary<string, object> values, out TState? state) where TState : class
@@ -81,9 +66,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
-            object? kept = longest < 0 ? null : _trained[longest].State;
-            state = kept as TState;
-            TookInterrupted = ReferenceEquals(kept, Interrupted);
+            state = longest < 0 ? null : _trained[longest].State as TState;
             if (longest >= 0) _trained.RemoveAt(longest);
             return longest >= 0;
         }
@@ -181,7 +164,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return restarted;
         }
 
-        if (trainedBefore && budget.TookInterrupted) ReportRestartedTrial(values, TrainingLost);
         bool stopped = checkpoint?.Stopped ?? false;
         int trainedEpochs = checkpoint?.Epochs ?? 0;
         var trained = checkpoint?.Result ?? Untested(model);
@@ -257,16 +239,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 ? NotPausable(optimizer)
                 : $"{validator.GetType().Name} trains its folds in its own way, which cannot be paused");
         }
-        else if (trainedBefore && budget.TookInterrupted)
-        {
-            ReportRestartedTrial(values, TrainingLost);
-        }
 
         budget.Keep(values, continues ? folds : null);
         return score;
     }
-
-    private const string TrainingLost = "the search was interrupted, and its folder holds the scores but not the training";
 
     private static string NotPausable(IOptimizer<T, TInput, TOutput> optimizer)
         => $"{optimizer.GetType().Name} trains in an epoch loop of its own, which cannot be paused";

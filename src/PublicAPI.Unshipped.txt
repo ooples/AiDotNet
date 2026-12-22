@@ -30835,7 +30835,3 @@ AiDotNet.Models.Options.PixelValueLimits.PixelValueLimits(double scaledMaximum =
 AiDotNet.Models.Options.PixelValueLimits.ScaledMaximum.get -> double
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.get -> AiDotNet.Models.Options.PixelValueLimits!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PixelValueLimits.set -> void
-AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ResumeFolder.get -> string?
-AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ResumeFolder.set -> void
-AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ResumeLabel.get -> string?
-AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ResumeLabel.set -> void

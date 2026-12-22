@@ -24,14 +24,16 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
 public class RandomSearchOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, TInput, TOutput>
 {
+    private readonly Random _random;
 
     /// <summary>
     /// Initializes a new instance of the RandomSearchOptimizer class.
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     /// <param name="seed">Random seed for reproducibility. If null, uses a random seed.</param>
-    public RandomSearchOptimizer(bool maximize = true, int? seed = null) : base(maximize, seed)
+    public RandomSearchOptimizer(bool maximize = true, int? seed = null) : base(maximize)
     {
+        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -84,7 +86,7 @@ public class RandomSearchOptimizer<T, TInput, TOutput> : HyperparameterOptimizer
 
         foreach (var param in SearchSpace.Parameters)
         {
-            parameters[param.Key] = param.Value.Sample(Draws);
+            parameters[param.Key] = param.Value.Sample(_random);
         }
 
         return parameters;

@@ -34,6 +34,7 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
 public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, TInput, TOutput>
 {
+    private readonly Random _random;
     private readonly INumericOperations<T> _numOps;
     private readonly int _maxResource;
 
@@ -60,7 +61,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         int maxResource = 81,
         int reductionFactor = 3,
         int minResource = 1,
-        int? seed = null) : base(maximize, seed)
+        int? seed = null) : base(maximize)
     {
         if (maxResource < 1)
             throw new ArgumentException("maxResource must be at least 1.", nameof(maxResource));
@@ -71,6 +72,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         if (minResource > maxResource)
             throw new ArgumentException("minResource cannot exceed maxResource.", nameof(minResource));
 
+        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _numOps = MathHelper.GetNumericOperations<T>();
         _maxResource = maxResource;
         _reductionFactor = reductionFactor;
@@ -244,7 +246,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         var config = new Dictionary<string, object>();
         foreach (var param in searchSpace.Parameters)
         {
-            config[param.Key] = param.Value.Sample(Draws);
+            config[param.Key] = param.Value.Sample(_random);
         }
         return config;
     }

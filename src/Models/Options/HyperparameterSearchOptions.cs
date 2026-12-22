@@ -7,8 +7,8 @@ namespace AiDotNet.Models.Options;
 /// <para><b>For Beginners:</b> A search trains the model several times with different settings and keeps the best one.
 /// These options say what "best" means. The defaults measure the error of numeric predictions and the share of
 /// correct class labels, on rows that were held back from training.</para>
-/// <para>A search keeps its trials in memory only, unless <see cref="ResumeFolder"/> is set. When it is cancelled, or the
-/// program ends, they are lost, and the next build starts the search from the beginning.</para>
+/// <para>A search keeps its trials in memory only. When it is cancelled, or the program ends, the finished and the paused
+/// trials are lost, and the next build starts the search from the beginning.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <typeparam name="TInput">The type of the model's inputs.</typeparam>
@@ -75,37 +75,6 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// its own, written outside this library, cannot be paused: its trials start again, and the build says so.</para>
     /// </remarks>
     public bool RestartPromotedTrials { get; set; }
-
-    /// <summary>
-    /// A folder that each finished trial is written to, so that an interrupted search can go on, or <c>null</c>.
-    /// </summary>
-    /// <value>Default <c>null</c>: nothing is written.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> A search can take hours. Name a folder here, and when the program stops, run the same
-    /// build again: trials that had finished are not trained again, and the search goes on after them.</para>
-    /// <para>The search, the model, the optimizer, the data and all other settings must be the same. The folder holds a
-    /// hash or the value of each; when one differs, the build stops and names it. A network needs the same starting
-    /// weights, so give its architecture a random seed. A search without a seed of its own gets one, which the folder
-    /// keeps.</para>
-    /// <para>The result equals that of an uninterrupted search when training is deterministic: the same machine and number
-    /// of threads, and seeds for whatever draws random numbers. A trial of ASHA or Hyperband that is promoted after the
-    /// interruption is trained again from the start, and the build says so.</para>
-    /// <para>The files hold the settings and score of each trial, and hashes of the data. They hold no training rows and
-    /// no model. A hash still shows whether data someone already has is the data that was used. A damaged file costs its
-    /// trial only. Two searches cannot use one folder at the same time.</para>
-    /// </remarks>
-    public string? ResumeFolder { get; set; }
-
-    /// <summary>
-    /// A text that stands for the code of your own that a search in <see cref="ResumeFolder"/> uses.
-    /// </summary>
-    /// <value>Default <c>null</c>.</value>
-    /// <remarks>
-    /// <para>Required with a <see cref="Scorer"/>, a <see cref="ModelFactory"/>, or a search, cross-validator or optimizer
-    /// class of your own. The library cannot see whether that code changed between two runs. Change the text when you
-    /// change the code; the search then refuses the old folder.</para>
-    /// </remarks>
-    public string? ResumeLabel { get; set; }
 
     /// <summary>
     /// Builds each trial's model from that trial's values, or <c>null</c> to search the options of the configured model.
