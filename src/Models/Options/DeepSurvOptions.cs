@@ -1,4 +1,3 @@
-using AiDotNet.Attributes;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
 
@@ -26,7 +25,7 @@ namespace AiDotNet.Models.Options;
 /// of the event happening sooner.
 /// </para>
 /// </remarks>
-public class DeepSurvOptions<T> : ModelOptions
+public class DeepSurvOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of hidden layers.
@@ -80,8 +79,12 @@ public class DeepSurvOptions<T> : ModelOptions
     /// Gets or sets whether to use batch normalization.
     /// </summary>
     /// <value>Default is true.</value>
-    [PaperDefault(true, Source = "Katzman et al. 2018, Methods: hidden layers with batch normalization")]
     public bool UseBatchNormalization { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the random seed for reproducibility.
+    /// </summary>
+    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets the patience for early stopping.

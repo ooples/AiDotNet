@@ -30414,10 +30414,6 @@ AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterO
 *REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.Seed.set -> void
 *REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.get -> int?
 *REMOVED*AiDotNet.Models.Options.DARTOptions.Seed.set -> void
-*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.set -> void
-*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.get -> int?
-*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.set -> void
 *REMOVED*AiDotNet.Models.Options.GAMLSSOptions.Seed.get -> int?
 *REMOVED*AiDotNet.Models.Options.GAMLSSOptions.Seed.set -> void
 *REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.get -> int?
@@ -30428,8 +30424,6 @@ AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureHyperparameterO
 *REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.Seed.set -> void
 override AiDotNet.Regression.BetaRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.DARTRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-override AiDotNet.Regression.DeepHit<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
-override AiDotNet.Regression.DeepSurv<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.GAMLSSRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
