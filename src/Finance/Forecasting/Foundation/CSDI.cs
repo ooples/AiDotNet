@@ -13,6 +13,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.Validation;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -28,6 +29,12 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 /// CSDI uses score-based diffusion for non-autoregressive time series imputation and forecasting.
 /// It conditions on observed values using a transformer-based denoiser and generates all missing
 /// values simultaneously.
+/// </para>
+/// <para>
+/// A forecast is an imputation whose missing part is the future, as in the paper: the window holds the
+/// <see cref="SequenceLength"/> steps of history followed by the steps to forecast. The forecast is the median of the
+/// sampled paths, and quantiles are read from the same paths. NaN in the history marks a value that was not observed;
+/// the model fills it in together with the future.
 /// </para>
 /// <para><b>For Beginners:</b> CSDI fills in missing data points in time series and forecasts
 /// future values using a diffusion process. Think of it like an artist restoring a damaged
@@ -78,9 +85,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     #region Fields
 
     private readonly bool _useNativeMode;
-    private ILayer<T>? _inputProjection;
-    private readonly List<ILayer<T>> _residualLayers = [];
-    private ILayer<T>? _outputProjection;
+    private CSDINetwork<T>? _network;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly ILossFunction<T> _lossFunction;
@@ -103,6 +108,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     private int? _seed;
     private int _numHeads;
     private int _timeEmbeddingDim;
+    private int _featureEmbeddingDim;
     private double _dropout;
     private double _betaStart;
     private double _betaEnd;
@@ -135,7 +141,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// <inheritdoc/>
     public override int Stride => 1;
     /// <inheritdoc/>
-    public override bool IsChannelIndependent => false;
+    public override bool IsChannelIndependent => _numFeatures == 1;
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
     /// <inheritdoc/>
@@ -194,6 +200,8 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     private void CopyOptionsToFields(CSDIOptions<T> options)
     {
+        Guard.Positive(options.SequenceLength, nameof(options.SequenceLength));
+        Guard.Positive(options.NumFeatures, nameof(options.NumFeatures));
         _sequenceLength = options.SequenceLength;
         _numFeatures = options.NumFeatures;
         _hiddenDimension = options.HiddenDimension;
@@ -201,6 +209,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _numDiffusionSteps = options.NumDiffusionSteps;
         _numHeads = options.NumHeads;
         _timeEmbeddingDim = options.TimeEmbeddingDim;
+        _featureEmbeddingDim = options.FeatureEmbeddingDim;
         _dropout = options.DropoutRate;
         _betaStart = options.BetaStart;
         _betaEnd = options.BetaEnd;
@@ -222,7 +231,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _sqrtOneMinusAlphasCumprod = new Vector<T>(_numDiffusionSteps);
         T one = NumOps.One;
         // The betas of the configured schedule, then alpha-bar as the running product of alphas.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new NoGradScope<T>();
         var betas = DiffusionBetaSchedules.Compute<T>(_betaSchedule, _betaStart, _betaEnd, _numDiffusionSteps);
         var alphas = Engine.TensorSubtract(Engine.TensorFullLike(betas, one), betas);
         var alphasCumprod = Engine.TensorCumProd(alphas, 0);
@@ -233,42 +242,50 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         _sqrtOneMinusAlphasCumprod = Engine.TensorSqrt(Engine.TensorSubtract(Engine.TensorFullLike(alphasCumprod, one), alphasCumprod)).ToVector();
     }
 
-    private T SampleStandardNormal(Random rand)
-    {
-        return NumOps.FromDouble(SeededNoiseTensors.NextStandardNormal(rand));
-    }
-
     #endregion
 
     #region Initialization
 
     protected override void InitializeLayers()
     {
+        if (!_useNativeMode) return;
+        var network = new CSDINetwork<T>(
+            _numFeatures, _hiddenDimension, _numResidualLayers, _numHeads, _timeEmbeddingDim, _featureEmbeddingDim, _dropout);
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
+            network.BindTo(Architecture.Layers);
             Layers.AddRange(Architecture.Layers);
-            ExtractLayerReferences();
         }
-        else if (_useNativeMode)
+        else
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultCSDILayers(
-                _sequenceLength, _numFeatures, _hiddenDimension,
-                _numResidualLayers, _numHeads, _timeEmbeddingDim, _dropout));
-            ExtractLayerReferences();
+            Layers.AddRange(network.Layers);
         }
+
+        _network = network;
     }
 
-    private void ExtractLayerReferences()
+    // A deserialize or clone replaces the layers, so the network takes the current ones before every use.
+    private CSDINetwork<T> BoundNetwork()
     {
-        int idx = 0;
-        if (idx < Layers.Count)
-            _inputProjection = Layers[idx++];
-        _residualLayers.Clear();
-        while (idx < Layers.Count - 1)
-            _residualLayers.Add(Layers[idx++]);
-        if (idx < Layers.Count)
-            _outputProjection = Layers[idx++];
+        var network = _network ?? throw new InvalidOperationException("CSDI has no native network in ONNX mode.");
+        network.BindTo(Layers);
+        return network;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>The layers read channels, step embeddings and side information, which no walk over a chain can tell.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (!_useNativeMode || _network is null || LayerShapesResolved || Layers.Count == 0) return;
+        var widths = _network.InputWidths;
+        for (int i = 0; i < Layers.Count && i < widths.Count; i++)
+            (Layers[i] as LayerBase<T>)?.ResolveShapesOnly(new[] { widths[i] });
+        MarkLayerShapesResolved();
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>CSDI's layers form residual blocks, run once for every diffusion step.</remarks>
+    private protected override bool ForwardIsLayerChain => false;
 
     #endregion
 
@@ -276,71 +293,157 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
-    /// <inheritdoc />
-    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
 
     /// <inheritdoc />
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
+    /// <inheritdoc />
+    protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? PointForecast(input) : ForecastOnnx(input);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Tashiro et al. 2021, Algorithm 1: every series gets a random diffusion step and noise, and the loss compares the
+    /// predicted with the added noise where the target was observed. The draws are made here and travel as the step's
+    /// data, so a compiled plan replays each step's own draws.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        var window = ReadTrainingWindow(input, target);
+        int rows = window.Values.Shape[0];
+        var random = TrainingRandom;
+        var steps = Enumerable.Range(0, rows).Select(_ => random.Next(_numDiffusionSteps)).ToArray();
+        var data = DenoisingStep(window, steps, SeededNoiseTensors.StandardNormal<T>((int[])window.Values._shape.Clone(), random));
+        return new[]
+        {
+            new Training.TrainingObjective<T>(data, DenoisingLoss)
+            {
+                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
+            },
+        };
+    }
+
+    /// <summary>
+    /// Tape-aware forward of the denoiser at the last diffusion step: the predicted noise of the future, in the shape of
+    /// the forecast. <see cref="Predict"/> samples instead, which is not a differentiable path to train through.
+    /// </summary>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        // CSDI-specific training: denoising-score-matching objective.
-        // The original delegation to base.Train routed through
-        // ForwardNative — which is the REVERSE-diffusion sampler (start
-        // from noise, iteratively denoise). Training that against the
-        // clean target is a category error: it supervises the sampler's
-        // random noise output against target values instead of teaching
-        // the denoiser to predict the noise that was added.
-        //
-        // Correct DDPM training loop:
-        //   1. Sample timestep t ~ Uniform[0, T)
-        //   2. Sample noise ε ~ N(0, I) with the same shape as target
-        //   3. Form noised x_t = sqrt(α̅_t) * target + sqrt(1-α̅_t) * ε
-        //   4. Predict ε_pred = denoiser(x_t, conditioning, t)
-        //   5. Loss = MSE(ε_pred, ε)
-        // All of steps 3-5 go through Engine ops so the tape records
-        // the whole pipeline back into _inputProjection, the residual
-        // stack, and _outputProjection.
-
-        var loss = LossFunction;
-
-        // One draw of (t, epsilon) feeds whichever path runs below. Hoisting it out of the
-        // fused branch is what lets the eager path reuse DenoiserForwardFromSlots, so the two
-        // paths share ONE denoiser graph instead of two hand-written ones that can drift
-        // apart. Null means a degenerate (zero-length) target, so there is nothing to train.
-        var slots = BuildCsdiSlots(input, target);
-        if (slots is null)
-            return true;
-
-        // Every training entry point on the base puts the layers in training mode for the
-        // duration of the step. This override is a training entry point too, and without
-        // the call the residual stack's DropoutLayer stayed in inference mode for the whole
-        // of training, so the configured DropoutRate (0.1 by default, the rate Tashiro et
-        // al. 2021 report) was silently inert and the model trained an architecture the
-        // caller never asked for.
-        // Route through TrainDeclaredObjective so the step packs the fresh (t, epsilon) slot
-        // draw onto the base's per-optimizer fused session AND publishes real parameter
-        // gradients via ScatterFusedGradients / PublishEagerFallbackGradients on both the
-        // compiled fused plan and any eager fallback.
-        SetTrainingMode(true);
-        try
+        IReadOnlyList<Tensor<T>> data;
+        int batch;
+        using (new NoGradScope<T>())
         {
-            TrainDeclaredObjective(new AiDotNet.Training.TrainingObjective<T>(
-                slots,
-                s => loss.ComputeTapeLoss(DenoiserForwardFromSlots(s), s[1]))
-            {
-                Optimizer = _optimizer,
-                Parameters = CollectModelTrainableTensors,
-            });
-        }
-        finally
-        {
-            SetTrainingMode(false);
+            var history = ReadHistory(input, out _, out _);
+            batch = history.Values.Shape[0];
+            var window = AppendFuture(history, new Tensor<T>(new[] { batch, _numFeatures, PredictionHorizon }), null);
+            var random = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
+            data = DenoisingStep(
+                window, Enumerable.Repeat(_numDiffusionSteps - 1, batch).ToArray(),
+                SeededNoiseTensors.StandardNormal<T>((int[])window.Values._shape.Clone(), random));
         }
 
-        return true;
+        return AsForecast(PredictFutureNoise(data), input.Rank);
     }
+
+    /// <summary>
+    /// Windows [N, K, W], the history followed by the future: the values on the history's scale (0 where missing), 1 where
+    /// the model may see a value, and 1 where the loss counts one.
+    /// </summary>
+    private readonly struct SeriesWindow
+    {
+        public SeriesWindow(Tensor<T> values, Tensor<T> seen, Tensor<T> scored)
+        {
+            Values = values;
+            Seen = seen;
+            Scored = scored;
+        }
+
+        public Tensor<T> Values { get; }
+
+        public Tensor<T> Seen { get; }
+
+        /// <summary>[N, K, H], the future only.</summary>
+        public Tensor<T> Scored { get; }
+    }
+
+    // The history as [N, K, L], each feature normalized by its own observed mean and deviation, and its 1/0 mask.
+    private (Tensor<T> Values, Tensor<T> Seen) ReadHistory(Tensor<T> input, out Vector<T> mean, out Vector<T> std)
+    {
+        var series = SeparateMissing(AsSeriesBatch(input, _sequenceLength, _numFeatures), out var observed);
+        var shape = new[] { series.Shape[0], _numFeatures, _sequenceLength };
+        var seen = observed is null ? null : SeriesToRows(observed);
+        var rows = NormalizeObservedRows(SeriesToRows(series), seen, out mean, out std);
+        return (Engine.Reshape(rows, shape),
+            seen is null ? Engine.TensorFullLike(new Tensor<T>(shape), NumOps.One) : Engine.Reshape(seen, shape));
+    }
+
+    private SeriesWindow AppendFuture((Tensor<T> Values, Tensor<T> Seen) history, Tensor<T> future, Tensor<T>? scored) => new(
+        Engine.TensorConcatenate(new[] { history.Values, future }, 2),
+        Engine.TensorConcatenate(new[] { history.Seen, new Tensor<T>((int[])future._shape.Clone()) }, 2),
+        scored ?? Engine.TensorFullLike(future, NumOps.One));
+
+    private SeriesWindow ReadTrainingWindow(Tensor<T> input, Tensor<T> target)
+    {
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        using var noGrad = new NoGradScope<T>();
+        var history = ReadHistory(input, out var mean, out var std);
+        int batch = history.Values.Shape[0], rows = batch * _numFeatures;
+        if (target.Length == 0 || target.Length % rows != 0)
+            throw new ArgumentException(
+                $"CSDI needs whole steps of {_numFeatures} features for each of the {batch} series, but the target is "
+                + $"[{string.Join(", ", target._shape)}].", nameof(target));
+
+        // The future on the history's scale: (x - mean) / std, with 0 where the target is missing.
+        int horizon = target.Length / rows;
+        var future = SeparateMissing(AsSeriesBatch(target, horizon, _numFeatures), out var observed);
+        var perRow = new[] { rows, 1 };
+        var scaled = Engine.TensorDivide(
+            Engine.TensorSubtract(SeriesToRows(future), new Tensor<T>(perRow, mean)), new Tensor<T>(perRow, std));
+        var scored = observed is null ? null : SeriesToRows(observed);
+        if (scored is not null) scaled = Engine.TensorMultiply(scaled, scored);
+        var shape = new[] { batch, _numFeatures, horizon };
+        return AppendFuture(history, Engine.Reshape(scaled, shape), scored is null ? null : Engine.Reshape(scored, shape));
+    }
+
+    /// <summary>
+    /// What the denoiser reads for windows noised at the given steps, one per row, and what it must return: the observed
+    /// values, the noisy values of the rest, the mask, the step embedding, the future's noise and the scored positions.
+    /// </summary>
+    private IReadOnlyList<Tensor<T>> DenoisingStep(SeriesWindow window, int[] steps, Tensor<T> noise)
+    {
+        using var noGrad = new NoGradScope<T>();
+        int rows = window.Values.Shape[0], horizon = window.Scored.Shape[2];
+        Tensor<T> PerRow(Vector<T> schedule) =>
+            new(new[] { rows, 1, 1 }, new Vector<T>(steps.Select(step => schedule[step]).ToArray()));
+
+        var noisy = Engine.TensorAdd(
+            Engine.TensorMultiply(window.Values, PerRow(_sqrtAlphasCumprod)),
+            Engine.TensorMultiply(noise, PerRow(_sqrtOneMinusAlphasCumprod)));
+        var hidden = Engine.TensorSubtract(Engine.TensorFullLike(window.Seen, NumOps.One), window.Seen);
+        var futureNoise = Engine.TensorNarrow(noise, 2, noise.Shape[2] - horizon, horizon).Contiguous();
+        return new[]
+        {
+            Engine.TensorMultiply(window.Values, window.Seen),
+            Engine.TensorMultiply(noisy, hidden),
+            window.Seen,
+            BoundNetwork().StepEmbedding(steps),
+            Engine.TensorMultiply(futureNoise, window.Scored),
+            window.Scored,
+        };
+    }
+
+    // The predicted noise of the future, [N, K, H].
+    private Tensor<T> PredictFutureNoise(IReadOnlyList<Tensor<T>> data)
+    {
+        var predicted = BoundNetwork().PredictNoise(Engine, data[0], data[1], data[2], data[3]);
+        int horizon = data[5].Shape[2];
+        return Engine.TensorNarrow(predicted, 2, predicted.Shape[2] - horizon, horizon).Contiguous();
+    }
+
+    private Tensor<T> DenoisingLoss(IReadOnlyList<Tensor<T>> data)
+        => LossFunction.ComputeTapeLoss(Engine.TensorMultiply(PredictFutureNoise(data), data[5]), data[4]);
 
     /// <summary>
     /// The stream training draws its timesteps and noise from: created once per model, seeded from
@@ -370,8 +473,8 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     /// <summary>
     /// The noise-prediction loss over the shared fixed (timestep, noise) quadrature of
-    /// <see cref="TimeSeriesFoundationModelBase{T}.BuildDeterministicDenoisingBatch"/>, through the same slots and
-    /// denoiser graph the training step uses and the configured loss function. A training step reports the loss at a
+    /// <see cref="TimeSeriesFoundationModelBase{T}.BuildDeterministicDenoisingBatch"/>, through the same denoiser
+    /// and the configured loss function as the training step. A training step reports the loss at a
     /// single random timestep, so two of them cannot show a trend; this returns the same value for the same parameters.
     /// Runs in inference mode under a no-gradient scope and changes nothing.
     /// </summary>
@@ -379,28 +482,27 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     {
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
-        int targetLen = target.Length;
-        if (targetLen <= 0) return NumOps.Zero;
-
-        // The schedule ComputeNoiseSchedule already holds; only the timesteps and noise are taken from the batch.
-        var (_, noise, timesteps) = BuildDeterministicDenoisingBatch(
-            target, targetLen, _numDiffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
+        if (target.Length == 0) return NumOps.Zero;
 
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
         try
         {
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            double total = 0;
-            for (int row = 0; row < timesteps.Length; row++)
-            {
-                var epsilon = new Tensor<T>(target._shape);
-                for (int i = 0; i < targetLen; i++) epsilon.Data.Span[i] = noise.Data.Span[row * targetLen + i];
-                var slots = BuildCsdiSlots(input, target, timesteps[row], epsilon);
-                total += NumOps.ToDouble(LossFunction.ComputeTapeLoss(DenoiserForwardFromSlots(slots), slots[1])[0]);
-            }
+            using var noGrad = new NoGradScope<T>();
+            var window = ReadTrainingWindow(input, target);
+            int batch = window.Values.Shape[0], horizon = window.Scored.Shape[2];
 
-            return NumOps.FromDouble(total / timesteps.Length);
+            // Every series at every step of the grid. Only the steps and the noise come from the shared batch.
+            var (_, noise, timesteps) = BuildDeterministicDenoisingBatch(
+                target, target.Length, _numDiffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
+            int rows = timesteps.Length;
+            Tensor<T> Repeat(Tensor<T> x) => Engine.TensorConcatenate(Enumerable.Repeat(x, rows).ToArray(), 0);
+            var windows = new SeriesWindow(Repeat(window.Values), Repeat(window.Seen), Repeat(window.Scored));
+            var futureNoise = Engine.Reshape(noise, new[] { rows * batch, _numFeatures, horizon });
+            var allNoise = Engine.TensorConcatenate(
+                new[] { new Tensor<T>(new[] { rows * batch, _numFeatures, _sequenceLength }), futureNoise }, 2);
+            var steps = timesteps.SelectMany(step => Enumerable.Repeat(step, batch)).ToArray();
+            return DenoisingLoss(DenoisingStep(windows, steps, allNoise)).ToVector()[0];
         }
         finally
         {
@@ -409,119 +511,6 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     }
 
     #endregion
-    /// <summary>
-    /// Assembles the persistent-slot data for the MultiSlotFusedStep wire-up:
-    /// samples (t, ε) host-side then packs everything the compiled forward
-    /// needs as tensor slots. Slot layout:
-    /// <list type="bullet">
-    /// <item><description>[0] target — the clean values to denoise (Ho 2020 x_0).</description></item>
-    /// <item><description>[1] ε_true — freshly-sampled Gaussian noise, same shape as target.</description></item>
-    /// <item><description>[2] sqrtAlphaBar_scalar — cumulative α scaling at the sampled t, shape [1].</description></item>
-    /// <item><description>[3] sqrtOneMinusAlphaBar_scalar — noise scaling at t, shape [1].</description></item>
-    /// <item><description>[4] sinT_scalar — sin(2π·t/T) timestep encoding, shape [1].</description></item>
-    /// <item><description>[5] conditioned — RevIN-normalized observed input, shape [1, seqLen].</description></item>
-    /// </list>
-    /// Returns null when the target is degenerate (zero length) so the caller
-    /// falls back to eager training.
-    /// </summary>
-    private IReadOnlyList<Tensor<T>>? BuildCsdiSlots(Tensor<T> input, Tensor<T> target)
-    {
-        int targetLen = target.Length;
-        if (targetLen <= 0) return null;
-
-        var rand = TrainingRandom;
-        int t = rand.Next(_numDiffusionSteps);
-        var noiseData = new T[targetLen];
-        for (int i = 0; i < targetLen; i++) noiseData[i] = SampleStandardNormal(rand);
-        return BuildCsdiSlots(input, target, t, new Tensor<T>(target._shape, new Vector<T>(noiseData)));
-    }
-
-    /// <summary>
-    /// The slot tuple at diffusion step <paramref name="t"/> with noise <paramref name="epsilonTrue"/>. The training
-    /// step (a random draw) and the declared training objective (a fixed quadrature) both build their slots here, so
-    /// they feed one denoiser graph.
-    /// </summary>
-    private IReadOnlyList<Tensor<T>> BuildCsdiSlots(Tensor<T> input, Tensor<T> target, int t, Tensor<T> epsilonTrue)
-    {
-        T sqrtAlphaBar = NumOps.Sqrt(_alphasCumprod[t]);
-        T sqrtOneMinus = NumOps.Sqrt(NumOps.Subtract(NumOps.One, _alphasCumprod[t]));
-        T sinT = NumOps.FromDouble(Math.Sin(2.0 * Math.PI * t / Math.Max(1, _numDiffusionSteps - 1)));
-
-        var sqrtAlphaBarT = new Tensor<T>(new[] { 1 });
-        sqrtAlphaBarT[0] = sqrtAlphaBar;
-        var sqrtOneMinusT = new Tensor<T>(new[] { 1 });
-        sqrtOneMinusT[0] = sqrtOneMinus;
-        var sinTT = new Tensor<T>(new[] { 1 });
-        sinTT[0] = sinT;
-
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 1)
-            conditioned = Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-        return new[] { target, epsilonTrue, sqrtAlphaBarT, sqrtOneMinusT, sinTT, conditioned };
-    }
-
-    /// <summary>
-    /// Fused-path denoiser forward: reads the slot tuple from
-    /// <see cref="BuildCsdiSlots"/>, builds x_t via traceable engine
-    /// arithmetic (no <c>.Data.Span</c> pack — the previous inline
-    /// implementation froze the trace batch's x_t into the compiled plan),
-    /// concatenates [x_t | conditioning_slice | sin(t)] via
-    /// <see cref="IEngine.TensorConcatenate{T}"/>, and runs the projection +
-    /// residual stack + output projection. Returns predicted noise aligned
-    /// with the noise slot's shape.
-    /// </summary>
-    private Tensor<T> DenoiserForwardFromSlots(IReadOnlyList<Tensor<T>> slots)
-    {
-        var target = slots[0];
-        var epsilonTrue = slots[1];
-        var sqrtAlphaBarT = slots[2];
-        var sqrtOneMinusT = slots[3];
-        var sinTT = slots[4];
-        var conditioned = slots[5];
-
-        int targetLen = target.Length;
-        // x_t = sqrt(α̅_t) * target + sqrt(1-α̅_t) * ε — all traceable.
-        var scaledTarget = Engine.TensorMultiplyScalar(target, sqrtAlphaBarT[0]);
-        var scaledNoise = Engine.TensorMultiplyScalar(epsilonTrue, sqrtOneMinusT[0]);
-        var xt = Engine.TensorAdd(scaledTarget, scaledNoise);
-        var xt1d = xt.Rank == 1 ? xt : Engine.Reshape(xt, new[] { targetLen });
-
-        // Conditioning slice: first Min(condLen, hiddenDimension) elements,
-        // flattened to 1-D so we can concat with xt1d + sinT.
-        var condFlat = conditioned.Rank == 1
-            ? conditioned
-            : Engine.Reshape(conditioned, new[] { conditioned.Length });
-        int condLen = Math.Min(condFlat.Length, _hiddenDimension);
-        var condSlice = condLen == condFlat.Length
-            ? condFlat
-            : Engine.TensorSlice(condFlat, new[] { 0 }, new[] { condLen });
-
-        // Pack [xt | conditioning | sin(t)] via TensorConcatenate — replaces
-        // the .Data.Span[i] fill that froze at trace time.
-        var packed1D = Engine.TensorConcatenate(new[] { xt1d, condSlice, sinTT }, axis: 0);
-        var denoisingInput = Engine.Reshape(packed1D, new[] { 1, targetLen + condLen + 1 });
-
-        var eps = (Tensor<T>)denoisingInput;
-        if (_inputProjection is not null)
-            eps = _inputProjection.Forward(eps);
-        foreach (var layer in _residualLayers)
-            eps = layer.Forward(eps);
-        if (_outputProjection is not null)
-            eps = _outputProjection.Forward(eps);
-
-        if (eps.Rank == 2 && eps.Shape[1] > epsilonTrue.Length)
-            eps = Engine.TensorNarrow(eps, dim: 1, start: 0, length: epsilonTrue.Length);
-        if (eps.Length != epsilonTrue.Length)
-        {
-            throw new InvalidOperationException(
-                $"CSDI denoising pair: predicted-noise length ({eps.Length}, shape=["
-                + $"{string.Join(",", eps._shape)}]) does not match true-noise length ("
-                + $"{epsilonTrue.Length}, shape=[{string.Join(",", epsilonTrue._shape)}]).");
-        }
-        if (!eps._shape.AsEnumerable().SequenceEqual(epsilonTrue._shape))
-            eps = Engine.Reshape(eps, epsilonTrue._shape);
-        return eps;
-    }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
     // distributes the vector over the declared enumeration.
@@ -532,7 +521,8 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         {
             { "NetworkType", "CSDI" }, { "SequenceLength", _sequenceLength },
             { "NumFeatures", _numFeatures }, { "HiddenDimension", _hiddenDimension },
-            { "NumDiffusionSteps", _numDiffusionSteps }, { "UseNativeMode", _useNativeMode }
+            { "NumHeads", _numHeads }, { "TimeEmbeddingDim", _timeEmbeddingDim },
+            { "FeatureEmbeddingDim", _featureEmbeddingDim }, { "NumDiffusionSteps", _numDiffusionSteps }, { "UseNativeMode", _useNativeMode }
         },
         ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
     };
@@ -548,26 +538,39 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// <inheritdoc />
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
-        // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
-            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+        if (quantiles is not { Length: > 0 })
+            return _useNativeMode ? PointForecast(historicalData) : ForecastOnnx(historicalData);
 
-        if (quantiles is not null && quantiles.Length > 0)
-            throw new NotSupportedException("CSDI does not support quantile forecasting. Pass null for point forecasts.");
-
-        return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "An ONNX CSDI does not support quantile forecasting: only its point forecast is read. Use the native model.");
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        return ForecastRows(historicalData, series =>
+        {
+            // [K, H, S] paths to [1, H, K x levels], the levels running fastest.
+            var perFeature = ForecastQuantiles<T>.OfSamples(SamplePaths(series), quantiles);
+            var perStep = Engine.TensorPermute(perFeature, new[] { 1, 0, 2 }).Contiguous();
+            return Engine.Reshape(perStep, new[] { 1, PredictionHorizon, _numFeatures * quantiles.Length });
+        });
     }
 
     /// <inheritdoc />
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
-        // CSDI is non-autoregressive — truncate output to requested steps
-        var fullForecast = Forecast(input, null);
-        if (steps >= fullForecast.Length) return fullForecast;
-        var result = new Tensor<T>(new[] { steps });
-        fullForecast.AsSpan().Slice(0, steps).CopyTo(result.Data.Span);
-        return result;
+        // A window's steps are forecast at once; a longer forecast reads its own earlier steps as history.
+        var predictions = new List<Tensor<T>>();
+        var current = AsSeriesBatch(input, _sequenceLength, _numFeatures);
+        int remaining = steps;
+        while (remaining > 0)
+        {
+            var prediction = Forecast(current, null);
+            predictions.Add(prediction);
+            int used = Math.Min(PredictionHorizon, remaining);
+            remaining -= used;
+            if (remaining > 0) current = ShiftInputWithPredictions(current, prediction, used);
+        }
+
+        return ConcatenatePredictions(predictions, steps);
     }
 
     /// <inheritdoc />
@@ -579,35 +582,9 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Traceable RevIN forward — same pattern as
-    /// <see cref="TFC{T}.ApplyInstanceNormalization"/>. Uses
-    /// <see cref="IEngine.ReduceMean{T}"/> / <see cref="IEngine.ReduceVariance{T}"/>
-    /// / <see cref="IEngine.TensorSqrt{T}"/> / broadcast subtract+divide so the
-    /// per-batch stats re-execute on every replay under a compiled fused plan.
-    /// </remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-    {
-        if (input.Length == 0) return input;
-        int batchSize = input.Rank > 1 ? input.Shape[0] : 1;
-        if (batchSize <= 0) batchSize = 1;
-        // Per-sample size is ALL non-batch elements, not just Shape[1]. The previous code used
-        // input.Shape[1], which for a rank-3+ input (e.g. [1, 8, 8]) dropped every axis beyond 1 and
-        // reshaped 64 elements into [1, 8] (8), throwing "Cannot reshape tensor with 64 elements to
-        // shape [1, 8]". Flattening to [batch, perSample] keeps every element and normalizes per
-        // sample over the whole sequence, regardless of rank.
-        int seqLen = input.Length / batchSize;
-        if (seqLen <= 0) return input;
-
-        bool reshaped = !(input.Rank == 2 && input.Shape[1] == seqLen);
-        var flat = reshaped ? Engine.Reshape(input, new[] { batchSize, seqLen }) : input;
-        var mean = Engine.ReduceMean(flat, new[] { 1 }, keepDims: true);
-        var variance = Engine.ReduceVariance(flat, new[] { 1 }, keepDims: true);
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-5)));
-        var centered = Engine.TensorSubtract(flat, mean);
-        var normalized = Engine.TensorDivide(centered, std);
-        return reshaped ? Engine.Reshape(normalized, input._shape) : normalized;
-    }
+        => NormalizePerInstanceFeatureOnTape(
+            AsSeriesBatch(input, _sequenceLength, _numFeatures), _numFeatures, DefaultRevInEpsilon, out _, out _);
 
     /// <inheritdoc />
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -620,133 +597,97 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     #region Forward/Backward Pass
 
-    /// <summary>
-    /// DDPM reverse process: iteratively denoise from pure noise conditioned on observed values.
-    /// </summary>
-    /// <summary>
-    /// Reverse diffusion, drawing <c>_numSamples</c> paths and returning their per-position median.
-    /// </summary>
-    /// <remarks>
-    /// <para>The paths are drawn as ONE BATCH, not in a loop. xt is [S, outputLen] and the packed
-    /// denoiser input is [S, xtLen + condLen + 1], so the reverse process still runs exactly
-    /// _numDiffusionSteps times - each step just carries S rows through the same projections and
-    /// residual layers. That turns S independent sampling runs into S-wide matrix multiplies, which
-    /// is how a batched engine is meant to be fed; a per-sample loop would multiply the layer-call
-    /// count by S and leave every GEMM at batch 1.</para>
-    ///
-    /// <para>The conditioning and the sin(t) encoding are identical across rows - only the noise
-    /// differs - so they are broadcast into each row rather than recomputed.</para>
-    /// </remarks>
-    private Tensor<T> ForwardNative(Tensor<T> input)
+    /// <summary>Attention weights held at once, at most, while sampling; more paths than fit are drawn in turns.</summary>
+    private const long MaxAttentionCells = 1L << 25;
+
+    // One forecast per series. Each draws its noise from a stream of its own, so a row of a batch gets the forecast it
+    // gets alone.
+    private Tensor<T> ForecastRows(Tensor<T> input, Func<Tensor<T>, Tensor<T>> forecastOne)
+        => PredictEachRow(AsSeriesBatch(input, _sequenceLength, _numFeatures), forecastOne);
+
+    /// <summary>The median of the sampled paths, the paper's point forecast.</summary>
+    private Tensor<T> PointForecast(Tensor<T> input)
     {
-        var conditioned = ApplyInstanceNormalization(input);
-        bool addedBatchDim = false;
-        if (conditioned.Rank == 1) { conditioned = conditioned.Reshape(new[] { 1, conditioned.Length }); addedBatchDim = true; }
-
-        var condFlat = conditioned.Rank == 2
-            ? conditioned
-            : Engine.Reshape(conditioned, new[] { 1, conditioned.Length });
-
-        int outputLen = _sequenceLength;
-        int samples = Math.Max(1, _numSamples);
-        var rand = _seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        var xt = new Tensor<T>(new[] { samples, outputLen });
-        for (int i = 0; i < samples * outputLen; i++)
-            xt.Data.Span[i] = SampleStandardNormal(rand);
-
-        int condLen = Math.Min(condFlat.Length, _hiddenDimension);
-        T eps10 = NumOps.FromDouble(1e-10);
-
-        // Per-step timestep embeddings and update coefficients, computed once for the whole schedule.
-        T[] stepSin, noiseCoeffTable, sqrtAlphaTable, sigmaTable;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        var forecast = ForecastRows(input, series =>
         {
-            var steps = Engine.TensorArange<T>(0, _numDiffusionSteps, 1);
-            stepSin = Engine.TensorSin(Engine.TensorDivideScalar(
-                Engine.TensorMultiplyScalar(steps, NumOps.FromDouble(2.0 * Math.PI)),
-                NumOps.FromDouble(Math.Max(1, _numDiffusionSteps - 1)))).ToArray();
-            var betas = Tensor<T>.FromVector(_betas);
-            var abar = Tensor<T>.FromVector(_alphasCumprod);
-            // beta_t / (sqrt(1 - alpha-bar_t) + eps), sqrt(alpha_t) and sigma_t = sqrt(beta_t).
-            var sqrtOneMinusAbar = Engine.TensorSqrt(Engine.TensorSubtract(Engine.TensorFullLike(abar, NumOps.One), abar));
-            noiseCoeffTable = Engine.TensorDivide(betas, Engine.TensorAddScalar(sqrtOneMinusAbar, eps10)).ToArray();
-            sqrtAlphaTable = Engine.TensorSqrt(Tensor<T>.FromVector(_alphas)).ToArray();
-            sigmaTable = Engine.TensorSqrt(betas).ToArray();
-        }
-
-        for (int t = _numDiffusionSteps - 1; t >= 0; t--)
-        {
-            T sinT = stepSin[t];
-            Tensor<T> denoisingInput;
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                // Row s = [x_t row s | leading condLen conditioning values | sin timestep] (detached).
-                var parts = new List<Tensor<T>>(3) { xt };
-                if (condLen > 0)
-                {
-                    var cond = Engine.TensorNarrow(Engine.Reshape(condFlat.Contiguous(), new[] { condFlat.Length }), 0, 0, condLen);
-                    parts.Add(Engine.TensorBroadcastTo(Engine.Reshape(cond, new[] { 1, condLen }), new[] { samples, condLen }).Contiguous());
-                }
-
-                parts.Add(Engine.TensorFullLike(new Tensor<T>(new[] { samples, 1 }), sinT));
-                denoisingInput = Engine.TensorConcatenate(parts.ToArray(), 1);
-            }
-
-            var eps = denoisingInput;
-            if (_inputProjection is not null) eps = _inputProjection.Forward(eps);
-            foreach (var layer in _residualLayers) eps = layer.Forward(eps);
-            if (_outputProjection is not null) eps = _outputProjection.Forward(eps);
-
-            T noiseCoeffT = noiseCoeffTable[t];
-            T sqrtAlphaT = sqrtAlphaTable[t];
-            T sigmaT = t > 0 ? sigmaTable[t] : NumOps.Zero;
-
-            int epsCols = samples > 0 ? eps.Length / samples : 0;
-            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-            {
-                // eps row s supplies its first outputLen columns (zero where it has fewer).
-                var gridShape = new[] { samples, outputLen };
-                int usedCols = Math.Min(epsCols, outputLen);
-                Tensor<T> epsAligned;
-                if (usedCols == 0)
-                {
-                    epsAligned = new Tensor<T>(gridShape);
-                }
-                else
-                {
-                    var epsGrid = Engine.Reshape(
-                        Engine.TensorNarrow(Engine.Reshape(eps.Contiguous(), new[] { eps.Length }), 0, 0, samples * epsCols),
-                        new[] { samples, epsCols });
-                    var head = usedCols == epsCols ? epsGrid : Engine.TensorNarrow(epsGrid, 1, 0, usedCols).Contiguous();
-                    epsAligned = usedCols == outputLen
-                        ? head
-                        : Engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { samples, outputLen - usedCols }) }, 1);
-                }
-
-                var meanT = Engine.TensorDivideScalar(
-                    Engine.TensorSubtract(xt, Engine.TensorMultiplyScalar(epsAligned, noiseCoeffT)),
-                    NumOps.Add(sqrtAlphaT, eps10));
-
-                // Noise in the same row-major draw order; none is drawn at the last step.
-                var z = new Tensor<T>(gridShape);
-                if (t > 0)
-                {
-                    var zSpan = z.Data.Span;
-                    for (int k = 0; k < samples * outputLen; k++)
-                        zSpan[k] = SampleStandardNormal(rand);
-                }
-
-                xt = Engine.TensorAdd(meanT, Engine.TensorMultiplyScalar(z, sigmaT));
-            }
-        }
-
-        var median = MedianAcrossSamples(xt, samples, outputLen);
-        if (!addedBatchDim) return Engine.Reshape(median, new[] { 1, outputLen });
-        return median;
+            int horizon = PredictionHorizon, cells = _numFeatures * horizon;
+            var paths = SamplePaths(series);
+            int samples = paths.Shape[2];
+            var bySample = Engine.TensorPermute(Engine.Reshape(paths, new[] { cells, samples }), new[] { 1, 0 }).Contiguous();
+            return RowsToSeries(
+                Engine.Reshape(MedianAcrossSamples(bySample, samples, cells), new[] { _numFeatures, horizon }), _numFeatures);
+        });
+        return ShapeLike(forecast, input.Rank);
     }
+
+    // [N, K, H] as the forecast of an input of the given rank.
+    private Tensor<T> AsForecast(Tensor<T> rows, int inputRank) => ShapeLike(
+        RowsToSeries(Engine.Reshape(rows, new[] { rows.Shape[0] * _numFeatures, rows.Shape[2] }), _numFeatures), inputRank);
+
+    // [N, H, K], without the feature axis for one feature and without the batch axis for a flat window of it.
+    private Tensor<T> ShapeLike(Tensor<T> forecast, int inputRank)
+    {
+        if (_numFeatures > 1) return forecast;
+        int rows = forecast.Shape[0], horizon = forecast.Shape[1];
+        return Engine.Reshape(forecast, inputRank == 1 && rows == 1 ? new[] { horizon } : new[] { rows, horizon });
+    }
+
+    /// <summary>
+    /// Draws the configured number of paths of one series by reverse diffusion (Algorithm 2): the future and any missing
+    /// history start as noise and are denoised together, always beside the observed values. Returns [K, H, S] on the
+    /// series' own scale.
+    /// </summary>
+    /// <remarks>The paths of one turn form a batch, so every diffusion step is one pass of the network.</remarks>
+    private Tensor<T> SamplePaths(Tensor<T> series)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var history = ReadHistory(series, out var mean, out var std);
+        int horizon = PredictionHorizon, length = _sequenceLength + horizon;
+        var window = AppendFuture(history, new Tensor<T>(new[] { 1, _numFeatures, horizon }), null);
+        var known = Engine.TensorMultiply(window.Values, window.Seen);
+        var hidden = Engine.TensorSubtract(Engine.TensorFullLike(window.Seen, NumOps.One), window.Seen);
+
+        // x_(t-1) = (x_t - (1 - alpha_t) / sqrt(1 - alpha-bar_t) eps) / sqrt(alpha_t) + sigma_t z, with
+        // sigma_t^2 = (1 - alpha-bar_(t-1)) / (1 - alpha-bar_t) beta_t.
+        double[] beta = ToDoubles(_betas), alphaBar = ToDoubles(_alphasCumprod);
+        T[] PerStep(Func<int, double> value) =>
+            Enumerable.Range(0, _numDiffusionSteps).Select(t => NumOps.FromDouble(value(t))).ToArray();
+        var noiseWeight = PerStep(t => beta[t] / Math.Sqrt(1 - alphaBar[t]));
+        var scale = PerStep(t => 1 / Math.Sqrt(1 - beta[t]));
+        var sigma = PerStep(t => t == 0 ? 0 : Math.Sqrt((1 - alphaBar[t - 1]) / (1 - alphaBar[t]) * beta[t]));
+
+        var random = _seed.HasValue ? RandomHelper.CreateSeededRandom(_seed.Value) : RandomHelper.CreateSecureRandom();
+        var network = BoundNetwork();
+        long cellsPerPath = (long)_numHeads * _numFeatures * length * Math.Max(length, _numFeatures);
+        int perTurn = (int)Math.Max(1, Math.Min(_numSamples, MaxAttentionCells / cellsPerPath));
+
+        var turns = new List<Tensor<T>>();
+        for (int drawn = 0; drawn < _numSamples; drawn += perTurn)
+        {
+            var shape = new[] { Math.Min(perTurn, _numSamples - drawn), _numFeatures, length };
+            var hiddenRows = Engine.TensorBroadcastTo(hidden, shape).Contiguous();
+            var x = SeededNoiseTensors.StandardNormal<T>(shape, random);
+            for (int t = _numDiffusionSteps - 1; t >= 0; t--)
+            {
+                var noise = network.PredictNoise(
+                    Engine, known, Engine.TensorMultiply(x, hiddenRows), window.Seen, network.StepEmbedding(new[] { t }));
+                x = Engine.TensorMultiplyScalar(
+                    Engine.TensorSubtract(x, Engine.TensorMultiplyScalar(noise, noiseWeight[t])), scale[t]);
+                if (t > 0)
+                    x = Engine.TensorAdd(
+                        x, Engine.TensorMultiplyScalar(SeededNoiseTensors.StandardNormal<T>(shape, random), sigma[t]));
+            }
+
+            turns.Add(Engine.TensorNarrow(x, 2, _sequenceLength, horizon).Contiguous());
+        }
+
+        var paths = turns.Count == 1 ? turns[0] : Engine.TensorConcatenate(turns.ToArray(), 0);
+        var byFeature = Engine.Reshape(
+            Engine.TensorPermute(paths, new[] { 1, 2, 0 }).Contiguous(), new[] { _numFeatures, horizon * _numSamples });
+        return Engine.Reshape(DenormalizeInstance(byFeature, mean, std), new[] { _numFeatures, horizon, _numSamples });
+    }
+
+    private double[] ToDoubles(Vector<T> values) => values.ToArray().Select(value => NumOps.ToDouble(value)).ToArray();
 
     /// <summary>
     /// Per-position median over the sample axis - the paper's deterministic estimate. The same
@@ -755,7 +696,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     private Tensor<T> MedianAcrossSamples(Tensor<T> paths, int samples, int outputLen)
     {
         // paths holds samples rows of outputLen values; sort each column and take its middle.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        using var noGrad = new NoGradScope<T>();
         var flat = Engine.Reshape(paths, new[] { paths.Length });
         var grid = Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, samples * outputLen), new[] { samples, outputLen });
         if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)

@@ -111,8 +111,10 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>The sequence length, defaulting to 100.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many time steps are in each sequence.
-    /// This includes both observed and potentially missing values.
+    /// <para>
+    /// The number of steps the model reads, and the number it forecasts from them. A step that was not observed is NaN.
+    /// </para>
+    /// <para><b>For Beginners:</b> How many past time steps the model looks at. It forecasts the same number of steps.
     /// </para>
     /// </remarks>
     public int SequenceLength { get; set; } = 100;
@@ -199,6 +201,9 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// More samples = better uncertainty estimates but slower inference.
     /// The variance across samples indicates imputation uncertainty.
     /// </para>
+    /// <para>
+    /// The point forecast is the median of these paths, and quantile forecasts are read from the same paths.
+    /// </para>
     /// </remarks>
     public int NumSamples { get; set; } = 100;
 
@@ -211,6 +216,8 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// different aspects of the input simultaneously. Multiple heads capture
     /// different types of temporal and feature dependencies.
     /// </para>
+    /// <para>Used by the attention over time and the attention over features of every residual block. Must divide
+    /// <see cref="HiddenDimension"/>.</para>
     /// </remarks>
     public int NumHeads { get; set; } = 8;
 
@@ -223,6 +230,7 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// This helps the network understand "how much noise" is present at each step.
     /// Uses sinusoidal embeddings similar to positional encodings in transformers.
     /// </para>
+    /// <para>The embedding of the series' own time steps has the same width; the published model uses 128 for both.</para>
     /// </remarks>
     public int TimeEmbeddingDim { get; set; } = 128;
 
@@ -235,6 +243,8 @@ public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
     /// This helps the model understand which feature is which, similar to
     /// how word embeddings represent words in NLP.
     /// </para>
+    /// <para>Joined to the time embedding and the mask of observed values as the side information every residual block
+    /// reads.</para>
     /// </remarks>
     public int FeatureEmbeddingDim { get; set; } = 16;
 }

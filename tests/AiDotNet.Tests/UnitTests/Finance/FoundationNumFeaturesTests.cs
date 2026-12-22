@@ -14,14 +14,14 @@ using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
 
-/// <summary>TimeMAE, TimeDiff, TimeGrad, TS2Vec and TimeBridge forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
+/// <summary>TimeMAE, TimeDiff, TimeGrad, TS2Vec, TimeBridge and CSDI forecast several variables jointly, and TimeGrad reads the lags it is given.</summary>
 public class FoundationNumFeaturesTests
 {
     private const int Context = 16;
     private const int Horizon = 4;
     private const int Features = 3;
 
-    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad", "TS2Vec", "TimeBridge" }.Select(name => new object[] { name });
+    public static IEnumerable<object[]> Models() => new[] { "TimeMAE", "TimeDiff", "TimeGrad", "TS2Vec", "TimeBridge", "CSDI" }.Select(name => new object[] { name });
 
     private static NeuralNetworkArchitecture<double> Arch(int steps = Context) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: steps);
@@ -41,8 +41,17 @@ public class FoundationNumFeaturesTests
         "TimeGrad" => TimeGradWith(features),
         "TS2Vec" => TS2VecWith(0.5, 0.5, features),
         "TimeBridge" => TimeBridgeWith(features),
+        "CSDI" => CsdiWith(features),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
+
+    // CSDI forecasts as many steps as it reads.
+    private static CSDI<double> CsdiWith(int features, int heads = 2, int time = 8, int feature = 4, double dropout = 0, int samples = 4) =>
+        new(Arch(), new CSDIOptions<double>
+        {
+            SequenceLength = Context, HiddenDimension = 8, NumResidualLayers = 2, NumDiffusionSteps = 5, NumSamples = samples,
+            NumHeads = heads, TimeEmbeddingDim = time, FeatureEmbeddingDim = feature, DropoutRate = dropout, NumFeatures = features, Seed = 3,
+        });
 
     private static TimeBridge<double> TimeBridgeWith(int features, int cointegrated = 1, bool stationary = true, int sampled = 3, int patch = 4,
         int samplingLayers = 1, ILossFunction<double>? loss = null, double frequencyWeight = 0.2) =>
@@ -74,7 +83,8 @@ public class FoundationNumFeaturesTests
     // TimeGrad's last layer starts at zero, so a few steps make every path count.
     private static void TrainBriefly(TimeSeriesFoundationModelBase<double> model, int batch, int steps, int features)
     {
-        for (int step = 0; step < 5; step++) model.Train(Series(batch, steps, features), Series(batch, Horizon, features));
+        for (int step = 0; step < 5; step++)
+            model.Train(Series(batch, steps, features), Series(batch, model.PredictionHorizon, features));
     }
 
     [Theory]
@@ -88,14 +98,14 @@ public class FoundationNumFeaturesTests
 
         var batch = Series(2, Context, Features);
         var both = model.Predict(batch);
-        Assert.Equal(new[] { 2, Horizon, Features }, both.Shape.ToArray());
+        Assert.Equal(new[] { 2, model.PredictionHorizon, Features }, both.Shape.ToArray());
 
         int window = Context * Features;
         for (int row = 0; row < 2; row++)
         {
             var alone = model.Predict(new Tensor<double>(
                 new[] { 1, Context, Features }, new Vector<double>(batch.ToArray().Skip(row * window).Take(window).ToArray())));
-            Assert.Equal(new[] { 1, Horizon, Features }, alone.Shape.ToArray());
+            Assert.Equal(new[] { 1, model.PredictionHorizon, Features }, alone.Shape.ToArray());
             for (int i = 0; i < alone.Length; i++) Assert.Equal(alone[i], both[row * alone.Length + i], 9);
         }
     }
@@ -308,6 +318,78 @@ public class FoundationNumFeaturesTests
         Assert.Equal(new[] { 2, Horizon }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
         Assert.Throws<NotSupportedException>(() => model.Forecast(Series(1, Context, 1), new[] { 0.1, 0.9 }));
         Assert.Throws<ArgumentException>(() => TimeBridgeWith(1, patch: 5));
+    }
+
+    [Fact]
+    public void Csdi_Quantiles_AreOrdered_AndTheirMedianIsTheForecast()
+    {
+        using var model = CsdiWith(Features);
+        TrainBriefly(model, 2, Context, Features);
+        var input = Series(2, Context, Features);
+        var quantiles = model.Forecast(input, new[] { 0.1, 0.5, 0.9 });
+        Assert.Equal(new[] { 2, Context, Features * 3 }, quantiles.Shape.ToArray());
+        var point = model.Predict(input);
+        for (int i = 0; i < point.Length; i++)
+        {
+            Assert.True(quantiles[3 * i] < quantiles[3 * i + 1] && quantiles[3 * i + 1] < quantiles[3 * i + 2]);
+            Assert.Equal(point[i], quantiles[3 * i + 1], 9);
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.Forecast(input, new[] { 1.5 }));
+    }
+
+    [Theory]
+    [InlineData(4, 8, 4)]
+    [InlineData(2, 6, 4)]
+    [InlineData(2, 7, 4)] // an odd width has one sine more than cosines
+    [InlineData(2, 8, 5)]
+    public void Csdi_HeadsAndEmbeddingWidths_ChangeTheForecast(int heads, int time, int feature)
+    {
+        using var plain = CsdiWith(Features);
+        using var other = CsdiWith(Features, heads, time, feature);
+        TrainBriefly(plain, 2, Context, Features);
+        TrainBriefly(other, 2, Context, Features);
+        var input = Series(1, Context, Features);
+        Assert.NotEqual(plain.Predict(input).ToArray(), other.Predict(input).ToArray());
+        if (heads == 2) Assert.NotEqual(plain.GetParameters().Length, other.GetParameters().Length);
+    }
+
+    [Fact]
+    public void Csdi_TrainingLowersTheDenoisingLoss_WithDropout()
+    {
+        using var model = CsdiWith(Features, dropout: 0.1);
+        ITrainingObjectiveProvider<double> objective = model;
+        var input = Series(2, Context, Features);
+        double before = objective.EvaluateTrainingObjective(input, input);
+        for (int step = 0; step < 300; step++) model.Train(input, input);
+        Assert.True(objective.EvaluateTrainingObjective(input, input) < 0.9 * before);
+    }
+
+    [Fact]
+    public void Csdi_ReadsNaNAsMissing_InTheHistoryAndTheTarget()
+    {
+        using var model = CsdiWith(Features);
+        var input = Series(1, Context, Features);
+        var gaps = input.Clone();
+        gaps[4] = double.NaN;
+        gaps[20] = double.NaN;
+        for (int step = 0; step < 5; step++) model.Train(gaps, gaps);
+
+        var forecast = model.Predict(gaps).ToArray();
+        Assert.DoesNotContain(forecast, value => double.IsNaN(value) || double.IsInfinity(value));
+        Assert.NotEqual(model.Predict(input).ToArray(), forecast);
+    }
+
+    [Fact]
+    public void Csdi_KeepsTheUnivariateShapes_AndForecastsBeyondItsWindow()
+    {
+        using var model = CsdiWith(1);
+        var flat = Series(1, Context, 1).Reshape(new[] { Context });
+        Assert.Equal(new[] { Context }, model.Predict(flat).Shape.ToArray());
+        Assert.Equal(new[] { 2, Context }, model.Predict(Series(2, Context, 1)).Shape.ToArray());
+        Assert.Equal(new[] { 1, Context, 2 }, model.Forecast(flat, new[] { 0.1, 0.9 }).Shape.ToArray());
+        Assert.Equal(Context + 3, model.AutoregressiveForecast(flat, Context + 3).Length);
+        Assert.Throws<ArgumentException>(() => CsdiWith(1, heads: 3));
     }
 
     [Fact]

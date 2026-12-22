@@ -8847,6 +8847,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 10, outputSize: 4), " +
                     "new AiDotNet.Models.Options.NBEATSModelOptions<double> { LearningRate = 1e-6 })";
             }
+            else if (model.ClassName == "CSDI" && model.TypeParameterCount == 1)
+            {
+                // CSDI (Tashiro et al. 2021): production keeps the published network (4 residual blocks of 64 channels and
+                // 8 heads, 50 diffusion steps, 100 sample paths), which attends over history and future for every path at
+                // every step. The generated CPU fixture bounds the same network through its options; the schedule still
+                // ends near pure noise.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 16, outputSize: 16), " +
+                    "new AiDotNet.Models.Options.CSDIOptions<double> { SequenceLength = 16, HiddenDimension = 16, " +
+                    "NumResidualLayers = 2, NumHeads = 2, NumDiffusionSteps = 10, NumSamples = 4, TimeEmbeddingDim = 16, " +
+                    "FeatureEmbeddingDim = 4 })";
+            }
             else if (model.ClassName == "TimeGrad" && model.TypeParameterCount == 1)
             {
                 // TimeGrad (Rasul et al. 2021): production keeps the paper's defaults (2x40 LSTM, 8 residual
@@ -23236,7 +23250,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // its own options' default sequence length here.
             "Crossformer" or "FEDformer" or "ITransformer" or "NonStationaryTransformer" or "PatchTST" or "TSMixer" => 96,
             "DCRNN" or "GraphWaveNet" or "MTGNN" or "RelationalGCN" or "STGNN" or "TemporalGCN" => 12,
-            "CSDI" => 100,
+            // Built at CI scale (SequenceLength = 16) by its constructor special-case.
+            "CSDI" => 16,
             "CCDM" or "ScoreGrad" or "TimeDiff" => 168,
             "TSDiff" => 192,
             "TS2Vec" => 200,
@@ -23307,6 +23322,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
             // Generated HiPPO CI factory uses ForecastHorizon=8; production remains 96.
             "Hippo" => "8",
+
+            // CSDI forecasts as many steps as it reads.
+            "CSDI" => "16",
 
             // TimeGrad: forecast horizon of the CI-scale fixture (the mean of the sampled paths).
             "TimeGrad" => "8",

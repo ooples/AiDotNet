@@ -476,35 +476,9 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         return Engine.Reshape(forecast, input.Rank == 1 ? new[] { _forecastHorizon } : new[] { batch, _forecastHorizon });
     }
 
-    /// <summary>
-    /// Multi-head attention of [rows, L, hidden] queries over [rows, S, hidden] keys and values. The layers are the
-    /// query, key, value and output projections.
-    /// </summary>
-    private Tensor<T> Attend(ILayer<T>[] projections, Tensor<T> queries, Tensor<T> keys, Tensor<T> values, Func<Tensor<T>, Tensor<T>> drop)
-    {
-        int rows = queries.Shape[0], headWidth = _hiddenDimension / _numHeads;
-
-        Tensor<T> Heads(Tensor<T> x)
-        {
-            int tokens = x.Shape[1];
-            var split = Engine.TensorPermute(
-                Engine.Reshape(x, new[] { rows, tokens, _numHeads, headWidth }), new[] { 0, 2, 1, 3 }).Contiguous();
-            return Engine.Reshape(split, new[] { rows * _numHeads, tokens, headWidth });
-        }
-
-        var q = Heads(projections[0].Forward(queries));
-        var k = Heads(projections[1].Forward(keys));
-        var v = Heads(projections[2].Forward(values));
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.TensorBatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 }).Contiguous()),
-            NumOps.FromDouble(1.0 / Math.Sqrt(headWidth)));
-        var read = Engine.TensorBatchMatMul(drop(Engine.Softmax(scores, axis: -1)), v);
-
-        int length = queries.Shape[1];
-        var merged = Engine.TensorPermute(
-            Engine.Reshape(read, new[] { rows, _numHeads, length, headWidth }), new[] { 0, 2, 1, 3 }).Contiguous();
-        return projections[3].Forward(Engine.Reshape(merged, new[] { rows, length, _hiddenDimension }));
-    }
+    private Tensor<T> Attend(
+        ILayer<T>[] projections, Tensor<T> queries, Tensor<T> keys, Tensor<T> values, Func<Tensor<T>, Tensor<T>> drop)
+        => ProjectedAttention<T>.Attend(projections, queries, keys, values, _numHeads, drop);
 
     /// <summary>The post-norm feed-forward half of every block: a norm, two dense layers and a second norm.</summary>
     private Tensor<T> FeedForward(ILayer<T>[] layers, Tensor<T> x, Func<Tensor<T>, Tensor<T>> drop)
