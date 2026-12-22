@@ -376,18 +376,6 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
         return (batchedInput, batchedTarget);
     }
     /// <summary>
-    /// Applies parameter updates using the optimizer.
-    /// </summary>
-    /// <remarks>
-    /// The optimizer retrieves parameter gradients from each layer's internal state
-    /// (set during the backward pass) and updates the weights accordingly.
-    /// </remarks>
-    private void ApplyParameterUpdates()
-    {
-        _optimizer.UpdateParameters(Layers);
-    }
-
-    /// <summary>
     /// Calculates the gradient of the loss with respect to the network's output.
     /// </summary>
     private Vector<T> CalculateOutputGradient(Tensor<T> prediction, Tensor<T> expectedOutput)

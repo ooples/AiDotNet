@@ -144,6 +144,33 @@ public static class ConcertoIntraModalObjective<T>
     }
 
     /// <summary>
+    /// The teacher side of <see cref="ComputeTapeLoss"/> as a constant of the step. A missing center reads as zeros, which
+    /// is what the first step of a run subtracts.
+    /// </summary>
+    internal static Tensor<T> StageTeacher(Tensor<T> teacherLogits, Tensor<T>? center, double teacherTemperature = 0.04)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var engine = Engine;
+        var centered = center is null ? teacherLogits : engine.TensorSubtract(teacherLogits, center);
+        return PointCloudLeaves.Copy(engine.TensorSoftmax(
+            engine.TensorDivideScalar(centered, NumOps.FromDouble(teacherTemperature)), axis: -1));
+    }
+
+    /// <summary>
+    /// The student side of <see cref="ComputeTapeLoss"/> against <see cref="StageTeacher"/>'s probabilities, summed over the
+    /// points with <paramref name="pointWeights"/> (<c>[points, 1]</c>: one over the point count, zero for a padded point).
+    /// </summary>
+    internal static Tensor<T> CrossEntropy(Tensor<T> studentLogits, Tensor<T> teacherProbabilities, Tensor<T> pointWeights,
+        double studentTemperature = 0.1)
+    {
+        var engine = Engine;
+        var logStudent = engine.TensorLogSoftmax(
+            engine.TensorDivideScalar(studentLogits, NumOps.FromDouble(studentTemperature)), axis: -1);
+        var perPoint = engine.ReduceSum(engine.TensorMultiply(teacherProbabilities, logStudent), new[] { 1 }, keepDims: true);
+        return engine.TensorNegate(engine.ReduceSum(engine.TensorMultiply(perPoint, pointWeights), new[] { 0, 1 }, keepDims: false));
+    }
+
+    /// <summary>
     /// Advances the teacher weights one exponential-moving-average step toward the student.
     /// </summary>
     /// <param name="teacher">Teacher parameters, updated in place.</param>

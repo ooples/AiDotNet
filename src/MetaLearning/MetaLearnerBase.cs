@@ -1363,7 +1363,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (_lastInnerStep is null || _lastInnerStep.Length != 1 || !ReferenceEquals(_lastInnerStep[0], parameters))
             optimizer.Reset();
 
-        var updated = optimizer.UpdateParameters(parameters, gradients);
+        var updated = JoinedParameterStep<T>.Run(optimizer, parameters, gradients);
         _lastInnerStep = new[] { updated };
         return updated;
     }
@@ -1386,7 +1386,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (firstStep)
             optimizer.Reset();
 
-        var updated = optimizer.UpdateParameters(parameters, gradients);
+        var updated = JoinedParameterStep<T>.Run(optimizer, parameters, gradients);
         _lastInnerStep = new[] { updated };
         return updated;
     }
@@ -1467,7 +1467,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var optimizer = MetaOptimizer;
         return optimizer is null
             ? ApplyGradients(parameters, gradients, outerLearningRate)
-            : optimizer.UpdateParameters(parameters, gradients);
+            : JoinedParameterStep<T>.Run(optimizer, parameters, gradients);
     }
 
     /// <summary>
@@ -1514,7 +1514,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var allParameters = Vector<T>.Concatenate(parameterParts);
         var allGradients = Vector<T>.Concatenate(gradientParts);
 
-        var stepped = optimizer.UpdateParameters(allParameters, allGradients);
+        var stepped = JoinedParameterStep<T>.Run(optimizer, allParameters, allGradients);
         var updated = new Vector<T>[groups.Length];
         int offset = 0;
         for (int g = 0; g < groups.Length; g++)

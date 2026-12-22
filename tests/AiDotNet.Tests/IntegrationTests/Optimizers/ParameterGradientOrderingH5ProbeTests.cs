@@ -69,7 +69,7 @@ public class ParameterGradientOrderingH5ProbeTests
     /// <remarks>
     /// This test directly invokes <c>model.ComputeGradients</c>
     /// (returning the flat gradient vector); it does NOT pass through
-    /// an optimizer's <c>UpdateParameters(parameters, gradient)</c>
+    /// an optimizer's joined parameter step
     /// length-validation gate. That gate is the SYMPTOM the H5 bug
     /// surfaces through; this test catches the ROOT-CAUSE asymmetry
     /// between the two sources of the flat-parameter / flat-gradient
