@@ -1,4 +1,5 @@
 using System.Globalization;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
@@ -55,10 +56,27 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     protected HyperparameterOptimizerBase(bool maximize = true)
+        : this(maximize, seed: null)
+    {
+    }
+
+    /// <summary>Initializes a search that draws random numbers.</summary>
+    private protected HyperparameterOptimizerBase(bool maximize, int? seed)
     {
         Trials = new List<HyperparameterTrial<T>>();
         Maximize = maximize;
+        Seed = seed;
+        Draws = seed is { } given ? RandomHelper.CreateSeededRandom(given) : RandomHelper.CreateSecureRandom();
     }
+
+    /// <summary>The seed the user gave the search, or null.</summary>
+    internal int? Seed { get; }
+
+    /// <summary>The random numbers of this search.</summary>
+    private protected Random Draws { get; private set; }
+
+    /// <summary>Starts the random numbers of this search from a seed, so that it proposes the same trials again.</summary>
+    internal void StartDrawing(int seed) => Draws = RandomHelper.CreateSeededRandom(seed);
 
     /// <summary>
     /// Searches for the best hyperparameter configuration.

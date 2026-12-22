@@ -28,7 +28,6 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
 public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, TInput, TOutput>
 {
-    private readonly Random _random;
     private readonly AcquisitionFunctionType _acquisitionFunction;
     private readonly int _nInitialPoints;
     private readonly double _explorationWeight;
@@ -56,9 +55,8 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         AcquisitionFunctionType acquisitionFunction = AcquisitionFunctionType.ExpectedImprovement,
         int nInitialPoints = 5,
         double explorationWeight = 2.0,
-        int? seed = null) : base(maximize)
+        int? seed = null) : base(maximize, seed)
     {
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _acquisitionFunction = acquisitionFunction;
         _nInitialPoints = Math.Max(2, nInitialPoints);
         _explorationWeight = explorationWeight;
@@ -395,7 +393,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
             var candidatePoint = new double[nDims];
             for (int i = 0; i < nDims; i++)
             {
-                candidatePoint[i] = _random.NextDouble();
+                candidatePoint[i] = Draws.NextDouble();
             }
 
             // Local optimization (simple gradient-free hill climbing)
@@ -407,7 +405,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
                 var perturbation = new double[nDims];
                 for (int i = 0; i < nDims; i++)
                 {
-                    perturbation[i] = (_random.NextDouble() - 0.5) * 0.1 * Math.Exp(-step / 20.0);
+                    perturbation[i] = (Draws.NextDouble() - 0.5) * 0.1 * Math.Exp(-step / 20.0);
                 }
 
                 var newPoint = new double[nDims];
@@ -447,7 +445,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         var parameters = new Dictionary<string, object>();
         foreach (var param in searchSpace.Parameters)
         {
-            parameters[param.Key] = param.Value.Sample(_random);
+            parameters[param.Key] = param.Value.Sample(Draws);
         }
         return parameters;
     }

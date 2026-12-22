@@ -92,16 +92,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"Hyperband), and {search.GetType().Name} trains every trial once.");
         }
 
+        using var journal = OpenJournal(search, searchSpace, options, model, optimizer, data);
         ExceptionDispatchInfo? firstFailure = null;
         bool stopped = false;
 
         T Objective(Dictionary<string, object> values)
         {
             if (stopped) throw new OperationCanceledException("The search was stopped.");
+            bool toRecord = false;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 trialStarted(values);
+
+                // A failure that stops the search is tried again: its cause may be gone.
+                if (journal?.Next(values) is { } finished && (finished.Error is null || !options.ThrowOnTrialFailure))
+                {
+                    budget?.KeepReplayed(values);
+                    double recorded = finished.ScoreOrThrow();
+                    return ops.FromDouble(search.Maximize == scoring.HigherIsBetter ? recorded : -recorded);
+                }
+
+                toRecord = journal is not null;
                 double score = budget is null
                     ? ScoreTrial(install(values), options.CrossValidator, data, scoring)
                     : ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
@@ -110,6 +122,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     throw new InvalidOperationException($"The trial's score is {score}, so it cannot be ranked.");
                 }
+
+                journal?.Record(values, score, error: null);
 
                 // The search optimizer looks for the highest or the lowest value, whichever it was built for.
                 return ops.FromDouble(search.Maximize == scoring.HigherIsBetter ? score : -score);
@@ -124,6 +138,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
                 else
                 {
+                    if (toRecord && ex is not (OutOfMemoryException or IOException)) journal?.Record(values, double.NaN, ex);
                     System.Diagnostics.Trace.TraceWarning($"[AiDotNet] A hyperparameter trial failed: {ex.Message}");
                 }
 
@@ -151,6 +166,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (stopped) firstFailure?.Throw();
+        if (journal is not null && options.ResumeFolder is { } folder) ReportReplayedTrials(journal, folder);
         if (result.BestTrial is null) throw EveryTrialFailed(firstFailure?.SourceException);
 
         if (search.Maximize != scoring.HigherIsBetter) result = WithNegatedScores(result);

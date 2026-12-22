@@ -30,7 +30,6 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
 public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, TInput, TOutput>
 {
-    private readonly Random _random;
     private readonly INumericOperations<T> _numOps;
     private readonly int _populationSize;
     private readonly int _readyInterval;
@@ -61,7 +60,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         double perturbFactor = 0.2,
         ExploitStrategy exploitStrategy = ExploitStrategy.Truncation,
         ExploreStrategy exploreStrategy = ExploreStrategy.Perturb,
-        int? seed = null) : base(maximize)
+        int? seed = null) : base(maximize, seed)
     {
         if (populationSize < 2)
             throw new ArgumentException("populationSize must be at least 2.", nameof(populationSize));
@@ -72,7 +71,6 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         if (perturbFactor <= 0 || perturbFactor > 1)
             throw new ArgumentException("perturbFactor must be in (0, 1].", nameof(perturbFactor));
 
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _numOps = MathHelper.GetNumericOperations<T>();
         _populationSize = populationSize;
         _readyInterval = readyInterval;
@@ -211,10 +209,10 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     {
         return _exploitStrategy switch
         {
-            ExploitStrategy.Truncation => sorted[_random.Next(numTop)],
+            ExploitStrategy.Truncation => sorted[Draws.Next(numTop)],
             ExploitStrategy.Binary => sorted[0], // Always copy best
             ExploitStrategy.Probabilistic => SelectProbabilistic(sorted, numTop),
-            _ => sorted[_random.Next(numTop)]
+            _ => sorted[Draws.Next(numTop)]
         };
     }
 
@@ -232,7 +230,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
             total += weights[i];
         }
 
-        double r = _random.NextDouble() * total;
+        double r = Draws.NextDouble() * total;
         double cumulative = 0;
         for (int i = 0; i < numTop; i++)
         {
@@ -257,10 +255,10 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
             config[paramName] = _exploreStrategy switch
             {
                 ExploreStrategy.Perturb => PerturbParameter(config[paramName], distribution),
-                ExploreStrategy.Resample => distribution.Sample(_random),
-                ExploreStrategy.PerturbOrResample => _random.NextDouble() < 0.8
+                ExploreStrategy.Resample => distribution.Sample(Draws),
+                ExploreStrategy.PerturbOrResample => Draws.NextDouble() < 0.8
                     ? PerturbParameter(config[paramName], distribution)
-                    : distribution.Sample(_random),
+                    : distribution.Sample(Draws),
                 _ => PerturbParameter(config[paramName], distribution)
             };
         }
@@ -283,7 +281,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     private double PerturbContinuous(double value, ContinuousDistribution dist)
     {
         // Multiply or divide by perturbFactor
-        double factor = _random.NextDouble() < 0.5
+        double factor = Draws.NextDouble() < 0.5
             ? 1.0 + _perturbFactor
             : 1.0 / (1.0 + _perturbFactor);
 
@@ -295,7 +293,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         else
         {
             double range = dist.Max - dist.Min;
-            double perturbation = range * _perturbFactor * (_random.NextDouble() * 2 - 1);
+            double perturbation = range * _perturbFactor * (Draws.NextDouble() * 2 - 1);
             newValue = value + perturbation;
         }
 
@@ -307,7 +305,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         // Move by whole grid steps so the result stays on the declared step grid (Min + k * Step)
         int gridSteps = dist.GridSteps;
         int perturbation = (int)Math.Ceiling(gridSteps * _perturbFactor);
-        int delta = _random.Next(-perturbation, perturbation + 1);
+        int delta = Draws.Next(-perturbation, perturbation + 1);
         int step = Math.Max(1, dist.Step);
         int current = dist.SnapToGrid(value);
 
@@ -317,9 +315,9 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     private object PerturbCategorical(object value, CategoricalDistribution dist)
     {
         // With probability perturbFactor, pick a random category
-        if (_random.NextDouble() < _perturbFactor)
+        if (Draws.NextDouble() < _perturbFactor)
         {
-            return dist.Choices[_random.Next(dist.Choices.Count)];
+            return dist.Choices[Draws.Next(dist.Choices.Count)];
         }
         return value;
     }
@@ -346,7 +344,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         var config = new Dictionary<string, object>();
         foreach (var param in searchSpace.Parameters)
         {
-            config[param.Key] = param.Value.Sample(_random);
+            config[param.Key] = param.Value.Sample(Draws);
         }
         return config;
     }

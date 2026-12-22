@@ -1,0 +1,202 @@
+using System.Globalization;
+using System.Text;
+using Newtonsoft.Json;
+
+namespace AiDotNet.HyperparameterOptimization;
+
+/// <summary>
+/// The trials of a hyperparameter search in a folder, written as they finish, so that an interrupted search can go on.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A search proposes the same trials again when it starts from the same seed and is given the same scores. So a continued
+/// search runs from its beginning, and every trial that is in the folder is answered from there instead of trained.
+/// </para>
+/// <para>
+/// Each file is written under a temporary name and then renamed, and starts with a hash of the rest. A trial whose file is
+/// missing or damaged is trained again.
+/// </para>
+/// </remarks>
+internal sealed class SearchJournal : IDisposable
+{
+    private const string HeaderName = "search.json";
+    private readonly string _folder;
+    private readonly FileStream _lock;
+    private int _next;
+    private bool _abandoned;
+
+    private SearchJournal(string folder, FileStream folderLock, int seed)
+    {
+        _folder = folder;
+        _lock = folderLock;
+        Seed = seed;
+    }
+
+    /// <summary>The seed the search draws from.</summary>
+    public int Seed { get; }
+
+    /// <summary>How many trials were answered from the folder.</summary>
+    public int Replayed { get; private set; }
+
+    /// <summary>Opens a folder: a new or empty one, or that of an earlier search with the same settings.</summary>
+    /// <param name="settings">Everything that decides what the trials do.</param>
+    /// <param name="seed">The seed for a new search.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The folder belongs to a search with other settings, or another search is using it.
+    /// </exception>
+    public static SearchJournal Open(string folder, IReadOnlyDictionary<string, string> settings, int seed)
+    {
+        folder = Path.GetFullPath(folder);
+        Directory.CreateDirectory(folder);
+        FileStream folderLock;
+        try
+        {
+            folderLock = new FileStream(Path.Combine(folder, "search.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (IOException ex)
+        {
+            throw new InvalidOperationException($"Another hyperparameter search is using the folder {folder}.", ex);
+        }
+
+        try
+        {
+            string path = Path.Combine(folder, HeaderName);
+            if (!File.Exists(path))
+            {
+                if (Directory.GetFiles(folder, "trial-*.json").Length > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"The folder {folder} holds trials but no {HeaderName}, so it is unknown which search they belong to. " +
+                        "Choose an empty folder.");
+                }
+
+                Write(path, new Header { Seed = seed, Settings = settings.ToDictionary(entry => entry.Key, entry => entry.Value) });
+                return new SearchJournal(folder, folderLock, seed);
+            }
+
+            var header = Read<Header>(path) ?? throw new InvalidOperationException(
+                $"{path} is damaged, so the search cannot be continued. Choose an empty folder.");
+            var different = settings.Keys.Union(header.Settings.Keys, StringComparer.Ordinal)
+                .Where(name => !settings.TryGetValue(name, out string? now)
+                    || !header.Settings.TryGetValue(name, out string? before) || now != before)
+                .OrderBy(name => name, StringComparer.Ordinal).ToList();
+            if (different.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"The folder {folder} belongs to a hyperparameter search with other settings, so its trials do not compare " +
+                    $"with new ones. Different: {string.Join("; ", different.Take(5).Select(Difference))}" +
+                    $"{(different.Count > 5 ? $"; and {different.Count - 5} more" : string.Empty)}. Choose an empty folder, or " +
+                    "restore the settings.");
+            }
+
+            return new SearchJournal(folder, folderLock, header.Seed);
+
+            string Difference(string name)
+            {
+                string Shown(IReadOnlyDictionary<string, string> from)
+                    => from.TryGetValue(name, out string? value) ? value.Length > 60 ? "other contents" : value : "not set";
+                return $"{name} (was {Shown(header.Settings)}, is {Shown(settings)})";
+            }
+        }
+        catch
+        {
+            folderLock.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Starts the next trial and looks for its result in the folder.</summary>
+    /// <returns>The recorded trial, or null when it has to be trained.</returns>
+    public Trial? Next(IReadOnlyDictionary<string, object> values)
+    {
+        string path = PathOf(_next++);
+        if (_abandoned || !File.Exists(path)) return null;
+        var trial = Read<Trial>(path);
+        if (trial is null) return null;
+        var settings = Texts(values);
+        if (settings.Count == trial.Settings.Count
+            && settings.All(entry => trial.Settings.TryGetValue(entry.Key, out string? value) && value == entry.Value))
+        {
+            Replayed++;
+            return trial;
+        }
+
+        // A trial before this one scored differently when it was trained again, so the search went another way.
+        _abandoned = true;
+        return null;
+    }
+
+    /// <summary>Writes down the trial that <see cref="Next"/> started last.</summary>
+    public void Record(IReadOnlyDictionary<string, object> values, double score, Exception? error)
+        => Write(PathOf(_next - 1), new Trial
+        {
+            Settings = Texts(values),
+            Score = score.ToString("R", CultureInfo.InvariantCulture),
+            Error = error?.Message,
+            InvalidSettings = error is ArgumentException,
+        });
+
+    public void Dispose() => _lock.Dispose();
+
+    private string PathOf(int trial) => Path.Combine(_folder, $"trial-{trial.ToString("D5", CultureInfo.InvariantCulture)}.json");
+
+    private static Dictionary<string, string> Texts(IReadOnlyDictionary<string, object> values)
+        => values.ToDictionary(entry => entry.Key,
+            entry => $"{entry.Value.GetType().Name} {SettingsDescription<double>.Text(entry.Value)}");
+
+    private static void Write(string path, object content)
+    {
+        string text = JsonConvert.SerializeObject(content, Formatting.Indented);
+        string temporary = path + ".tmp";
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(SettingsDescription<double>.HashOf(Encoding.UTF8.GetBytes(text)) + "\n" + text);
+            file.Write(bytes, 0, bytes.Length);
+            file.Flush(flushToDisk: true);
+        }
+
+        if (File.Exists(path)) File.Replace(temporary, path, destinationBackupFileName: null);
+        else File.Move(temporary, path);
+    }
+
+    private static TContent? Read<TContent>(string path) where TContent : class
+    {
+        string text = File.ReadAllText(path, Encoding.UTF8);
+        int end = text.IndexOf('\n');
+        if (end < 0) return null;
+        string content = text.Substring(end + 1);
+        return text.Substring(0, end) == SettingsDescription<double>.HashOf(Encoding.UTF8.GetBytes(content))
+            ? JsonConvert.DeserializeObject<TContent>(content)
+            : null;
+    }
+
+    private sealed class Header
+    {
+        public int Seed { get; set; }
+
+        public Dictionary<string, string> Settings { get; set; } = new();
+    }
+
+    /// <summary>A finished trial.</summary>
+    internal sealed class Trial
+    {
+        public Dictionary<string, string> Settings { get; set; } = new();
+
+        /// <summary>The score in the direction of its metric, as text that gives the same number back.</summary>
+        public string Score { get; set; } = string.Empty;
+
+        /// <summary>Why the trial failed, or null.</summary>
+        public string? Error { get; set; }
+
+        /// <summary>Whether it failed because its settings are not allowed.</summary>
+        public bool InvalidSettings { get; set; }
+
+        /// <summary>Gives the score, or fails the way the trial did.</summary>
+        public double ScoreOrThrow()
+        {
+            if (Error is null) return double.Parse(Score, NumberStyles.Float, CultureInfo.InvariantCulture);
+            throw InvalidSettings ? new ArgumentException(Error) : new InvalidOperationException(Error);
+        }
+    }
+}

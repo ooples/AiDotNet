@@ -1,0 +1,228 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.HyperparameterOptimization;
+using AiDotNet.Interfaces;
+using AiDotNet.Models;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+using Search = AiDotNet.Interfaces.IHyperparameterOptimizer<
+    double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>;
+using SearchOptions = AiDotNet.Models.Options.HyperparameterSearchOptions<
+    double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>;
+
+namespace AiDotNet.Tests.UnitTests.HyperparameterOptimization;
+
+/// <summary>
+/// A search that is interrupted and started again ends exactly like one that was not, and refuses a folder that belongs to
+/// other settings.
+/// </summary>
+public sealed class SearchResumeTests : IDisposable
+{
+    private const int Rows = 40;
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+    private readonly FeedForwardNeuralNetwork<double> _network = new(new NeuralNetworkArchitecture<double>(
+        InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+        layers: new List<ILayer<double>>
+        {
+            new InputLayer<double>(2),
+            new DenseLayer<double>(4, activationFunction: new TanhActivation<double>()),
+            new DenseLayer<double>(1, activationFunction: new IdentityActivation<double>()),
+        }));
+
+    // Trials scored in the current run, and the one at which the program "stops".
+    private int _scored;
+    private int _stopAt = int.MaxValue;
+    private int _failAt = int.MaxValue;
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_folder)) Directory.Delete(_folder, recursive: true);
+    }
+
+    private double Score(Tensor<double> actual, Tensor<double> predicted)
+    {
+        if (++_scored == _stopAt) throw new OperationCanceledException("Interrupted.");
+        if (_scored == _failAt) throw new InvalidOperationException("This trial fails.");
+        return actual.ToArray().Zip(predicted.ToArray(), (a, p) => (a - p) * (a - p)).Average();
+    }
+
+    private SearchOptions Kept(string? label = "version 1") => new()
+    {
+        Scorer = Score, ScorerGreaterIsBetter = false, ResumeFolder = _folder, ResumeLabel = label,
+    };
+
+    private Task<AiModelResult<double, Tensor<double>, Tensor<double>>> Run(
+        Search search, SearchOptions options, int trials = 6, double highestRate = 0.2, double lastTarget = 0.0)
+    {
+        _scored = 0;
+        var x = new Tensor<double>(new[] { Rows, 2 });
+        var y = new Tensor<double>(new[] { Rows, 1 });
+        for (int i = 0; i < Rows; i++)
+        {
+            (x[i, 0], x[i, 1]) = (Math.Sin(i), Math.Cos(2.3 * i));
+            y[i, 0] = (2.0 * x[i, 0]) - x[i, 1] + 0.5;
+        }
+
+        y[Rows - 1, 0] += lastTarget;
+        var space = new HyperparameterSearchSpace();
+        space.AddContinuous("learningrate", 0.001, highestRate, logScale: true);
+        var network = Assert.IsType<FeedForwardNeuralNetwork<double>>(_network.DeepCopy());
+        return new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network)
+            .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 9, BatchSize = 8, UseEarlyStopping = false }))
+            .ConfigureHyperparameterOptimizer(search, space, trials, options)
+            .BuildAsync(x, y);
+    }
+
+    private static HyperparameterOptimizationResult<double> SearchOf(AiModelResult<double, Tensor<double>, Tensor<double>> result)
+        => result.HyperparameterOptimizationResult ?? throw new InvalidOperationException("The search left no result.");
+
+    private static Search Create(string kind) => kind switch
+    {
+        "random" => new RandomSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, seed: 5),
+        "grid" => new GridSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false),
+        "bayesian" => new BayesianOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, nInitialPoints: 3, seed: 5),
+        "asha" => new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, maxResource: 9, seed: 5),
+        "hyperband" => new HyperbandOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, maxResource: 9, seed: 5),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private static void AssertSame(
+        AiModelResult<double, Tensor<double>, Tensor<double>> expected, AiModelResult<double, Tensor<double>, Tensor<double>> actual)
+    {
+        var first = SearchOf(expected).AllTrials;
+        var second = SearchOf(actual).AllTrials;
+        Assert.Equal(first.Select(t => t.Parameters), second.Select(t => t.Parameters));
+        Assert.Equal(first.Select(t => t.Status), second.Select(t => t.Status));
+        Assert.Equal(first.Select(t => t.ObjectiveValue), second.Select(t => t.ObjectiveValue));
+        Assert.Equal(SearchOf(expected).BestParameters, SearchOf(actual).BestParameters);
+        var input = new Tensor<double>(new[] { 0.3, -0.4, 0.9, 0.1 }, new[] { 2, 2 });
+        Assert.Equal(expected.Predict(input).ToArray(), actual.Predict(input).ToArray());
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("random")]
+    [InlineData("grid")]
+    [InlineData("bayesian")]
+    [InlineData("asha")]
+    [InlineData("hyperband")]
+    public async Task AnInterruptedSearch_EndsLikeAnUninterruptedOne(string kind)
+    {
+        var whole = await Run(Create(kind), new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false });
+        int all = _scored;
+        Assert.InRange(all, 4, int.MaxValue);
+
+        _stopAt = all - 1;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(Create(kind), Kept()));
+        Assert.Equal(all - 2, Directory.GetFiles(_folder, "trial-*.json").Length);
+
+        _stopAt = int.MaxValue;
+        var continued = await Run(Create(kind), Kept());
+        Assert.Equal(2, _scored);
+        AssertSame(whole, continued);
+
+        // Everything is in the folder now.
+        AssertSame(whole, await Run(Create(kind), Kept()));
+        Assert.Equal(0, _scored);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ASearchWithoutASeed_ContinuesWithTheSeedOfItsFolder()
+    {
+        Search Unseeded() => new RandomSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false);
+        var first = await Run(Unseeded(), Kept());
+        AssertSame(first, await Run(Unseeded(), Kept()));
+        Assert.Equal(0, _scored);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OtherSettingsDataOrWeights_AreRefusedByName()
+    {
+        await Run(Create("random"), Kept());
+        async Task Refused(string name, Func<Task> run)
+            => Assert.Contains(name, (await Assert.ThrowsAsync<InvalidOperationException>(run)).Message);
+
+        await Refused("search space", () => Run(Create("random"), Kept(), highestRate: 0.3));
+        await Refused("number of trials", () => Run(Create("random"), Kept(), trials: 7));
+        await Refused("ResumeLabel", () => Run(Create("random"), Kept("version 2")));
+        await Refused("search", () => Run(Create("grid"), Kept()));
+        await Refused("search seed", () => Run(
+            new RandomSearchOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, seed: 6), Kept()));
+        await Refused("targets", () => Run(Create("random"), Kept(), lastTarget: 1e-9));
+
+        var weights = _network.GetParameters();
+        weights[0] += 1e-9;
+        _network.UpdateParameters(weights);
+        await Refused("model weights", () => Run(Create("random"), Kept()));
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("half")]
+    [InlineData("changed")]
+    [InlineData("empty")]
+    [InlineData("missing")]
+    public async Task ADamagedFile_CostsOnlyItsTrial(string damage)
+    {
+        var whole = await Run(Create("bayesian"), Kept());
+        string path = Directory.GetFiles(_folder, "trial-*.json").OrderBy(name => name, StringComparer.Ordinal).ElementAt(2);
+        string text = File.ReadAllText(path);
+        if (damage == "missing") File.Delete(path);
+        else File.WriteAllText(path, damage == "half" ? text.Substring(0, text.Length / 2) : damage == "empty" ? "" : text.Replace("\"Score\": \"", "\"Score\": \"1"));
+        AssertSame(whole, await Run(Create("bayesian"), Kept()));
+        Assert.Equal(1, _scored);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AFailedTrial_StaysFailed()
+    {
+        _failAt = 2;
+        var whole = await Run(Create("random"), Kept());
+        Assert.Equal(1, SearchOf(whole).FailedTrials);
+        _failAt = int.MaxValue;
+        var again = SearchOf(await Run(Create("random"), Kept()));
+        Assert.Equal(0, _scored);
+        Assert.Equal(1, again.FailedTrials);
+        Assert.Equal(
+            SearchOf(whole).AllTrials.Select(t => t.UserAttributes.TryGetValue("error", out object? error) ? error : null),
+            again.AllTrials.Select(t => t.UserAttributes.TryGetValue("error", out object? error) ? error : null));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CodeOfTheUsersOwn_NeedsALabel_AndALabelNeedsAFolder()
+    {
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(Create("random"), Kept(label: null)));
+        Assert.Contains("ResumeLabel", error.Message);
+        Assert.Contains("Scorer", error.Message);
+        error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Run(Create("random"), new SearchOptions { ResumeLabel = "version 1" }));
+        Assert.Contains("ResumeFolder", error.Message);
+
+        // The library's own metrics need none.
+        await Run(Create("random"), new SearchOptions { ResumeFolder = _folder });
+        Assert.Equal(6, Directory.GetFiles(_folder, "trial-*.json").Length);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AFolderInUse_IsRefused()
+    {
+        Directory.CreateDirectory(_folder);
+        using (new FileStream(Path.Combine(_folder, "search.lock"), FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(Create("random"), Kept()));
+            Assert.Contains("Another", error.Message);
+        }
+
+        await Run(Create("random"), Kept());
+    }
+}
