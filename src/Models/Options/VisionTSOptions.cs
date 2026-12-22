@@ -31,7 +31,7 @@ namespace AiDotNet.Models.Options;
 /// ICML 2025.
 /// </para>
 /// </remarks>
-public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions
+public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -54,12 +54,12 @@ public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
-        PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        IntermediateSize = other.IntermediateSize;
-        ModelSize = other.ModelSize;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+        _modelSize = other._modelSize;
         ImageHeight = other.ImageHeight;
         ImageWidth = other.ImageWidth;
         LearningRate = other.LearningRate;
@@ -81,37 +81,109 @@ public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions
     /// Gets or sets the patch length for 2D patch grid conversion.
     /// </summary>
     /// <value>Defaults to 16.</value>
-    public int PatchLength { get; set; } = 16;
+    public int PatchLength
+    {
+        get => _patchLength ?? Preset?.Patch ?? 16;
+        set => _patchLength = value;
+    }
+
+    private int? _patchLength;
 
     /// <summary>
     /// Gets or sets the hidden dimension of the ViT encoder.
     /// </summary>
     /// <value>Defaults to 768.</value>
-    public int HiddenDimension { get; set; } = 768;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 768;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
     /// <value>Defaults to 12.</value>
-    public int NumLayers { get; set; } = 12;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 12;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
     /// <value>Defaults to 12.</value>
-    public int NumHeads { get; set; } = 12;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 12;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
     /// Gets or sets the intermediate size.
     /// </summary>
     /// <value>Defaults to 3072.</value>
-    public int IntermediateSize { get; set; } = 3072;
+    public int IntermediateSize
+    {
+        get => _intermediateSize ?? Preset?.FeedForward ?? 3072;
+        set => _intermediateSize = value;
+    }
+
+    private int? _intermediateSize;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    /// <value>Defaults to <see cref="FoundationModelSize.Base"/> until it is set. Until then the sizes keep their own defaults.</value>
+    /// <remarks>
+    /// <para>Setting it fills in <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The masked autoencoders VisionTS forecasts with: ViT-Base, ViT-Large and, as XLarge, ViT-Huge. The defaults
+    /// equal Base.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Base;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Patch, int Width, int Layers, int Heads, int FeedForward)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Patch, int Width, int Layers, int Heads, int FeedForward) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Base => (16, 768, 12, 12, 3072),
+            FoundationModelSize.Large => (16, 1024, 24, 16, 4096),
+            FoundationModelSize.XLarge => (14, 1280, 32, 16, 5120),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "VisionTS was published in the sizes Base, Large, XLarge."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not VisionTSOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+    }
 
     /// <summary>
     /// Gets or sets the image height for 2D conversion.

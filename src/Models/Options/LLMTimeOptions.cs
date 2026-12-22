@@ -20,7 +20,7 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Gruver et al., "Large Language Models Are Zero-Shot Time Series Forecasters", NeurIPS 2023.
 /// </para>
 /// </remarks>
-public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
+public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -41,10 +41,10 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        ModelSize = other.ModelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _modelSize = other._modelSize;
         NumDecimalPlaces = other.NumDecimalPlaces;
         NumSamples = other.NumSamples;
         Temperature = other.Temperature;
@@ -77,7 +77,13 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> The width of the language model. It must be divisible by <see cref="NumHeads"/>, with an
     /// even result.</para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 768;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 768;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
@@ -86,7 +92,13 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Must match the pretrained LLM architecture.</para>
     /// </remarks>
-    public int NumLayers { get; set; } = 12;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 12;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
@@ -95,17 +107,59 @@ public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Must match the pretrained LLM architecture.</para>
     /// </remarks>
-    public int NumHeads { get; set; } = 12;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 12;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Base"/> until it is set. Until then the sizes keep their own defaults.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Controls which LLM checkpoint to use.
-    /// Larger models give better forecasts but cost more to run.</para>
+    /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The LLaMA 2 models LLMTime forecasts with: Small is the 7B, Base the 13B and Large the 70B model. All three are
+    /// far larger than the defaults.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Base;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Width, int Layers, int Heads)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Width, int Layers, int Heads) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Small => (4096, 32, 32),
+            FoundationModelSize.Base => (5120, 40, 40),
+            FoundationModelSize.Large => (8192, 80, 64),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "LLMTime was published in the sizes Small, Base, Large."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not LLMTimeOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+    }
 
     /// <summary>
     /// Gets or sets the number of decimal places for numeric-to-text conversion.

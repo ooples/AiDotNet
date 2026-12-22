@@ -30490,3 +30490,5 @@ AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.get -> int
 AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.set -> void
 AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!
 AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.set -> void
+AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize?
+AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.set -> void

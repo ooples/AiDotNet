@@ -965,6 +965,13 @@ public static class OptionSensitivityHarness
             yield break;
         }
 
+        if (option == "LagsSeq" && current is int[] { Length: 0 })
+        {
+            // No lags already means lag 1, so only a further one changes the model.
+            yield return new[] { 1, 2 };
+            yield break;
+        }
+
         if (underlying.IsEnum)
         {
             var values = Enum.GetValues(underlying).Cast<object>().Distinct().ToList();

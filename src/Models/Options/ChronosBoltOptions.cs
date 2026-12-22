@@ -33,7 +33,7 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Part of Chronos family, Amazon, Nov 2024.
 /// </para>
 /// </remarks>
-public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
+public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -57,12 +57,12 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
-        EncoderHiddenDim = other.EncoderHiddenDim;
-        DecoderHiddenDim = other.DecoderHiddenDim;
-        NumEncoderLayers = other.NumEncoderLayers;
-        NumDecoderLayers = other.NumDecoderLayers;
-        NumHeads = other.NumHeads;
-        ModelSize = other.ModelSize;
+        _encoderHiddenDim = other._encoderHiddenDim;
+        _decoderHiddenDim = other._decoderHiddenDim;
+        _numEncoderLayers = other._numEncoderLayers;
+        _numDecoderLayers = other._numDecoderLayers;
+        _numHeads = other._numHeads;
+        _modelSize = other._modelSize;
         NumQuantiles = other.NumQuantiles;
         LearningRate = other.LearningRate;
         WarmupSteps = other.WarmupSteps;
@@ -104,7 +104,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Internal representation size for the encoder that processes historical data.</para>
     /// </remarks>
-    public int EncoderHiddenDim { get; set; } = 512;
+    public int EncoderHiddenDim
+    {
+        get => _encoderHiddenDim ?? Preset?.Width ?? 512;
+        set => _encoderHiddenDim = value;
+    }
+
+    private int? _encoderHiddenDim;
 
     /// <summary>
     /// Gets or sets the decoder hidden dimension.
@@ -113,7 +119,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Internal representation size for the decoder that produces forecasts.</para>
     /// </remarks>
-    public int DecoderHiddenDim { get; set; } = 512;
+    public int DecoderHiddenDim
+    {
+        get => _decoderHiddenDim ?? Preset?.Width ?? 512;
+        set => _decoderHiddenDim = value;
+    }
+
+    private int? _decoderHiddenDim;
 
     /// <summary>
     /// Gets or sets the number of encoder layers.
@@ -122,7 +134,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Depth of the encoder stack. More layers capture more complex input patterns.</para>
     /// </remarks>
-    public int NumEncoderLayers { get; set; } = 6;
+    public int NumEncoderLayers
+    {
+        get => _numEncoderLayers ?? Preset?.Layers ?? 6;
+        set => _numEncoderLayers = value;
+    }
+
+    private int? _numEncoderLayers;
 
     /// <summary>
     /// Gets or sets the number of decoder layers.
@@ -131,7 +149,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Depth of the decoder stack. More layers can produce more nuanced forecasts.</para>
     /// </remarks>
-    public int NumDecoderLayers { get; set; } = 6;
+    public int NumDecoderLayers
+    {
+        get => _numDecoderLayers ?? Preset?.Layers ?? 6;
+        set => _numDecoderLayers = value;
+    }
+
+    private int? _numDecoderLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
@@ -140,16 +164,61 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Each head focuses on different temporal patterns. Must divide into encoder/decoder hidden dims.</para>
     /// </remarks>
-    public int NumHeads { get; set; } = 8;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 8;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Small"/> until it is set. Until then the sizes keep their own defaults.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Controls overall model capacity. Available sizes: Mini, Small, Base.</para>
+    /// <para>Setting it fills in <see cref="EncoderHiddenDim"/>, <see cref="DecoderHiddenDim"/>, <see cref="NumEncoderLayers"/>, <see cref="NumDecoderLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The sizes of amazon/chronos-bolt-tiny, -mini, -small and -base. The defaults equal Small.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Small;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Width, int Layers, int Heads)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Width, int Layers, int Heads) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Tiny => (256, 4, 4),
+            FoundationModelSize.Mini => (384, 4, 8),
+            FoundationModelSize.Small => (512, 6, 8),
+            FoundationModelSize.Base => (768, 12, 12),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "ChronosBolt was published in the sizes Tiny, Mini, Small, Base."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not ChronosBoltOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _encoderHiddenDim = other._encoderHiddenDim;
+        _decoderHiddenDim = other._decoderHiddenDim;
+        _numEncoderLayers = other._numEncoderLayers;
+        _numDecoderLayers = other._numDecoderLayers;
+        _numHeads = other._numHeads;
+    }
 
     /// <summary>
     /// Gets or sets the number of quantiles for direct quantile forecasting.
