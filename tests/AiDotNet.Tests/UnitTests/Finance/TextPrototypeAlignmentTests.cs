@@ -32,6 +32,9 @@ public class TextPrototypeAlignmentTests
         => new(Enumerable.Range(0, rows * columns).Select(i => Math.Sin(0.7 * i + phase) + 0.3 * Math.Cos(1.9 * i * phase)).ToArray(),
             new[] { rows, columns });
 
+    // The model reads [batch, steps, features].
+    private static Tensor<double> Windows(int batch, double phase) => new(Wave(batch, 16, phase).ToArray(), new[] { batch, 16, 1 });
+
     [Fact]
     public void Loss_IsEquationThreeOnTheFeatureMatrixOfThePrototypeAxes()
     {
@@ -71,7 +74,7 @@ public class TextPrototypeAlignmentTests
     public void Options_SizeThePrototypeBankAndTheTextSpace()
     {
         using var model = Model(prototypes: 7, textWidth: 10);
-        model.Predict(Wave(1, 16, 0.2));
+        model.Predict(Windows(1, 0.2));
         var bank = Assert.Single(model.Layers.OfType<PrototypeAlignmentLayer<double>>());
         Assert.Equal(new[] { 7, 10 }, bank.GetTrainableParameters()[0].Shape.ToArray());
     }
@@ -79,7 +82,7 @@ public class TextPrototypeAlignmentTests
     // Lazily sized layers draw their weights on the first forward, so every run starts from the first one's weights.
     private static void StartFrom(TEST<double> model, ref Vector<double>? initial)
     {
-        model.Predict(Wave(1, 16, 0.2));
+        model.Predict(Windows(1, 0.2));
         if (initial is null) initial = model.GetParameters();
         else model.SetParameters(initial);
     }
@@ -93,7 +96,7 @@ public class TextPrototypeAlignmentTests
         {
             using var model = Model(weight);
             StartFrom(model, ref initial);
-            model.Train(Wave(2, 16, 0.2), Wave(2, 2, 0.9));
+            model.Train(Windows(2, 0.2), Wave(2, 2, 0.9));
             return model.GetLastLoss();
         }
 
@@ -119,7 +122,7 @@ public class TextPrototypeAlignmentTests
                 var losses = new double[3];
                 for (int step = 0; step < losses.Length; step++)
                 {
-                    model.Train(Wave(2, 16, 0.2 + 1.3 * step), Wave(2, 2, 0.9 + step));
+                    model.Train(Windows(2, 0.2 + 1.3 * step), Wave(2, 2, 0.9 + step));
                     losses[step] = model.GetLastLoss();
                 }
                 return (losses, model.GetParameters().ToArray(), model.CustomFusedStepCount, model.LastObjectiveMissReason ?? "none recorded");
