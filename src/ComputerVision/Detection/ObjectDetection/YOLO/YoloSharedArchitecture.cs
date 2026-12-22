@@ -4,6 +4,7 @@ using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.ComputerVision.Detection.Necks;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -103,6 +104,20 @@ public abstract partial class YoloStagedBackboneBase<T> : NeuralNetworkBase<T>, 
         foreach (var stage in _stages) BackboneSerialization.ReadLayerParameters(reader, stage);
     }
 
+    /// <summary>
+    /// Loads the stages from an ultralytics state dict, where stage <c>i</c> is <c>model.i</c>, and returns the index of
+    /// the last one, from which the neck's modules are numbered.
+    /// </summary>
+    internal int LoadTorchWeights(TorchTensorSource source)
+    {
+        for (int i = 0; i < _stages.Count; i++) LoadStage(source, _stages[i], $"model.{i}");
+        return _stages.Count - 1;
+    }
+
+    /// <summary>Loads one stage from its module in the state dict.</summary>
+    private protected virtual void LoadStage(TorchTensorSource source, LayerBase<T> stage, string prefix)
+        => YoloTorchWeights.Block(source, stage, prefix);
+
     /// <summary>Freezes the backbone.</summary>
     public virtual void Freeze() => IsFrozen = true;
 
@@ -139,6 +154,13 @@ public sealed class YoloPanBlocks<T>
     /// <summary>Creates the block set.</summary>
     public YoloPanBlocks(LayerBase<T> topDown4, LayerBase<T> topDown3, YoloConv<T> down3,
         LayerBase<T> bottomUp4, YoloConv<T> down4, LayerBase<T> bottomUp5, int[] levelChannels)
+        : this(topDown4, topDown3, down3, bottomUp4, (LayerBase<T>)down4, bottomUp5, levelChannels)
+    {
+    }
+
+    /// <summary>Creates the block set with any downsampling block into P5 (YOLOv10's is <c>SCDown</c>).</summary>
+    internal YoloPanBlocks(LayerBase<T> topDown4, LayerBase<T> topDown3, YoloConv<T> down3,
+        LayerBase<T> bottomUp4, LayerBase<T> down4, LayerBase<T> bottomUp5, int[] levelChannels)
     {
         TopDown4 = topDown4 ?? throw new ArgumentNullException(nameof(topDown4));
         TopDown3 = topDown3 ?? throw new ArgumentNullException(nameof(topDown3));
@@ -155,7 +177,7 @@ public sealed class YoloPanBlocks<T>
     internal LayerBase<T> TopDown3 { get; }
     internal YoloConv<T> Down3 { get; }
     internal LayerBase<T> BottomUp4 { get; }
-    internal YoloConv<T> Down4 { get; }
+    internal LayerBase<T> Down4 { get; }
     internal LayerBase<T> BottomUp5 { get; }
     internal int[] LevelChannels { get; }
 }
@@ -177,7 +199,7 @@ public abstract partial class YoloPanNeckBase<T> : NeckBase<T>
     private readonly LayerBase<T> _topDown3;
     private readonly YoloConv<T> _down3;
     private readonly LayerBase<T> _bottomUp4;
-    private readonly YoloConv<T> _down4;
+    private readonly LayerBase<T> _down4;
     private readonly LayerBase<T> _bottomUp5;
     private readonly int[] _levelChannels;
 
@@ -256,5 +278,16 @@ public abstract partial class YoloPanNeckBase<T> : NeckBase<T>
     public override void ReadParameters(BinaryReader reader)
     {
         foreach (var block in Blocks()) BackboneSerialization.ReadLayerParameters(reader, block);
+    }
+
+    /// <summary>
+    /// Loads the blocks from an ultralytics state dict. Every YAML numbers the neck after the backbone's last module
+    /// <paramref name="last"/>: upsample, concatenation, fusion, twice, then downsampling, concatenation, fusion, twice.
+    /// </summary>
+    /// <returns>The index of the detection head.</returns>
+    internal int LoadTorchWeights(TorchTensorSource source, int last)
+    {
+        YoloTorchWeights.Pan(source, last, _topDown4, _topDown3, _down3, _bottomUp4, _down4, _bottomUp5);
+        return last + 13;
     }
 }

@@ -312,6 +312,28 @@ public partial class YOLOv9Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbon
     /// <inheritdoc/>
     public void ReadParameters(BinaryReader reader) { foreach (var m in AllModules()) BackboneSerialization.ReadLayerParameters(reader, m); }
 
+    /// <summary>
+    /// Loads the main path from an ultralytics state dict (yolov9t/s/m/c/e) and returns the index of the module before
+    /// the neck's SPPELAN. Those checkpoints hold no auxiliary branch, which only training uses and which keeps its
+    /// current weights.
+    /// </summary>
+    internal int LoadTorchWeights(TorchTensorSource source)
+    {
+        if (_dual is null)
+        {
+            for (int i = 0; i < _primary.Count; i++) YoloTorchWeights.Block(source, _primary[i], $"model.{i}");
+            return _primary.Count - 1;
+        }
+
+        // yolov9e.yaml: model.0 is nn.Identity, 1-9 the primary GELAN, 10-14 its CBLinear projections, and 15-28 the
+        // main path with the parameter-free CBFuse modules at 16, 18, 21, 24 and 27.
+        for (int i = 0; i < _primary.Count; i++) YoloTorchWeights.Block(source, _primary[i], $"model.{i + 1}");
+        _dual.LoadProjectionWeights(source, new[] { "model.10", "model.11", "model.12", "model.13", "model.14" });
+        int[] indices = { 15, 17, 19, 20, 22, 23, 25, 26, 28 };
+        for (int i = 0; i < _dual.Stages.Count; i++) YoloTorchWeights.Block(source, _dual.Stages[i], $"model.{indices[i]}");
+        return 28;
+    }
+
     /// <summary>Freezes the backbone.</summary>
     public virtual void Freeze() => IsFrozen = true;
 
@@ -427,4 +449,15 @@ public partial class YOLOv9Neck<T> : NeckBase<T>
 
     /// <inheritdoc/>
     public override void ReadParameters(BinaryReader reader) { foreach (var b in Blocks()) BackboneSerialization.ReadLayerParameters(reader, b); }
+
+    /// <summary>
+    /// Loads SPPELAN and the PAN blocks from an ultralytics state dict, numbered after the backbone's last module
+    /// <paramref name="last"/>, and returns the index of the detection head.
+    /// </summary>
+    internal int LoadTorchWeights(TorchTensorSource source, int last)
+    {
+        YoloTorchWeights.Block(source, _spp, $"model.{last + 1}");
+        YoloTorchWeights.Pan(source, last + 1, _topDown4, _topDown3, _down3, _bottomUp4, _down4, _bottomUp5);
+        return last + 14;
+    }
 }

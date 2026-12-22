@@ -379,6 +379,17 @@ public partial class ELAN1Block<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads the weights from an ultralytics state dict under <paramref name="prefix"/>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int half = _cv1a.OutChannels;
+        _cv1a.LoadTorchWeightRows(source, prefix + ".cv1", 2 * half, YoloTorchWeights.Range(0, half));
+        _cv1b.LoadTorchWeightRows(source, prefix + ".cv1", 2 * half, YoloTorchWeights.Range(half, half));
+        _conv2.LoadTorchWeights(source, prefix + ".cv2");
+        _conv3.LoadTorchWeights(source, prefix + ".cv3");
+        _cv4.LoadTorchWeights(source, prefix + ".cv4");
+    }
 }
 /// <summary>YOLOv9's AConv downsample: a 2x2 stride-1 average pool, then a 3x3 stride-2 Conv.</summary>
 [LayerCategory(LayerCategory.Convolution)]
@@ -429,6 +440,10 @@ public partial class AConvBlock<T> : LayerBase<T>, IShapeContract
 
     /// <inheritdoc/>
     public override void ResetState() { foreach (var l in Children()) l.ResetState(); }
+
+    /// <summary>Loads the weights from an ultralytics state dict under <paramref name="prefix"/>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+        => _cv1.LoadTorchWeights(source, prefix + ".cv1");
 }
 /// <summary>YOLOv9's ADown downsample: a 2x2 stride-1 average pool, then the channels split in two: one half through a 3x3 stride-2 Conv, the other through a 3x3 stride-2 max pool and a 1x1 Conv.</summary>
 [LayerCategory(LayerCategory.Convolution)]

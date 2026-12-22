@@ -63,6 +63,9 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <param name="options">Detection options.</param>
     public YOLOv11(ObjectDetectionOptions<T> options) : base(options)
     {
+        if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
+            throw new ArgumentException($"YOLOv11 is defined with its own CSP backbone and cannot be built on {backboneType}.", nameof(options));
+
         // YOLO11's own architecture (yolo11.yaml): C3k2 stages, SPPF and C2PSA attention in the backbone,
         // C3k2 in the PAN neck. This was the YOLOv4/v5 CSPDarknet with an SPPF and a generic attention
         // block bolted onto every neck output, neither of which is YOLO11's design.
@@ -99,8 +102,10 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         int originalWidth = image.Shape[3];
 
         var input = Preprocess(image);
-        var outputs = Forward(input);
-        var detections = PostProcess(outputs, originalWidth, originalHeight, confidenceThreshold, nmsThreshold);
+        var detections = Options.UseMultiScale
+            ? SuppressAndMap(YoloDetections.MultiScale(input, Forward, _strides, confidenceThreshold, ClassNames),
+                originalWidth, originalHeight, nmsThreshold)
+            : PostProcess(Forward(input), originalWidth, originalHeight, confidenceThreshold, nmsThreshold);
 
         return new DetectionResult<T>
         {
@@ -128,6 +133,15 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     }
 
     /// <inheritdoc/>
+    private protected override DetectorDefaults Published => DetectorDefaults.Yolo;
+
+    /// <inheritdoc/>
+    private protected override bool MapsBoxesThroughTransform => true;
+
+    /// <inheritdoc/>
+    private protected override bool SupportsMultiScale => true;
+
+    /// <inheritdoc/>
     protected override List<Detection<T>> PostProcess(
         List<Tensor<T>> outputs,
         int imageWidth,
@@ -135,48 +149,8 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
         double confidenceThreshold,
         double nmsThreshold)
     {
-        int numLevels = outputs.Count / 2;
-        var clsOutputs = outputs.Take(numLevels).ToList();
-        var regOutputs = outputs.Skip(numLevels).ToList();
-
-        var decoded = _head.DecodeOutputs(clsOutputs, regOutputs, _strides, imageHeight, imageWidth);
-
-        float[] boxes = decoded[0].boxes;
-        float[] scores = decoded[0].scores;
-        int[] classIds = decoded[0].classIds;
-
-        // Build detection list with confidence filtering
-        var candidateDetections = new List<Detection<T>>();
-
-        for (int i = 0; i < scores.Length; i++)
-        {
-            if (scores[i] >= confidenceThreshold)
-            {
-                var box = new BoundingBox<T>(
-                    NumOps.FromDouble(boxes[i * 4]),
-                    NumOps.FromDouble(boxes[i * 4 + 1]),
-                    NumOps.FromDouble(boxes[i * 4 + 2]),
-                    NumOps.FromDouble(boxes[i * 4 + 3]));
-
-                int classId = classIds[i];
-                candidateDetections.Add(new Detection<T>(
-                    box,
-                    classId,
-                    NumOps.FromDouble(scores[i]),
-                    classId < ClassNames.Length ? ClassNames[classId] : null));
-            }
-        }
-
-        // Apply NMS
-        var nmsResults = ApplyNms(candidateDetections, nmsThreshold);
-
-        // Limit to max detections
-        if (nmsResults.Count > Options.MaxDetections)
-        {
-            return nmsResults.Take(Options.MaxDetections).ToList();
-        }
-
-        return nmsResults;
+        var candidates = YoloDetections.BestClassPerAnchor(outputs, _strides, confidenceThreshold, ClassNames);
+        return SuppressAndMap(candidates, imageWidth, imageHeight, nmsThreshold);
     }
 
     /// <inheritdoc/>
@@ -195,20 +169,17 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     /// <inheritdoc/>
     public override async Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
-        byte[] data;
-        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        string path = await ResolveWeightsFileAsync(pathOrUrl, cancellationToken).ConfigureAwait(false);
+        // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
+        // so the values read below land in the layers the first prediction uses.
+        EnsureDeferredShapesResolved();
+        if (DetectorCheckpoint.IsTorch(path))
         {
-            using var download = AiDotNet.Helpers.SharedHttp.WithTimeout(AiDotNet.Helpers.SharedHttp.DefaultTimeout, cancellationToken);
-            data = await SharedHttp.Downloads.GetByteArrayWithCancellationAsync(pathOrUrl, download.Token).ConfigureAwait(false);
-        }
-        else
-        {
-            // Use Task.Run for net471 compatibility (ReadAllBytesAsync not available)
-            data = await Task.Run(() => File.ReadAllBytes(pathOrUrl), cancellationToken).ConfigureAwait(false);
+            YoloDetections.LoadCheckpoint(path, Name, LoadTorchWeights);
+            return;
         }
 
-        using var stream = new MemoryStream(data);
+        using var stream = File.OpenRead(path);
         using var reader = new BinaryReader(stream);
 
         // Read and verify magic number and version
@@ -251,6 +222,15 @@ public partial class YOLOv11<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
 
         // Read head parameters
         _head.ReadParameters(reader);
+    }
+
+    /// <summary>Loads an ultralytics state dict (yolo11n/s/m/l/x).</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        EnsureDeferredShapesResolved();
+        int last = ((YoloStagedBackboneBase<T>)EnsureBackbone).LoadTorchWeights(source);
+        int head = ((YoloPanNeckBase<T>)EnsureNeck).LoadTorchWeights(source, last);
+        _head.LoadTorchWeights(source, $"model.{head}");
     }
 
     /// <inheritdoc/>

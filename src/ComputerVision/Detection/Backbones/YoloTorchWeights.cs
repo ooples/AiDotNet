@@ -1,3 +1,4 @@
+using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
@@ -50,6 +51,39 @@ internal static class YoloTorchWeights
         }
         TorchTensorSource.From((string _, int[] _) => picked).CopyTo(name, targetShape, target);
         AiDotNetEngine.Current.InvalidatePersistentTensor(target);
+    }
+
+    /// <summary>Loads one numbered module of an ultralytics model YAML into the block that implements it.</summary>
+    internal static void Block<T>(TorchTensorSource source, LayerBase<T> block, string prefix)
+    {
+        switch (block)
+        {
+            case YoloConv<T> conv: conv.LoadTorchWeights(source, prefix); break;
+            case SCDownBlock<T> scDown: scDown.LoadTorchWeights(source, prefix); break;
+            case C2fBlock<T> c2f: c2f.LoadTorchWeights(source, prefix); break;
+            case C2fCIBBlock<T> c2fCib: c2fCib.LoadTorchWeights(source, prefix); break;
+            case C3k2Block<T> c3k2: c3k2.LoadTorchWeights(source, prefix); break;
+            case SPPFLayer<T> sppf: sppf.LoadTorchWeights(source, prefix); break;
+            case C2PSABlock<T> c2psa: c2psa.LoadTorchWeights(source, prefix); break;
+            case ELAN1Block<T> elan1: elan1.LoadTorchWeights(source, prefix); break;
+            case RepNCSPELAN4Block<T> elan: elan.LoadTorchWeights(source, prefix); break;
+            case AConvBlock<T> aconv: aconv.LoadTorchWeights(source, prefix); break;
+            case ADownBlock<T> adown: adown.LoadTorchWeights(source, prefix); break;
+            case SPPELANBlock<T> sppelan: sppelan.LoadTorchWeights(source, prefix); break;
+            default: throw new NotSupportedException($"No ultralytics weight mapping for {block.GetType().Name} at {prefix}.");
+        }
+    }
+
+    /// <summary>Loads the six PAN blocks every ultralytics YAML numbers after the backbone's last module.</summary>
+    internal static void Pan<T>(TorchTensorSource source, int last, LayerBase<T> topDown4, LayerBase<T> topDown3,
+        LayerBase<T> down3, LayerBase<T> bottomUp4, LayerBase<T> down4, LayerBase<T> bottomUp5)
+    {
+        Block(source, topDown4, $"model.{last + 3}");
+        Block(source, topDown3, $"model.{last + 6}");
+        Block(source, down3, $"model.{last + 7}");
+        Block(source, bottomUp4, $"model.{last + 9}");
+        Block(source, down4, $"model.{last + 10}");
+        Block(source, bottomUp5, $"model.{last + 12}");
     }
 
     /// <summary>The contiguous rows [start, start + count).</summary>

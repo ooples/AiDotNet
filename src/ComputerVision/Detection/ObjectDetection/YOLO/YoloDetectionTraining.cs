@@ -24,7 +24,13 @@ internal static class YoloDetectionTraining
     {
         if (levels <= 0 || levels != strides.Length || heads.Count < offset + 2 * levels)
             throw new InvalidOperationException("YOLO training requires one class and one distribution output per pyramid level.");
-        return loss.ComputeTapeLoss(heads.GetRange(offset, levels), heads.GetRange(offset + levels, levels),
+        var perImage = loss.ComputeTapeLoss(heads.GetRange(offset, levels), heads.GetRange(offset + levels, levels),
             strides, imageHeight, imageWidth, targets, topK);
+        // The reference trainers step on loss * batch_size (ultralytics v8DetectionLoss.loss, yolov9 loss_tal.py).
+        int batch = heads[offset].Shape[0];
+        return batch == 1
+            ? perImage
+            : AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorMultiplyScalar(perImage,
+                AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().FromDouble(batch));
     }
 }
