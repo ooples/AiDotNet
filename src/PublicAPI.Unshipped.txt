@@ -30930,7 +30930,49 @@ AiDotNet.Regression.LogisticRegression<T>.StopMessage.get -> string?
 AiDotNet.Regression.LogisticRegression<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
 AiDotNet.Classification.SVM.SVMBase<T>.SVMBase(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
 AiDotNet.Classification.SVM.SupportVectorClassifier<T>.SupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
-AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null) -> void
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.LinearSupportVectorClassifier(AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>? options = null) -> void
+*REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.DecisionFunction(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.IterationCount.get -> int?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.Converged.get -> bool?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.StopReason.get -> AiDotNet.Enums.SolverStopReason?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.StopMessage.get -> string?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.ObjectiveHistory.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallback.get -> System.Func<AiDotNet.Interfaces.TrainingProgress<T>!, bool>?
+AiDotNet.Classification.SVM.LinearSupportVectorClassifier<T>.TrainingEpochCallback.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.LinearSupportVectorClassifierOptions() -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.C.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Loss.get -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Loss.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.L1Ratio.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.L1Ratio.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MultiClass.get -> AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MultiClass.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.Tolerance.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.UseIntercept.get -> bool
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.UseIntercept.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.InterceptScaling.get -> double
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.InterceptScaling.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.LinearSupportVectorClassifierOptions<T>.ClassWeights.set -> void
+AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmLoss.SquaredHinge = 0 -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmLoss.Hinge = 1 -> AiDotNet.Enums.LinearSvmLoss
+AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Enums.LinearSvmMultiClass.OneVsRest = 0 -> AiDotNet.Enums.LinearSvmMultiClass
+AiDotNet.Enums.LinearSvmMultiClass.CrammerSinger = 1 -> AiDotNet.Enums.LinearSvmMultiClass
 AiDotNet.Classification.SVM.NuSupportVectorClassifier<T>.NuSupportVectorClassifier(AiDotNet.Models.Options.SVMOptions<T>? options = null, double nu = 0.5) -> void
 override AiDotNet.Classification.SVM.SVMBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.SVM.SVMBase<T>.IterationCount.get -> int?

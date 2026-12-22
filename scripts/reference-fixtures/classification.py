@@ -545,7 +545,7 @@ spec(fixture="NuSupportVectorClassifier", aidotnet_type=T("SVM", "NuSupportVecto
      reference="sklearn.svm.NuSVC(nu=0.5, kernel='rbf', gamma='scale', tol=0.001)",
      no_probabilities="The reference is configured with probability=False (scikit-learn's default, matching AiDotNet's SVMOptions.Probability = false), so it has no predict_proba; labels are compared.")
 spec(fixture="LinearSupportVectorClassifier", aidotnet_type=T("SVM", "LinearSupportVectorClassifier"),
-     reference="sklearn.svm.LinearSVC(C=1.0, loss='hinge', dual=True, max_iter=100000, tol=1e-06)",
+     reference="sklearn.svm.LinearSVC(C=1.0, max_iter=100000, tol=1e-06)",
      seed_param="random_state")
 
 # Linear models
