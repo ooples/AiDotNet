@@ -497,6 +497,19 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         }
     }
 
+    /// <summary>Declares the shapes <paramref name="original"/>, an unpruned copy of this layer, declares.</summary>
+    internal void RestoreDeclaredShapes(LayerBase<T> original)
+    {
+        if (original is null) throw new ArgumentNullException(nameof(original));
+        InputShape = (int[])original.InputShape.Clone();
+        InputShapes = original.InputShapes is null
+            ? [InputShape]
+            : original.InputShapes.Select(shape => (int[])shape.Clone()).ToArray();
+        OutputShape = (int[])original.OutputShape.Clone();
+        _cachedInputPorts = null;
+        _cachedOutputPorts = null;
+    }
+
     /// <summary>
     /// What this layer accepts in its input tensor: continuous values, or integer indices in
     /// a bounded range. Defaults to continuous, which is right for almost every layer.
