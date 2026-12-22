@@ -123,6 +123,37 @@ public class SampleObjectiveFacadeTrainingTests
     }
 
     [Fact(Timeout = 180000)]
+    public async Task Build_AStoppingCriterionAlone_StopsTraining()
+    {
+        await Task.Yield();
+        var criterion = new StopAtSecondEpoch();
+        var result = await ((AiModelBuilder<double, Tensor<double>, Tensor<double>>)
+                new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(new ScriptedObjectiveFastSpeech2(new[] { 5.0, 4.0, 3.0, 2.0 }))
+                    .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 4 })
+                    .ConfigureStoppingCriterion(criterion))
+            .BuildAsync(Enumerable.Range(0, 10).Select(Sample).ToList());
+
+        Assert.Equal(2, criterion.Asked);
+        Assert.Equal(new[] { 5.0, 4.0 }, result.GetTrainingMetricsHistory()?["validation_loss"]);
+    }
+
+    private sealed class StopAtSecondEpoch : AiDotNet.ActiveLearning.Interfaces.IStoppingCriterion<double>
+    {
+        public int Asked { get; private set; }
+
+        public string Name => "Second epoch";
+
+        public string Description => "Stops at the second epoch.";
+
+        public bool ShouldStop(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<double> context) => ++Asked == 2;
+
+        public double GetProgress(AiDotNet.ActiveLearning.Interfaces.ActiveLearningContext<double> context) => 0.0;
+
+        public void Reset() => Asked = 0;
+    }
+
+    [Fact(Timeout = 180000)]
     public async Task Build_EarlyStopping_RestoringTheBestEpoch_KeepsTheTrainingMode()
     {
         await Task.Yield();
