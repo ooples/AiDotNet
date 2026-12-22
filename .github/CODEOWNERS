@@ -31,6 +31,10 @@
 /.releaserc*                             @ooples
 /CHANGELOG.md                            @ooples
 
+# What counts as a known problem, and which option exemptions the owner accepts.
+/tools/ModelDone/                        @ooples
+/.github/accepted-option-exemptions.json @ooples
+
 # Telemetry / enterprise license gate (DOE-sensitive subsystem).
 /src/Helpers/BuildKeyProvider.cs         @ooples
 /src/Helpers/LicenseValidator.cs         @ooples

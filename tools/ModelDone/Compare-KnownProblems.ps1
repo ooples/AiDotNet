@@ -6,7 +6,11 @@
     The lists are every tracked src/ or tests/ file named *Baseline.cs, *Baselines.cs or *Baseline.txt. They may only
     shrink: a stale entry already fails the build, and this stops new ones. An entry whose namespace alone changed is
     the same entry when the old one is gone. An entry that kept its key but changed its recorded outcome is reported,
-    not failed. New [OptionBehaviourExempt] uses are reported too, because an exemption hides an option the same way.
+    not failed.
+
+    An [OptionBehaviourExempt] hides an option the same way, so a new one fails too, unless the head commit accepts it in
+    .github/accepted-option-exemptions.json. An acceptance names the exemption, repeats the attribute's reason and says
+    why the owner agrees. The required code-owner review keeps contributors from approving their own.
 
     Exit code 0: no list grew. 1: a list grew. 2: the lists could not be compared.
 #>
@@ -75,12 +79,60 @@ function Get-MoveKey([string] $Key) {
     return [regex]::Replace($Key, '(^|\|)(?:global::)?(?:\w+\.)+(?=\w+[`<])', '$1')
 }
 
-function Get-ExemptionCount([string] $Commit) {
+$acceptedPath = '.github/accepted-option-exemptions.json'
+$exemptPaths = @('--', 'src/*.cs', ':!src/AiDotNet.Generators', ':!src/Attributes/OptionBehaviourExemptAttribute.cs')
+
+function Get-ExemptionFiles([string] $Commit) {
     # Exit code 1 means no match.
-    $lines = Invoke-Git @('grep', '-cE', '^\s*\[.*OptionBehaviourExempt\(', $Commit, '--', 'src/*.cs') -Allowed @(0, 1)
-    $sum = 0
-    foreach ($line in $lines) { $sum += [int] $line.Substring($line.LastIndexOf(':') + 1) }
-    return $sum
+    $lines = Invoke-Git (@('grep', '-l', 'OptionBehaviourExempt', $Commit) + $exemptPaths) -Allowed @(0, 1)
+    return , @($lines | ForEach-Object { $_.Substring($_.IndexOf(':') + 1) })
+}
+
+# Every exemption of one file as an object with Key (Class.Property, and the model it is limited to) and Reason.
+function Get-Exemptions([string] $Commit, [string] $Path) {
+    $text = (Invoke-Git @('show', "${Commit}:$Path")) -join "`n"
+    # Blank out comments, but not a // inside a string literal.
+    $string = '@"(?:[^"]|"")*"|"(?:[^"\\\n]|\\.)*"'
+    $text = [regex]::Replace($text, "(?<s>$string)|//[^\n]*|/\*[\s\S]*?\*/", '${s}')
+    $code = [regex]::Replace($text, $string, { param($m) '"' + ('_' * ($m.Length - 2)) + '"' })
+    $found = [Collections.Generic.List[object]]::new()
+    foreach ($m in [regex]::Matches($code, '(?<=[\[,.:]\s*)OptionBehaviourExempt(?:Attribute)?\s*\((?<args>[^\]]*?)\)\s*(?=\]|,\s*[\w.]+\s*[(\],])')) {
+        $rest = $code.Substring($m.Index + $m.Length)
+        $property = [regex]::Match($rest, '\bpublic\s[^;{}=\[\]]*?(?<n>\w+)\s*(?:\{|=>)')
+        if (-not $property.Success) {
+            $property = [regex]::Match($rest, '\bpublic\s[^;{}=]*?(?<n>\w+)\s*(?:\{|=>)')
+        }
+        $class = [regex]::Matches($code.Substring(0, $m.Index), '\b(?:class|record|struct|interface)\s+(?<n>\w+)')
+        if (-not $property.Success -or $class.Count -eq 0) { throw "${Path}: cannot tell which option an [OptionBehaviourExempt] belongs to" }
+        $key = "$($class[$class.Count - 1].Groups['n'].Value).$($property.Groups['n'].Value)"
+        $arguments = $m.Groups['args']
+        $model = [regex]::Match($arguments.Value, 'ModelType\s*=\s*typeof\(\s*(?<t>[^)]+)\)')
+        if ($model.Success) { $key += ' for ' + [regex]::Replace($model.Groups['t'].Value, '\s|global::|(?:\w+\.)+', '') }
+        elseif ($arguments.Value -match 'ModelType') { throw "${Path}: cannot read the ModelType of the exemption of $key" }
+        $raw = $text.Substring($arguments.Index, $arguments.Length)
+        $reason = (@([regex]::Matches($raw, '"(?<r>(?:[^"\\]|\\.)*)"') | ForEach-Object { $_.Groups['r'].Value }) -join '')
+        $found.Add([pscustomobject]@{ Key = $key; Reason = $reason })
+    }
+    # A use written in a form this parser does not read must not pass as "no new exemption".
+    $uses = [regex]::Matches($code, 'OptionBehaviourExempt').Count
+    if ($found.Count -ne $uses) { throw "${Path}: read $($found.Count) of $uses uses of OptionBehaviourExempt" }
+    return , $found.ToArray()
+}
+
+function Get-Acceptances([string] $Commit) {
+    if ((Invoke-Git @('ls-tree', '--name-only', $Commit, '--', $acceptedPath)).Count -eq 0) { return , @() }
+    $parsed = (Invoke-Git @('show', "${Commit}:$acceptedPath")) -join "`n" | ConvertFrom-Json -NoEnumerate
+    if ($parsed -isnot [array]) { throw "${acceptedPath}: must be a JSON array" }
+    foreach ($entry in $parsed) {
+        foreach ($field in 'exemption', 'reason', 'acceptedBecause') {
+            $value = if ($entry.PSObject.Properties[$field]) { $entry.$field } else { $null }
+            if ($value -isnot [string] -or -not $value.Trim()) { throw "${acceptedPath}: every entry needs a non-blank '$field'" }
+        }
+        if ($entry.acceptedBecause.Trim().Length -lt 20 -or $entry.acceptedBecause -match '^\s*<') {
+            throw "${acceptedPath}: '$($entry.exemption)' needs a real explanation in 'acceptedBecause' (20 characters or more)"
+        }
+    }
+    return , $parsed
 }
 
 try {
@@ -135,8 +187,34 @@ try {
         }
     }
 
-    $exemptBefore = Get-ExemptionCount $base
-    $exemptAfter = Get-ExemptionCount $head
+    # Only files that differ can add an exemption, or be where a moved one came from.
+    $differ = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in (Invoke-Git @('diff', '--no-renames', '--name-only', $base, $head))) { [void] $differ.Add($path) }
+    $spare = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+    foreach ($path in (Get-ExemptionFiles $base)) {
+        if (-not $differ.Contains($path)) { continue }
+        foreach ($exemption in (Get-Exemptions $base $path)) {
+            $have = 0
+            [void] $spare.TryGetValue($exemption.Key, [ref] $have)
+            $spare[$exemption.Key] = $have + 1
+        }
+    }
+    $acceptances = Get-Acceptances $head
+    $refused = [Collections.Generic.List[object]]::new()
+    $accepted = [Collections.Generic.List[string]]::new()
+    foreach ($path in (Get-ExemptionFiles $head)) {
+        if (-not $differ.Contains($path)) { continue }
+        foreach ($exemption in (Get-Exemptions $head $path)) {
+            $have = 0
+            [void] $spare.TryGetValue($exemption.Key, [ref] $have)
+            if ($have -gt 0) { $spare[$exemption.Key] = $have - 1; continue }
+            $match = @($acceptances | Where-Object { $_.exemption -ceq $exemption.Key -and $_.reason -ceq $exemption.Reason })
+            if ($match.Count -gt 0) { $accepted.Add("$($exemption.Key): $($match[0].acceptedBecause)") }
+            else { $refused.Add($exemption) }
+        }
+    }
+    $removedExemptions = 0
+    foreach ($left in $spare.Values) { $removedExemptions += $left }
 }
 catch {
     Write-Host "::error title=Known-problem lists::$($_.Exception.Message)"
@@ -145,8 +223,10 @@ catch {
 
 $md = [Collections.Generic.List[string]]::new()
 $md.Add('## Known-problem lists'); $md.Add('')
-$md.Add("New entries: **$($grown.Count)**. Removed entries: $removedCount. Changed outcomes: $($changed.Count). Option exemptions: $exemptBefore before, $exemptAfter after.")
-foreach ($section in @(@{ Title = 'New entries (not allowed)'; Rows = $grown }, @{ Title = 'Changed outcomes'; Rows = $changed })) {
+$md.Add("New entries: **$($grown.Count)**. Removed entries: $removedCount. Changed outcomes: $($changed.Count). New option exemptions: **$($refused.Count + $accepted.Count)** ($($accepted.Count) accepted). Removed exemptions: $removedExemptions.")
+foreach ($section in @(@{ Title = 'New entries (not allowed)'; Rows = $grown }, @{ Title = 'Changed outcomes'; Rows = $changed },
+        @{ Title = 'New exemptions without an acceptance (not allowed)'; Rows = @($refused | ForEach-Object { "$($_.Key): $($_.Reason)" }) },
+        @{ Title = 'New exemptions with an acceptance'; Rows = $accepted })) {
     if ($section.Rows.Count -eq 0) { continue }
     $md.Add(''); $md.Add("### $($section.Title)")
     foreach ($row in ($section.Rows | Select-Object -First 200)) { $md.Add("- ``$row``") }
@@ -155,11 +235,13 @@ foreach ($section in @(@{ Title = 'New entries (not allowed)'; Rows = $grown }, 
 $report = $md -join "`n"
 if ($SummaryFile) { Add-Content -LiteralPath $SummaryFile -Value $report -Encoding utf8 }
 Write-Host $report
-if ($exemptAfter -gt $exemptBefore) {
-    Write-Host "::warning title=Option exemptions::$($exemptAfter - $exemptBefore) new [OptionBehaviourExempt] use(s); each one needs a reviewer to agree with its reason."
-}
 if ($grown.Count -gt 0) {
     Write-Host "::error title=Known-problem lists::$($grown.Count) new entr(ies). Fix the problem instead of listing it."
-    exit 1
 }
+if ($refused.Count -gt 0) {
+    Write-Host "::error title=Option exemptions::$($refused.Count) new [OptionBehaviourExempt] use(s) without an acceptance. Make the option work or remove it. If it truly cannot show in a test, add the entry printed below to $acceptedPath and say in 'acceptedBecause' why that is right; the repository owner has to approve that file."
+    $entries = @($refused | ForEach-Object { [ordered]@{ exemption = $_.Key; reason = $_.Reason; acceptedBecause = '<why the owner agrees>' } })
+    Write-Host (ConvertTo-Json -InputObject $entries)
+}
+if ($grown.Count + $refused.Count -gt 0) { exit 1 }
 exit 0

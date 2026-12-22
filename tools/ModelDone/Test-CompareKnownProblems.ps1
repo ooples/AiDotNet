@@ -44,7 +44,11 @@ try {
     $a = '{ "N.A.Foo`1::Rate", X.Insensitive }'
     $b = '{ "N.A.Foo`1::Depth", X.Insensitive }'
     New-Lists @($a, $b) @('global::N.A.Bar<T>') "2`tADNELEM001|N.A.Foo<T>.Run(int)"
-    Write-File 'src/Options.cs' "class O { }`n"
+    $kept = '[OptionBehaviourExempt("Kept, see [1] // here.", ModelType = typeof(N.A.Foo<>))]'
+    function New-Options([string] $Attributes, [string] $Class = 'O') {
+        return "/// <see cref=`"OptionBehaviourExemptAttribute`"/> on a class like this`nclass $Class {`n  $Attributes`n  [Other(`"x`")]`n  public int Pace { get; set; } = 1;`n}`n"
+    }
+    Write-File 'src/Options.cs' (New-Options $kept)
     Invoke-TestGit add -A
     Invoke-TestGit commit -q -m base
     Invoke-TestGit tag base
@@ -62,7 +66,25 @@ try {
     Assert-Exit 'a changed outcome is reported' 0 { New-Lists @(($a -replace 'Insensitive', 'OptionsNotHeld'), $b) @('global::N.A.Bar<T>') $counted } 'Changed outcomes: 1'
     Assert-Exit 'a list in a new file fails' 1 { Write-File 'src/Gen/OtherBaselines.cs' "class O { static HashSet<string> More = new HashSet<string>()`n {`n `"N.A.Foo<T>`",`n };`n}`n" } 'OtherBaselines.cs / More'
     Assert-Exit 'an entry the parser cannot read is an error' 2 { Write-File 'src/Gen/DefectBaselines.cs' "class D { static string[] More => [`n  `"N.A.Foo<T>`",`n ];`n}`n" }
-    Assert-Exit 'a new exemption is reported' 0 { Write-File 'src/Options.cs' "class O {`n  [OptionBehaviourExempt(`"reason`")]`n  int P;`n}`n" } '0 before, 1 after'
+    $extra = '[AiDotNet.Attributes.OptionBehaviourExempt("Too " + "slow to show.")]'
+    $file = '.github/accepted-option-exemptions.json'
+    function New-Acceptance([string] $Exemption, [string] $Reason, [string] $Because) {
+        return ConvertTo-Json -InputObject @(@{ exemption = $Exemption; reason = $Reason; acceptedBecause = $Because })
+    }
+    $because = 'Checked by hand: the unit test covers it.'
+    Assert-Exit 'a new exemption fails and says how to accept it' 1 { Write-File 'src/Options.cs' (New-Options "$kept`n  $extra") } $file
+    Assert-Exit 'a new exemption in a new file fails' 1 { Write-File 'src/More.cs' (New-Options $extra 'P') } 'P.Pace'
+    Assert-Exit 'an accepted exemption passes' 0 { Write-File 'src/Options.cs' (New-Options "$kept`n  $extra"); Write-File $file (New-Acceptance 'O.Pace' 'Too slow to show.' $because) } '1 accepted'
+    Assert-Exit 'an acceptance of another reason fails' 1 { Write-File 'src/Options.cs' (New-Options "$kept`n  $extra"); Write-File $file (New-Acceptance 'O.Pace' 'Something else.' $because) } 'O.Pace'
+    Assert-Exit 'an acceptance of another option fails' 1 { Write-File 'src/Options.cs' (New-Options "$kept`n  $extra"); Write-File $file (New-Acceptance 'O.Speed' 'Too slow to show.' $because) } 'O.Pace'
+    Assert-Exit 'an acceptance without a written reason is an error' 2 { Write-File 'src/Options.cs' (New-Options "$kept`n  $extra"); Write-File $file (New-Acceptance 'O.Pace' 'Too slow to show.' '<why the owner agrees>') } 'acceptedBecause'
+    Assert-Exit 'an exemption widened to every model fails' 1 { Write-File 'src/Options.cs' (New-Options '[OptionBehaviourExempt("Kept, see [1] // here.")]') } 'O.Pace'
+    Assert-Exit 'an exemption swapped to another model fails' 1 { Write-File 'src/Options.cs' (New-Options ($kept -replace 'Foo', 'Bar')) } 'for Bar<>'
+    Assert-Exit 'a duplicated exemption fails' 1 { Write-File 'src/More.cs' (New-Options $kept) } 'O.Pace for Foo<>'
+    Assert-Exit 'an exemption in a combined attribute list is read' 1 { Write-File 'src/Options.cs' (New-Options "$kept`n  [Obsolete, OptionBehaviourExempt(`"Hidden.`"), Other]") } 'O.Pace: Hidden.'
+    Assert-Exit 'an exemption the parser cannot read is an error' 2 { Write-File 'src/Options.cs' ("using Skip = AiDotNet.Attributes.OptionBehaviourExemptAttribute;`n" + (New-Options '[Skip("reason")]')) }
+    Assert-Exit 'a moved exemption passes' 0 { Remove-Item (Join-Path $root 'src/Options.cs'); Write-File 'src/Sub/Options.cs' (New-Options ($kept -replace 'N\.A\.', 'N.B.')) }
+    Assert-Exit 'a removed exemption passes' 0 { Write-File 'src/Options.cs' (New-Options '') } 'Removed exemptions: 1'
 }
 finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
