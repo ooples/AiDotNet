@@ -35,6 +35,7 @@ public class TimeMAEOptions<T> : TimeSeriesFoundationModelOptions
         PatchLength = other.PatchLength; HiddenDimension = other.HiddenDimension;
         NumEncoderLayers = other.NumEncoderLayers; NumDecoderLayers = other.NumDecoderLayers;
         NumHeads = other.NumHeads; MaskRatio = other.MaskRatio;LearningRate = other.LearningRate;
+        NumFeatures = other.NumFeatures;
     }
 
     /// <summary>Number of past time steps the model reads as context.</summary>
@@ -60,4 +61,15 @@ public class TimeMAEOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>Gets or sets the Adam learning rate used for native training.</summary>
     /// <value>Defaults to the paper's 0.001, "without any additional tricky settings" (Sec. 4.1.4).</value>
     public double LearningRate { get; set; } = 1e-3;
+
+    /// <summary>
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1. With more, series are [batch, time steps, variables] and so are the forecasts.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. Each patch covers all of them, so the model learns how they move together.</para>
+    /// <para>As in the paper's patch encoder, a convolution over all input channels (Cheng et al. 2023, Sec. 3).</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 }

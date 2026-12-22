@@ -43,7 +43,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2401.03955
 /// </para>
 /// </remarks>
-public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
+public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -66,15 +66,16 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        ContextLength = other.ContextLength;
+        _contextLength = other._contextLength;
         ForecastHorizon = other.ForecastHorizon;
-        PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumMixerLayers = other.NumMixerLayers;
-        ExpansionFactor = other.ExpansionFactor;
-        ModelSize = other.ModelSize;
-        UseAdaptivePatching = other.UseAdaptivePatching;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numMixerLayers = other._numMixerLayers;
+        _expansionFactor = other._expansionFactor;
+        _modelSize = other._modelSize;
+        _useAdaptivePatching = other._useAdaptivePatching;
         NumFeatures = other.NumFeatures;
+        QuantileLevels = (double[]?)other.QuantileLevels?.Clone();
     }
 
     /// <summary>
@@ -95,7 +96,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> How many past time steps the model can look at.
     /// </para>
     /// </remarks>
-    public int ContextLength { get; set; } = 512;
+    public int ContextLength
+    {
+        get => _contextLength ?? Preset?.Context ?? 512;
+        set => _contextLength = value;
+    }
+
+    private int? _contextLength;
 
     /// <summary>
     /// Gets or sets the forecast horizon (prediction length).
@@ -116,7 +123,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// With context=512 and patch=64, the model processes 8 patches.
     /// </para>
     /// </remarks>
-    public int PatchLength { get; set; } = 64;
+    public int PatchLength
+    {
+        get => _patchLength ?? Preset?.Patch ?? 64;
+        set => _patchLength = value;
+    }
+
+    private int? _patchLength;
 
     /// <summary>
     /// Gets or sets the hidden dimension of the mixer layers.
@@ -127,7 +140,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// uses small hidden dimensions (64-128) to stay compact yet effective.
     /// </para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 64;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 64;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of mixer layers.
@@ -138,7 +157,13 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// Each block contains a temporal mixing MLP and a channel mixing MLP.
     /// </para>
     /// </remarks>
-    public int NumMixerLayers { get; set; } = 4;
+    public int NumMixerLayers
+    {
+        get => _numMixerLayers ?? Preset?.Layers ?? 4;
+        set => _numMixerLayers = value;
+    }
+
+    private int? _numMixerLayers;
 
     /// <summary>
     /// Gets or sets the expansion factor for the mixer feed-forward networks.
@@ -150,18 +175,68 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// expands to 256 inside the MLP.
     /// </para>
     /// </remarks>
-    public int ExpansionFactor { get; set; } = 4;
+    public int ExpansionFactor
+    {
+        get => _expansionFactor ?? Preset?.Expansion ?? 4;
+        set => _expansionFactor = value;
+    }
+
+    private int? _expansionFactor;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Tiny"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Tiny"/> until it is set. Until then the sizes keep their own defaults.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> TTM is designed to be tiny — even the largest variant
-    /// has only ~5M parameters. The size controls the hidden dimension and layer count.
-    /// </para>
+    /// <para>Setting it fills in <see cref="ContextLength"/>, <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumMixerLayers"/> and <see cref="ExpansionFactor"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The authors do not use the names of <see cref="FoundationModelSize"/>; matching them to the enum is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Tiny: TTM-Base, 1M parameters (context 512, patch 64, width 192)</item>
+    /// <item>Mini: TTM-Enhanced, 4M (1024, 128, 384)</item>
+    /// <item>Small: TTM-Advanced, 5M (1536, 128, 384)</item>
+    /// </list>
+    /// <para>The sizes are in Ekambaram et al. 2024, Sec. 4 and Appendix D. As in the published models,
+    /// <see cref="UseAdaptivePatching"/> is then on unless you set it, which gives three levels of <see cref="NumMixerLayers"/> mixers.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Tiny;
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Tiny;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Context, int Patch, int Width, int Layers, int Expansion)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Context, int Patch, int Width, int Layers, int Expansion) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Tiny => (512, 64, 192, 2, 2),
+            FoundationModelSize.Mini => (1024, 128, 384, 2, 2),
+            FoundationModelSize.Small => (1536, 128, 384, 2, 2),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "TinyTimeMixers was published in the sizes Tiny, Mini, Small."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not TinyTimeMixersOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _useAdaptivePatching = other._useAdaptivePatching;
+        _contextLength = other._contextLength;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numMixerLayers = other._numMixerLayers;
+        _expansionFactor = other._expansionFactor;
+    }
 
     /// <summary>
     /// Gets or sets whether to use adaptive patching.
@@ -174,6 +249,27 @@ public class TinyTimeMixersOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> Short patches show fine detail and long ones the broader shape. Adaptive patching
     /// looks at the series at several patch sizes, one after the other.</para>
     /// </remarks>
-    public bool? UseAdaptivePatching { get; set; }
+    public bool? UseAdaptivePatching
+    {
+        get => _useAdaptivePatching ?? (_modelSize is null ? (bool?)null : true);
+        set => _useAdaptivePatching = value;
+    }
+
+    private bool? _useAdaptivePatching;
+
+    /// <summary>
+    /// Gets or sets the quantile levels the model is trained on.
+    /// </summary>
+    /// <value>Defaults to null: a point forecaster, as published by default.</value>
+    /// <remarks>
+    /// <para>
+    /// Levels build the published quantile head and train it with the pinball loss, for example 0.1, 0.2, ..., 0.9. There
+    /// must be an odd number of them, with 0.5 in the middle.
+    /// </para>
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. Only the levels listed here can be requested from <c>Forecast</c>.
+    /// </para>
+    /// </remarks>
+    public double[]? QuantileLevels { get; set; }
 
 }

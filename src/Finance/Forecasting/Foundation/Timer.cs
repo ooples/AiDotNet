@@ -593,16 +593,8 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-
-        // For quantile forecasts, we generate samples through temperature scaling
-        // Only supported in native mode (requires MC dropout sampling)
-        if (quantiles is not null && quantiles.Length > 0 && _useNativeMode)
-        {
-            return GenerateQuantilePredictions(historicalData, quantiles);
-        }
-
-        return output;
+        RejectQuantiles(quantiles);
+        return _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <inheritdoc/>
@@ -1028,115 +1020,6 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
                 }
 
                 currentInput = shifted;
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Generates quantile predictions through temperature-based sampling.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Quantile predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For uncertainty estimation, we generate multiple
-    /// samples with different temperatures and compute quantiles from them.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateQuantilePredictions(Tensor<T> input, double[] quantiles)
-    {
-        // Validate quantiles input
-        if (quantiles is null || quantiles.Length == 0)
-        {
-            throw new ArgumentException(
-                "GenerateQuantilePredictions requires non-null, non-empty quantiles array.",
-                nameof(quantiles));
-        }
-
-        // Validate each quantile is within [0, 1]
-        for (int i = 0; i < quantiles.Length; i++)
-        {
-            if (quantiles[i] < 0.0 || quantiles[i] > 1.0)
-            {
-                throw new ArgumentException(
-                    $"GenerateQuantilePredictions: quantile at index {i} is {quantiles[i]}, " +
-                    $"but must be within [0, 1].",
-                    nameof(quantiles));
-            }
-        }
-
-        int numSamples = 100;
-        var samples = new List<Tensor<T>>();
-        var rand = RandomHelper.CreateSecureRandom();
-
-        // Generate samples with temperature variation
-        for (int s = 0; s < numSamples; s++)
-        {
-            // Vary temperature for diversity
-            double temp = 0.5 + rand.NextDouble() * 1.5; // Range [0.5, 2.0]
-
-            // Use dropout for additional diversity
-            Tensor<T> sample;
-            SetTrainingMode(true);
-            try
-            {
-                sample = Forward(input);
-            }
-            finally
-            {
-                SetTrainingMode(false);
-            }
-
-            // Apply temperature scaling
-            var scaled = new Tensor<T>(sample._shape);
-            for (int i = 0; i < sample.Length; i++)
-            {
-                double val = NumOps.ToDouble(sample.Data.Span[i]);
-                double noise = (rand.NextDouble() - 0.5) * temp * 0.1;
-                scaled.Data.Span[i] = NumOps.FromDouble(val + noise);
-            }
-
-            samples.Add(scaled);
-        }
-
-        // Compute quantiles
-        if (TrySortedSampleQuantiles(samples, quantiles, _forecastHorizon, out var sortedQuantiles))
-            return sortedQuantiles;
-
-        var result = new Tensor<T>(new[] { 1, _forecastHorizon, quantiles.Length });
-
-        for (int t = 0; t < _forecastHorizon; t++)
-        {
-            var values = new List<double>();
-            foreach (var sample in samples)
-            {
-                if (t < sample.Length)
-                {
-                    values.Add(NumOps.ToDouble(sample.Data.Span[t]));
-                }
-            }
-
-            // Handle case where Forward returns fewer than _forecastHorizon values
-            if (values.Count == 0)
-            {
-                // No samples available for this time step - fill with NaN/zero
-                for (int q = 0; q < quantiles.Length; q++)
-                {
-                    result.Data.Span[t * quantiles.Length + q] = NumOps.Zero;
-                }
-                continue;
-            }
-
-            values.Sort();
-
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                // Use safe clamping to avoid out-of-range indices
-                int idx = (int)(quantiles[q] * values.Count);
-                idx = Math.Max(0, Math.Min(idx, values.Count - 1));
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(values[idx]);
             }
         }
 

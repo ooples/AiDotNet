@@ -120,72 +120,10 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     #region Native Mode Fields
 
     /// <summary>
-    /// Patch embedding layer that converts raw patches to hidden representations.
+    /// The continuous quantile head of TimesFM 2.5: a residual block (hidden, output and skip projection, without bias) that
+    /// reads the last token. Null when <see cref="TimesFMOptions{T}.NumQuantiles"/> is 0 or the layers are the caller's own.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each patch (group of time steps) is projected to a
-    /// high-dimensional vector that the transformer can process.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _patchEmbedding;
-
-    /// <summary>
-    /// Positional embedding layer for encoding patch positions.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Transformers don't inherently know order, so we add
-    /// position information. Without this, the model couldn't distinguish "first patch"
-    /// from "last patch".
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _positionEmbedding;
-
-    /// <summary>
-    /// Transformer decoder layers for processing the embedded sequence.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The core of TimesFM - multiple layers of:
-    /// 1. Causal self-attention (each token looks at previous tokens)
-    /// 2. Feed-forward network (processes each position)
-    /// 3. Layer normalization and residual connections
-    /// </para>
-    /// </remarks>
-    private readonly List<ILayer<T>> _transformerLayers = [];
-
-    /// <summary>
-    /// Layer normalization applied after all transformer layers.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Stabilizes the values before the output projection,
-    /// ensuring consistent scale regardless of input magnitude.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _finalLayerNorm;
-
-    /// <summary>
-    /// Output projection layer that maps hidden states to forecasts.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Converts the transformer's internal representation
-    /// to actual forecast values at each time step.
-    /// </para>
-    /// </remarks>
-    private ILayer<T>? _outputProjection;
-
-    /// <summary>
-    /// Quantile head hidden layer (TimesFM 2.5) that maps hidden states to quantile dimension.
-    /// </summary>
-    private ILayer<T>? _quantileHidden;
-
-    /// <summary>
-    /// Quantile head output layer (TimesFM 2.5) that produces per-quantile forecasts.
-    /// </summary>
-    private ILayer<T>? _quantileOutput;
+    private List<ILayer<T>>? _quantileHead;
 
     #endregion
 
@@ -424,64 +362,32 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTimesFMLayers(
                 ReadLength, _forecastHorizon, 1,
                 _patchLength, _hiddenDimension, _numLayers, _numHeads, _dropout,
-                _outputPatchLength));
+                _outputPatchLength * (1 + _numQuantiles)));
+            if (_numQuantiles > 0) _quantileHead = BuildQuantileHead();
         }
     }
 
     /// <summary>
-    /// Extracts references to specific layers from the layer collection.
+    /// The published head covers 1024 steps for output patches of 128, so eight patches at any patch length. Longer
+    /// horizons use the quantiles each output patch carries.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Organizes layers by their role in the architecture:
-    /// - First layer: Patch embedding
-    /// - Second layer: Position embedding
-    /// - Middle layers: Transformer blocks (attention + MLP + normalization)
-    /// - Final layers: Layer norm and output projection
-    /// </para>
-    /// </remarks>
-    private void ExtractLayerReferences()
+    private int QuantileHeadSteps => 8 * _outputPatchLength;
+
+    /// <summary>Values per forecast step of the output projection: the point forecast, then one per quantile level.</summary>
+    private int HeadColumns => _quantileHead is null ? 1 : 1 + _numQuantiles;
+
+    private List<ILayer<T>> BuildQuantileHead()
     {
-        int idx = 0;
-
-        // Patch embedding
-        if (idx < Layers.Count)
-            _patchEmbedding = Layers[idx++];
-
-        // Position embedding (may be a dense layer for learned positions)
-        if (idx < Layers.Count)
-            _positionEmbedding = Layers[idx++];
-
-        // Transformer layers (attention, feed-forward, norms, dropout)
-        // Each transformer block has multiple sub-layers
-        _transformerLayers.Clear();
-        int transformerLayerCount = _numLayers * (_dropout > 0 ? 6 : 4);
-        for (int i = 0; i < transformerLayerCount && idx < Layers.Count - 2; i++)
-        {
-            _transformerLayers.Add(Layers[idx++]);
-        }
-
-        // Final layer norm
-        if (idx < Layers.Count)
-            _finalLayerNorm = Layers[idx++];
-
-        // Output projection (point forecast head)
-        if (idx < Layers.Count)
-            _outputProjection = Layers[idx++];
-
-        // TimesFM 2.5 quantile head layers (if present)
-        if (_numQuantiles > 0 && idx < Layers.Count)
-            _quantileHidden = Layers[idx++];
-        if (_numQuantiles > 0 && idx < Layers.Count)
-            _quantileOutput = Layers[idx++];
-
-        // Quantile head layers are optional: CreateDefaultTimesFMLayers doesn't
-        // currently emit them (NumQuantiles isn't a parameter of the helper),
-        // and the point-forecast path works without them. The quantile-forecast
-        // path at line ~755 already null-checks both fields before calling
-        // Forward(), so the absence is only material when ForecastWithQuantiles
-        // is actually invoked. Defer the "quantile head required" check to that
-        // call site instead of blocking construction.
+        int outputs = QuantileHeadSteps * _numQuantiles;
+        var hidden = new DenseLayer<T>(
+            _quantileHeadDimension, (IActivationFunction<T>)new ActivationFunctions.SiLUActivation<T>(), biasMode: BiasMode.Never);
+        var output = new DenseLayer<T>(outputs, activationFunction: null, biasMode: BiasMode.Never);
+        var skip = new DenseLayer<T>(outputs, activationFunction: null, biasMode: BiasMode.Never);
+        // The head is not part of the layer chain, so nothing else tells it its input width.
+        hidden.ResolveShapesOnly(new[] { 1, _hiddenDimension });
+        output.ResolveShapesOnly(new[] { 1, _quantileHeadDimension });
+        skip.ResolveShapesOnly(new[] { 1, _hiddenDimension });
+        return new List<ILayer<T>> { hidden, output, skip };
     }
 
     /// <summary>
@@ -545,6 +451,10 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
         if (options.OutputPatchLength < 1)
             errors.Add("OutputPatchLength must be at least 1.");
+        if (options.NumQuantiles < 0)
+            errors.Add("NumQuantiles must be at least 0; 0 builds the model without quantiles.");
+        if (options.NumQuantiles > 0 && options.QuantileHeadDimension < 1)
+            errors.Add("QuantileHeadDimension must be at least 1.");
         if (options.PatchLength >= 1 && options.ContextLength >= 1 && options.OutputPatchLength >= 1)
         {
             int numPatches = Math.Min(options.ContextLength, options.MaxContextLength) / options.PatchLength;
@@ -587,6 +497,45 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
     {
         return Forward(input);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The published fine-tuning loss: the configured loss on the point forecast plus, for every quantile level, the mean of
+    /// twice the pinball loss. The continuous quantile head is trained with the same pinball loss; its training code is not
+    /// published.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || _quantileHead is null) return null;
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
+        // A target of another shape gets the standard step and its error.
+        if (target.Length != batch * _forecastHorizon) return null;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1])) { Optimizer = _optimizer }
+        };
+    }
+
+    private Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var columns = Decode(input, out var spread);
+        int batch = columns.Shape[0];
+        var actual = Engine.Reshape(target, new[] { batch, _forecastHorizon });
+        var loss = LossFunction.ComputeTapeLoss(PointForecast(columns), actual);
+
+        var levels = ForecastQuantiles<T>.EvenLevels(_numQuantiles);
+        var patchQuantiles = Engine.TensorNarrow(columns, 2, 1, _numQuantiles);
+        loss = AddPinball(loss, patchQuantiles, actual, levels);
+        return spread is null ? loss : AddPinball(loss, AnchorSpread(patchQuantiles, spread), actual, levels);
+    }
+
+    /// <summary>Adds the sum over the levels of the mean of twice the pinball loss.</summary>
+    private Tensor<T> AddPinball(Tensor<T> loss, Tensor<T> quantiles, Tensor<T> actual, double[] levels)
+    {
+        var mean = Engine.ReduceMean(ForecastQuantiles<T>.PinballLoss(quantiles, actual, levels), new[] { 0, 1, 2 }, keepDims: false);
+        var scaled = Engine.TensorMultiplyScalar(mean, NumOps.FromDouble(2.0 * levels.Length));
+        return Engine.TensorAdd(loss, Engine.Reshape(scaled, loss._shape));
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -651,113 +600,53 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // TimesFM 2.5: if quantiles requested, validate quantile head is configured
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            if (_numQuantiles <= 0)
-                throw new NotSupportedException(
-                    "Quantile forecasting requires NumQuantiles > 0 in TimesFMOptions. " +
-                    "Configure the quantile head or pass null for point forecasts.");
-
-            if (!_useNativeMode)
-                throw new NotSupportedException(
-                    "Quantile forecasting is only supported in native mode. " +
-                    "ONNX inference returns point forecasts only.");
-
-            return ProduceQuantileForecasts(historicalData, quantiles);
-        }
+        if (quantiles is { Length: > 0 })
+            return ForecastQuantileLevels(historicalData, quantiles);
 
         return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
     }
 
     /// <summary>
-    /// Produces quantile forecasts using the TimesFM 2.5 continuous quantile head.
+    /// [batch, horizon, levels] quantiles of the forecast. Only trained levels, k / (NumQuantiles + 1), can be requested, as
+    /// in the published code.
     /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> TimesFM 2.5 adds a separate MLP head that takes the transformer's
-    /// hidden states and produces a forecast for each requested quantile level. This provides
-    /// calibrated prediction intervals without multiple forward passes.
-    /// </remarks>
-    /// <returns>A tensor of shape [horizon, numQuantiles] where each column is a quantile forecast.</returns>
-    private Tensor<T> ProduceQuantileForecasts(Tensor<T> historicalData, double[] quantiles)
+    private Tensor<T> ForecastQuantileLevels(Tensor<T> input, double[] quantiles)
     {
-        // Validate quantile levels are in (0, 1)
-        for (int i = 0; i < quantiles.Length; i++)
-        {
-            if (quantiles[i] <= 0.0 || quantiles[i] >= 1.0)
-                throw new ArgumentOutOfRangeException(nameof(quantiles),
-                    $"Quantile level {quantiles[i]} at index {i} must be in (0, 1).");
-        }
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "An ONNX TimesFM does not support quantile forecasting: only its point forecast is read. Use the native model.");
+        if (_quantileHead is null)
+            throw new NotSupportedException(
+                "This TimesFM does not support quantile forecasting: it was built without the quantile head. Set NumQuantiles "
+                + "above 0 and leave the architecture's Layers empty.");
 
-        SetTrainingMode(false);
-
-        // Run everything up to the forecast-head DenseLayer to obtain hidden
-        // states. The helper emits the tail as:
-        //   ... transformer blocks → Dense(hiddenDim → outputPatchLength) → Flatten
-        // so we must stop BEFORE the Dense projection (Layers.Count - 2), not
-        // just before Flatten — otherwise `hiddenStates` is already projected
-        // to [B, numPatches, outputPatchLength] and the quantile head
-        // conditions the wrong representation.
-        if (Layers.Count < 2)
-            throw new InvalidOperationException(
-                "TimesFM quantile forecasting requires the forecast-projection Dense + Flatten "
-                + "tail built by CreateDefaultTimesFMLayers.");
-
-        var current = LastSteps(historicalData);
-
-        if (current.Rank == 1)
-            current = current.Reshape(new[] { 1, current.Length });
-
-        int forecastProjectionIdx = Layers.Count - 2;
-        for (int i = 0; i < forecastProjectionIdx; i++)
-            current = Layers[i].Forward(current);
-
-        var hiddenStates = current;
-        var result = new Tensor<T>(new[] { _forecastHorizon, quantiles.Length });
-
-        // For each requested quantile, condition the head and produce a forecast
-        for (int q = 0; q < quantiles.Length; q++)
-        {
-            // Create quantile-conditioned input: hidden states + quantile level embedding
-            var qInput = CreateQuantileConditionedInput(hiddenStates, quantiles[q]);
-
-            // Pass through quantile head
-            if (_quantileHidden is not null)
-                qInput = _quantileHidden.Forward(qInput);
-            if (_quantileOutput is not null)
-                qInput = _quantileOutput.Forward(qInput);
-
-            // Extract forecast values for this quantile into column q
-            for (int t = 0; t < _forecastHorizon && t < qInput.Length; t++)
-            {
-                result.Data.Span[t * quantiles.Length + q] = qInput[t];
-            }
-        }
-
-        return result;
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        var columns = Decode(input, out var spread);
+        var trained = Engine.TensorNarrow(columns, 2, 1, _numQuantiles);
+        if (spread is not null) trained = AnchorSpread(trained, spread);
+        return ForecastQuantiles<T>.SelectTrained(
+            OrderOutward(trained), ForecastQuantiles<T>.EvenLevels(_numQuantiles), quantiles);
     }
 
-    /// <summary>
-    /// Creates a quantile-conditioned input by modulating hidden states with the quantile level.
-    /// </summary>
-    /// <remarks>
-    /// Maps the quantile level to [-1, 1] and applies a subtle value-dependent shift to each
-    /// hidden state element. This allows the same quantile head to produce different outputs per
-    /// quantile without changing the tensor shape.
-    /// </remarks>
-    private Tensor<T> CreateQuantileConditionedInput(Tensor<T> hiddenStates, double quantileLevel)
+    /// <summary>The level the others are measured from: the median for an odd number of levels.</summary>
+    private int AnchorLevel => _numQuantiles / 2;
+
+    /// <summary>The published combination: spread[q] - spread[median] + the decoded median.</summary>
+    private Tensor<T> AnchorSpread(Tensor<T> patchQuantiles, Tensor<T> spread)
     {
-        var conditioned = new Tensor<T>(hiddenStates._shape);
-        double qScale = 2.0 * quantileLevel - 1.0; // Map [0,1] to [-1,1]
+        var offset = Engine.TensorSubtract(
+            Engine.TensorNarrow(patchQuantiles, 2, AnchorLevel, 1), Engine.TensorNarrow(spread, 2, AnchorLevel, 1));
+        return Engine.TensorAdd(spread, offset);
+    }
 
-        for (int i = 0; i < hiddenStates.Length; i++)
-        {
-            double h = NumOps.ToDouble(hiddenStates[i]);
-            double modulated = h + qScale * Math.Abs(h) * 0.1; // Subtle quantile-dependent shift
-            conditioned.Data.Span[i] = NumOps.FromDouble(modulated);
-        }
-
-        return conditioned;
+    /// <summary>The published fix for crossing quantiles: from the median outward, no level passes its inner neighbor.</summary>
+    private Tensor<T> OrderOutward(Tensor<T> quantiles)
+    {
+        var levels = new Tensor<T>[_numQuantiles];
+        for (int q = 0; q < levels.Length; q++) levels[q] = Engine.TensorNarrow(quantiles, 2, q, 1);
+        for (int q = AnchorLevel - 1; q >= 0; q--) levels[q] = Engine.TensorMin(levels[q], levels[q + 1]);
+        for (int q = AnchorLevel + 1; q < levels.Length; q++) levels[q] = Engine.TensorMax(levels[q], levels[q - 1]);
+        return Engine.TensorConcatenate(levels, 2);
     }
 
     /// <inheritdoc/>
@@ -917,8 +806,23 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         // autoregressively, each patch appended to the context for the next. Taking the last H values of the
         // flattened head output instead returned steps OutputPatchLength - H + 1 .. OutputPatchLength (33 to 128
         // with the defaults).
-        bool rank1 = input.Rank == 1;
-        int batch = rank1 ? 1 : input.Shape[0];
+        var point = PointForecast(Decode(input, out _, withSpread: false));
+        return input.Rank == 1 ? Engine.Reshape(point, new[] { _forecastHorizon }) : point;
+    }
+
+    /// <summary>The first column of the decoded values: the forecast the configured loss trains.</summary>
+    private Tensor<T> PointForecast(Tensor<T> columns)
+        => Engine.Reshape(Engine.TensorNarrow(columns, 2, 0, 1), new[] { columns.Shape[0], columns.Shape[1] });
+
+    /// <summary>
+    /// Decodes [batch, horizon, columns] values, and the quantile head's [batch, horizon, levels] spread when that head
+    /// covers the horizon.
+    /// </summary>
+    private Tensor<T> Decode(Tensor<T> input, out Tensor<T>? spread, bool withSpread = true)
+    {
+        spread = null;
+        bool wantSpread = withSpread && _quantileHead is not null && _forecastHorizon <= QuantileHeadSteps;
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
         int context = Math.Min(input.Length / batch, ReadLength);
         var window = Engine.Reshape(LastSteps(input), new[] { batch, context });
         var pieces = new List<Tensor<T>>();
@@ -926,17 +830,18 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         while (produced < _forecastHorizon)
         {
             int take = Math.Min(_outputPatchLength, _forecastHorizon - produced);
-            var patch = ForecastNextPatch(window, batch, take);
+            var patch = ForecastNextPatch(window, batch, take, wantSpread && produced == 0, out var patchSpread);
+            spread ??= patchSpread;
             // A custom head narrower than OutputPatchLength emits fewer values per step; count what it produced.
             take = patch.Shape[1];
             pieces.Add(patch);
             produced += take;
             if (produced < _forecastHorizon)
-                window = Engine.TensorNarrow(Engine.TensorConcatenate(new[] { window, patch }, 1), 1, take, context);
+                window = Engine.TensorNarrow(
+                    Engine.TensorConcatenate(new[] { window, PointForecast(patch) }, 1), 1, take, context);
         }
 
-        var current = pieces.Count == 1 ? pieces[0] : Engine.TensorConcatenate(pieces.ToArray(), 1);
-        return rank1 ? Engine.Reshape(current, new[] { _forecastHorizon }) : current;
+        return pieces.Count == 1 ? pieces[0] : Engine.TensorConcatenate(pieces.ToArray(), 1);
     }
 
     /// <summary>
@@ -944,20 +849,41 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// <paramref name="window"/> ([batch, context]), on the window's own scale (RevIN forward, decoder, RevIN reverse).
     /// A custom head that emits fewer than OutputPatchLength values yields at most what it emitted.
     /// </summary>
-    private Tensor<T> ForecastNextPatch(Tensor<T> window, int batch, int take)
+    private Tensor<T> ForecastNextPatch(Tensor<T> window, int batch, int take, bool withSpread, out Tensor<T>? spread)
     {
+        spread = null;
         var current = NormalizeInstanceReversibly(window, out var revinMean, out var revinStd);
-        foreach (var layer in Layers)
-            current = layer.Forward(current);
+        // The default chain ends in the output projection and a flatten; both heads read the hidden states before them.
+        int hiddenEnd = Layers.Count - 2;
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (withSpread && i == hiddenEnd)
+                spread = DenormalizeInstance(QuantileSpread(current, batch), revinMean, revinStd);
+            current = Layers[i].Forward(current);
+        }
 
-        // The head emits [batch, numPatches * OutputPatchLength]; the last token's patch is the final block.
+        // The head emits [batch, numPatches * OutputPatchLength * columns]; the last token's patch is the final block.
+        int columns = HeadColumns;
         current = Engine.Reshape(current, new[] { batch, current.Length / batch });
         int total = current.Shape[1];
-        if (total < 1)
+        if (total < columns)
             throw new InvalidOperationException("The TimesFM forecast head produced no values.");
-        int start = Math.Max(0, total - _outputPatchLength);
-        current = Engine.TensorNarrow(current, 1, start, Math.Min(take, total - start));
+        int start = Math.Max(0, total - _outputPatchLength * columns);
+        int steps = Math.Min(take, (total - start) / columns);
+        current = Engine.Reshape(Engine.TensorNarrow(current, 1, start, steps * columns), new[] { batch, steps, columns });
         return DenormalizeInstance(current, revinMean, revinStd);
+    }
+
+    /// <summary>The quantile head on the last token: [batch, horizon, levels], normalized.</summary>
+    private Tensor<T> QuantileSpread(Tensor<T> hiddenStates, int batch)
+    {
+        if (_quantileHead is not { Count: 3 } head)
+            throw new InvalidOperationException("The TimesFM quantile head was not built.");
+        var tokens = Engine.Reshape(hiddenStates, new[] { batch, hiddenStates.Length / (batch * _hiddenDimension), _hiddenDimension });
+        var last = Engine.Reshape(Engine.TensorNarrow(tokens, 1, tokens.Shape[1] - 1, 1), new[] { batch, _hiddenDimension });
+        var output = Engine.TensorAdd(head[1].Forward(head[0].Forward(last)), head[2].Forward(last));
+        return Engine.Reshape(
+            Engine.TensorNarrow(output, 1, 0, _forecastHorizon * _numQuantiles), new[] { batch, _forecastHorizon, _numQuantiles });
     }
 
     /// <summary>

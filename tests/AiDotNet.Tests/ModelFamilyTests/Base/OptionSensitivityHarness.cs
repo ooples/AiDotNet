@@ -958,6 +958,20 @@ public static class OptionSensitivityHarness
             yield break;
         }
 
+        if (option == "QuantileLevels" && current is null && underlying == typeof(double[]))
+        {
+            // A quantile head needs levels around a median; no numeric perturbation of an unset list gives that.
+            yield return new[] { 0.1, 0.5, 0.9 };
+            yield break;
+        }
+
+        if (option == "LagsSeq" && current is int[] { Length: 0 })
+        {
+            // No lags already means lag 1, so only a further one changes the model.
+            yield return new[] { 1, 2 };
+            yield break;
+        }
+
         if (underlying.IsEnum)
         {
             var values = Enum.GetValues(underlying).Cast<object>().Distinct().ToList();

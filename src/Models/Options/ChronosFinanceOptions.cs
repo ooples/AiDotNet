@@ -26,6 +26,7 @@ public class ChronosFinanceOptions<T> : TimeSeriesFoundationModelOptions
         : base(other)
     {
         _t5 = new ChronosT5Settings(other.T5);
+        Trend = other.Trend;
     }
 
     /// <summary>Takes the <see cref="ChronosOptions{T}.T5"/> settings, dropout rate and seed of
@@ -46,6 +47,22 @@ public class ChronosFinanceOptions<T> : TimeSeriesFoundationModelOptions
         get => _t5;
         set => _t5 = value ?? throw new ArgumentNullException(nameof(value));
     }
+
+    /// <summary>
+    /// The trend taken out of each context before it is tokenized and put back into its forecast.
+    /// </summary>
+    /// <value>Defaults to <see cref="AiDotNet.Enums.AutoRegressiveTrend.None"/>: the published model, which reads the
+    /// values as they are.</value>
+    /// <remarks>
+    /// <para>The slope is fitted to the context alone (to its observed values), in training as in forecasting.
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.ConstantAndLinear"/> always removes a line,
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.Auto"/> only where the data support one, and
+    /// <see cref="AiDotNet.Enums.AutoRegressiveTrend.Constant"/> removes nothing here, since the tokenizer already scales
+    /// the level.</para>
+    /// <para><b>For Beginners:</b> Chronos can only repeat values from a fixed range. For a series that keeps rising,
+    /// removing the rise first and adding it back afterwards lets the forecast continue past that range.</para>
+    /// </remarks>
+    public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.None;
 
     /// <inheritdoc/>
     public override void Validate()

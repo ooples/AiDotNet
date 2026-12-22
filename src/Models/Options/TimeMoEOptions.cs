@@ -30,7 +30,7 @@ namespace AiDotNet.Models.Options;
 /// with Mixture of Experts", ICLR 2025. https://openreview.net/forum?id=e1wDDFmlVu
 /// </para>
 /// </remarks>
-public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
+public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -54,11 +54,11 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        IntermediateSize = other.IntermediateSize;
-        ModelSize = other.ModelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+        _modelSize = other._modelSize;
         NumExperts = other.NumExperts;
         NumActiveExperts = other.NumActiveExperts;
         RouterAuxLossWeight = other.RouterAuxLossWeight;
@@ -86,31 +86,101 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
     /// Gets or sets the hidden dimension.
     /// </summary>
     /// <value>Defaults to 1024.</value>
-    public int HiddenDimension { get; set; } = 1024;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 1024;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
     /// <value>Defaults to 24.</value>
-    public int NumLayers { get; set; } = 24;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 24;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
     /// <value>Defaults to 16.</value>
-    public int NumHeads { get; set; } = 16;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 16;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
     /// Gets or sets the intermediate size per expert.
     /// </summary>
     /// <value>Defaults to 4096.</value>
-    public int IntermediateSize { get; set; } = 4096;
+    public int IntermediateSize
+    {
+        get => _intermediateSize ?? Preset?.FeedForward ?? 4096;
+        set => _intermediateSize = value;
+    }
+
+    private int? _intermediateSize;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Large"/>.</value>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Large;
+    /// <value>Defaults to <see cref="FoundationModelSize.Large"/> until it is set. Until then the sizes keep their own defaults.</value>
+    /// <remarks>
+    /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The models of Shi et al. 2024, Table 2. Base and Large are the authors' names; XLarge for Ultra is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Base: Time-MoE Base, 113M parameters (width 384, 12 layers, 12 heads)</item>
+    /// <item>Large: Time-MoE Large, 453M (768, 12, 12)</item>
+    /// <item>XLarge: Time-MoE Ultra, 2.4B (1024, 36, 16)</item>
+    /// </list>
+    /// <para>All have the default 8 experts, 2 of them active. The defaults match none of the three.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Large;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Width, int Layers, int Heads, int FeedForward)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Width, int Layers, int Heads, int FeedForward) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Base => (384, 12, 12, 1536),
+            FoundationModelSize.Large => (768, 12, 12, 3072),
+            FoundationModelSize.XLarge => (1024, 36, 16, 4096),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "TimeMoE was published in the sizes Base, Large, XLarge."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not TimeMoEOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+    }
 
     /// <summary>
     /// Gets or sets the total number of experts in each MoE layer.

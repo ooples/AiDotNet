@@ -2,6 +2,7 @@
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.Finance.Interfaces;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -144,10 +145,10 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
-    /// <summary>
-    /// The loss function used for training.
-    /// </summary>
     private readonly ILossFunction<T> _lossFunction;
+
+    /// <summary>Whether the caller passed a loss, which is then added to the published one.</summary>
+    private bool HasCustomLoss => LossFunction is not PublishedForecastLoss<T>;
     private readonly MOIRAIOptions<T> _options;
 
     /// <summary>
@@ -185,10 +186,17 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private int _intermediateSize;
 
-    /// <summary>
-    /// Number of mixture components.
-    /// </summary>
-    private int _numMixtures;
+    /// <summary>Student-t, a normal of fixed narrow scale, negative binomial and log-normal, as published.</summary>
+    private const int MixtureComponents = 4;
+
+    /// <summary>Weights (4), Student-t (3), fixed-scale normal (1), negative binomial (2) and log-normal (2).</summary>
+    private const int MixtureParameters = 12;
+
+    /// <summary>The published scale of the narrow normal component.</summary>
+    private const double FixedNormalScale = 1e-3;
+
+    /// <summary>Samples per forecast step behind the mixture's quantiles; its distribution has no closed-form inverse.</summary>
+    private const int QuantileSamples = 1000;
 
     /// <summary>
     /// Dropout rate.
@@ -269,7 +277,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// distributions but require more computation.
     /// </para>
     /// </remarks>
-    public int NumMixtures => _numMixtures;
+    public int NumMixtures => MixtureComponents;
 
     /// <summary>
     /// Gets the array of patch sizes used for multi-scale patching.
@@ -306,7 +314,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         MOIRAIOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -323,7 +331,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -332,7 +340,6 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _intermediateSize = options.IntermediateSize;
-        _numMixtures = options.NumMixtures;
         _dropout = options.DropoutRate;
         _maskRatio = options.MaskRatio;
         _numFeatures = 1;
@@ -377,7 +384,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         MOIRAIOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new MOIRAIOptions<T>();
         _options = options;
@@ -397,7 +404,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         // configured Adam (initial lr=1e-6, ramping toward the paper's
         // headline lr=1e-3), not the framework default.
         SetBaseTrainOptimizer(_optimizer);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
         // Wire the loss into the base slot too. _lossFunction was assigned in both constructors
         // and never read, so a caller-supplied lossFunction was silently discarded and training
         // always used the framework default — the same dead-field shape as the optimizer above,
@@ -412,7 +419,6 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _intermediateSize = options.IntermediateSize;
-        _numMixtures = options.NumMixtures;
         _dropout = options.DropoutRate;
         _maskRatio = options.MaskRatio;
         _numFeatures = (options ??= new MOIRAIOptions<T>()).NumFeatures;
@@ -454,6 +460,8 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        if (_numQuantiles < 1)
+            throw new ArgumentException("MOIRAI needs at least one quantile level.", nameof(MOIRAIOptions<T>.NumQuantiles));
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
@@ -464,7 +472,10 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultMOIRAILayers(
                 _contextLength, _forecastHorizon, _numFeatures,
                 _patchSizes, _hiddenDimension, _numLayers, _numHeads,
-                _intermediateSize, _numMixtures, _dropout));
+                _intermediateSize, MixtureComponents, _dropout));
+            // The default head has the mixture's 12 outputs; Moirai 2.0 has one per quantile level.
+            if (_useDecoderOnly)
+                Layers[Layers.Count - 1] = new FeedForwardLayer<T>(_numQuantiles, (IActivationFunction<T>?)null);
 
             ExtractLayerReferences();
         }
@@ -513,237 +524,51 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
-    /// <summary>
-    /// Training-mode forward pass. Bypasses <see cref="Forecast"/>, which routes
-    /// through <c>ExtractMedianFromQuantiles</c> / <c>ExpandToQuantiles</c> /
-    /// <c>ExtractPointPredictions</c> — all of which build a fresh
-    /// <c>new Tensor&lt;T&gt;</c> and write via <c>Data.Span[i]</c>, detaching
-    /// the result from the gradient tape. The default
-    /// <see cref="FinancialModelBase{T}.ForwardNativeForTraining"/> delegates to
-    /// <c>Forecast</c>, which is correct for models whose Forecast IS a plain
-    /// forward pass but wrong for MOIRAI: gradients couldn't flow back to any
-    /// trainable parameter, so Adam saw all-zero grads, parameters stayed put,
-    /// and every Training/Gradient/Memorization invariant failed
-    /// (Training_ShouldChangeParameters, GradientFlow_ShouldBeNonZeroAndFinite,
-    /// LossStrictlyDecreasesOnMemorizationTask — same root cause).
-    /// </summary>
+    /// <inheritdoc/>
     /// <remarks>
-    /// Per Woo et al. 2024 ("MOIRAI: A Time Series Foundation Model for
-    /// Universal Forecasting"), the training objective is the loss on the raw
-    /// quantile / mixture-distribution head output — NOT the extracted point
-    /// median. The quantile-aware extraction is an inference-time projection
-    /// for downstream consumers, not a training-loss target. So bypassing it
-    /// for training is paper-correct too.
+    /// The point forecast in training mode. Training itself uses the loss of the whole distribution
+    /// (<see cref="DefineTrainingObjectives"/>).
     /// </remarks>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
-    {
-        if (!_useNativeMode)
-            throw new InvalidOperationException(
-                "Training is only supported in native mode.");
-
-        // Decoder-only training mirrors the inference decoder-only path but
-        // skips the non-tape-safe quantile expansion — Train computes loss
-        // against point predictions, so the quantile spread (a learned offset
-        // around the median in ExpandToQuantiles) doesn't affect the gradient
-        // signal that reaches the mixture head's weight/mean parameters.
-        if (_useDecoderOnly)
-        {
-            return ForwardDecoderOnlyForTraining(input);
-        }
-
-        // Tape-safe layer-stack forward. Mirrors ForwardDecoderOnly /
-        // Forward but uses Engine.Reshape for rank adaptation so the
-        // tape stays connected across each reshape (per
-        // feedback_tensor_reshape_gradient memory: tensor.Reshape detaches,
-        // Engine.Reshape preserves the gradient chain).
-        Tensor<T> current = input;
-        if (current.Rank == 1)
-        {
-            current = Engine.Reshape(current, new[] { 1, current.Length });
-        }
-
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
-
-        // After the layer stack, `current` shape is either
-        //   * [B, _numMixtures * 3]            — single per-batch mixture head, OR
-        //   * [B, contextLength, _numMixtures * 3] — per-position mixture head
-        //     (FeedForwardLayer applies on the last axis, so an [B, ctx, hiddenDim]
-        //      tensor flows through the encoder stack and emerges as
-        //      [B, ctx, numMixtures*3]).
-        //
-        // The training target shape is [B, forecastHorizon, 1] (Predict's output)
-        // for the smoke-test contract. Bridge both ranks tape-safely:
-        //   * Rank 3: ReduceMean across the context axis to a per-batch mixture
-        //     summary (paper-faithful: average the per-position predictive
-        //     distributions across the input window — equivalent to assuming the
-        //     forecast horizon is conditioned on the full context), then drop
-        //     into the rank-2 branch.
-        //   * Rank 2: ExtractPointPredictionsTapeSafe — (1) reshape mixture
-        //     params to (mixture, parameter) axes, (2) softmax the weight column
-        //     so every weight stays on the tape, (3) weighted sum of means via
-        //     ReduceSum / TensorMultiply (so every mean is a tape input too),
-        //     (4) tile across horizon. Gradients flow through every mixture
-        //     parameter the model emits.
-        if (current.Rank == 3)
-        {
-            current = Engine.ReduceMean(current, axes: new[] { 1 }, keepDims: false);
-        }
-        if (current.Rank == 2)
-        {
-            current = ExtractPointPredictionsTapeSafe(current, _forecastHorizon);
-        }
-
-        return current;
-    }
-
-    /// <summary>
-    /// Tape-safe equivalent of <see cref="ForwardDecoderOnly"/> used by
-    /// <see cref="ForwardNativeForTraining"/> when <c>_useDecoderOnly</c> is true.
-    /// Mirrors the inference layer-iteration but routes through
-    /// <see cref="ExtractPointPredictionsTapeSafe"/> instead of the
-    /// scalar-loop <see cref="ExpandToQuantiles"/> — quantile expansion
-    /// isn't differentiable through scalar element access and isn't
-    /// needed at training time since the loss is over point predictions.
-    /// </summary>
-    private Tensor<T> ForwardDecoderOnlyForTraining(Tensor<T> input)
-    {
-        Tensor<T> current = input;
-        if (current.Rank == 1)
-        {
-            current = Engine.Reshape(current, new[] { 1, current.Length });
-        }
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
-        // Mirror ForwardNativeForTraining's rank bridge: a per-position mixture
-        // head emerges as rank-3 [B, seqLen, numMixtures*3]. Average the
-        // per-position predictive distributions across the sequence axis to a
-        // per-batch mixture summary (paper-faithful pooling, same as the encoder
-        // training path) BEFORE extracting point predictions. Without this the
-        // decoder-only path returned the raw [B, seqLen, numMixtures*3] head and
-        // the MSE training loss threw a shape mismatch against the
-        // [B, forecastHorizon, 1] target (e.g. [1,8,30] vs [1,4,1]).
-        // Per-POSITION extraction. The previous body mean-pooled the sequence axis away and then
-        // tiled a single scalar across the horizon, so the training output was identical at every
-        // horizon step. That is not what MOIRAI does — Woo et al. 2024 emit a mixture distribution
-        // PER timestep — and it makes the model structurally unable to fit horizon-varying targets:
-        // a constant can only ever match the target's mean, so the loss floor is the target's
-        // variance. That is exactly what the memorization probe saw (step-1 loss 0.0883 against a
-        // uniform[0,1] target whose variance is 0.0833 — already at the floor on iteration one,
-        // with nowhere to descend).
-        if (current.Rank == 3)
-        {
-            return ExtractPerPositionPointPredictionsTapeSafe(current, _forecastHorizon);
-        }
-        if (current.Rank == 2)
-        {
-            current = ExtractPointPredictionsTapeSafe(current, _forecastHorizon);
-        }
-        return current;
-    }
-
-    /// <summary>
-    /// Tape-safe per-position mixture-weighted-mean extraction: maps a rank-3
-    /// <c>[B, seqLen, numMixtures*3]</c> head output to <c>[B, horizon, 1]</c> point predictions
-    /// that VARY along the horizon, rather than one pooled scalar repeated.
-    /// </summary>
-    /// <remarks>
-    /// Keeps the per-timestep predictive distributions the paper's head produces. When seqLen and
-    /// the horizon differ the sequence is aligned by taking the most recent <c>horizon</c>
-    /// positions (the forecast is anchored at the end of the context), or by repeating and
-    /// trimming when the sequence is shorter than the horizon.
-    /// </remarks>
-    private Tensor<T> ExtractPerPositionPointPredictionsTapeSafe(Tensor<T> mixtureOutput, int horizon)
-    {
-        int b = mixtureOutput.Shape[0];
-        int s = mixtureOutput.Shape[1];
-
-        var reshaped = Engine.Reshape(mixtureOutput, new[] { b, s, _numMixtures, 3 });
-        var weights = Engine.TensorSliceAxis(reshaped, 3, 0);            // [B, S, M]
-        var means = Engine.TensorSliceAxis(reshaped, 3, 1);              // [B, S, M]
-        var probs = Engine.Softmax(weights, axis: 2);                    // [B, S, M]
-        var weighted = Engine.TensorMultiply(probs, means);              // [B, S, M]
-        var perPosition = Engine.ReduceSum(weighted, new[] { 2 }, keepDims: true); // [B, S, 1]
-
-        if (s == horizon)
-            return perPosition;
-        if (s > horizon)
-            return Engine.TensorNarrow(perPosition, dim: 1, start: s - horizon, length: horizon);
-
-        int repeats = (horizon + s - 1) / s;
-        var tiled = Engine.TensorTile(perPosition, new[] { 1, repeats, 1 });
-        return Engine.TensorNarrow(tiled, dim: 1, start: 0, length: horizon);
-    }
-
-    /// <summary>
-    /// Tape-safe mixture-weighted-mean extraction of point predictions from a
-    /// rank-2 mixture-head output. Differentiable replacement for the inference
-    /// <see cref="ExtractPointPredictions"/> (which uses scalar
-    /// <c>NumOps</c> + raw <c>tensor.Data.Span</c> indexing and so detaches
-    /// from the autodiff tape).
-    /// </summary>
-    /// <param name="mixtureOutput">Layer-head output, shape <c>[B, _numMixtures * 3]</c>
-    /// with interleaved (weight, mean, variance) triples per mixture.</param>
-    /// <param name="horizon">Forecast horizon — the result is tiled along this axis.</param>
-    /// <returns>Tensor of shape <c>[B, horizon, 1]</c>: the same weighted-mean point
-    /// prediction repeated across every horizon step. Every mixture parameter on
-    /// the tape participates in the result, so gradients reach the full head.</returns>
-    private Tensor<T> ExtractPointPredictionsTapeSafe(Tensor<T> mixtureOutput, int horizon)
-    {
-        int b = mixtureOutput.Shape[0];
-
-        // [B, _numMixtures * 3] → [B, _numMixtures, 3]
-        var reshaped = Engine.Reshape(mixtureOutput, new[] { b, _numMixtures, 3 });
-
-        // Split along the parameter axis (axis=2): weights @ index 0, means @ index 1.
-        // Variance (index 2) intentionally unused — point prediction is mean only,
-        // matching the inference ExtractPointPredictions semantics. Engine.TensorSliceAxis
-        // SQUEEZES the indexed dim (codebase convention — see CRF /
-        // DiTNoisePredictor usages), so [B, M, 3] sliced along axis 2 yields
-        // rank-2 [B, M], not [B, M, 1].
-        var weights = Engine.TensorSliceAxis(reshaped, 2, 0); // [B, _numMixtures]
-        var means = Engine.TensorSliceAxis(reshaped, 2, 1);   // [B, _numMixtures]
-
-        // Softmax over the mixture axis (axis=1 of the squeezed rank-2 tensor)
-        // — turns the raw weight logits into mixture probabilities summing to 1.
-        // Engine.Softmax preserves the tape (per
-        // ActivationFunctions/SoftmaxActivation.cs).
-        var probs = Engine.Softmax(weights, axis: 1); // [B, _numMixtures]
-
-        // Weighted sum: ∑_m probs[m] * means[m] along the mixture axis.
-        var weighted = Engine.TensorMultiply(probs, means);             // [B, _numMixtures]
-        var pointPred = Engine.ReduceSum(weighted, new[] { 1 }, keepDims: true); // [B, 1]
-
-        // Reintroduce the trailing feature dim and tile across horizon:
-        // [B, 1] → [B, 1, 1] → [B, horizon, 1].
-        var pointPredRank3 = Engine.Reshape(pointPred, new[] { b, 1, 1 });
-        return Engine.TensorTile(pointPredRank3, new[] { 1, horizon, 1 });
-    }
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => PointForecast(input);
 
     /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the MOIRAI model, Predict produces predictions from input data. This is the main inference step of the MOIRAI architecture.
-    /// </para>
+    /// The published losses on the target normalized with the context's mean and scale: the pinball loss over the quantile
+    /// levels (Moirai 2.0, decoder only) or the negative log-likelihood of the mixture (Moirai 1). A loss passed to the
+    /// constructor is added, on the point forecast.
     /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        // Go through Forecast (which extracts point/median predictions from the
-        // mixture/quantile head) so Predict's output shape matches what
-        // FinancialModelBase.ForwardForTraining → Forecast produces during
-        // tape training. Otherwise the smoke-test loss pair — Predict(input)
-        // as target vs Forecast output as training forward — collides with
-        // raw [1, horizon, numMixtures] vs extracted [horizon] shapes.
-        // The native core reads its input as ONE series, so a [B, L, F] batch is forecast row by row (#2915). An ONNX
-        // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
-        return _useNativeMode
-            ? PredictEachRow(input, row => Forecast(row, quantiles: null))
-            : Forecast(input, quantiles: null);
+        // A target of another shape gets the standard step and its error.
+        if (!_useNativeMode || target.Length != SeriesCount(input) * _forecastHorizon) return null;
+        var context = _useDecoderOnly ? input : ApplyRandomMasking(input);
+        return new[]
+        {
+            new Training.TrainingObjective<T>(new[] { context, target }, data => TrainingLoss(data[0], data[1])) { Optimizer = _optimizer }
+        };
     }
+
+    private Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var head = HeadOutput(input, out var mean, out var deviation);
+        int batch = head.Shape[0];
+        var actual = Engine.Reshape(target, new[] { batch, _forecastHorizon });
+        var normalized = Normalize(actual, mean, deviation);
+        var perEntry = _useDecoderOnly
+            ? ForecastQuantiles<T>.PinballLoss(head, normalized, ForecastQuantiles<T>.EvenLevels(_numQuantiles))
+            : Engine.TensorNegate(MixtureLogDensity(head, normalized));
+        var axes = Enumerable.Range(0, perEntry.Rank).ToArray();
+        var loss = Engine.ReduceMean(perEntry, axes, keepDims: false);
+        if (!HasCustomLoss) return loss;
+
+        var point = Engine.Reshape(PointForecast(head, mean, deviation), new[] { batch, _forecastHorizon });
+        var custom = LossFunction.ComputeTapeLoss(point, actual);
+        return Engine.TensorAdd(custom, Engine.Reshape(loss, custom._shape));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The point forecast, [batch, horizon, 1].</remarks>
+    protected override Tensor<T> PredictCore(Tensor<T> input) => Forecast(input, quantiles: null);
 
     /// <inheritdoc/>
     /// <remarks>The masked-encoder variant trains on a randomly masked context; the decoder-only one on the raw context.</remarks>
@@ -770,7 +595,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
                 { "NumHeads", _numHeads },
-                { "NumMixtures", _numMixtures },
+                { "NumMixtures", MixtureComponents },
                 { "ModelSize", _modelSize.ToString() },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
@@ -803,95 +628,20 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the MOIRAI model, Forecast produces predictions from input data. This is the main inference step of the MOIRAI architecture.
-    /// </para>
+    /// The point forecast is [batch, horizon, 1]: the median (Moirai 2.0) or the mixture's mean (Moirai 1). Quantiles are
+    /// [batch, horizon, levels]: interpolated between the trained levels, or read from samples of the mixture, which are the
+    /// same on every call.
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
-        // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
-            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
+        if (quantiles is not { Length: > 0 }) return PointForecast(historicalData);
 
-        var output = _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
-
-        if (_useDecoderOnly)
-        {
-            // Moirai 2.0: direct quantile output
-            if (quantiles is not null && quantiles.Length > 0 && _numQuantiles > 1)
-            {
-                return ExtractRequestedQuantiles(output, _forecastHorizon, quantiles);
-            }
-            // Point forecast = median quantile (middle of the quantile output)
-            return ExtractMedianFromQuantiles(output, _forecastHorizon);
-        }
-
-        // Moirai v1: mixture distribution output
-        var pointPredictions = ExtractPointPredictions(output, _forecastHorizon);
-
-        if (quantiles is not null && quantiles.Length > 0)
-        {
-            return GenerateMixtureQuantiles(output, _forecastHorizon, quantiles);
-        }
-
-        return pointPredictions;
-    }
-
-    /// <summary>
-    /// Extracts the median (point) forecast from the quantile output tensor.
-    /// </summary>
-    private Tensor<T> ExtractMedianFromQuantiles(Tensor<T> quantileOutput, int horizon)
-    {
-        var result = new Tensor<T>(new[] { 1, horizon, 1 });
-        int medianIdx = _numQuantiles / 2; // Middle quantile ≈ median
-
-        for (int t = 0; t < horizon; t++)
-        {
-            int idx = t * _numQuantiles + medianIdx;
-            result.Data.Span[t] = idx < quantileOutput.Length
-                ? quantileOutput[idx]
-                : NumOps.Zero;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Extracts specific quantile levels from the full quantile output.
-    /// </summary>
-    private Tensor<T> ExtractRequestedQuantiles(Tensor<T> quantileOutput, int horizon, double[] requestedQuantiles)
-    {
-        var result = new Tensor<T>(new[] { 1, horizon, requestedQuantiles.Length });
-
-        for (int t = 0; t < horizon; t++)
-        {
-            for (int rq = 0; rq < requestedQuantiles.Length; rq++)
-            {
-                // Map requested quantile to nearest available quantile index
-                double qLevel = requestedQuantiles[rq];
-                int bestIdx = 0;
-                double bestDist = double.MaxValue;
-
-                for (int q = 0; q < _numQuantiles; q++)
-                {
-                    double availableLevel = (q + 1.0) / (_numQuantiles + 1.0);
-                    double dist = Math.Abs(availableLevel - qLevel);
-                    if (dist < bestDist)
-                    {
-                        bestDist = dist;
-                        bestIdx = q;
-                    }
-                }
-
-                int srcIdx = t * _numQuantiles + bestIdx;
-                result.Data.Span[t * requestedQuantiles.Length + rq] = srcIdx < quantileOutput.Length
-                    ? quantileOutput[srcIdx]
-                    : NumOps.Zero;
-            }
-        }
-
-        return result;
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        var head = HeadOutput(historicalData, out var mean, out var deviation);
+        var normalized = _useDecoderOnly
+            ? ForecastQuantiles<T>.InterpolateTrained(head, quantiles)
+            : ForecastQuantiles<T>.OfSamples(SampleMixture(head), quantiles);
+        return Denormalize(normalized, mean, deviation);
     }
 
     /// <inheritdoc/>
@@ -943,16 +693,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the MOIRAI model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the MOIRAI architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-    {
-        // MOIRAI handles normalization internally via multi-scale patching
-        return input;
-    }
+    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input) => NormalizeInstanceReversibly(input, out _, out _);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -971,7 +712,7 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
             ["TotalPatches"] = NumOps.FromDouble(_totalPatches),
             ["HiddenDimension"] = NumOps.FromDouble(_hiddenDimension),
             ["NumLayers"] = NumOps.FromDouble(_numLayers),
-            ["NumMixtures"] = NumOps.FromDouble(_numMixtures),
+            ["NumMixtures"] = NumOps.FromDouble(MixtureComponents),
             ["LastLoss"] = lastLoss
         };
     }
@@ -980,109 +721,154 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
+    /// <summary>The number of series: [L] and [L, features] hold one, otherwise the leading dimension counts them.</summary>
+    private int SeriesCount(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && input.Shape[1] == _numFeatures) ? 1 : input.Shape[0];
+
     /// <summary>
-    /// Performs the forward pass through the network.
+    /// The head's values for every forecast step, [batch, horizon, outputs], before any mapping, with the context's mean and
+    /// scale (null for an ONNX graph, which gets the context as it is).
     /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <returns>Output tensor with distribution parameters (mixture for v1, quantiles for v2).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> MOIRAI supports two architectures:
-    /// - <b>v1 (masked encoder):</b> Multi-scale patches → masked transformer encoder → mixture distribution
-    /// - <b>v2 (decoder-only):</b> Unified patches → causal decoder → quantile predictions with multi-token output
-    /// The v2 decoder-only architecture uses causal attention (each position only sees previous
-    /// positions) and predicts multiple future tokens at once.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> Forward(Tensor<T> input)
+    private Tensor<T> HeadOutput(Tensor<T> input, out Vector<T>? mean, out Vector<T>? deviation)
     {
-        var current = input;
-
-        if (_useDecoderOnly)
+        mean = null;
+        deviation = null;
+        int outputs = _useDecoderOnly ? _numQuantiles : MixtureParameters;
+        int batch = SeriesCount(input);
+        Tensor<T> current;
+        if (_useNativeMode)
         {
-            // Moirai 2.0: decoder-only with causal attention
-            return ForwardDecoderOnly(current);
+            int steps = input.Length / (batch * _numFeatures);
+            current = NormalizeInstanceReversibly(
+                Engine.Reshape(input, new[] { batch, steps * _numFeatures }), out mean, out deviation);
+            current = Engine.Reshape(current, new[] { batch, steps, _numFeatures });
+            foreach (var layer in Layers)
+                current = layer.Forward(current);
+        }
+        else
+        {
+            current = ForecastOnnx(input);
         }
 
-        // Moirai v1: masked encoder
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
+        if (current.Length == 0 || current.Length % (batch * outputs) != 0)
+            throw new InvalidOperationException(
+                $"MOIRAI's head produced {current.Length} values; expected {outputs} per position for {batch} series.");
 
-        return current;
+        // Every position has its own distribution. The horizon reads the last ones; a context shorter than the horizon
+        // repeats its positions.
+        int positions = current.Length / (batch * outputs);
+        current = Engine.Reshape(current, new[] { batch, positions, outputs });
+        if (positions == _forecastHorizon) return current;
+        if (positions > _forecastHorizon)
+            return Engine.TensorNarrow(current, 1, positions - _forecastHorizon, _forecastHorizon);
+        int repeats = (_forecastHorizon + positions - 1) / positions;
+        return Engine.TensorNarrow(Engine.TensorTile(current, new[] { 1, repeats, 1 }), 1, 0, _forecastHorizon);
     }
 
-    /// <summary>
-    /// Decoder-only forward pass for Moirai 2.0.
-    /// </summary>
-    /// <remarks>
-    /// <b>For Beginners:</b> The decoder-only architecture (like GPT) processes patches
-    /// sequentially using causal attention. Each patch can only attend to earlier patches.
-    /// After the transformer, a multi-token prediction head outputs multiple future steps
-    /// per position, and a quantile head produces direct quantile forecasts.
-    /// </remarks>
-    private Tensor<T> ForwardDecoderOnly(Tensor<T> input)
+    private Tensor<T> PointForecast(Tensor<T> input)
     {
-        var current = input;
-
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
-        {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
-        }
-
-        // Process through all layers (embedding + decoder transformer blocks + output head)
-        foreach (var layer in Layers)
-        {
-            current = layer.Forward(current);
-        }
-
-        // For v2 with multi-token prediction: each position predicts _multiTokenSteps ahead
-        // The output already has the right shape from the output head layers
-        // Apply quantile expansion: replicate output for each quantile level
-        if (_numQuantiles > 1)
-        {
-            var quantileOutput = ExpandToQuantiles(current);
-            current = quantileOutput;
-        }
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
+        var head = HeadOutput(input, out var mean, out var deviation);
+        return PointForecast(head, mean, deviation);
     }
 
-    /// <summary>
-    /// Expands point predictions to quantile forecasts by applying learned quantile offsets.
-    /// </summary>
-    private Tensor<T> ExpandToQuantiles(Tensor<T> pointOutput)
+    private Tensor<T> PointForecast(Tensor<T> head, Vector<T>? mean, Vector<T>? deviation)
     {
-        // For each forecast position, produce _numQuantiles quantile values
-        // Quantile levels are evenly spaced: 1/(Q+1), 2/(Q+1), ..., Q/(Q+1)
-        int forecastLen = Math.Min(pointOutput.Length, _forecastHorizon);
-        var result = new Tensor<T>(new[] { forecastLen * _numQuantiles });
+        // An even number of levels has no 0.5 level, so its median is halfway between the two middle ones.
+        var point = _useDecoderOnly
+            ? Engine.ReduceMean(
+                Engine.TensorNarrow(head, 2, (_numQuantiles - 1) / 2, 2 - _numQuantiles % 2), new[] { 2 }, keepDims: true)
+            : MixtureMean(head);
+        return Denormalize(point, mean, deviation);
+    }
 
-        for (int t = 0; t < forecastLen; t++)
+    private Tensor<T> Denormalize(Tensor<T> values, Vector<T>? mean, Vector<T>? deviation)
+        => mean is null || deviation is null ? values : DenormalizeInstance(values, mean, deviation);
+
+    private Tensor<T> Normalize(Tensor<T> values, Vector<T>? mean, Vector<T>? deviation)
+    {
+        if (mean is null || deviation is null) return values;
+        var perSeries = new[] { mean.Length, 1 };
+        return Engine.TensorDivide(
+            Engine.TensorSubtract(values, new Tensor<T>(perSeries, mean)), new Tensor<T>(perSeries, deviation));
+    }
+
+    /// <summary>Column <paramref name="index"/> of the mixture parameters, [batch, horizon, 1].</summary>
+    private Tensor<T> Column(Tensor<T> head, int index)
+        => Engine.TensorNarrow(head, 2, index, 1);
+
+    /// <summary>
+    /// The mixture's log-density at [batch, horizon] normalized values. A component whose support excludes a value (the
+    /// negative binomial and the log-normal, for values that are not positive) does not contribute there.
+    /// </summary>
+    private Tensor<T> MixtureLogDensity(Tensor<T> head, Tensor<T> values)
+    {
+        var value = Engine.Reshape(values, new[] { values.Shape[0], _forecastHorizon, 1 });
+        var one = Engine.TensorAddScalar(Engine.TensorMultiplyScalar(value, NumOps.Zero), NumOps.One);
+        var excluded = Engine.TensorMultiplyScalar(one, NumOps.FromDouble(-1e9));
+        var isPositive = Engine.TensorGreaterThan(value, NumOps.Zero);
+        // The densities below are evaluated at 1 where the value is outside their support, so no gradient is undefined.
+        var positive = Engine.TensorWhere(isPositive, value, one);
+
+        var components = Engine.TensorConcatenate(new[]
         {
-            double pointVal = NumOps.ToDouble(pointOutput[t]);
+            ForecastQuantiles<T>.StudentTLogDensity(
+                value, ForecastQuantiles<T>.DegreesOfFreedom(Column(head, 4)), Column(head, 5),
+                ForecastQuantiles<T>.PositiveScale(Column(head, 6))),
+            ForecastQuantiles<T>.NormalLogDensity(
+                value, Column(head, 7), Engine.TensorMultiplyScalar(one, NumOps.FromDouble(FixedNormalScale))),
+            Engine.TensorWhere(isPositive, ForecastQuantiles<T>.NegativeBinomialLogProbability(
+                positive, ForecastQuantiles<T>.PositiveScale(Column(head, 8)), Column(head, 9)), excluded),
+            Engine.TensorWhere(isPositive, ForecastQuantiles<T>.LogNormalLogDensity(
+                positive, Column(head, 10), ForecastQuantiles<T>.PositiveScale(Column(head, 11))), excluded),
+        }, 2);
+        return ForecastQuantiles<T>.MixtureLogDensity(Engine.TensorNarrow(head, 2, 0, MixtureComponents), components);
+    }
 
-            for (int q = 0; q < _numQuantiles; q++)
-            {
-                // Quantile level (e.g., 0.1, 0.2, ..., 0.9 for 9 quantiles)
-                double qLevel = (q + 1.0) / (_numQuantiles + 1.0);
-                // Symmetric spread: lower quantiles below, upper quantiles above
-                // Use a learned-style offset based on distance from median
-                double offset = (qLevel - 0.5) * 2.0;
-                // Scale offset by point magnitude to get reasonable spread
-                double spread = Math.Max(Math.Abs(pointVal) * 0.1, 0.01);
-                double quantileVal = pointVal + offset * spread;
+    /// <summary>The mixture's mean, [batch, horizon, 1], normalized.</summary>
+    private Tensor<T> MixtureMean(Tensor<T> head)
+    {
+        var logScale = ForecastQuantiles<T>.PositiveScale(Column(head, 11));
+        var halfVariance = Engine.TensorMultiplyScalar(Engine.TensorSquare(logScale), NumOps.FromDouble(0.5));
+        var means = Engine.TensorConcatenate(new[]
+        {
+            Column(head, 5),
+            Column(head, 7),
+            Engine.TensorMultiply(ForecastQuantiles<T>.PositiveScale(Column(head, 8)), Engine.TensorExp(Column(head, 9))),
+            Engine.TensorExp(Engine.TensorAdd(Column(head, 10), halfVariance)),
+        }, 2);
+        var weights = Engine.Softmax(Engine.TensorNarrow(head, 2, 0, MixtureComponents), axis: 2);
+        return Engine.ReduceSum(Engine.TensorMultiply(weights, means), new[] { 2 }, keepDims: true);
+    }
 
-                result.Data.Span[t * _numQuantiles + q] = NumOps.FromDouble(quantileVal);
-            }
+    /// <summary>[batch, horizon, samples] draws from the mixture, normalized; seeded, so calls agree.</summary>
+    private Tensor<T> SampleMixture(Tensor<T> head)
+    {
+        // The published mappings to positive values, on the whole head at once.
+        double[] raw = head.Cast<double>().ToArray();
+        double[] positive = ForecastQuantiles<T>.PositiveScale(head).Cast<double>().ToArray();
+        int entries = raw.Length / MixtureParameters;
+        var samples = new double[entries * QuantileSamples];
+        var random = RandomHelper.CreateSeededRandom(_options.Seed ?? Architecture.RandomSeed ?? 0);
+        var weights = new double[MixtureComponents];
+        for (int entry = 0; entry < entries; entry++)
+        {
+            int at = entry * MixtureParameters;
+            Array.Copy(raw, at, weights, 0, MixtureComponents);
+            var studentT = new AiDotNet.Distributions.StudentTDistribution<double>(raw[at + 5], positive[at + 6], 2.0 + positive[at + 4]);
+            // This distribution counts failures before r successes, so its probability is PyTorch's 1 - p.
+            var negativeBinomial = new AiDotNet.Distributions.NegativeBinomialDistribution<double>(
+                positive[at + 8], Math.Max(1e-12, 1.0 / (1.0 + Math.Exp(raw[at + 9]))));
+            for (int i = 0; i < QuantileSamples; i++)
+                samples[entry * QuantileSamples + i] = ForecastQuantiles<T>.SampleMixture(weights, (component, source) => component switch
+                {
+                    0 => studentT.Sample(source),
+                    1 => raw[at + 7] + FixedNormalScale * source.NextGaussian(),
+                    2 => negativeBinomial.Sample(source),
+                    _ => Math.Exp(raw[at + 10] + positive[at + 11] * source.NextGaussian()),
+                }, random);
         }
 
-        return result;
+        return new Tensor<double>(new[] { head.Shape[0], _forecastHorizon, QuantileSamples }, new Vector<double>(samples)).Cast<T>();
     }
 
     /// <summary>
@@ -1181,180 +967,6 @@ public partial class MOIRAI<T> : TimeSeriesFoundationModelBase<T>
         }
 
         return masked;
-    }
-
-    /// <summary>
-    /// Extracts point predictions from mixture distribution parameters.
-    /// </summary>
-    /// <param name="mixtureOutput">Output tensor with mixture parameters.</param>
-    /// <param name="horizon">Forecast horizon.</param>
-    /// <returns>Point predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The mixture output contains weights, means, and variances
-    /// for each mixture component. The point prediction is the weighted average of means.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ExtractPointPredictions(Tensor<T> mixtureOutput, int horizon)
-    {
-        var result = new Tensor<T>(new[] { 1, horizon, 1 });
-        int paramsPerStep = _numMixtures * 3; // weight, mean, variance per mixture
-
-        if (horizon > 0 && _numMixtures > 0 && mixtureOutput.Length >= horizon * paramsPerStep)
-        {
-            // Every step has all its mixtures: sum_m exp(w_m) mu_m / sum_m exp(w_m), left as the plain sum
-            // where the total weight is not positive.
-            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var grid = Engine.Reshape(
-                Engine.TensorNarrow(Engine.Reshape(mixtureOutput.Contiguous(), new[] { mixtureOutput.Length }), 0, 0, horizon * paramsPerStep),
-                new[] { horizon, _numMixtures, 3 });
-            var expWeight = Engine.TensorExp(Engine.TensorNarrow(grid, 2, 0, 1).Contiguous());
-            var means = Engine.TensorNarrow(grid, 2, 1, 1).Contiguous();
-            var weightedSum = Engine.ReduceSum(Engine.TensorMultiply(expWeight, means), new[] { 1, 2 }, false);
-            var totalWeight = Engine.ReduceSum(expWeight, new[] { 1, 2 }, false);
-            var positive = Engine.TensorGreaterThan(totalWeight, NumOps.Zero);
-            var normalized = Engine.TensorDivide(
-                weightedSum, Engine.TensorWhere(positive, totalWeight, Engine.TensorFullLike(totalWeight, NumOps.One)));
-            return Engine.Reshape(Engine.TensorWhere(positive, normalized, weightedSum), new[] { 1, horizon, 1 });
-        }
-
-        // Some steps lack mixture parameters: accumulate only the ones present, as before.
-        for (int t = 0; t < horizon; t++)
-        {
-            T weightedMean = NumOps.Zero;
-            T totalWeight = NumOps.Zero;
-
-            // Apply softmax to weights and compute weighted mean
-            for (int m = 0; m < _numMixtures; m++)
-            {
-                int baseIdx = t * paramsPerStep + m * 3;
-                if (baseIdx + 1 < mixtureOutput.Length)
-                {
-                    T weight = mixtureOutput.Data.Span[baseIdx];
-                    T mean = mixtureOutput.Data.Span[baseIdx + 1];
-
-                    // Softmax approximation: exp(weight)
-                    T expWeight = NumOps.Exp(weight);
-                    weightedMean = NumOps.Add(weightedMean, NumOps.Multiply(expWeight, mean));
-                    totalWeight = NumOps.Add(totalWeight, expWeight);
-                }
-            }
-
-            // Normalize
-            if (NumOps.GreaterThan(totalWeight, NumOps.Zero))
-            {
-                weightedMean = NumOps.Divide(weightedMean, totalWeight);
-            }
-
-            result.Data.Span[t] = weightedMean;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Generates quantile predictions from mixture distribution.
-    /// </summary>
-    /// <param name="mixtureOutput">Output tensor with mixture parameters.</param>
-    /// <param name="horizon">Forecast horizon.</param>
-    /// <param name="quantiles">Quantile levels to compute.</param>
-    /// <returns>Quantile predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Quantiles from a Gaussian mixture are computed by
-    /// sampling from the mixture and finding the empirical quantiles.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateMixtureQuantiles(Tensor<T> mixtureOutput, int horizon, double[] quantiles)
-    {
-        var result = new Tensor<T>(new[] { 1, horizon, quantiles.Length });
-        var rand = RandomHelper.CreateSecureRandom();
-        int numSamples = 1000; // Number of samples for quantile estimation
-        int paramsPerStep = _numMixtures * 3;
-
-        for (int t = 0; t < horizon; t++)
-        {
-            // Collect samples from mixture
-            var samples = new List<double>();
-
-            // Parse mixture parameters for this timestep
-            var weights = new double[_numMixtures];
-            var means = new double[_numMixtures];
-            var variances = new double[_numMixtures];
-
-            for (int m = 0; m < _numMixtures; m++)
-            {
-                int baseIdx = t * paramsPerStep + m * 3;
-                if (baseIdx + 2 < mixtureOutput.Length)
-                {
-                    weights[m] = NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx]);
-                    means[m] = NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx + 1]);
-                    variances[m] = Math.Max(0.01, Math.Exp(NumOps.ToDouble(mixtureOutput.Data.Span[baseIdx + 2])));
-                }
-            }
-
-            // Softmax weights
-            double maxWeight = weights.Max();
-            double sumExp = 0;
-            for (int m = 0; m < _numMixtures; m++)
-            {
-                weights[m] = Math.Exp(weights[m] - maxWeight);
-                sumExp += weights[m];
-            }
-            for (int m = 0; m < _numMixtures; m++)
-            {
-                weights[m] /= sumExp;
-            }
-
-            // Sample from mixture
-            for (int s = 0; s < numSamples; s++)
-            {
-                // Select component
-                double u = rand.NextDouble();
-                double cumWeight = 0;
-                int component = _numMixtures - 1;
-                for (int m = 0; m < _numMixtures; m++)
-                {
-                    cumWeight += weights[m];
-                    if (u < cumWeight)
-                    {
-                        component = m;
-                        break;
-                    }
-                }
-
-                // Sample from Gaussian
-                double z = SampleStandardNormal(rand);
-                double sample = means[component] + Math.Sqrt(variances[component]) * z;
-                samples.Add(sample);
-            }
-
-            // Sort and extract quantiles
-            samples.Sort();
-            for (int q = 0; q < quantiles.Length; q++)
-            {
-                int idx = Math.Min((int)(quantiles[q] * numSamples), numSamples - 1);
-                result.Data.Span[t * quantiles.Length + q] = NumOps.FromDouble(samples[idx]);
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Samples from a standard normal distribution using Box-Muller transform.
-    /// </summary>
-    /// <param name="rand">Random number generator.</param>
-    /// <returns>A sample from N(0,1).</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The Box-Muller transform converts uniform random
-    /// numbers into Gaussian random numbers, which we need for sampling from
-    /// the mixture components.
-    /// </para>
-    /// </remarks>
-    private double SampleStandardNormal(Random rand)
-    {
-        double u1 = 1.0 - rand.NextDouble();
-        double u2 = 1.0 - rand.NextDouble();
-        return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
     }
 
     /// <summary>

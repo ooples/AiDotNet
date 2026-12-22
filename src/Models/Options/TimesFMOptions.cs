@@ -49,7 +49,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.10688
 /// </para>
 /// </remarks>
-public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
+public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimesFMOptions{T}"/> class with default values.
@@ -82,11 +82,12 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         ContextLength = other.ContextLength;
+        _modelSize = other._modelSize;
         ForecastHorizon = other.ForecastHorizon;
-        PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
         UsePretrainedWeights = other.UsePretrainedWeights;
         MaxContextLength = other.MaxContextLength;
         OutputPatchLength = other.OutputPatchLength;
@@ -130,7 +131,13 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     /// With defaults: 512 / 32 = 16 tokens for the transformer.
     /// </para>
     /// </remarks>
-    public int PatchLength { get; set; } = 32;
+    public int PatchLength
+    {
+        get => _patchLength ?? Preset?.Patch ?? 32;
+        set => _patchLength = value;
+    }
+
+    private int? _patchLength;
 
     /// <summary>
     /// Gets or sets the output patch length for the per-patch forecast head.
@@ -166,7 +173,13 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     /// The pre-trained model uses specific dimensions.
     /// </para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 256;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 256;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
@@ -177,7 +190,13 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     /// More layers = more capacity but more computation.
     /// </para>
     /// </remarks>
-    public int NumLayers { get; set; } = 8;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 8;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
@@ -188,7 +207,13 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     /// different patterns simultaneously. Each head learns different relationships.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 4;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 4;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
     /// Gets or sets whether to use pre-trained weights.
@@ -213,26 +238,79 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
     public int MaxContextLength { get; set; } = 16384;
 
     /// <summary>
-    /// Gets or sets the number of quantiles for TimesFM 2.5 continuous quantile forecasting.
+    /// Gets or sets how many quantile levels the model is trained on.
     /// </summary>
-    /// <value>Defaults to 9.</value>
+    /// <value>Defaults to 9: the levels 0.1, 0.2, ..., 0.9 of TimesFM 2.5. 0 builds a point forecaster.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> TimesFM 2.5 adds a quantile forecasting head that directly
-    /// outputs quantile estimates for uncertainty quantification. More quantiles give finer
-    /// uncertainty estimation.
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. The levels are evenly spaced, k / (NumQuantiles + 1), and only these levels can
+    /// be requested from <c>Forecast</c>. An odd number includes the median, as published.
     /// </para>
     /// </remarks>
     public int NumQuantiles { get; set; } = 9;
 
     /// <summary>
-    /// Gets or sets the hidden dimension for the quantile forecasting head.
+    /// Gets or sets the hidden width of the quantile head.
     /// </summary>
-    /// <value>Defaults to 256.</value>
+    /// <value>Defaults to 256, this model's hidden width. TimesFM 2.5 uses 1280, also its hidden width.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The internal dimension of the MLP that produces quantile
-    /// predictions. A larger dimension provides more capacity for learning complex
-    /// quantile functions.
+    /// <para><b>For Beginners:</b> The quantile head is a small network that turns the model's last token into the
+    /// quantiles of every forecast step. A larger width gives it more capacity.
     /// </para>
     /// </remarks>
     public int QuantileHeadDimension { get; set; } = 256;
+
+    /// <summary>
+    /// Gets or sets the published model whose sizes to use.
+    /// </summary>
+    /// <value>Defaults to null: the sizes set below, or their own defaults.</value>
+    /// <remarks>
+    /// <para>Setting it fills in <see cref="PatchLength"/>, <see cref="HiddenDimension"/>, <see cref="NumLayers"/> and <see cref="NumHeads"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>The authors do not use the names of <see cref="FoundationModelSize"/>; matching them to the enum is AiDotNet's choice:</para>
+    /// <list type="bullet">
+    /// <item>Small: TimesFM 17M (width 512, 10 layers, 16 heads)</item>
+    /// <item>Base: TimesFM 70M (1024, 10, 16)</item>
+    /// <item>Large: TimesFM 200M (1280, 20, 16), released as google/timesfm-1.0-200m</item>
+    /// <item>XLarge: TimesFM 500M (1280, 50, 16), released as google/timesfm-2.0-500m-pytorch</item>
+    /// </list>
+    /// <para>The authors name the models by parameter count. The first three are in Das et al. 2024, Table 6.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize? ModelSize
+    {
+        get => _modelSize;
+        set
+        {
+            if (value is { } size) _ = PresetFor(size);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Patch, int Width, int Layers, int Heads)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Patch, int Width, int Layers, int Heads) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Small => (32, 512, 10, 16),
+            FoundationModelSize.Base => (32, 1024, 10, 16),
+            FoundationModelSize.Large => (32, 1280, 20, 16),
+            FoundationModelSize.XLarge => (32, 1280, 50, 16),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "TimesFM was published in the sizes Small, Base, Large, XLarge."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not TimesFMOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _patchLength = other._patchLength;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+    }
 }

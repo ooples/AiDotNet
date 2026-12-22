@@ -181,8 +181,7 @@ public class LagLlamaOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> Instead of single point predictions, Lag-Llama
     /// outputs parameters of a probability distribution:
     /// - "StudentT": Student's t-distribution (handles heavy tails)
-    /// - "Normal": Gaussian distribution (mean and variance)
-    /// - "NegativeBinomial": For count data
+    /// - "Normal": Gaussian distribution (location and scale)
     /// </para>
     /// </remarks>
     public string DistributionOutput { get; set; } = "StudentT";

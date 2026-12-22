@@ -38,7 +38,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2402.02592
 /// </para>
 /// </remarks>
-public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
+public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="MOIRAIOptions{T}"/> class with default values.
@@ -84,13 +84,12 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
                 $"{nameof(other.PatchSizes)} must not be null.", nameof(other));
         }
         PatchSizes = (int[])other.PatchSizes.Clone();
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        IntermediateSize = other.IntermediateSize;
-        NumMixtures = other.NumMixtures;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
         MaskRatio = other.MaskRatio;
-        ModelSize = other.ModelSize;
+        _modelSize = other._modelSize;
         PatchSize = other.PatchSize;
         NumQuantiles = other.NumQuantiles;
         MultiTokenSteps = other.MultiTokenSteps;
@@ -150,7 +149,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     /// Larger values increase capacity but require more memory.
     /// </para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 768;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 768;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
@@ -161,7 +166,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     /// More layers = more capacity but more computation.
     /// </para>
     /// </remarks>
-    public int NumLayers { get; set; } = 12;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 12;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
@@ -172,7 +183,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     /// different patterns simultaneously across the multi-scale patches.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 12;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 12;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
     /// Gets or sets the intermediate size for the feed-forward network.
@@ -183,19 +200,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     /// Typically 4x the hidden dimension.
     /// </para>
     /// </remarks>
-    public int IntermediateSize { get; set; } = 3072;
+    public int IntermediateSize
+    {
+        get => _intermediateSize ?? Preset?.FeedForward ?? 3072;
+        set => _intermediateSize = value;
+    }
 
-    /// <summary>
-    /// Gets or sets the number of mixture components for distribution output.
-    /// </summary>
-    /// <value>The number of mixtures, defaulting to 10.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> MOIRAI outputs a mixture of distributions
-    /// for probabilistic forecasting. More mixtures can capture more complex
-    /// distributions but increase computation.
-    /// </para>
-    /// </remarks>
-    public int NumMixtures { get; set; } = 10;
+    private int? _intermediateSize;
 
     /// <summary>
     /// Gets or sets the mask ratio for training.
@@ -210,17 +221,56 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     public double MaskRatio { get; set; } = 0.3;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>The model size, defaulting to <see cref="FoundationModelSize.Base"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Base"/> until it is set. Until then the sizes keep their own defaults.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> MOIRAI comes in different sizes:
-    /// - Small: Lightweight (~14M params)
-    /// - Base: Balanced (~91M params)
-    /// - Large: Maximum capacity (~311M params)
-    /// </para>
+    /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>These are the names the authors use:</para>
+    /// <list type="bullet">
+    /// <item>Small: Salesforce/moirai-1.0-R-small, 14M parameters (width 384, 6 layers, 6 heads)</item>
+    /// <item>Base: Salesforce/moirai-1.0-R-base, 91M (768, 12, 12), equal to the defaults</item>
+    /// <item>Large: Salesforce/moirai-1.0-R-large, 311M (1024, 24, 16)</item>
+    /// </list>
+    /// <para>MOIRAI 2.0 was released only as Small, with the same width and depth and a feed-forward size of 1024.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Base;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Width, int Layers, int Heads, int FeedForward)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Width, int Layers, int Heads, int FeedForward) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Small => (384, 6, 6, 1536),
+            FoundationModelSize.Base => (768, 12, 12, 3072),
+            FoundationModelSize.Large => (1024, 24, 16, 4096),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "MOIRAI was published in the sizes Small, Base, Large."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not MOIRAIOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+    }
 
     /// <summary>
     /// Gets or sets the unified patch size for Moirai 2.0.
@@ -234,13 +284,13 @@ public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
     public int PatchSize { get; set; } = 32;
 
     /// <summary>
-    /// Gets or sets the number of quantiles for Moirai 2.0 quantile forecasting.
+    /// Gets or sets how many quantile levels Moirai 2.0 (<see cref="UseDecoderOnly"/>) is trained on.
     /// </summary>
-    /// <value>Defaults to 9.</value>
+    /// <value>Defaults to 9, the published levels 0.1 to 0.9.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Moirai 2.0 replaces the mixture distribution output with
-    /// direct quantile prediction, which is simpler and often more accurate. Each quantile
-    /// represents a different confidence level.
+    /// <para><b>For Beginners:</b> A quantile forecast says how likely a value is: the actual value should fall below the
+    /// 0.9 quantile nine times out of ten. The levels are evenly spaced, k / (NumQuantiles + 1). Moirai 1 ignores this
+    /// option: it predicts a mixture of four distributions.
     /// </para>
     /// </remarks>
     public int NumQuantiles { get; set; } = 9;

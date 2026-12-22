@@ -34,6 +34,22 @@ public sealed class GroupedQueryAttentionStepState<T>
 
     // [batch, numKVHeads, Position, headDim]; null before the first step.
     internal Tensor<T>? Values { get; set; }
+
+    /// <summary>This one sequence's cache for <paramref name="count"/> sequences that continue it differently.</summary>
+    internal GroupedQueryAttentionStepState<T> Repeat(int count)
+    {
+        if (BatchSize != 1)
+            throw new InvalidOperationException($"Only a cache of one sequence can be repeated; this one holds {BatchSize}.");
+        return new GroupedQueryAttentionStepState<T>(count, KVHeads, HeadDimension)
+        {
+            Position = Position,
+            Keys = Tiled(Keys, count),
+            Values = Tiled(Values, count),
+        };
+    }
+
+    private static Tensor<T>? Tiled(Tensor<T>? cached, int count)
+        => cached is null ? null : AiDotNetEngine.Current.TensorTile(cached, new[] { count, 1, 1, 1 });
 }
 
 public partial class GroupedQueryAttentionLayer<T>

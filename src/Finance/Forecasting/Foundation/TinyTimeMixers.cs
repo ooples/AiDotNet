@@ -116,6 +116,15 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
     private bool? _useAdaptivePatching;
     private int _numFeatures;
 
+    /// <summary>The trained quantile levels in ascending order; empty for a point forecaster.</summary>
+    private double[] _quantileLevels = Array.Empty<double>();
+
+    /// <summary>
+    /// The published quantile head: a convolution over three neighboring forecast steps, a hidden layer and one output per
+    /// level. Null for a point forecaster.
+    /// </summary>
+    private List<ILayer<T>>? _quantileHead;
+
     #endregion
 
     #region Properties
@@ -173,7 +182,7 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         TinyTimeMixersOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -191,7 +200,7 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
     }
@@ -214,7 +223,7 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         TinyTimeMixersOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PublishedForecastLoss<T>(), 1.0)
     {
         options ??= new TinyTimeMixersOptions<T>();
         _options = options;
@@ -227,7 +236,7 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? new PublishedForecastLoss<T>();
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -245,6 +254,7 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         _modelSize = options.ModelSize;
         _useAdaptivePatching = options.UseAdaptivePatching;
         _numFeatures = options.NumFeatures;
+        _quantileLevels = options.QuantileLevels is { } levels ? levels.OrderBy(level => level).ToArray() : Array.Empty<double>();
     }
 
     #endregion
@@ -267,6 +277,23 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
                 _dropout);
             Layers.AddRange(_useAdaptivePatching == true ? WithAdaptivePatching(layers.ToList()) : layers);
         }
+
+        if (_useNativeMode && _quantileLevels.Length > 0) _quantileHead = BuildQuantileHead();
+    }
+
+    private List<ILayer<T>> BuildQuantileHead()
+    {
+        // The published widths. Its normalization also scales and shifts, which the hidden layer's weight and bias express.
+        const int kernel = 3;
+        const int hidden = 8;
+        var convolution = new DenseLayer<T>(1, activationFunction: null);
+        var expand = new DenseLayer<T>(hidden, (IActivationFunction<T>)new ActivationFunctions.GELUActivation<T>());
+        var outputs = new DenseLayer<T>(_quantileLevels.Length, activationFunction: null);
+        // The head is not part of the layer chain, so nothing else tells it its input widths.
+        convolution.ResolveShapesOnly(new[] { 1, kernel });
+        expand.ResolveShapesOnly(new[] { 1, 1 });
+        outputs.ResolveShapesOnly(new[] { 1, hidden });
+        return new List<ILayer<T>> { convolution, expand, outputs };
     }
 
     /// <summary>
@@ -341,6 +368,15 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
             && Enumerable.Range(0, AdaptivePatchingLevels).Any(level => options.HiddenDimension % PatchFactor(level, options.HiddenDimension) != 0))
             errors.Add("HiddenDimension must be divisible by 4 when UseAdaptivePatching is true.");
 
+        if (options.QuantileLevels is { Length: > 0 } levels)
+        {
+            var sorted = levels.OrderBy(level => level).ToArray();
+            bool inRange = sorted.All(level => level > 0 && level < 1);
+            if (!inRange || sorted.Distinct().Count() != sorted.Length || sorted.Length % 2 == 0
+                || Math.Abs(sorted[sorted.Length / 2] - 0.5) > 1e-12)
+                errors.Add("QuantileLevels must be different values between 0 and 1, as many below 0.5 as above it, and 0.5 itself.");
+        }
+
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid TinyTimeMixers options: {string.Join(", ", errors)}");
     }
@@ -396,6 +432,19 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (quantiles is { Length: > 0 })
+        {
+            if (!_useNativeMode)
+                throw new NotSupportedException(
+                    "An ONNX TinyTimeMixers does not support quantile forecasting: only its point forecast is read. Use the native model.");
+            if (_quantileHead is null)
+                throw new NotSupportedException(
+                    "This TinyTimeMixers does not support quantile forecasting: it was built without quantile levels. Set "
+                    + "QuantileLevels and train the model.");
+            ForecastQuantiles<T>.ValidateLevels(quantiles);
+            return ForecastQuantiles<T>.SelectTrained(TrainedQuantiles(historicalData), _quantileLevels, quantiles);
+        }
+
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
 
@@ -471,6 +520,23 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
+        if (_quantileHead is null)
+        {
+            var forecast = NormalizedForecast(input, out var mean, out var deviation);
+            var point = DenormalizeInstance(forecast, mean, deviation);
+            return input.Rank == 1 ? Engine.Reshape(point, new[] { point.Shape[1] }) : point;
+        }
+
+        // With a quantile head the point forecast is its median, as published.
+        var quantiles = TrainedQuantiles(input);
+        var median = Engine.TensorNarrow(quantiles, 2, _quantileLevels.Length / 2, 1);
+        return Engine.Reshape(
+            median, input.Rank == 1 ? new[] { quantiles.Shape[1] } : new[] { quantiles.Shape[0], quantiles.Shape[1] });
+    }
+
+    /// <summary>The layer chain's forecast, [batch, horizon], before it is mapped back to the input's scale.</summary>
+    private Tensor<T> NormalizedForecast(Tensor<T> input, out Vector<T> mean, out Vector<T> deviation)
+    {
         // TTM (Ekambaram et al., 2024) is an MLP-Mixer over patches. The
         // helper emits a flat, sequentially-composable Layers list
         // (ReshapeLayer → DenseLayer (patch embed) → N × MLPMixerBlockLayer
@@ -479,22 +545,86 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         // temporal MLP across the patch axis followed by a channel MLP, so
         // there is no causal mask to apply. The per-mixer transpose handling
         // is now internal to MLPMixerBlockLayer.
-        var current = NormalizeInstanceReversibly(input, out var revinMean, out var revinStd);
-
-        bool addedBatchDim = false;
-        if (current.Rank == 1)
-        {
-            current = current.Reshape(new[] { 1, current.Length });
-            addedBatchDim = true;
-        }
-
+        var current = NormalizeInstanceReversibly(input, out mean, out deviation);
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
+        if (current.Rank == 1) current = Engine.Reshape(current, new[] { 1, current.Length });
         foreach (var layer in Layers)
             current = layer.Forward(current);
+        return Engine.Reshape(current, new[] { batch, current.Length / batch });
+    }
 
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
+    /// <summary>
+    /// [batch, horizon, levels] quantiles in the input's scale. The head moves the point forecast to the median and adds
+    /// positive steps away from it, so the quantiles are always in order.
+    /// </summary>
+    private Tensor<T> TrainedQuantiles(Tensor<T> input)
+    {
+        if (_quantileHead is not { Count: 3 } head)
+            throw new InvalidOperationException("The TinyTimeMixers quantile head was not built.");
+        var forecast = NormalizedForecast(input, out var mean, out var deviation);
+        int batch = forecast.Shape[0];
+        int horizon = forecast.Shape[1];
+        var center = Engine.Reshape(forecast, new[] { batch, horizon, 1 });
 
-        return DenormalizeInstance(current, revinMean, revinStd);
+        // Each step with its two neighbors, zero beyond the ends.
+        var edge = new Tensor<T>(new[] { batch, 1, 1 });
+        var padded = Engine.TensorConcatenate(new[] { edge, center, edge }, 1);
+        var windows = Engine.TensorConcatenate(new[]
+        {
+            Engine.TensorNarrow(padded, 1, 0, horizon), Engine.TensorNarrow(padded, 1, 1, horizon), Engine.TensorNarrow(padded, 1, 2, horizon),
+        }, 2);
+        var features = head[0].Forward(windows);
+
+        // Instance normalization over the horizon.
+        var centered = Engine.TensorSubtract(features, Engine.ReduceMean(features, new[] { 1 }, keepDims: true));
+        var variance = Engine.ReduceMean(Engine.TensorSquare(centered), new[] { 1 }, keepDims: true);
+        var normalized = Engine.TensorDivide(centered, Engine.TensorSqrt(Engine.TensorAddScalar(variance, NumOps.FromDouble(1e-5))));
+        var raw = head[2].Forward(head[1].Forward(normalized));
+
+        // The outputs are the median's shift, the steps down from it, then the steps up, nearest level first.
+        int side = _quantileLevels.Length / 2;
+        var levels = new Tensor<T>[_quantileLevels.Length];
+        levels[side] = Engine.TensorAdd(center, Engine.TensorNarrow(raw, 2, 0, 1));
+        for (int k = 1; k <= side; k++)
+        {
+            levels[side - k] = Engine.TensorSubtract(levels[side - k + 1], Step(raw, k));
+            levels[side + k] = Engine.TensorAdd(levels[side + k - 1], Step(raw, side + k));
+        }
+
+        return DenormalizeInstance(Engine.TensorConcatenate(levels, 2), mean, deviation);
+    }
+
+    private Tensor<T> Step(Tensor<T> raw, int index)
+        => Engine.TensorAddScalar(Engine.Softplus(Engine.TensorNarrow(raw, 2, index, 1)), NumOps.FromDouble(1e-6));
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// With quantile levels, the published loss: the mean pinball loss over levels and steps, in the input's scale. A loss
+    /// passed to the constructor is added, on the median. Without levels, the standard loss on the point forecast.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        int batch = input.Rank == 1 ? 1 : input.Shape[0];
+        // A target of another shape gets the standard step and its error.
+        if (!_useNativeMode || _quantileHead is null || target.Length != batch * _forecastHorizon) return null;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1])) { Optimizer = _optimizer }
+        };
+    }
+
+    private Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var quantiles = TrainedQuantiles(input);
+        var shape = new[] { quantiles.Shape[0], quantiles.Shape[1] };
+        var actual = Engine.Reshape(target, shape);
+        var loss = Engine.ReduceMean(
+            ForecastQuantiles<T>.PinballLoss(quantiles, actual, _quantileLevels), new[] { 0, 1, 2 }, keepDims: false);
+        if (LossFunction is PublishedForecastLoss<T>) return loss;
+
+        var median = Engine.Reshape(Engine.TensorNarrow(quantiles, 2, _quantileLevels.Length / 2, 1), shape);
+        var custom = LossFunction.ComputeTapeLoss(median, actual);
+        return Engine.TensorAdd(custom, Engine.Reshape(loss, custom._shape));
     }
 
     /// <inheritdoc/>

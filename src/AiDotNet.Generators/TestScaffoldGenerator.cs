@@ -9692,7 +9692,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 64, outputSize: 24), " +
+                    "inputSize: 64, outputSize: 8), " +
                     "new AiDotNet.Models.Options.ChronosBoltOptions<double> { ContextLength = 64, " +
                     "ForecastHorizon = 8, PatchLength = 8, EncoderHiddenDim = 32, " +
                     "DecoderHiddenDim = 32, NumEncoderLayers = 2, NumDecoderLayers = 2, " +
@@ -18971,7 +18971,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // ForecastHorizon in their Options. The test's InputShape and
             // OutputShape must match the architecture so forward- and
             // training-path shapes align (e.g. ChronosBolt outputs
-            // [B, ForecastHorizon, NumQuantiles], not the default [1, 1]).
+            // [B, ForecastHorizon], not the default [1, 1]).
             bool usesReducedChronosBoltFixture = model.ClassName == "ChronosBolt";
             bool usesReducedChronosFixture = model.ClassName == "Chronos";
             bool usesReducedSundialFixture = model.ClassName == "Sundial";
@@ -19009,7 +19009,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             string paperOutputShape = usesReducedChronosFixture
                 ? "8"
                 : usesReducedChronosBoltFixture
-                    ? "8, 3"
+                    ? "8"
                 : usesReducedSundialFixture
                     ? "8"
                 : usesReducedLlmTimeFixture || usesReducedTimeGptFixture || usesReducedRwkvFixture
@@ -23255,9 +23255,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
         return className switch
         {
-            // ChronosBolt emits raw [B, forecastHorizon, numQuantiles] during
-            // training. Default forecastHorizon=64, numQuantiles=9.
-            "ChronosBolt" => "64, 9",
+            // ChronosBolt predicts the median. Default forecastHorizon=64.
+            "ChronosBolt" => "64",
 
             // Chronos.Forecast → Detokenize returns [forecastHorizon].
             // ChronosFinanceOptions default ForecastHorizon=64.
@@ -23268,9 +23267,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // ForecastHorizon=96.
             "MOIRAI" => "1, 96, 1",
 
-            // LagLlama distribution head outputs 3 params per forecast step
-            // (student-t mu, sigma, nu). ForecastHorizon=24.
-            "LagLlama" => "24, 3",
+            // LagLlama predicts the mean of its distribution. ForecastHorizon=24.
+            "LagLlama" => "1, 24",
 
             // Kronos forecasts whole candles, [ForecastHorizon, NumCandlestickFeatures].
             "Kronos" => "4, 6",

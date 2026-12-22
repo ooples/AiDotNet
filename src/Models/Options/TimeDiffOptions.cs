@@ -54,6 +54,7 @@ public class TimeDiffOptions<T> : TimeSeriesFoundationModelOptions
         TrainingBatchSize = other.TrainingBatchSize;
         UseFutureMixup = other.UseFutureMixup;
         UseAutoregressiveInit = other.UseAutoregressiveInit;
+        NumFeatures = other.NumFeatures;
     }
 
     /// <summary>Number of past time steps the model reads as context.</summary>
@@ -116,4 +117,15 @@ public class TimeDiffOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     /// <value>Defaults to true.</value>
     public bool UseAutoregressiveInit { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the number of variables in the series.
+    /// </summary>
+    /// <value>Defaults to 1. With more, series are [batch, time steps, variables] and so are the forecasts.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A single price history has 1 feature; open, high, low, close and volume together have
+    /// 5. The model forecasts them together, so one can inform another.</para>
+    /// <para>The paper forecasts multivariate series jointly (Shen and Kwok 2023, Sec. 3).</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 }

@@ -41,7 +41,7 @@ namespace AiDotNet.Models.Options;
 /// ICML 2024. https://arxiv.org/abs/2402.03885
 /// </para>
 /// </remarks>
-public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
+public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>
     /// Initializes a new instance with default values.
@@ -67,11 +67,11 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        IntermediateSize = other.IntermediateSize;
-        ModelSize = other.ModelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+        _modelSize = other._modelSize;
         Task = other.Task;
         NumClasses = other.NumClasses;
         NumFeatures = other.NumFeatures;
@@ -113,35 +113,53 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the hidden dimension of the T5 transformer.
     /// </summary>
-    /// <value>Defaults to 1024 (Base variant).</value>
+    /// <value>Defaults to 1024 (the Large model).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The internal representation size of the transformer.
     /// Larger values increase capacity but require more memory.
     /// </para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 1024;
+    public int HiddenDimension
+    {
+        get => _hiddenDimension ?? Preset?.Width ?? 1024;
+        set => _hiddenDimension = value;
+    }
+
+    private int? _hiddenDimension;
 
     /// <summary>
     /// Gets or sets the number of transformer encoder layers.
     /// </summary>
-    /// <value>Defaults to 24 (Base variant).</value>
+    /// <value>Defaults to 24 (the Large model).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> How deep the transformer stack is.
     /// More layers = more capacity but more computation.
     /// </para>
     /// </remarks>
-    public int NumLayers { get; set; } = 24;
+    public int NumLayers
+    {
+        get => _numLayers ?? Preset?.Layers ?? 24;
+        set => _numLayers = value;
+    }
+
+    private int? _numLayers;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
-    /// <value>Defaults to 16 (Base variant).</value>
+    /// <value>Defaults to 16 (the Large model).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Multi-head attention allows the model to attend to
     /// different patterns simultaneously.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 16;
+    public int NumHeads
+    {
+        get => _numHeads ?? Preset?.Heads ?? 16;
+        set => _numHeads = value;
+    }
+
+    private int? _numHeads;
 
     /// <summary>
     /// Gets or sets the intermediate size for the feed-forward network.
@@ -151,20 +169,66 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> The expansion factor in the MLP blocks.
     /// </para>
     /// </remarks>
-    public int IntermediateSize { get; set; } = 4096;
+    public int IntermediateSize
+    {
+        get => _intermediateSize ?? Preset?.FeedForward ?? 4096;
+        set => _intermediateSize = value;
+    }
+
+    private int? _intermediateSize;
 
     /// <summary>
-    /// Gets or sets the model size variant.
+    /// Gets or sets the published model whose sizes to use.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Large"/> until it is set. Until then the sizes keep their own defaults.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> MOMENT comes in different sizes:
-    /// - Small (~40M params): Fast, lightweight
-    /// - Base (~385M params): Strong general-purpose
-    /// - Large (~1B+ params): Maximum capacity
-    /// </para>
+    /// <para>Setting it fills in <see cref="HiddenDimension"/>, <see cref="NumLayers"/>, <see cref="NumHeads"/> and <see cref="IntermediateSize"/>. A size you set yourself always
+    /// wins, whether you set it before or after this.</para>
+    /// <para>These are the names the authors use:</para>
+    /// <list type="bullet">
+    /// <item>Small: MOMENT-Small, 40M parameters (width 512, 6 layers, 8 heads)</item>
+    /// <item>Base: MOMENT-Base, 125M (768, 12, 12)</item>
+    /// <item>Large: MOMENT-Large, 385M (1024, 24, 16), equal to the defaults</item>
+    /// </list>
+    /// <para>The sizes are the paper's (Goswami et al. 2024, Sec. 3). The released AutonLab/MOMENT-1 checkpoints differ: their
+    /// feed-forward sizes are 1024, 2048 and 2816, and the small one has 8 layers and 6 heads.</para>
+    /// <para><b>For Beginners:</b> Larger models can learn more but need more memory and time. Pick a published size to get
+    /// all of its settings at once, then change single ones if you like.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    /// <exception cref="ArgumentOutOfRangeException">The model was not published in that size.</exception>
+    public FoundationModelSize ModelSize
+    {
+        get => _modelSize ?? FoundationModelSize.Large;
+        set
+        {
+            _ = PresetFor(value);
+            _modelSize = value;
+        }
+    }
+
+    private FoundationModelSize? _modelSize;
+
+    private (int Width, int Layers, int Heads, int FeedForward)? Preset => _modelSize is { } size ? PresetFor(size) : null;
+
+    private static (int Width, int Layers, int Heads, int FeedForward) PresetFor(FoundationModelSize size)
+        => size switch
+        {
+            FoundationModelSize.Small => (512, 6, 8, 2048),
+            FoundationModelSize.Base => (768, 12, 12, 3072),
+            FoundationModelSize.Large => (1024, 24, 16, 4096),
+            _ => throw new ArgumentOutOfRangeException(nameof(size), size, "MOMENT was published in the sizes Small, Base, Large."),
+        };
+
+    /// <summary>A clone assigns every size, which would mark each as chosen; it takes what was chosen from its source.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        if (source is not MOMENTOptions<T> other) return;
+        _modelSize = other._modelSize;
+        _hiddenDimension = other._hiddenDimension;
+        _numLayers = other._numLayers;
+        _numHeads = other._numHeads;
+        _intermediateSize = other._intermediateSize;
+    }
 
     /// <summary>
     /// Gets or sets the active task for the model.

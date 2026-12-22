@@ -38,6 +38,7 @@ internal sealed class TimeGradNetwork<T>
     private readonly int _rnnHidden;
     private readonly double _rnnDropout;
     private readonly int _targetDim;
+    private readonly int _inputDim;
     private readonly int _residualLayers;
     private readonly int _residualChannels;
     private readonly int _dilationCycle;
@@ -61,7 +62,8 @@ internal sealed class TimeGradNetwork<T>
     /// <summary>Builds the graph for the given hyperparameters.</summary>
     public TimeGradNetwork(
         int numRnnLayers, int rnnHidden, double rnnDropout, int targetDim,
-        int residualLayers, int residualChannels, int dilationCycle, int timeEmbeddingDim, int residualHidden)
+        int residualLayers, int residualChannels, int dilationCycle, int timeEmbeddingDim, int residualHidden,
+        int? inputDim = null)
     {
         if (numRnnLayers <= 0) throw new ArgumentOutOfRangeException(nameof(numRnnLayers));
         if (rnnHidden <= 0) throw new ArgumentOutOfRangeException(nameof(rnnHidden));
@@ -71,12 +73,14 @@ internal sealed class TimeGradNetwork<T>
         if (residualChannels <= 0) throw new ArgumentOutOfRangeException(nameof(residualChannels));
         if (dilationCycle <= 0) throw new ArgumentOutOfRangeException(nameof(dilationCycle));
         if (timeEmbeddingDim <= 0) throw new ArgumentOutOfRangeException(nameof(timeEmbeddingDim));
+        if (inputDim <= 0) throw new ArgumentOutOfRangeException(nameof(inputDim));
         if (residualHidden <= 0) throw new ArgumentOutOfRangeException(nameof(residualHidden));
 
         _numRnnLayers = numRnnLayers;
         _rnnHidden = rnnHidden;
         _rnnDropout = rnnDropout;
         _targetDim = targetDim;
+        _inputDim = inputDim ?? targetDim;
         _residualLayers = residualLayers;
         _residualChannels = residualChannels;
         _dilationCycle = dilationCycle;
@@ -197,9 +201,9 @@ internal sealed class TimeGradNetwork<T>
     public Tensor<T> EncodeHistory(Tensor<T> sequence)
     {
         if (sequence is null) throw new ArgumentNullException(nameof(sequence));
-        if (sequence.Rank != 3 || sequence.Shape[2] != _targetDim)
+        if (sequence.Rank != 3 || sequence.Shape[2] != _inputDim)
             throw new ArgumentException(
-                $"TimeGrad's encoder takes [B, L, {_targetDim}]; got [{string.Join(", ", sequence.Shape.ToArray())}].",
+                $"TimeGrad's encoder takes [B, L, {_inputDim}]; got [{string.Join(", ", sequence.Shape.ToArray())}].",
                 nameof(sequence));
         var x = sequence;
         foreach (var layer in _encoder) x = layer.Forward(x);

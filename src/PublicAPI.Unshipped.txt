@@ -30559,3 +30559,36 @@ override AiDotNet.Finance.Forecasting.Foundation.Kronos<T>.GetInputDomain(int[]?
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSundialLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 2048, int forecastHorizon = 96, int patchLength = 32, int hiddenDim = 1024, int numLayers = 24, int numHeads = 12, int intermediateSize = 4096, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?
+*REMOVED*AiDotNet.Models.Options.MOIRAIOptions<T>.NumMixtures.get -> int
+*REMOVED*AiDotNet.Models.Options.MOIRAIOptions<T>.NumMixtures.set -> void
+override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.LagLlama<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.MOIRAI<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+AiDotNet.Models.Options.TinyTimeMixersOptions<T>.QuantileLevels.get -> double[]?
+AiDotNet.Models.Options.TinyTimeMixersOptions<T>.QuantileLevels.set -> void
+override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Finance.Forecasting.Foundation.TinyTimeMixers<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLLMTimeLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 512, int forecastHorizon = 96, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLLMTimeLayers(int contextLength = 512, int forecastHorizon = 96, int hiddenDimension = 768, int numLayers = 12, int numHeads = 12, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.ChronosFinanceOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
+AiDotNet.Models.Options.ChronosFinanceOptions<T>.Trend.set -> void
+AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.SampleForecasts(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.ForecastWithQuantiles(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, double[]! quantiles, int steps) -> System.Collections.Generic.Dictionary<double, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.Models.Options.TimeDiffOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeDiffOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeGradOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.get -> int
+AiDotNet.Models.Options.TimeMAEOptions<T>.NumFeatures.set -> void
+AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!
+AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.set -> void
+AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize?
+AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.set -> void

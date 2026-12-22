@@ -312,11 +312,11 @@ public partial class TimeMoE<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// TimeMoE produces point forecasts only. The <paramref name="quantiles"/> parameter
-    /// is accepted for interface compatibility but is not used.
+    /// Time-MoE gives point forecasts only, so requesting <paramref name="quantiles"/> throws.
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        RejectQuantiles(quantiles);
         return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData);
     }
 

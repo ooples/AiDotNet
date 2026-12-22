@@ -122,7 +122,8 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         SetTrainingMode(true);
         try
         {
-            Core.Train(values, random, System.Threading.CancellationToken.None, stopAtCancellation: false);
+            Core.Train(values, random, System.Threading.CancellationToken.None, stopAtCancellation: false,
+                prepare: RemovesTrend ? WithoutTrend : null);
         }
         finally
         {
@@ -188,6 +189,83 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     // Each forecast draws from a sampler seeded by Options.Seed, so the same call returns the same forecast.
     private Random Sampler() => RandomHelper.CreateSeededRandom((_options!.Seed ?? 42) + 7);
 
+    private bool RemovesTrend => (_options?.Trend ?? AutoRegressiveTrend.None) != AutoRegressiveTrend.None;
+
+    // The slope per step of the trend Options.Trend finds in the values of a context the model reads.
+    private double Slope(double[] context)
+    {
+        if (!RemovesTrend || _options is null) return 0.0;
+        int start = Math.Max(0, context.Length - Core.Settings.ContextLength);
+        var read = Interpolated(context.Skip(start).ToArray());
+        if (read.Length < 3) return 0.0;
+        int period = _options.Trend == AutoRegressiveTrend.Auto ? ArimaEstimation.DetectSeasonalPeriod(read) : 0;
+        return ArimaEstimation.ChooseBaseline(read, _options.Trend, period, arOrder: 1).Slope;
+    }
+
+    // The values with each missing one (NaN) on the line between its observed neighbours; empty when all are missing.
+    private static double[] Interpolated(double[] values)
+    {
+        int[] seen = Enumerable.Range(0, values.Length).Where(i => !double.IsNaN(values[i])).ToArray();
+        if (seen.Length == 0) return Array.Empty<double>();
+        if (seen.Length == values.Length) return values;
+        var filled = new double[values.Length];
+        for (int i = 0, next = 0; i < values.Length; i++)
+        {
+            while (next < seen.Length && seen[next] < i) next++;
+            int after = seen[Math.Min(next, seen.Length - 1)], before = seen[Math.Max(0, next < seen.Length && seen[next] == i ? next : next - 1)];
+            double share = after == before ? 0.0 : (double)(i - before) / (after - before);
+            filled[i] = values[before] + share * (values[after] - values[before]);
+        }
+        return filled;
+    }
+
+    // The values less slope * time, where the first value's time is given and a context's last value has time 0.
+    private static double[] WithoutTrend(double[] values, double slope, int firstTime)
+        => slope == 0.0 ? values : values.Select((value, i) => value - slope * (firstTime + i)).ToArray();
+
+    // A training window without the trend of its context; the future's values play no part in the fit.
+    private (double[] Context, double[] Future) WithoutTrend(double[] context, double[] future)
+    {
+        double slope = Slope(context);
+        return (WithoutTrend(context, slope, 1 - context.Length), WithoutTrend(future, slope, 1));
+    }
+
+    // The sampled paths after a context: sampled without its trend, which is then put back.
+    private double[][] SamplePaths(double[] context, int steps)
+    {
+        double slope = Slope(context);
+        var paths = Core.SamplePaths(WithoutTrend(context, slope, 1 - context.Length), steps, Sampler());
+        return slope == 0.0 ? paths : paths.Select(path => WithoutTrend(path, -slope, 1)).ToArray();
+    }
+
+    private double[][] SamplePaths(Vector<T> history, int steps)
+    {
+        if (history is null) throw new ArgumentNullException(nameof(history));
+        if (history.Length == 0) throw new ArgumentException("Chronos needs at least one observed value to forecast from.", nameof(history));
+        if (steps < 1) throw new ArgumentOutOfRangeException(nameof(steps), "The number of steps must be positive.");
+        return InInferenceMode(() => SamplePaths(ArimaEstimation.ToDoubles(history), steps));
+    }
+
+    /// <summary>
+    /// The NumSamples sample paths of the <paramref name="steps"/> values after <paramref name="history"/> (the
+    /// official pipeline's <c>predict</c>), one row per sample.
+    /// </summary>
+    public Matrix<T> SampleForecasts(Vector<T> history, int steps)
+        => new(SamplePaths(history, steps).Select(path => (IEnumerable<T>)ArimaEstimation.ToVector<T>(path).ToArray()));
+
+    /// <summary>
+    /// The given quantiles of the sample paths at each of the <paramref name="steps"/> steps after
+    /// <paramref name="history"/> (torch.quantile's linear interpolation, as the official <c>predict_quantiles</c>).
+    /// </summary>
+    public Dictionary<double, Vector<T>> ForecastWithQuantiles(Vector<T> history, double[] quantiles, int steps)
+    {
+        if (quantiles is null || quantiles.Length == 0) throw new ArgumentException("Give at least one quantile.", nameof(quantiles));
+        if (quantiles.Any(q => !(q >= 0 && q <= 1))) throw new ArgumentOutOfRangeException(nameof(quantiles), "Quantiles must be in [0, 1].");
+        var paths = SamplePaths(history, steps);
+        return quantiles.Distinct().ToDictionary(q => q, q => ArimaEstimation.ToVector<T>(
+            Enumerable.Range(0, steps).Select(h => ChronosT5<T>.Quantile(paths.Select(path => path[h]), q)).ToArray()));
+    }
+
     private double[][] Rows(Tensor<T> values, string name)
     {
         var data = values.ToArray();
@@ -221,7 +299,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var result = new double[contexts.Length][];
         for (int r = 0; r < contexts.Length; r++)
         {
-            var paths = Core.SamplePaths(contexts[r], steps, Sampler());
+            var paths = SamplePaths(contexts[r], steps);
             result[r] = new double[steps];
             for (int h = 0; h < steps; h++) result[r][h] = ChronosT5<T>.Median(paths.Select(p => p[h]));
         }
@@ -243,7 +321,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var result = new double[contexts.Length][];
         for (int r = 0; r < contexts.Length; r++)
         {
-            var paths = Core.SamplePaths(contexts[r], steps, Sampler());
+            var paths = SamplePaths(contexts[r], steps);
             result[r] = new double[quantiles.Length * steps];
             for (int q = 0; q < quantiles.Length; q++)
                 for (int h = 0; h < steps; h++)
@@ -273,7 +351,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         if (series is null) throw new ArgumentNullException(nameof(series));
         var rows = Rows(series, nameof(series));
         if (rows.Length != 1) throw new ArgumentException("Embed reads one series.", nameof(series));
-        var (ids, mask, _) = Core.Tokenizer.Context(rows[0]);
+        var (ids, mask, _) = Core.Tokenizer.Context(WithoutTrend(rows[0], Slope(rows[0]), -rows[0].Length + 1));
         var tokens = new Tensor<T>(new[] { ids.Length });
         for (int i = 0; i < ids.Length; i++) tokens[i] = NumOps.FromDouble(ids[i]);
         return Core.Network.Encode(tokens, IsTrainingMode, TrainingRandom, mask);
@@ -313,7 +391,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
             throw new ArgumentException(
                 $"Chronos trains on the PredictionLength ({Core.Settings.PredictionLength}) values after each context; got {futures[0].Length}.",
                 nameof(target));
-        return contexts.Zip(futures, (c, f) => (c, f)).ToList();
+        return contexts.Zip(futures, (c, f) => WithoutTrend(c, f)).ToList();
     }
 
     /// <summary>Chronos trains on a supervised objective: the token cross-entropy of a context's future.</summary>
