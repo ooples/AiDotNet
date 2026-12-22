@@ -212,6 +212,11 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     private bool _useRevIN;
 
     /// <summary>
+    /// Whether the head outputs a negative binomial distribution instead of point forecasts.
+    /// </summary>
+    private bool _useNegativeBinomialOutput;
+
+    /// <summary>
     /// Dropout rate.
     /// </summary>
     private double _dropout;
@@ -317,7 +322,9 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         _numBlocks = opts.NumBlocks;
         _feedForwardExpansion = opts.FeedForwardExpansion;
         _featuresFirst = opts.FeaturesFirst;
-        _useRevIN = opts.UseRevIN;
+        _useNegativeBinomialOutput = opts.UseNegativeBinomialOutput;
+        // The count distribution scales by the series mean instead: RevIN's shift would leave the counts' support.
+        _useRevIN = opts.UseRevIN && !_useNegativeBinomialOutput;
         _dropout = opts.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -365,7 +372,9 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         _numBlocks = opts.NumBlocks;
         _feedForwardExpansion = opts.FeedForwardExpansion;
         _featuresFirst = opts.FeaturesFirst;
-        _useRevIN = opts.UseRevIN;
+        _useNegativeBinomialOutput = opts.UseNegativeBinomialOutput;
+        // The count distribution scales by the series mean instead: RevIN's shift would leave the counts' support.
+        _useRevIN = opts.UseRevIN && !_useNegativeBinomialOutput;
         _dropout = opts.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -406,7 +415,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTSMixerLayers(
                 _sequenceLength,
                 _predictionHorizon,
-                _numFeatures,
+                _useNegativeBinomialOutput ? 2 * _numFeatures : _numFeatures,
                 _hiddenDim,
                 _numBlocks,
                 _feedForwardExpansion,
@@ -548,6 +557,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
                 ["NumBlocks"] = _numBlocks,
                 ["FeaturesFirst"] = _featuresFirst,
                 ["UseRevIN"] = _useRevIN,
+                ["UseNegativeBinomialOutput"] = _useNegativeBinomialOutput,
                 ["UseNativeMode"] = _useNativeMode
             }
         };
@@ -585,8 +595,14 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// Generates forecasts for the given historical data.
     /// </summary>
     /// <param name="historicalData">Historical time series data.</param>
-    /// <param name="quantiles">Optional quantile levels for probabilistic forecasting.</param>
-    /// <returns>Forecasted values.</returns>
+    /// <param name="quantiles">
+    /// Optional quantile levels. They need <c>TSMixerOptions.UseNegativeBinomialOutput</c>.
+    /// </param>
+    /// <returns>
+    /// [batch, horizon, features], or with quantiles [batch, horizon, features x levels] with the levels of one feature
+    /// next to each other.
+    /// </returns>
+    /// <exception cref="NotSupportedException">Quantiles were requested from a point forecast model.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This is the main method for making predictions.
@@ -595,6 +611,9 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (quantiles is { Length: > 0 })
+            return ForecastCountQuantiles(historicalData, quantiles);
+
         // The native forward applies RevIN itself (normalize in, de-normalize out). Wrapping it again normalized twice:
         // the inner pass overwrote the stored statistics with those of the already-normalized input, so the outer
         // de-normalization restored the wrong scale. Only the ONNX graph needs RevIN around it here.
@@ -749,9 +768,20 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
+        if (_useNegativeBinomialOutput)
+            return CountDistribution(input).Mean;
+
         // Apply RevIN if enabled
         var normalized = _useRevIN ? ApplyRevIN(input, normalize: true) : input;
+        var output = RunNetwork(normalized);
+        return _useRevIN ? ApplyRevIN(output, normalize: false) : output;
+    }
 
+    /// <summary>
+    /// The mixer network on input already scaled: [batch, lookback, features] to [batch, horizon, head width].
+    /// </summary>
+    private Tensor<T> RunNetwork(Tensor<T> normalized)
+    {
         // Input projection - transforms features from numFeatures to hiddenDim
         // If _inputProjection is null but we have layers, use Layers[0] as fallback
         Tensor<T> current;
@@ -828,13 +858,106 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // Output projection hidden -> features at each forecast step: [batch, H, features].
         current = _outputProjection.Forward(current);
 
-        // Apply RevIN de-normalization if enabled
-        if (_useRevIN)
+        return current;
+    }
+
+    /// <summary>
+    /// The negative binomial forecast distribution of each step and feature, [batch, horizon, features]: its mean and its
+    /// dispersion alpha (variance mean + alpha x mean^2).
+    /// </summary>
+    /// <remarks>
+    /// Chen et al. 2023 name the distribution and the scaling by each series' mean but not the parameter mapping. It is
+    /// DeepAR's (Salinas et al. 2020, Section 3.3), which the paper builds on: mean = scale x softplus(first output) and
+    /// alpha = softplus(second output) / sqrt(scale). A series whose window is all zeros keeps the scale 1.
+    /// </remarks>
+    private (Tensor<T> Mean, Tensor<T> Dispersion) CountDistribution(Tensor<T> input)
+    {
+        var window = input.Rank == 2 ? Engine.Reshape(input.Contiguous(), new[] { 1, input.Shape[0], input.Shape[1] }) : input;
+        if (window.Rank != 3 || window.Shape[2] != _numFeatures)
+            throw new ArgumentException(
+                $"TSMixer expects [batch, time, {_numFeatures}] input, got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+
+        Tensor<T> scale;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            current = ApplyRevIN(current, normalize: false);
+            var mean = Engine.ReduceMean(Engine.TensorAbs(window), new[] { 1 }, keepDims: true);          // [B, 1, F]
+            scale = Engine.TensorWhere(
+                Engine.TensorGreaterThan(mean, NumOps.FromDouble(1e-10)), mean, Engine.TensorFullLike(mean, NumOps.One));
         }
 
-        return current;
+        var head = RunNetwork(Engine.TensorDivide(window, Engine.TensorBroadcastTo(scale, window.Shape.ToArray())));
+        if (head.Rank != 3 || head.Shape[2] != 2 * _numFeatures)
+            throw new InvalidOperationException(
+                $"TSMixer's negative binomial output needs {2 * _numFeatures} values per step (two per feature), but its output "
+                + $"projection gives [{string.Join(", ", head.Shape.ToArray())}].");
+        var grid = new[] { head.Shape[0], head.Shape[1], _numFeatures };
+        var scales = Engine.TensorBroadcastTo(scale, grid);
+        var rawMean = Engine.TensorNarrow(head, 2, 0, _numFeatures).Contiguous();
+        var rawDispersion = Engine.TensorNarrow(head, 2, _numFeatures, _numFeatures).Contiguous();
+        return (
+            Engine.TensorMultiply(ForecastQuantiles<T>.PositiveScale(rawMean), scales),
+            Engine.TensorDivide(ForecastQuantiles<T>.PositiveScale(rawDispersion), Engine.TensorSqrt(scales)));
+    }
+
+    /// <summary>The exact quantiles of the negative binomial forecast, [batch, horizon, features x levels].</summary>
+    private Tensor<T> ForecastCountQuantiles(Tensor<T> input, double[] quantiles)
+    {
+        ForecastQuantiles<T>.ValidateLevels(quantiles);
+        if (!_useNativeMode)
+            throw new NotSupportedException(
+                "TSMixer does not support quantile forecasting from an ONNX graph, which holds the point forecast only. "
+                + "Pass null for a point forecast, or use the native model.");
+        if (!_useNegativeBinomialOutput)
+            throw new NotSupportedException(
+                "TSMixer does not support quantile forecasting with a point forecast output. For count data, set "
+                + "TSMixerOptions.UseNegativeBinomialOutput to true and train the model again. Pass null for a point forecast.");
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var (mean, dispersion) = CountDistribution(input);
+        var (totalCount, logits) = NegativeBinomialForecast<T>.FromMeanAndDispersion(mean, dispersion);
+        var values = NegativeBinomialForecast<T>.Quantiles(totalCount, logits, quantiles);                 // [B, H, F, Q]
+        return Engine.Reshape(values, new[] { mean.Shape[0], mean.Shape[1], _numFeatures * quantiles.Length });
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// With <c>UseNegativeBinomialOutput</c>, the mean negative log-likelihood of the target counts (Chen et al. 2023,
+    /// Section 5.2). Otherwise the configured loss of the point forecast.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode || !_useNegativeBinomialOutput)
+            return null;
+        RequireCounts(target);
+        return new[] { new Training.TrainingObjective<T>(new[] { input, target }, data => CountLoss(data[0], data[1])) };
+    }
+
+    private Tensor<T> CountLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var (mean, dispersion) = CountDistribution(input);
+        if (target.Length != mean.Length)
+            throw new ArgumentException(
+                $"The target holds {target.Length} values, but the forecast [{string.Join(", ", mean.Shape.ToArray())}] holds {mean.Length}.",
+                nameof(target));
+        var (totalCount, logits) = NegativeBinomialForecast<T>.FromMeanAndDispersion(mean, dispersion);
+        var logProbability = ForecastQuantiles<T>.NegativeBinomialLogProbability(
+            Engine.Reshape(target.Contiguous(), mean.Shape.ToArray()), totalCount, logits);
+        return Engine.TensorNegate(Engine.TensorDivideScalar(
+            Engine.ReduceSum(logProbability, null, keepDims: false), NumOps.FromDouble(mean.Length)));
+    }
+
+    /// <summary>Refuses targets that are not whole numbers of at least 0, which the negative binomial cannot produce.</summary>
+    private void RequireCounts(Tensor<T> target)
+    {
+        if (target.Length == 0) return;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var values = target.Contiguous();
+        bool negative = NumOps.LessThan(Engine.TensorMinValue(values), NumOps.Zero);
+        var distance = Engine.TensorAbs(Engine.TensorSubtract(values, Engine.TensorFloor(values)));
+        if (negative || NumOps.GreaterThan(Engine.TensorSum(distance), NumOps.Zero))
+            throw new ArgumentException(
+                "TSMixer with UseNegativeBinomialOutput is trained on counts: every target must be a whole number of at "
+                + "least 0. Turn the option off for other data, and do not normalize the targets.", nameof(target));
     }
 
     /// <summary>

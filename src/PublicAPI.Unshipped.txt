@@ -30059,3 +30059,22 @@ override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.OpenVocabulary.OpenVocabSAM<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 override AiDotNet.NeuralNetworks.Layers.LearnedConstantInputLayer<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+AiDotNet.Models.Options.TSMixerOptions<T>.UseNegativeBinomialOutput.get -> bool
+AiDotNet.Models.Options.TSMixerOptions<T>.UseNegativeBinomialOutput.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawLevels.get -> int
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawLevels.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.NumSamples.get -> int
+AiDotNet.Models.Options.WaveNetOptions<T>.NumSamples.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawScaling.get -> AiDotNet.Enums.MuLawScaling
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawScaling.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawScalingRange.get -> double
+AiDotNet.Models.Options.WaveNetOptions<T>.MuLawScalingRange.set -> void
+AiDotNet.Enums.MuLawScaling
+AiDotNet.Enums.MuLawScaling.StandardDeviation = 0 -> AiDotNet.Enums.MuLawScaling
+AiDotNet.Enums.MuLawScaling.MaximumAbsolute = 1 -> AiDotNet.Enums.MuLawScaling
+AiDotNet.Enums.MuLawScaling.None = 2 -> AiDotNet.Enums.MuLawScaling
+override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
