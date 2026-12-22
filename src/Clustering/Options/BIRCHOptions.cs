@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -43,6 +44,7 @@ public class BIRCHOptions<T> : ClusteringOptions<T>
     /// Larger threshold creates fewer clusters (looser groups).
     /// </para>
     /// </remarks>
+    [PaperDefault(0.5, Source = "scikit-learn 1.10.0, Birch: threshold=0.5")]
     public double Threshold { get; set; } = 0.5;
 
     /// <summary>
@@ -55,29 +57,26 @@ public class BIRCHOptions<T> : ClusteringOptions<T>
     /// fewer levels but more comparisons per node.
     /// </para>
     /// </remarks>
+    [PaperDefault(50, Source = "scikit-learn 1.10.0, Birch: branching_factor=50")]
     public int BranchingFactor { get; set; } = 50;
 
     /// <summary>
     /// Gets or sets the target number of clusters.
     /// </summary>
-    /// <value>Number of clusters, or null for automatic.</value>
+    /// <value>Number of clusters, or null to keep every subcluster. Default is 3.</value>
     /// <remarks>
     /// <para>
-    /// If specified, a global clustering step is performed on the
-    /// leaf entries. If null, each leaf entry becomes a cluster.
+    /// Ward linkage joins the subclusters of the tree into this many clusters. With null, or when the tree has fewer
+    /// subclusters, each subcluster is a cluster; a smaller <see cref="Threshold"/> gives more of them.
     /// </para>
     /// </remarks>
-    public int? NumClusters { get; set; }
+    [PaperDefault(3, Source = "scikit-learn 1.10.0, Birch: n_clusters=3")]
+    public int? NumClusters { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets whether to compute cluster labels.
     /// </summary>
-    /// <value>True to compute labels. Default is true.</value>
+    /// <value>True to compute labels. Default is true. With false, <c>Labels</c> stays null and fitting is faster.</value>
+    [PaperDefault(true, Source = "scikit-learn 1.10.0, Birch: compute_labels=True")]
     public bool ComputeLabels { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets whether to copy the input data.
-    /// </summary>
-    /// <value>True to copy data. Default is true.</value>
-    public bool Copy { get; set; } = true;
 }

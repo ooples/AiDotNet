@@ -30523,3 +30523,13 @@ AiDotNet.Clustering.Options.SpectralOptions<T>.EigenTolerance.get -> double?
 AiDotNet.Clustering.Options.SpectralOptions<T>.EigenTolerance.set -> void
 AiDotNet.Clustering.Options.SpectralAssignment.ClusterQR = 2 -> AiDotNet.Clustering.Options.SpectralAssignment
 AiDotNet.Clustering.Options.AffinityType.PrecomputedNearestNeighbors = 5 -> AiDotNet.Clustering.Options.AffinityType
+AiDotNet.Clustering.Hierarchical.BIRCH<T>.PartialFit(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> void
+override AiDotNet.Clustering.Hierarchical.BIRCH<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.CFNode(int branchingFactor, T threshold, bool isLeaf) -> void
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.Children.get -> System.Collections.Generic.List<AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode!>!
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.Entries.get -> System.Collections.Generic.List<AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFEntry!>!
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.IsLeaf.get -> bool
+*REMOVED*AiDotNet.Clustering.Hierarchical.BIRCH<T>.CFNode.IsLeaf.set -> void
+*REMOVED*AiDotNet.Clustering.Options.BIRCHOptions<T>.Copy.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.BIRCHOptions<T>.Copy.set -> void

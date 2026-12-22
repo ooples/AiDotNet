@@ -72,6 +72,8 @@ public partial class BIRCH<T> : ClusteringBase<T>
     private List<CFEntry>? _leafEntries;
     private Matrix<T>? _subclusterCenters;
     private int[]? _subclusterLabels;
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState as arrays
+    private CfTree? _tree;
 
     /// <summary>
     /// Initializes a new BIRCH instance.
@@ -89,8 +91,6 @@ public partial class BIRCH<T> : ClusteringBase<T>
     public IReadOnlyList<CFEntry>? LeafEntries => _leafEntries?.AsReadOnly();
 
     /// <inheritdoc />
-
-    /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
         var newInstance = (BIRCH<T>)CreateNewInstance();
@@ -99,51 +99,88 @@ public partial class BIRCH<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareObject<CfTree.State>(
+            "BIRCH._tree", () => _tree?.ToState(),
+            saved => _tree = saved is null ? null : CfTree.FromState(saved));
+    }
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        NumFeatures = d;
-        if (_options.BranchingFactor < 2)
+        _tree = null;
+        Insert(x);
+    }
+
+    /// <summary>
+    /// Adds rows to the tree and repeats the global clustering step. The first call starts the tree.
+    /// </summary>
+    /// <param name="x">The new rows, with the same columns as before.</param>
+    /// <remarks>
+    /// <para>
+    /// Calls with parts of the data give the same tree as one call to Train with all of it in the same order. The labels are
+    /// those of the new rows, and cluster numbers can change from call to call. Same as scikit-learn's <c>partial_fit</c>.
+    /// </para>
+    /// <para><b>For Beginners:</b> Use this when the data arrives in pieces or does not fit in memory: call it once per
+    /// piece. The model can predict after each call.
+    /// </para>
+    /// </remarks>
+    public void PartialFit(Matrix<T> x)
+    {
+        if (IsTrained && _tree is null)
         {
-            throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
+            throw new InvalidOperationException(
+                "This model was saved by a release that left out the tree, so training cannot continue. Call Train with all rows.");
         }
 
-        // Build the CF tree point by point (Zhang et al. 1996, as scikit-learn's Birch builds it): a point joins the
-        // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
-        // farthest subclusters, and a split propagates up to the root
-        var tree = new CfTree(_options.Threshold, _options.BranchingFactor, d);
-        var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
-        for (int i = 0; i < n; i++)
+        x = _tree is null ? TrainingColumns(x) : SelectedColumns(x);
+        if (_tree is not null && x.Columns != NumFeatures)
         {
-            var point = new double[d];
-            Array.Copy(rows, i * d, point, 0, d);
-            tree.Insert(point);
+            throw new ArgumentException($"The tree has {NumFeatures} columns, the new rows {x.Columns}.", nameof(x));
         }
+
+        Insert(x);
+    }
+
+    // Builds the CF tree row by row (Zhang et al. 1996), as scikit-learn's Birch does: a row joins the closest leaf
+    // subcluster when the merged radius stays within Threshold, a full node splits around its two farthest subclusters,
+    // and a split propagates up to the root.
+    private void Insert(Matrix<T> x)
+    {
+        int n = x.Rows, d = x.Columns;
+        ValidateFit(n);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
+        NumFeatures = d;
+        var tree = _tree ??= new CfTree(_options.Threshold, _options.BranchingFactor, d);
+        for (int i = 0; i < n; i++) tree.Insert(new ArraySegment<double>(rows, i * d, d).ToArray());
 
         // Leaf subclusters, leaf by leaf from the left
         var leaves = tree.LeafSubclusters();
         int count = leaves.Count;
-        var linearSums = new Tensor<double>(leaves.SelectMany(s => s.LinearSum).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
-        var squaredSums = new Tensor<double>(leaves.Select(s => s.SquaredSum).ToArray(), new[] { count }).Cast<T>().ToArray();
+        var linearSums = HostDoubles.ToMatrix<T>(leaves.SelectMany(leaf => leaf.LinearSum).ToArray(), count, d);
+        var squaredSums = HostDoubles.ToVector<T>(leaves.Select(leaf => leaf.SquaredSum).ToArray());
         _leafEntries = Enumerable.Range(0, count)
             .Select(i => new CFEntry(leaves[i].Count, linearSums.GetRow(i).ToArray(), squaredSums[i]))
             .ToList();
-        _subclusterCenters = new Tensor<double>(leaves.SelectMany(s => s.Centroid).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
+        _subclusterCenters = HostDoubles.ToMatrix<T>(leaves.SelectMany(leaf => leaf.Centroid).ToArray(), count, d);
 
         // Global step: Ward agglomeration of the subcluster centroids into NumClusters (scikit-learn's default global
-        // clusterer); with no NumClusters, or fewer subclusters than that, every subcluster is a cluster
-        if (_options.NumClusters.HasValue && _options.NumClusters.Value <= count && count > 0)
+        // clusterer). With no NumClusters, or fewer subclusters than that, every subcluster is a cluster.
+        if (_options.NumClusters is { } clusters && clusters <= count)
         {
             var global = new AgglomerativeClustering<T>(new HierarchicalOptions<T>
             {
-                NumClusters = _options.NumClusters.Value,
+                NumClusters = clusters,
                 Linkage = LinkageMethod.Ward
             });
             global.Train(_subclusterCenters, new Vector<T>(count));
-            _subclusterLabels = ClusteringTensorOps.ToIntArray(global.Labels ?? new Vector<T>(count));
-            NumClusters = _options.NumClusters.Value;
+            _subclusterLabels = ClusteringTensorOps.ToIntArray(
+                global.Labels ?? throw new InvalidOperationException("The global clustering gave no labels."));
+            NumClusters = clusters;
         }
         else
         {
@@ -151,221 +188,35 @@ public partial class BIRCH<T> : ClusteringBase<T>
             NumClusters = count;
         }
 
-        // Cluster centers: the point-weighted mean of each cluster's subcluster centroids
-        var sizes = ClusteringTensorOps.FromIntArray<T>(leaves.Select(s => s.Count).ToArray());
-        var members = Engine.TensorTranspose(ClusteringTensorOps.OneHotRows<T>(_subclusterLabels, NumClusters));
-        var sums = Engine.TensorMatMul(members, Tensor<T>.FromMatrix(linearSums)).ToMatrix();
-        var counts = Engine.TensorMatMul(members, Tensor<T>.FromVector(sizes, new[] { count, 1 })).ToVector();
-        ClusterCenters = ClusteringTensorOps.RowsWherePositive(
-            counts, ClusteringTensorOps.DivideRows(sums, counts), new Matrix<T>(NumClusters, d));
+        // Cluster centers: the mean of each cluster's rows
+        var centers = new double[NumClusters * d];
+        var sizes = new double[NumClusters];
+        for (int i = 0; i < count; i++)
+        {
+            int cluster = _subclusterLabels[i];
+            sizes[cluster] += leaves[i].Count;
+            for (int c = 0; c < d; c++) centers[cluster * d + c] += leaves[i].LinearSum[c];
+        }
+
+        for (int at = 0; at < centers.Length; at++) centers[at] /= sizes[at / d];
+        ClusterCenters = HostDoubles.ToMatrix<T>(centers, NumClusters, d);
 
         IsTrained = true;
-        Labels = _options.ComputeLabels ? Predict(x) : new Vector<T>(n);
+        Labels = _options.ComputeLabels ? NearestSubclusterLabels(x) : null;
     }
 
-    /// <summary>A subcluster of the CF tree: its point count, linear sum and squared sum, and its child node.</summary>
-    private sealed class Subcluster
+    private void ValidateFit(int rows)
     {
-        public Subcluster(int d)
+        if (rows == 0) throw new ArgumentException("BIRCH needs at least one row.");
+        if (_options.BranchingFactor < 2)
         {
-            LinearSum = new double[d];
-            Centroid = new double[d];
+            throw new ArgumentException($"BranchingFactor must be at least 2, not {_options.BranchingFactor}.");
         }
 
-        public Subcluster(double[] point)
+        if (!(_options.Threshold > 0)) throw new ArgumentException($"Threshold must be above zero, not {_options.Threshold}.");
+        if (_options.NumClusters is < 1)
         {
-            Count = 1;
-            LinearSum = (double[])point.Clone();
-            Centroid = (double[])point.Clone();
-            SquaredSum = SquaredNorm = Dot(point, point);
-        }
-
-        public int Count { get; private set; }
-
-        public double[] LinearSum { get; private set; }
-
-        public double SquaredSum { get; private set; }
-
-        public double[] Centroid { get; private set; }
-
-        public double SquaredNorm { get; private set; }
-
-        public CfNode? Child { get; set; }
-
-        public void Update(Subcluster other)
-        {
-            Count += other.Count;
-            for (int j = 0; j < LinearSum.Length; j++) LinearSum[j] += other.LinearSum[j];
-            SquaredSum += other.SquaredSum;
-            Centroid = LinearSum.Select(v => v / Count).ToArray();
-            SquaredNorm = Dot(Centroid, Centroid);
-        }
-
-        /// <summary>Absorbs <paramref name="nominee"/> when the merged radius is at most the threshold.</summary>
-        public bool TryMerge(Subcluster nominee, double threshold)
-        {
-            double squaredSum = SquaredSum + nominee.SquaredSum;
-            var linearSum = LinearSum.Zip(nominee.LinearSum, (a, b) => a + b).ToArray();
-            int count = Count + nominee.Count;
-            var centroid = linearSum.Select(v => (1.0 / count) * v).ToArray();
-            double squaredNorm = Dot(centroid, centroid);
-            if (squaredSum / count - squaredNorm > threshold * threshold) return false;
-
-            (Count, LinearSum, SquaredSum, Centroid, SquaredNorm) = (count, linearSum, squaredSum, centroid, squaredNorm);
-            return true;
-        }
-
-        public static double Dot(double[] a, double[] b)
-        {
-            double sum = 0;
-            for (int j = 0; j < a.Length; j++) sum += a[j] * b[j];
-            return sum;
-        }
-    }
-
-    /// <summary>A CF-tree node; leaves are chained left to right.</summary>
-    private sealed class CfNode
-    {
-        public CfNode(bool isLeaf) => IsLeaf = isLeaf;
-
-        public bool IsLeaf { get; }
-
-        public List<Subcluster> Subclusters { get; } = new List<Subcluster>();
-
-        public CfNode? PreviousLeaf { get; set; }
-
-        public CfNode? NextLeaf { get; set; }
-    }
-
-    /// <summary>The CF tree of scikit-learn's Birch (insert_cf_subcluster and _split_node).</summary>
-    private sealed class CfTree
-    {
-        private readonly double _threshold;
-        private readonly int _branchingFactor;
-        private readonly int _d;
-        private readonly CfNode _dummyLeaf = new CfNode(true);
-        private CfNode _root = new CfNode(true);
-
-        public CfTree(double threshold, int branchingFactor, int d)
-        {
-            _threshold = threshold;
-            _branchingFactor = branchingFactor;
-            _d = d;
-            _dummyLeaf.NextLeaf = _root;
-            _root.PreviousLeaf = _dummyLeaf;
-        }
-
-        public void Insert(double[] point)
-        {
-            if (!InsertInto(_root, new Subcluster(point))) return;
-
-            var (first, second) = Split(_root);
-            _root = new CfNode(false);
-            _root.Subclusters.Add(first);
-            _root.Subclusters.Add(second);
-        }
-
-        public List<Subcluster> LeafSubclusters()
-        {
-            var result = new List<Subcluster>();
-            for (var leaf = _dummyLeaf.NextLeaf; leaf is not null; leaf = leaf.NextLeaf) result.AddRange(leaf.Subclusters);
-            return result;
-        }
-
-        /// <summary>Inserts the subcluster under <paramref name="node"/>; true when the node now needs splitting.</summary>
-        private bool InsertInto(CfNode node, Subcluster subcluster)
-        {
-            if (node.Subclusters.Count == 0)
-            {
-                node.Subclusters.Add(subcluster);
-                return false;
-            }
-
-            // Closest subcluster by |c|^2 - 2 c.x (first on ties)
-            int closest = 0;
-            double best = double.PositiveInfinity;
-            for (int i = 0; i < node.Subclusters.Count; i++)
-            {
-                var candidate = node.Subclusters[i];
-                double score = -2.0 * Subcluster.Dot(candidate.Centroid, subcluster.Centroid) + candidate.SquaredNorm;
-                if (score < best)
-                {
-                    best = score;
-                    closest = i;
-                }
-            }
-
-            var target = node.Subclusters[closest];
-            if (target.Child is not null)
-            {
-                if (!InsertInto(target.Child, subcluster))
-                {
-                    target.Update(subcluster);
-                    return false;
-                }
-
-                var (first, second) = Split(target.Child);
-                node.Subclusters[closest] = first;
-                node.Subclusters.Add(second);
-                return node.Subclusters.Count > _branchingFactor;
-            }
-
-            if (target.TryMerge(subcluster, _threshold)) return false;
-
-            node.Subclusters.Add(subcluster);
-            return node.Subclusters.Count > _branchingFactor;
-        }
-
-        /// <summary>
-        /// Splits a node around its two farthest subclusters: each subcluster goes to the seed it is strictly closer
-        /// to the first seed than to the second, otherwise to the second.
-        /// </summary>
-        private (Subcluster First, Subcluster Second) Split(CfNode node)
-        {
-            var first = new Subcluster(_d) { Child = new CfNode(node.IsLeaf) };
-            var second = new Subcluster(_d) { Child = new CfNode(node.IsLeaf) };
-            var firstNode = first.Child;
-            var secondNode = second.Child;
-            if (node.IsLeaf)
-            {
-                if (node.PreviousLeaf is not null) node.PreviousLeaf.NextLeaf = firstNode;
-                firstNode.PreviousLeaf = node.PreviousLeaf;
-                firstNode.NextLeaf = secondNode;
-                secondNode.PreviousLeaf = firstNode;
-                secondNode.NextLeaf = node.NextLeaf;
-                if (node.NextLeaf is not null) node.NextLeaf.PreviousLeaf = secondNode;
-            }
-
-            // Squared distances |a|^2 + |b|^2 - 2 a.b, clipped at zero with a zero diagonal (first maximum, row-major)
-            int count = node.Subclusters.Count;
-            var distance = new double[count, count];
-            int seedA = 0, seedB = 0;
-            double farthest = double.NegativeInfinity;
-            for (int i = 0; i < count; i++)
-            {
-                for (int j = 0; j < count; j++)
-                {
-                    var a = node.Subclusters[i];
-                    var b = node.Subclusters[j];
-                    double value = i == j ? 0.0 : Math.Max(0.0, a.SquaredNorm - 2.0 * Subcluster.Dot(a.Centroid, b.Centroid) + b.SquaredNorm);
-                    distance[i, j] = value;
-                    if (value > farthest)
-                    {
-                        farthest = value;
-                        seedA = i;
-                        seedB = j;
-                    }
-                }
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                bool toFirst = i == seedA || distance[seedA, i] < distance[seedB, i];
-                (toFirst ? firstNode : secondNode).Subclusters.Add(node.Subclusters[i]);
-                (toFirst ? first : second).Update(node.Subclusters[i]);
-            }
-
-            return (first, second);
+            throw new ArgumentException($"NumClusters must be at least 1 or null, not {_options.NumClusters}.");
         }
     }
 
@@ -374,23 +225,25 @@ public partial class BIRCH<T> : ClusteringBase<T>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
+        return NearestSubclusterLabels(x);
+    }
 
-        var centers = _subclusterCenters;
-        var labels = _subclusterLabels;
-        if (centers is null || labels is null || centers.Rows == 0)
+    private Vector<T> NearestSubclusterLabels(Matrix<T> x)
+    {
+        if (_subclusterCenters is not { } centers || _subclusterLabels is not { } labels)
         {
-            return new Vector<T>(x.Rows);
+            throw new InvalidOperationException("The model has no subclusters. Train it first.");
         }
 
         var nearest = ClusteringTensorOps.NearestCenters(_options.DistanceMetric ?? new EuclideanDistance<T>(), x, centers);
-        return ClusteringTensorOps.FromIntArray<T>(nearest.Select(s => labels[s]).ToArray());
+        return ClusteringTensorOps.FromIntArray<T>(nearest.Select(subcluster => labels[subcluster]).ToArray());
     }
 
     /// <inheritdoc />
     public override Vector<T> FitPredict(Matrix<T> x)
     {
         Train(x);
-        return Labels ?? new Vector<T>(0);
+        return Labels ?? Predict(x);
     }
 
     /// <summary>
@@ -501,40 +354,6 @@ public partial class BIRCH<T> : ClusteringBase<T>
                 T variance = NumOps.Subtract(NumOps.Divide(SS, nT), centroidNormSq);
                 return NumOps.GreaterThan(variance, NumOps.Zero) ? NumOps.Sqrt(variance) : NumOps.Zero;
             }
-        }
-    }
-
-    /// <summary>
-    /// Represents a node in the CF-tree.
-    /// </summary>
-    public class CFNode
-    {
-        /// <summary>
-        /// The entries in this node.
-        /// </summary>
-        public List<CFEntry> Entries { get; } = new List<CFEntry>();
-
-        /// <summary>
-        /// Child nodes (for non-leaf nodes).
-        /// </summary>
-        public List<CFNode> Children { get; } = new List<CFNode>();
-
-        /// <summary>
-        /// Whether this is a leaf node.
-        /// </summary>
-        public bool IsLeaf { get; set; }
-
-        private readonly int _branchingFactor;
-        private readonly T _threshold;
-
-        /// <summary>
-        /// Initializes a new CFNode.
-        /// </summary>
-        public CFNode(int branchingFactor, T threshold, bool isLeaf)
-        {
-            _branchingFactor = branchingFactor;
-            _threshold = threshold;
-            IsLeaf = isLeaf;
         }
     }
 }
