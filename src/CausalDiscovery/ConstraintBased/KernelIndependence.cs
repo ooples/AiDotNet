@@ -60,12 +60,16 @@ internal sealed class KernelIndependence : IIndependenceTest
     {
         // The test treats the first variable differently from the second, so the smaller index always comes first.
         int x = Math.Min(i, j), y = Math.Max(i, j);
+        if (IsConstant(x) || IsConstant(y)) return 1;
         var conditions = given.Take(count).OrderBy(v => v).ToArray();
         string key = $"{x},{y}|{string.Join(",", conditions)}";
         if (!_known.TryGetValue(key, out double p))
             _known[key] = p = conditions.Length == 0 ? Unconditional(x, y) : Conditional(x, y, conditions);
         return p;
     }
+
+    /// <summary>The columns are standardized, so only a constant one is 0 everywhere.</summary>
+    private bool IsConstant(int variable) => _columns[variable].All(v => v == 0);
 
     private double Unconditional(int x, int y)
     {
