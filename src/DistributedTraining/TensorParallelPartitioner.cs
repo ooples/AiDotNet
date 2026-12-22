@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -78,7 +79,8 @@ internal static class TensorParallelPartitioner<T>
         int ffnDim = blocks[0].FfnDim;
         if (!TryReadHeads(blocks[0].AttentionLayer, out int numHeads, out int numKVHeads))
         {
-            reason = "block attention is not MultiHeadAttentionLayer or GroupedQueryAttentionLayer";
+            reason = "block attention is not a plain MultiHeadAttentionLayer or GroupedQueryAttentionLayer: the shards have no " +
+                "positional encoding, sliding window, projection norm, output gate, score scale or soft-cap";
             return null;
         }
         // Read the (possibly explicit) head dimension; for a plain MHA layer it is embedDim/numHeads.
@@ -145,6 +147,8 @@ internal static class TensorParallelPartitioner<T>
             }
 
             AttnWeights(b.AttentionLayer, out var qWraw, out var kWraw, out var vWraw, out var oWraw, out var oBias);
+            (Tensor<T> Query, Tensor<T> Key, Tensor<T> Value)? projectionBiases =
+                b.AttentionLayer is GroupedQueryAttentionLayer<T> { UsesProjectionBias: true } biased ? biased.GetProjectionBiases() : null;
             var qW = TransposeToOutIn(qWraw, qDim, embedDim);       // Q: [embDim, numHeads*headDim=qDim]
             var kW = TransposeToOutIn(kWraw, kvDim, embedDim);      // K: [embDim, numKVHeads*headDim=kvDim]
             var vW = TransposeToOutIn(vWraw, kvDim, embedDim);      // V: same as K
@@ -173,9 +177,9 @@ internal static class TensorParallelPartitioner<T>
 
             perLayer[l] = new TensorParallelLayerWeights<T>
             {
-                QWeight = qW, QBias = Zeros(qDim),
-                KWeight = kW, KBias = Zeros(kvDim),
-                VWeight = vW, VBias = Zeros(kvDim),
+                QWeight = qW, QBias = projectionBiases?.Query ?? Zeros(qDim),
+                KWeight = kW, KBias = projectionBiases?.Key ?? Zeros(kvDim),
+                VWeight = vW, VBias = projectionBiases?.Value ?? Zeros(kvDim),
                 OWeight = oW, OBias = oBias,
                 UpWeight = upW, UpBias = DenseBias(b.FfnUp, ffnDim),
                 DownWeight = downW, DownBias = DenseBias(b.FfnDown, embedDim),
@@ -218,9 +222,11 @@ internal static class TensorParallelPartitioner<T>
     {
         switch (attention)
         {
-            case MultiHeadAttentionLayer<T> mha:
+            case MultiHeadAttentionLayer<T> mha when mha.PositionalEncoding == PositionalEncodingType.None:
                 numHeads = mha.HeadCount; numKVHeads = mha.HeadCount; return true;
-            case GroupedQueryAttentionLayer<T> gqa when !gqa.UsesProjectionNorm && !gqa.UseAttentionSinkFreeSigmoidGate:
+            case GroupedQueryAttentionLayer<T> gqa when !gqa.UsesProjectionNorm && !gqa.UseAttentionSinkFreeSigmoidGate
+                && gqa.PositionalEncoding == PositionalEncodingType.None && gqa.SlidingWindowSize == 0 && gqa.AttnLogitSoftcap <= 0.0
+                && Math.Abs(gqa.AttentionScale - (1.0 / Math.Sqrt(gqa.HeadDimension))) <= 1e-12 * gqa.AttentionScale:
                 numHeads = gqa.NumHeads; numKVHeads = gqa.NumKVHeads; return true;
             default:
                 numHeads = 0; numKVHeads = 0; return false;
@@ -244,7 +250,7 @@ internal static class TensorParallelPartitioner<T>
                 return;
             case GroupedQueryAttentionLayer<T> gqa:
                 qW = gqa.GetQueryWeights(); kW = gqa.GetKeyWeights(); vW = gqa.GetValueWeights(); oW = gqa.GetOutputWeights();
-                oBias = ParamTail(gqa.GetParameters(), gqa.GetOutputWeights().Shape[1]);
+                oBias = gqa.UseOutputBias ? gqa.GetOutputBias() : Zeros(gqa.GetOutputWeights().Shape[1]);
                 return;
             default:
                 throw new System.ArgumentException($"Unsupported attention type {attention.GetType().Name}.");
@@ -294,9 +300,10 @@ internal static class TensorParallelPartitioner<T>
         return t;
     }
 
-    // A DenseLayer bias is the final outDim entries of its parameter vector (after the weight matrix).
+    // A DenseLayer bias is the final outDim entries of its parameter vector (after the weight matrix); zero without one.
     private static Tensor<T> DenseBias(DenseLayer<T> dense, int outDim)
     {
+        if (!dense.UseBias) return Zeros(outDim);
         var p = dense.GetParameters();
         int start = p.Length - outDim;
         if (start < 0) return Zeros(outDim);

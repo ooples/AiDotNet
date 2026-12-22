@@ -61,6 +61,7 @@ public static class Gemma2ModelBuilder<T>
                 headDimension: explicitHeadDim ? headDim : null,
                 attnLogitSoftcap: config.AttnLogitSoftcapping ?? 0.0, useCausalMask: true);
             LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
+            LlamaModelBuilder<T>.WithoutAttentionBias(attention, config);
             if (config.QueryPreAttnScalar is { } queryScalar)
                 attention.ConfigureQueryPreAttentionScalar(queryScalar);
 

@@ -135,6 +135,10 @@ public static class LayerCloning
         {
             CopyCausalMask(source, rebuilt);
         }
+        else if (source is GroupedQueryAttentionLayer<T> sourceGrouped && clone is GroupedQueryAttentionLayer<T> cloneGrouped)
+        {
+            sourceGrouped.CopyConfigurationTo(cloneGrouped);
+        }
         else if (source is TransformerEncoderBlock<T> sourceEncoder && clone is TransformerEncoderBlock<T> cloneEncoder)
         {
             CopyCausalMask(sourceEncoder.AttentionLayer, cloneEncoder.AttentionLayer);

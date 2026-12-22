@@ -57,6 +57,7 @@ public static class CohereModelBuilder<T>
                 sequenceLength: maxPos, embeddingDimension: hidden, numHeads: numHeads, numKVHeads: numKVHeads,
                 headDimension: explicitHeadDim ? headDim : null, useCausalMask: true);
             LlamaModelBuilder<T>.ConfigureRotary(attention, config, maxPos);
+            LlamaModelBuilder<T>.WithoutAttentionBias(attention, config);
 
             var block = new CohereDecoderBlock<T>(hidden, intermediate, attention, normEps, HuggingFaceActivations.Create<T>(config.HiddenActivation));
             blocks[i] = block;
