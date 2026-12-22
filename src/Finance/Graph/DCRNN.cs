@@ -141,7 +141,6 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     private int _numEncoderLayers;
     private int _numDecoderLayers;
     private int _diffusionSteps;
-    private int _numSamples;
     private int _trainingStep;
     private Tensor<T>? _teacherForcingTarget;
     #endregion
@@ -223,16 +222,6 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     /// </summary>
     public int DiffusionSteps => _diffusionSteps;
 
-    /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
     #endregion
 
     #region Constructors
@@ -285,7 +274,6 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             _numEncoderLayers = _options.NumEncoderLayers;
             _numDecoderLayers = _options.NumDecoderLayers;
             _diffusionSteps = _options.DiffusionSteps;
-            _numSamples = _options.NumSamples;
             _trainingStep = 0;
 
             _adjacencyMatrix = adjacencyMatrix;
@@ -348,7 +336,6 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         _numEncoderLayers = _options.NumEncoderLayers;
         _numDecoderLayers = _options.NumDecoderLayers;
         _diffusionSteps = _options.DiffusionSteps;
-        _numSamples = _options.NumSamples;
         _trainingStep = 0;
 
         _adjacencyMatrix = adjacencyMatrix;
@@ -719,7 +706,6 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
                 { "NumDecoderLayers", _numDecoderLayers },
                 { "DiffusionSteps", _diffusionSteps },
                 { "FilterType", _options.FilterType },
-                { "NumSamples", _numSamples },
                 { "UseNativeMode", _useNativeMode }
             }
         };

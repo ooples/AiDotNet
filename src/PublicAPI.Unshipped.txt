@@ -30379,3 +30379,21 @@ override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.Evaluate(AiDotNet.
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.ConcatenatePredictions(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! predictions, int totalSteps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! actuals) -> System.Collections.Generic.Dictionary<string!, T>!
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.ShiftInputWithPredictions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Finance.Graph.DCRNN<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Finance.Graph.GraphWaveNet<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Finance.Graph.MTGNN<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Finance.Graph.RelationalGCN<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Finance.Graph.STGNN<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Finance.Graph.TemporalGCN<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.DCRNNOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.DCRNNOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.GraphWaveNetOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.GraphWaveNetOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.MTGNNOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.MTGNNOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.RelationalGCNOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.RelationalGCNOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.STGNNOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.STGNNOptions<T>.NumSamples.set -> void
+*REMOVED*AiDotNet.Models.Options.TemporalGCNOptions<T>.NumSamples.get -> int
+*REMOVED*AiDotNet.Models.Options.TemporalGCNOptions<T>.NumSamples.set -> void

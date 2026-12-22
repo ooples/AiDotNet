@@ -149,7 +149,6 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     private int _mixHopDepth;
     private int _temporalKernelSize;
     private int _dilationFactor;
-    private int _numSamples;
     private bool _usePredefinedGraph;
     private bool _useSubgraphSampling;
     private int _subgraphSize;
@@ -228,16 +227,6 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     public int MixHopDepth => _mixHopDepth;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
-    /// <summary>
     /// Gets the learned adaptive adjacency matrix (read-only copy).
     /// </summary>
     /// <remarks>
@@ -295,7 +284,6 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         _mixHopDepth = _options.MixHopDepth;
         _temporalKernelSize = _options.TemporalKernelSize;
         _dilationFactor = _options.DilationFactor;
-        _numSamples = _options.NumSamples;
         _usePredefinedGraph = _options.UsePredefinedGraph;
         _useSubgraphSampling = _options.UseSubgraphSampling;
         _subgraphSize = _options.SubgraphSize;
@@ -352,7 +340,6 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
         _mixHopDepth = _options.MixHopDepth;
         _temporalKernelSize = _options.TemporalKernelSize;
         _dilationFactor = _options.DilationFactor;
-        _numSamples = _options.NumSamples;
         _usePredefinedGraph = _options.UsePredefinedGraph;
         _useSubgraphSampling = _options.UseSubgraphSampling;
         _subgraphSize = _options.SubgraphSize;
@@ -720,7 +707,6 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
                 { "DilationFactor", _dilationFactor },
                 { "UsePredefinedGraph", _usePredefinedGraph },
                 { "UseSubgraphSampling", _useSubgraphSampling },
-                { "NumSamples", _numSamples },
                 { "UseNativeMode", _useNativeMode }
             }
         };

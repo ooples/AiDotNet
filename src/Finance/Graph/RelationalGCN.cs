@@ -173,7 +173,6 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     private bool _useBlockDecomposition;
     private bool _useSelfLoop;
     private RelationalAggregation _aggregation;
-    private int _numSamples;
     #endregion
 
     #region IForecastingModel Properties
@@ -250,16 +249,6 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     public int NumBases => _numBases;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
-    /// <summary>
     /// Gets whether basis decomposition is used.
     /// </summary>
     /// <remarks>
@@ -324,7 +313,6 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         _useBlockDecomposition = _options.UseBlockDecomposition;
         _useSelfLoop = _options.UseSelfLoop;
         _aggregation = _options.Aggregation;
-        _numSamples = _options.NumSamples;
 
         _relationAdjacencies = relationAdjacencies is null ? null : ValidatedAdjacency(relationAdjacencies);
         _graphAdjacency = _relationAdjacencies;
@@ -376,7 +364,6 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
         _useBlockDecomposition = _options.UseBlockDecomposition;
         _useSelfLoop = _options.UseSelfLoop;
         _aggregation = _options.Aggregation;
-        _numSamples = _options.NumSamples;
 
         ValidateRelationalOptions();
 
@@ -732,7 +719,6 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
                 { "Aggregation", _aggregation },
                 { "Regularization", _regularization },
                 { "DropoutRate", _dropoutRate },
-                { "NumSamples", _numSamples },
                 { "UseNativeMode", _useNativeMode }
             }
         };

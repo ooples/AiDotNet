@@ -129,7 +129,6 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     private int _numTemporalLayers;
     private int _chebyshevOrder;
     private string _temporalCellType;
-    private int _numSamples;
     private bool _useResidualConnections;
     private bool _useBatchNormalization;
     #endregion
@@ -205,16 +204,6 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
     /// </remarks>
     public string TemporalCellType => _temporalCellType;
 
-    /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
     #endregion
 
     #region Constructors
@@ -262,7 +251,6 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         _numTemporalLayers = _options.NumTemporalLayers;
         _chebyshevOrder = _options.ChebyshevOrder;
         _temporalCellType = _options.TemporalCellType;
-        _numSamples = _options.NumSamples;
         _useResidualConnections = _options.UseResidualConnections;
         _useBatchNormalization = _options.UseBatchNormalization;
 
@@ -309,7 +297,6 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
         _numTemporalLayers = _options.NumTemporalLayers;
         _chebyshevOrder = _options.ChebyshevOrder;
         _temporalCellType = _options.TemporalCellType;
-        _numSamples = _options.NumSamples;
         _useResidualConnections = _options.UseResidualConnections;
         _useBatchNormalization = _options.UseBatchNormalization;
 
@@ -576,7 +563,6 @@ public partial class TemporalGCN<T> : ForecastingModelBase<T>
                 { "TemporalCellType", _temporalCellType },
                 { "UseResidualConnections", _useResidualConnections },
                 { "UseBatchNormalization", _useBatchNormalization },
-                { "NumSamples", _numSamples },
                 { "UseNativeMode", _useNativeMode }
             }
         };

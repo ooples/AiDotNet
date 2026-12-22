@@ -89,7 +89,6 @@ public class STGNNOptions<T> : TimeSeriesRegressionOptions<T>
         UseGatedFusion = other.UseGatedFusion;
         DropoutRate = other.DropoutRate;
         UseResidualConnections = other.UseResidualConnections;
-        NumSamples = other.NumSamples;
     }
 
     /// <summary>
@@ -229,14 +228,4 @@ public class STGNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public bool UseResidualConnections { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <value>The number of samples, defaulting to 100.</value>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples { get; set; } = 100;
 }

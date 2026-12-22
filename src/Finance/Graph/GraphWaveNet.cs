@@ -145,7 +145,6 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     private int _numBlocks;
     private int _layersPerBlock;
     private int _diffusionSteps;
-    private int _numSamples;
     private bool _useAdaptiveGraph;
     private bool _usePredefinedGraph;
     #endregion
@@ -216,16 +215,6 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     public bool UseAdaptiveGraph => _useAdaptiveGraph;
 
     /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
-    /// <summary>
     /// Gets the learned adaptive adjacency matrix.
     /// </summary>
     /// <remarks>
@@ -282,7 +271,6 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         _numBlocks = _options.NumBlocks;
         _layersPerBlock = _options.LayersPerBlock;
         _diffusionSteps = _options.DiffusionSteps;
-        _numSamples = _options.NumSamples;
         _useAdaptiveGraph = _options.UseAdaptiveGraph;
         _usePredefinedGraph = _options.UsePredefinedGraph;
 
@@ -330,7 +318,6 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         _numBlocks = _options.NumBlocks;
         _layersPerBlock = _options.LayersPerBlock;
         _diffusionSteps = _options.DiffusionSteps;
-        _numSamples = _options.NumSamples;
         _useAdaptiveGraph = _options.UseAdaptiveGraph;
         _usePredefinedGraph = _options.UsePredefinedGraph;
 

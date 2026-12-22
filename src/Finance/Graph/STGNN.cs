@@ -132,7 +132,6 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     private int _hiddenDimension;
     private int _numSpatialLayers;
     private int _numTemporalLayers;
-    private int _numSamples;
     private GraphConvolutionKind _graphConvType;
     private int _chebyshevOrder;
     private bool _useGatedFusion;
@@ -199,16 +198,6 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     /// </remarks>
     public GraphConvolutionKind GraphConvType => _graphConvType;
 
-    /// <summary>
-    /// Gets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples => _numSamples;
-
     #endregion
 
     #region Constructors
@@ -254,7 +243,6 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         _hiddenDimension = _options.HiddenDimension;
         _numSpatialLayers = _options.NumSpatialLayers;
         _numTemporalLayers = _options.NumTemporalLayers;
-        _numSamples = _options.NumSamples;
         _graphConvType = _options.GraphConvType;
         _chebyshevOrder = _options.ChebyshevOrder;
         if (_graphConvType != GraphConvolutionKind.Chebyshev && _graphConvType != GraphConvolutionKind.FirstOrder)
@@ -306,7 +294,6 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         _hiddenDimension = _options.HiddenDimension;
         _numSpatialLayers = _options.NumSpatialLayers;
         _numTemporalLayers = _options.NumTemporalLayers;
-        _numSamples = _options.NumSamples;
         _graphConvType = _options.GraphConvType;
         _chebyshevOrder = _options.ChebyshevOrder;
         if (_graphConvType != GraphConvolutionKind.Chebyshev && _graphConvType != GraphConvolutionKind.FirstOrder)
@@ -452,7 +439,6 @@ public partial class STGNN<T> : ForecastingModelBase<T>
                 { "GraphConvType", _graphConvType.ToString() },
                 { "UseGatedFusion", _useGatedFusion },
                 { "UseResidualConnections", _useResidualConnections },
-                { "NumSamples", _numSamples },
                 { "UseNativeMode", _useNativeMode }
             }
         };

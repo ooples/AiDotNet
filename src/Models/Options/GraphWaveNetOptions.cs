@@ -91,7 +91,6 @@ public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
         DropoutRate = other.DropoutRate;
         UseAdaptiveGraph = other.UseAdaptiveGraph;
         UsePredefinedGraph = other.UsePredefinedGraph;
-        NumSamples = other.NumSamples;
     }
 
     /// <summary>
@@ -249,14 +248,4 @@ public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public bool UsePredefinedGraph { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the number of samples for uncertainty estimation. Not used.
-    /// </summary>
-    /// <value>The number of samples, defaulting to 100.</value>
-    /// <remarks>
-    /// <para>
-    /// This value has no effect: the published model gives point forecasts only, and quantile requests are refused.
-    /// </para>
-    /// </remarks>
-    public int NumSamples { get; set; } = 100;
 }
