@@ -159,9 +159,12 @@ function Get-FeaturePoint($Inventory) {
 function Get-ListPoint([string] $Model, $Inventory) {
     if ($null -eq $Inventory) { return New-Point @('no inventory of the options, so their list entries are unknown') }
     $found = [Collections.Generic.List[string]]::new()
-    foreach ($type in @($Model, $Inventory.optionsType)) {
+    $bases = @($Inventory.optionBases)
+    foreach ($type in @($Model, $Inventory.optionsType) + $bases) {
         if (-not $type) { continue }
-        $pattern = '(?<![\w.])' + [regex]::Escape($type.Split('`')[0]) + '(?![\w.])(?!<[^>]*>\.)'
+        $pattern = '(?<![\w.])' + [regex]::Escape($type.Split('`')[0]) + '(?:<[^>]*>|`\d+)?'
+        # A shared base class counts only through the options it declares, which this model inherits.
+        $pattern += if ($type -cin $bases) { '(?:\.|::)\w' } else { '(?!\w)' }
         foreach ($file in $listLines.Keys) {
             $count = 0
             foreach ($line in $listLines[$file]) { if ($line -cmatch $pattern) { $count++ } }

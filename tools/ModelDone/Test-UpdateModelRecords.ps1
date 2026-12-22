@@ -30,7 +30,7 @@ function New-Evidence {
         ($reference + @{ point = 'output'; test = 'N.T.Output'; quantities = @('output') }),
         ($reference + @{ point = 'trainingStep'; test = 'N.T.Step'; quantities = @('loss', 'gradients', 'weights') }),
         @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; point = 'builder'; test = 'N.T.Builder'; quantities = @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad') },
-        @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'
+        @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
             options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
         @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive' },
         @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches' })
@@ -111,6 +111,8 @@ try {
     Assert-Lost 'a builder test without saving is incomplete' 'builder' { Edit-Evidence { param($e) $e[2].quantities = @('train', 'predict', 'clone', 'trainAfterLoad') } }
     Assert-Lost 'a list entry for the model is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n" }
     Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
+    Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
+    Assert-Case 'an entry for the base class as a whole is not about this model' 0 { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>`",`n" }
     Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
 }
 finally {

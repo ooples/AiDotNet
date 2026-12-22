@@ -43,9 +43,16 @@ internal sealed class ModelDoneInventory
             ["model"] = OptionSensitivityHarness.ModelKey(_model),
             ["test"] = test,
             ["optionsType"] = options is null ? null : OptionSensitivityHarness.ModelKey(options),
+            ["optionBases"] = new JArray(BaseOptions(options).Select(OptionSensitivityHarness.ModelKey)),
             ["options"] = new JArray(Options(options).Select(o => new JObject { ["name"] = o.Name, ["exempt"] = o.Exempt })),
             ["members"] = new JArray(members.Select(m => new JObject { ["name"] = m, ["tests"] = new JArray(TestsOf(m)) })),
         };
+    }
+
+    /// <summary>The options classes the model's own derives from; the options they declare are the model's too.</summary>
+    private static IEnumerable<Type> BaseOptions(Type? options)
+    {
+        for (Type? walk = options?.BaseType; walk is not null && walk != typeof(object); walk = walk.BaseType) yield return walk;
     }
 
     /// <summary>Every option a user can set, inherited ones included.</summary>

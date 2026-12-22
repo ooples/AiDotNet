@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tests.ModelDone;
 using AiDotNet.TextToSpeech.CodecBased;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -67,6 +68,7 @@ public class VevoPaperTests
     }
 
     [Fact(Timeout = 600000)]
+    [Trait("Category", "ModelDone")]
     public async Task Model_MatchesTheRelease()
     {
         await Task.Yield();
@@ -138,7 +140,13 @@ public class VevoPaperTests
         var noise = Tensor(Doubles(f["fm_noise"]!), target, 8);
         var mel = model.Flow.Solve(model.Flow.Embed(fmCodes), prompt, noise, 4, 1.0, 0.75);
         Close(f["fm_mel"]!, mel, "flow mel");
-        Close(f["vocoder_wave"]!, model.Vocoder.Forward(engine.Reshape(engine.TensorTranspose(mel), new[] { 1, 8, target })), "Vocos");
+        var vocoded = model.Vocoder.Forward(engine.Reshape(engine.TensorTranspose(mel), new[] { 1, 8, target }));
+        var released = f["vocoder_wave"] ?? throw new InvalidOperationException("The fixture holds no vocoder_wave.");
+        Close(released, vocoded, "Vocos");
+        var evidence = new ModelDoneEvidence(GetType(), typeof(Vevo<>), ModelDonePoint.Output, ModelReferenceKind.Official,
+            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/vevo_reference.json");
+        evidence.Compare("output", Doubles(released), vocoded.ToArray());
+        evidence.Complete();
 
         int frames = contentStyle.Length;
         var x = engine.TensorNarrow(model.Mel(wave24), 0, 0, frames);

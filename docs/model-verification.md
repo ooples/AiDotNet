@@ -1,0 +1,38 @@
+# Model verification
+
+`ModelMetadata<T>.VerificationStatus` says what a model has been checked against. Read it from a built or loaded model:
+
+```csharp
+Console.WriteLine(result.GetModelMetadata().VerificationStatus);
+```
+
+| Status | Meaning |
+|---|---|
+| `NotYetVerified` | Not every check has passed yet. It does not mean that the model is wrong. |
+| `VerifiedAgainstOfficialCode` | Matches the authors' own code, or the library that defines the model. |
+| `VerifiedAgainstIndependentCode` | Matches a well-known implementation by someone else. |
+| `VerifiedAgainstPaperOnly` | Matches values derived by hand from the paper. |
+| `Approximation` | Our own approximation of a model whose details are not public. |
+
+## Where the status comes from
+
+Each model that is being verified has a record in `verification/`. The record says which of the seven points of the
+[definition of done](https://github.com/ooples/AiDotNet/issues/3182) are proven, and by which tests. A model gets a status
+only when all seven are. Do not edit a record by hand: the `model-done` job reruns the tests, rebuilds the record and fails if
+the committed one differs. The job uploads the rebuilt records as the `model-records` artifact; commit those.
+
+Speed is not measured yet, so no model can have a status other than `NotYetVerified` today.
+
+## Known problems and exemptions
+
+The lists of known problems may only get shorter. A pull request that adds an entry fails, and so does one that adds an
+`[OptionBehaviourExempt]` without an accepted entry in `.github/accepted-option-exemptions.json`. The failure message shows the
+entry to add.
+
+The owner accepts an exemption by approving the pull request: that file has a code owner, and `master` requires a code owner's
+review. Accounts with write access cannot bypass that rule. The admin role and two GitHub Apps can.
+
+## What a reviewer still has to check
+
+CI cannot tell whether a test asks the right question, whether the reference is the right version of the official code, or
+whether a change to the test harness weakens it (`tests/AiDotNet.Tests/ModelDone/`).
