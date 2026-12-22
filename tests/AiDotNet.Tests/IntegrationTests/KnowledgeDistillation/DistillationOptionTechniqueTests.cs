@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.CheckpointManagement;
 using AiDotNet.Data.Loaders;
+using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation.Privileged;
@@ -80,8 +81,8 @@ public class DistillationOptionTechniqueTests
     }
 
     private static StreamingDataLoader<double, Tensor<double>, Tensor<double>> Loader(
-        double[] label, double[] row, int[] shape) => new(
-        sampleCount: Rows,
+        double[] label, double[] row, int[] shape, int rows = Rows) => new(
+        sampleCount: rows,
         sampleReader: (_, _) => Task.FromResult((
             new Tensor<double>((double[])row.Clone(), shape),
             new Tensor<double>((double[])label.Clone(), new[] { label.Length }))),
@@ -89,7 +90,7 @@ public class DistillationOptionTechniqueTests
         prefetchCount: 1,
         numWorkers: 1);
 
-    private static NeuralNetwork<double> Student() => new(
+    private static NeuralNetwork<double> Student(int seed = 11) => new(
         new NeuralNetworkArchitecture<double>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
             inputSize: InDim, outputSize: Classes,
@@ -99,7 +100,7 @@ public class DistillationOptionTechniqueTests
                 new DenseLayer<double>(Classes, (IActivationFunction<double>)new IdentityActivation<double>()),
             })
         {
-            RandomSeed = 11,
+            RandomSeed = seed,
         },
         lossFunction: new CrossEntropyWithLogitsLoss<double>());
 
@@ -111,7 +112,8 @@ public class DistillationOptionTechniqueTests
     private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)> Distill(
         bool streaming, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> kd, double[] label,
         bool validate = false, NeuralNetworkBase<double>? given = null, double[]? sample = null, int[]? sampleShape = null,
-        string? checkpoints = null, long? maxSteps = null, bool resume = false, ILoRAConfiguration<double>? lora = null)
+        string? checkpoints = null, long? maxSteps = null, bool resume = false, ILoRAConfiguration<double>? lora = null,
+        int rows = Rows, ICommunicationBackend<double>? rank = null, DistributedStrategy strategy = DistributedStrategy.DDP)
     {
         var row = sample ?? Row;
         var shape = sampleShape ?? new[] { row.Length };
@@ -136,6 +138,7 @@ public class DistillationOptionTechniqueTests
             .ConfigureKnowledgeDistillation(kd);
 
         if (lora is not null) builder.ConfigureLoRA(lora);
+        if (rank is not null) builder.ConfigureDistributedTraining(rank, strategy);
 
         if (checkpoints is not null)
         {
@@ -147,7 +150,7 @@ public class DistillationOptionTechniqueTests
         if (streaming)
         {
             await builder
-                .ConfigureDataLoader(Loader(label, row, shape), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+                .ConfigureDataLoader(Loader(label, row, shape, rows), new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
                 {
                     ValidationLoader = validate ? Loader(label, row, shape) : null,
                     ValidateEveryNSteps = validate ? 1 : 0,
@@ -574,6 +577,89 @@ public class DistillationOptionTechniqueTests
         var bornAgain = await Distill(streaming: false, Privileged(generations: 2), OneHot, sample: wideRow);
 
         AssertTrainAlike(expected.Final, bornAgain.Final);
+    }
+
+    /// <summary>
+    /// Runs one distillation per rank. Only rank 0 starts from the weights a one-process run starts from, and only it
+    /// would draw the next generation's weights as that run does.
+    /// </summary>
+    private static async Task<(List<double> Losses, List<double[]> Weights, double[] Final)[]> OnTwoRanks(
+        Func<int, KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>>> kd, DistributedStrategy strategy, int rows = Rows,
+        string? checkpoints = null, long? maxSteps = null, bool resume = false)
+    {
+        string session = "kd_generations_" + Guid.NewGuid().ToString("N");
+        var backends = Enumerable.Range(0, 2).Select(rank => new InMemoryCommunicationBackend<double>(rank, 2, session)).ToArray();
+        try
+        {
+            return await Task.WhenAll(backends.Select((backend, rank) => Task.Run(() => Distill(
+                streaming: true, kd(rank), OneHot, given: Student(seed: 11 + rank), rows: rows, rank: backend, strategy: strategy,
+                checkpoints: checkpoints, maxSteps: maxSteps, resume: resume))));
+        }
+        finally
+        {
+            foreach (var backend in backends)
+            {
+                if (backend.IsInitialized) backend.Shutdown();
+            }
+        }
+    }
+
+    // One row leaves the second rank without data in every step.
+    [Theory(Timeout = 180000)]
+    [InlineData(DistributedStrategy.DDP, Rows)]
+    [InlineData(DistributedStrategy.ZeRO1, Rows)]
+    [InlineData(DistributedStrategy.ZeRO2, Rows)]
+    [InlineData(DistributedStrategy.FSDP, Rows)]
+    [InlineData(DistributedStrategy.DDP, 1)]
+    [InlineData(DistributedStrategy.ZeRO2, 1)]
+    public async Task Generations_OnTwoRanks_TrainWhatOneProcessTrains(DistributedStrategy strategy, int rows)
+    {
+        await Task.Yield();
+        KnowledgeDistillationOptions<double, Tensor<double>, Tensor<double>> Kd(int rank)
+        {
+            var kd = Options(alpha: 0.5);
+            kd.Teacher = new ConstantTeacher(FirstLogits);
+            kd.SelfDistillationGenerations = 3;
+            return kd;
+        }
+
+        // Every row is the same, so how the ranks share them out does not change the gradient.
+        var expected = await Distill(streaming: true, Kd(0), OneHot, rows: rows);
+        var ranks = await OnTwoRanks(Kd, strategy, rows);
+
+        Assert.Equal(ranks[0].Final, ranks[1].Final);
+        AssertTrainAlike(expected.Final, ranks[0].Final);
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task ResumedRun_OnTwoRanks_ContinuesTheGenerationOnBoth()
+    {
+        await Task.Yield();
+        string root = Path.Combine(Path.GetTempPath(), "kd-resume-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Task<(List<double> Losses, List<double[]> Weights, double[] Final)[]> Run(string folder, long steps, bool resume)
+                => OnTwoRanks(
+                    _ =>
+                    {
+                        var kd = Options(alpha: 0.5);
+                        kd.Teacher = new ConstantTeacher(FirstLogits);
+                        kd.SelfDistillationGenerations = 3;
+                        return kd;
+                    },
+                    DistributedStrategy.ZeRO2, checkpoints: Path.Combine(root, folder), maxSteps: steps, resume: resume);
+
+            var straight = await Run("straight", 3 * Epochs, resume: false);
+            await Run("resumed", Epochs + 2, resume: false);
+            var resumed = await Run("resumed", 3 * Epochs, resume: true);
+
+            Assert.Equal(resumed[0].Final, resumed[1].Final);
+            AssertTrainAlike(straight[0].Final, resumed[0].Final);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     // Stops inside the first generation, at the end of it, and inside the second.

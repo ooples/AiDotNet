@@ -3769,6 +3769,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     if (distBackend is not null) PropagateRank0CheckpointError(distBackend, readError);
+                    if (severalGenerations && distCoordinator is not null)
+                        resumedDistillation = ShareDistillationState(resumedDistillation, distCoordinator, averagesStudent);
                 }
 
                 Func<TInput[], TOutput[], long, (T Loss, int Updates)>? DistillationStepFor(
@@ -3789,11 +3791,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _generationStart = null;
                 if (distillationGenerations > 1 && _knowledgeDistillationOptions is { } generationKd)
                 {
-                    if (distBackend is not null || streamingQat is not null)
+                    if (streamingQat is not null)
                     {
                         throw new NotSupportedException(
-                            "SelfDistillationGenerations above 1 is not supported with a streaming run that is distributed or "
-                            + "quantization-aware: the ranks' weights and the quantization state would not start over with a generation.");
+                            "SelfDistillationGenerations above 1 is not supported with a quantization-aware streaming run: the "
+                            + "quantization state would not start over with a generation.");
                     }
 
                     generationStudent = GenerationStudent(_model);
@@ -3876,6 +3878,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         _distillationGeneration = epoch / generationEpochs;
                         var teacher = BeginNextGeneration(
                             generationStudent, _optimizer, generationSample, _generationStart, _distillationGeneration);
+                        // New adapters need their dropout streams; redrawn weights leave the layers, and theirs, in place.
+                        if (_loraConfiguration is not null) ConfigureStochasticStreams(distBackend, streamingOptions?.Seed);
                         _generationTeacher = teacher;
                         distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
                     }
@@ -3996,9 +4000,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         }
 
                         CollectStreamingCalibrationSamples(streamingCalibrationSamples, processedInputs);
-                        if (generationStudent is not null && _generationSample is null && processedInputs.Length > 0
-                            && processedInputs[0] is Tensor<T> firstInput
-                            && TryStackTensorBatch(new[] { firstInput }, out var sampleBatch))
+                        if (generationStudent is not null && _generationSample is null
+                            && FirstRow(processedInputs, distCoordinator) is { } sampleBatch)
                         {
                             _generationSample = sampleBatch;
                             _generationStart = CaptureGenerationStart(generationStudent, sampleBatch);
@@ -4524,14 +4527,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             DistillationEarlyStopping(_knowledgeDistillationOptions));
                     }
 
-                    if (localOptimizerEarlyStop && generationStudent is not null && epoch / generationEpochs + 1 < distillationGenerations)
+                    bool optimizerEarlyStop = SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop);
+                    if (optimizerEarlyStop && generationStudent is not null && epoch / generationEpochs + 1 < distillationGenerations)
                     {
                         // Only this generation has stopped improving: go on with the next one's first epoch.
                         epoch += generationEpochs - 1 - epoch % generationEpochs;
                         continue;
                     }
 
-                    if (SynchronizeDistributedStopSignal(distBackend, localOptimizerEarlyStop))
+                    if (optimizerEarlyStop)
                     {
                         streamingEarlyStopTriggered = true;
                         streamingStopReason ??= $"optimizer early-stopping criterion met at epoch {epoch}";

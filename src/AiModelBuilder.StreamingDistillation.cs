@@ -207,6 +207,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             student.ReinitializeParameters(sampleInput, generation);
         }
 
+        // The next step gives every rank the weights rank 0 drew.
+        student.DistributedCoordinator?.ResetParameterSync();
         optimizer?.Reset();
         return teacher;
     }
@@ -231,6 +233,46 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         internal Tensor<T>? Sample { get; set; }
         internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Start { get; set; }
         internal NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? Teacher { get; set; }
+    }
+
+    private static void WriteSample(BinaryWriter writer, Tensor<T>? sample)
+    {
+        writer.Write(sample is not null);
+        if (sample is null) return;
+        writer.Write(sample.Rank);
+        foreach (int dimension in sample.Shape.ToArray()) writer.Write(dimension);
+        SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
+    }
+
+    private static Tensor<T>? ReadSample(BinaryReader reader)
+    {
+        if (!reader.ReadBoolean()) return null;
+        var shape = new int[reader.ReadInt32()];
+        for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
+        return new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
+    }
+
+    /// <summary>
+    /// The first row of the batch, or null when it is empty. With several ranks it is rank 0's row on all of them, so a
+    /// rank without data of its own can size its student too; every rank must call this for the same batch.
+    /// </summary>
+    private static Tensor<T>? FirstRow(TInput[] inputs, DistributedTraining.DistributedTapeCoordinator<T>? coordinator)
+    {
+        Tensor<T>? row = inputs.Length > 0 && inputs[0] is Tensor<T> first && TryStackTensorBatch(new[] { first }, out var stacked)
+            ? stacked
+            : null;
+        if (coordinator is null) return row;
+
+        byte[]? bytes = null;
+        if (coordinator.Rank == 0)
+        {
+            using var written = new MemoryStream();
+            using (var writer = new BinaryWriter(written, System.Text.Encoding.UTF8, leaveOpen: true)) WriteSample(writer, row);
+            bytes = written.ToArray();
+        }
+
+        using var reader = new BinaryReader(new MemoryStream(coordinator.BroadcastBytePayload(bytes, root: 0)), System.Text.Encoding.UTF8);
+        return ReadSample(reader);
     }
 
     private static void WriteWeights(BinaryWriter writer, NeuralNetworks.NeuralNetworkBase<T>.WeightSnapshot? weights)
@@ -268,14 +310,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         writer.Write(generations);
         if (!generations) return;
         writer.Write(_distillationGeneration);
-        writer.Write(_generationSample is not null);
-        if (_generationSample is { } sample)
-        {
-            writer.Write(sample.Rank);
-            foreach (int dimension in sample.Shape.ToArray()) writer.Write(dimension);
-            SerializationHelper<T>.SerializeVector(writer, new Vector<T>(sample.ToArray()));
-        }
-
+        WriteSample(writer, _generationSample);
         WriteWeights(writer, _generationStart);
         WriteWeights(writer, (_generationTeacher as NeuralNetworks.NeuralNetworkBase<T>)?.CaptureWeights());
     }
@@ -285,6 +320,30 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         string checkpoint = _resumedCheckpointId ?? throw new InvalidOperationException("No checkpoint was resumed.");
         using var stream = (_checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>)?.OpenTrainingState(checkpoint);
+        return ReadDistillationState(stream, checkpoint, needsAverage, needsGeneration);
+    }
+
+    /// <summary>Gives every rank the state rank 0 read from the resumed checkpoint.</summary>
+    private DistillationRunState ShareDistillationState(
+        DistillationRunState? state, DistributedTraining.DistributedTapeCoordinator<T> coordinator, bool needsAverage)
+    {
+        byte[]? bytes = null;
+        if (coordinator.Rank == 0)
+        {
+            string checkpoint = _resumedCheckpointId ?? throw new InvalidOperationException("No checkpoint was resumed.");
+            using var saved = (_checkpointManager as CheckpointManagement.CheckpointManager<T, TInput, TOutput>)?.OpenTrainingState(checkpoint)
+                ?? throw new InvalidOperationException($"Checkpoint '{checkpoint}' holds no distillation state.");
+            using var copy = new MemoryStream();
+            saved.CopyTo(copy);
+            bytes = copy.ToArray();
+        }
+
+        bytes = coordinator.BroadcastBytePayload(bytes, root: 0);
+        return state ?? ReadDistillationState(new MemoryStream(bytes), "from rank 0", needsAverage, needsGeneration: true);
+    }
+
+    private DistillationRunState ReadDistillationState(Stream? stream, string checkpoint, bool needsAverage, bool needsGeneration)
+    {
         var state = new DistillationRunState();
         if (stream is not null)
         {
@@ -303,13 +362,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (reader.ReadBoolean())
             {
                 state.Generation = reader.ReadInt32();
-                if (reader.ReadBoolean())
-                {
-                    var shape = new int[reader.ReadInt32()];
-                    for (int i = 0; i < shape.Length; i++) shape[i] = reader.ReadInt32();
-                    state.Sample = new Tensor<T>(shape, SerializationHelper<T>.DeserializeVector(reader));
-                }
-
+                state.Sample = ReadSample(reader);
                 state.Start = ReadWeights(reader);
                 state.Teacher = ReadWeights(reader);
             }
