@@ -35,30 +35,30 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Gruver et al., "Large Language Models Are Zero-Shot Time Series Forecasters", NeurIPS 2023.
 /// </para>
 /// </remarks>
-public class LLMTimeOptions<T> : TimeSeriesRegressionOptions<T>
+public class LLMTimeOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public LLMTimeOptions() { }
+    public LLMTimeOptions()
+    {
+        DropoutRate = 0.0;
+    }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     /// <param name="other">The instance to copy from.</param>
-    public LLMTimeOptions(LLMTimeOptions<T> other)
+    public LLMTimeOptions(LLMTimeOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         NumDecimalPlaces = other.NumDecimalPlaces;
         NumSamples = other.NumSamples;
@@ -111,16 +111,6 @@ public class LLMTimeOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Must match the pretrained LLM architecture.</para>
     /// </remarks>
     public int NumHeads { get; set; } = 12;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>Defaults to 0.0 (no dropout for frozen backbone).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Set to 0 because LLM-Time uses a frozen backbone
-    /// with no training. Dropout is only relevant during training.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the model size variant.

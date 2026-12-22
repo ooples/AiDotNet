@@ -24,7 +24,6 @@ public sealed class TimerReconstructionTests
             ContextLength = 4,
             ForecastHorizon = 2,
             PatchLength = 2,
-            PatchStride = 2,
             HiddenDimension = 4,
             NumLayers = 1,
             NumHeads = 1,

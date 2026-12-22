@@ -14,21 +14,22 @@ namespace AiDotNet.Models.Options;
 /// Pre-trained on large-scale data from Alibaba's data infrastructure.
 /// </para>
 /// </remarks>
-public class YingLongOptions<T> : TimeSeriesRegressionOptions<T>
+public class YingLongOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>Creates options with the default values.</summary>
-    public YingLongOptions() { }
+    public YingLongOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
     public YingLongOptions(YingLongOptions<T> other)
         : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -36,7 +37,6 @@ public class YingLongOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
@@ -60,8 +60,6 @@ public class YingLongOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumHeads { get; set; } = 12;
     /// <summary>Width of the feed-forward layer inside each transformer block.</summary>
     public int IntermediateSize { get; set; } = 3072;
-    /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Preset size of the foundation model.</summary>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 

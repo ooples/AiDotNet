@@ -38,7 +38,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2402.02592
 /// </para>
 /// </remarks>
-public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
+public class MOIRAIOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="MOIRAIOptions{T}"/> class with default values.
@@ -50,6 +50,7 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public MOIRAIOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -61,15 +62,15 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public MOIRAIOptions(MOIRAIOptions<T> other)
+    public MOIRAIOptions(MOIRAIOptions<T> other) : base(other)
     {
+        NumFeatures = other.NumFeatures;
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         // Cloned, not shared: a bare assignment leaves the clone and the original writing
@@ -88,7 +89,6 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
         NumMixtures = other.NumMixtures;
-        DropoutRate = other.DropoutRate;
         MaskRatio = other.MaskRatio;
         ModelSize = other.ModelSize;
         PatchSize = other.PatchSize;
@@ -96,6 +96,16 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
         MultiTokenSteps = other.MultiTokenSteps;
         UseDecoderOnly = other.UseDecoderOnly;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the context length (input sequence length).
@@ -186,16 +196,6 @@ public class MOIRAIOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumMixtures { get; set; } = 10;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the mask ratio for training.

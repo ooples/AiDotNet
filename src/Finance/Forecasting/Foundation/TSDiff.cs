@@ -87,7 +87,6 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     private int _hiddenDimension;
     private int _numResidualBlocks;
     private int _numDiffusionSteps;
-    private int _numAttentionHeads;
     private double _dropout;
     private double _betaStart;
     private double _betaEnd;
@@ -170,14 +169,13 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
         Guard.Positive(options.NumResidualBlocks, nameof(options.NumResidualBlocks));
         Guard.Positive(options.NumDiffusionSteps, nameof(options.NumDiffusionSteps));
-        Guard.Positive(options.NumAttentionHeads, nameof(options.NumAttentionHeads));
 
         if (options.BetaStart <= 0 || options.BetaEnd <= 0 || options.BetaEnd <= options.BetaStart)
             throw new ArgumentOutOfRangeException(nameof(options), "BetaStart and BetaEnd must be positive, and BetaEnd must be greater than BetaStart.");
 
         _sequenceLength = options.SequenceLength; _forecastHorizon = options.ForecastHorizon;
         _hiddenDimension = options.HiddenDimension; _numResidualBlocks = options.NumResidualBlocks;
-        _numDiffusionSteps = options.NumDiffusionSteps; _numAttentionHeads = options.NumAttentionHeads;
+        _numDiffusionSteps = options.NumDiffusionSteps;
         _dropout = options.DropoutRate; _betaStart = options.BetaStart;
         _betaEnd = options.BetaEnd; _betaSchedule = options.BetaSchedule; _guidanceScale = options.GuidanceScale;
         _unconditionalProbability = options.UnconditionalProbability;
@@ -224,7 +222,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     protected override void InitializeLayers()
     {
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) { Layers.AddRange(Architecture.Layers); ExtractLayerReferences(); }
-        else if (_useNativeMode) { Layers.AddRange(LayerHelper<T>.CreateDefaultTSDiffLayers(_sequenceLength, _forecastHorizon, _hiddenDimension, _numResidualBlocks, _numAttentionHeads, _dropout)); ExtractLayerReferences(); }
+        else if (_useNativeMode) { Layers.AddRange(LayerHelper<T>.CreateDefaultTSDiffLayers(_sequenceLength, _forecastHorizon, _hiddenDimension, _numResidualBlocks, dropout: _dropout)); ExtractLayerReferences(); }
     }
 
     private void ExtractLayerReferences()

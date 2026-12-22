@@ -31,19 +31,20 @@ namespace AiDotNet.Models.Options;
 /// ICML 2025.
 /// </para>
 /// </remarks>
-public class VisionTSOptions<T> : TimeSeriesRegressionOptions<T>
+public class VisionTSOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public VisionTSOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public VisionTSOptions(VisionTSOptions<T> other)
+    public VisionTSOptions(VisionTSOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -51,7 +52,6 @@ public class VisionTSOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -59,9 +59,7 @@ public class VisionTSOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
-        MaskRatio = other.MaskRatio;
         ImageHeight = other.ImageHeight;
         ImageWidth = other.ImageWidth;
         LearningRate = other.LearningRate;
@@ -110,22 +108,10 @@ public class VisionTSOptions<T> : TimeSeriesRegressionOptions<T>
     public int IntermediateSize { get; set; } = 3072;
 
     /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
-
-    /// <summary>
-    /// Gets or sets the mask ratio for MAE pretraining.
-    /// </summary>
-    /// <value>Defaults to 0.75 (75% masking, standard for MAE).</value>
-    public double MaskRatio { get; set; } = 0.75;
 
     /// <summary>
     /// Gets or sets the image height for 2D conversion.

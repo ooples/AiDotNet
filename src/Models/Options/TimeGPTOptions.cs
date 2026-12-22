@@ -42,7 +42,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.03589
 /// </para>
 /// </remarks>
-public class TimeGPTOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeGPTOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimeGPTOptions{T}"/> class with default values.
@@ -54,6 +54,7 @@ public class TimeGPTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TimeGPTOptions()
     {
+        DropoutRate = 0.0;
     }
 
     /// <summary>
@@ -61,26 +62,35 @@ public class TimeGPTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public TimeGPTOptions(TimeGPTOptions<T> other)
+    public TimeGPTOptions(TimeGPTOptions<T> other) : base(other)
     {
+        NumFeatures = other.NumFeatures;
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         UseConformalPrediction = other.UseConformalPrediction;
         ConfidenceLevel = other.ConfidenceLevel;
         FineTuningSteps = other.FineTuningSteps;
         FineTuningLearningRate = other.FineTuningLearningRate;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the context length (input sequence length).
@@ -136,17 +146,6 @@ public class TimeGPTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumHeads { get; set; } = 16;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.0.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// For zero-shot inference, dropout is typically disabled (0.0).
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets whether to use conformal prediction for uncertainty quantification.

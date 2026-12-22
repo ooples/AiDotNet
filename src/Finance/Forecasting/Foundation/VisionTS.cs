@@ -84,7 +84,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
     private int _intermediateSize;
     private double _dropout;
     private FoundationModelSize _modelSize;
-    private double _maskRatio;
 
     // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
     // VisionTS normalizes each input series before the ViT and restores the level
@@ -208,7 +207,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
         _intermediateSize = options.IntermediateSize;
         _dropout = options.DropoutRate;
         _modelSize = options.ModelSize;
-        _maskRatio = options.MaskRatio;
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer(VisionTSOptions<T> options)
@@ -309,7 +307,6 @@ public partial class VisionTS<T> : TimeSeriesFoundationModelBase<T>
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
                 { "ModelSize", _modelSize.ToString() },
-                { "MaskRatio", _maskRatio },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
