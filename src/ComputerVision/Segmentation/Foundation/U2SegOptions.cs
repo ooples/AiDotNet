@@ -12,7 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class U2SegOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class U2SegOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public U2SegOptions()
@@ -49,11 +49,4 @@ public class U2SegOptions : SegmentationModelOptions, AiDotNet.Models.IConfigura
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
     public void Validate() => ValidateSegmentationCore();
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (U2SegOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
-    }
 }

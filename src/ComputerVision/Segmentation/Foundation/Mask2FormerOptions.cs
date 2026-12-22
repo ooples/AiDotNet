@@ -14,7 +14,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// masked cross-attention in its transformer decoder.
 /// </para>
 /// </remarks>
-public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class Mask2FormerOptions : PanopticSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public Mask2FormerOptions()
@@ -106,11 +106,4 @@ public class Mask2FormerOptions : PanopticSegmentationOptions, AiDotNet.Models.I
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
     public void Validate() => ValidateCore();
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (Mask2FormerOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
-    }
 }

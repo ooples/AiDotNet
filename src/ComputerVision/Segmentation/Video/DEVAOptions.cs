@@ -9,7 +9,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the DEVA model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class DEVAOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public DEVAOptions()
@@ -188,12 +188,5 @@ public class DEVAOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurat
             throw new ArgumentOutOfRangeException(nameof(MaxMissedMerges), MaxMissedMerges, "At least one missed integration must be allowed.");
         if (!Enum.IsDefined(typeof(DEVATrainingStage), TrainingStage))
             throw new ArgumentOutOfRangeException(nameof(TrainingStage), TrainingStage, "Unknown DEVA training stage.");
-    }
-
-    /// <summary>Carries the internal test overrides, which the property-based options copy does not see.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (DEVAOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
     }
 }

@@ -8,7 +8,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the ODISE model. Default values follow the original paper settings.</para>
 /// </remarks>
-public class ODISEOptions : SegmentationModelOptions, AiDotNet.Models.IConfigurationCopyCompletion
+public class ODISEOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public ODISEOptions()
@@ -185,13 +185,4 @@ public class ODISEOptions : SegmentationModelOptions, AiDotNet.Models.IConfigura
     /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
     /// </exception>
     public void Validate() => ValidateSegmentationCore();
-
-    /// <summary>Carries the internal <see cref="ArchitectureOverride"/>, which the property-based options copy does not
-    /// see: without it a clone rebuilt the paper-size network, and the saved state (sized for the built network, e.g. its
-    /// unconditional context) no longer fit.</summary>
-    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
-    {
-        var copy = (ODISEOptions)source;
-        ArchitectureOverride = copy.ArchitectureOverride;
-    }
 }
