@@ -182,7 +182,7 @@ public static class ModelLoader
         var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
         if (openGenericType is null)
         {
-            throw new InvalidOperationException(
+            throw new InvalidOperationException(ModelTypeRegistry.ExplainRemoved(info.TypeName) ??
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
                 "The model type may not be available in the current assembly. " +

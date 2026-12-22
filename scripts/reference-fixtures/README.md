@@ -53,6 +53,9 @@ tiny-target data. `LinearModelReferenceTests` reads it.
 with every penalty, with and without an intercept, sample weights and class weights, for two and three classes. The
 script checks the optimality conditions of every fit before writing it. `LogisticRegressionReferenceTests` reads it.
 
+`logistic-0.236.1.json` next to it is not generated: it holds files written by the published AiDotNet 0.236.1 package, the last
+with `MultinomialLogisticRegression`, to test that they are refused with a clear message.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

@@ -27,6 +27,25 @@ internal static class ModelTypeRegistry
     private static readonly ConcurrentDictionary<string, Type> TypesByQualifiedName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, Func<Type, IModelSerializer>> Factories = new(StringComparer.OrdinalIgnoreCase);
 
+    // Models that no longer exist, and what to use instead.
+    private static readonly Dictionary<string, string> Removed = new(StringComparer.Ordinal)
+    {
+        ["MultinomialLogisticRegression`1"] = "LogisticRegression, which now handles any number of classes",
+    };
+
+    /// <summary>
+    /// Explains that the model a file names was removed, or returns null when it was not.
+    /// </summary>
+    /// <param name="typeName">The type's name, with or without its namespace, type arguments and assembly.</param>
+    internal static string? ExplainRemoved(string? typeName)
+    {
+        string name = (typeName ?? string.Empty).Split('[', ',')[0];
+        name = name.Substring(name.LastIndexOf('.') + 1);
+        return Removed.TryGetValue(name, out string? replacement)
+            ? $"The file holds a {name.Split('`')[0]}, which was removed, and it cannot be converted. Train a new model with {replacement}."
+            : null;
+    }
+
     static ModelTypeRegistry()
     {
         DiscoverModelTypes(Assembly.GetExecutingAssembly());

@@ -282,7 +282,8 @@ public class LogisticRegressionReferenceTests
 
         protected static Vector<double> Descend(
             Vector<double> start, Func<Vector<double>, (double objective, Vector<double> gradient)> smooth,
-            Vector<double> l1, Vector<double>? lower, Vector<double>? upper, int steps)
+            Vector<double> l1, Vector<double>? lower, Vector<double>? upper, int steps,
+            Func<int, double, bool>? onIteration = null)
         {
             var point = start.Clone();
             for (int step = 0; step < steps; step++)
@@ -294,6 +295,10 @@ public class LogisticRegressionReferenceTests
                     double shrunk = Math.Sign(moved) * Math.Max(0.0, Math.Abs(moved) - 0.5 * l1[u]);
                     point[u] = Math.Min(upper?[u] ?? double.MaxValue, Math.Max(lower?[u] ?? double.MinValue, shrunk));
                 }
+
+                if (onIteration is null) continue;
+                double penalty = Enumerable.Range(0, point.Length).Sum(u => l1[u] * Math.Abs(point[u]));
+                if (!onIteration(step, smooth(point).objective + penalty)) break;
             }
 
             return point;
@@ -311,11 +316,26 @@ public class LogisticRegressionReferenceTests
         public FunctionMinimizationResult<double> Minimize(
             Vector<double> initialParameters,
             Func<Vector<double>, (double objective, Vector<double> gradient)> smoothObjectiveAndGradient,
-            Vector<double> l1Penalties, Vector<double>? lowerBounds, Vector<double>? upperBounds, int maxIterations, double tolerance)
-            => new(
-                Descend(initialParameters, smoothObjectiveAndGradient, l1Penalties, lowerBounds, upperBounds, maxIterations),
-                iterations: 42, converged: Claim, stopReason: SolverStopReason.SolverSpecific, stopMessage: "Took every step.",
-                objectiveHistory: new Vector<double>(new[] { 3.0, 2.0 }));
+            Vector<double> l1Penalties, Vector<double>? lowerBounds, Vector<double>? upperBounds, int maxIterations, double tolerance,
+            Func<int, double, bool>? onIteration = null)
+        {
+            int stoppedAfter = 0;
+            bool Watch(int iteration, double objective)
+            {
+                if (onIteration is null || onIteration(iteration, objective)) return true;
+                stoppedAfter = iteration + 1;
+                return false;
+            }
+
+            var found = Descend(
+                initialParameters, smoothObjectiveAndGradient, l1Penalties, lowerBounds, upperBounds, maxIterations,
+                onIteration is null ? null : Watch);
+            return stoppedAfter > 0
+                ? new(found, stoppedAfter, stopReason: SolverStopReason.StoppedByCallback)
+                : new(
+                    found, iterations: 42, converged: Claim, stopReason: SolverStopReason.SolverSpecific,
+                    stopMessage: "Took every step.", objectiveHistory: new Vector<double>(new[] { 3.0, 2.0 }));
+        }
     }
 
     [Fact]
@@ -348,6 +368,91 @@ public class LogisticRegressionReferenceTests
             var error = Assert.Throws<NotSupportedException>(() => new LogisticRegression<double>(Options(unable)).Train(x, y));
             Assert.Contains("IConstrainedFunctionOptimizer", error.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Lbfgs)]
+    [InlineData(LogisticSolverType.NewtonCholesky)]
+    [InlineData(LogisticSolverType.CoordinateDescent)]
+    [InlineData(LogisticSolverType.Sag)]
+    [InlineData(LogisticSolverType.Saga)]
+    [InlineData(LogisticSolverType.Custom)]
+    public void ACallback_SeesEveryIteration_AndCanStopTheSolver(LogisticSolverType solver)
+    {
+        var (x, y) = Data("threeClass");
+        var seen = new List<double>();
+        LogisticRegression<double> Fit(Func<TrainingProgress<double>, bool>? callback)
+        {
+            var model = new LogisticRegression<double>(new LogisticRegressionOptions<double>
+            {
+                SolverType = solver, Solver = solver == LogisticSolverType.Custom ? new OwnConstrainedSolver() : null,
+                Tolerance = 1e-9, MaxIterations = 50, Seed = 1,
+            })
+            {
+                TrainingEpochCallback = callback,
+            };
+            model.Train(x, y);
+            return model;
+        }
+
+        var stopped = Fit(progress =>
+        {
+            Assert.Equal(seen.Count, progress.Epoch);
+            Assert.Equal(50, progress.TotalEpochs);
+            seen.Add(progress.Loss);
+            return seen.Count < 2;
+        });
+        Assert.Equal(2, seen.Count);
+        Assert.Equal(2, stopped.IterationCount);
+        Assert.Equal(SolverStopReason.StoppedByCallback, stopped.StopReason);
+        Assert.False(stopped.Converged);
+        Assert.Equal(x.Rows, stopped.Predict(x).Length);
+
+        // Watching without stopping changes nothing.
+        var watched = Fit(_ => true);
+        var plain = Fit(null);
+        Assert.Equal(DoubleArrays.From(plain.ClassCoefficients), DoubleArrays.From(watched.ClassCoefficients));
+        if (plain.ObjectiveHistory is { } history && solver != LogisticSolverType.Custom)
+        {
+            Assert.Equal(seen, history.ToArray().Skip(1).Take(2));
+        }
+    }
+
+    // Files written by the published package that still had MultinomialLogisticRegression.
+    [Fact]
+    public void RealFilesOfTheRemovedModel_NameTheReplacement()
+    {
+        var files = JObject.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
+            "ModelFamilyTests/Regression/ReferenceData/logistic-0.236.1.json")));
+        byte[] Bytes(string name) => Convert.FromBase64String((string?)files[name] ?? string.Empty);
+
+        Assert.Throws<InvalidDataException>(() => new LogisticRegression<double>().Deserialize(Bytes("multinomialSerialize")));
+        Assert.Throws<InvalidDataException>(() => new LogisticRegression<double>().Deserialize(Bytes("logisticSerialize")));
+
+        const string Replacement = "Train a new model with LogisticRegression";
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".aidn");
+        try
+        {
+            File.WriteAllBytes(path, Bytes("multinomialSaveModel"));
+            Assert.Throws<InvalidDataException>(() => new LogisticRegression<double>().LoadModel(path));
+            var unknown = Assert.Throws<InvalidOperationException>(() => ModelLoader.Load<double>(path));
+            Assert.Contains(Replacement, unknown.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        using var unzipped = new MemoryStream();
+        using (var zipped = new System.IO.Compression.GZipStream(
+                   new MemoryStream(Bytes("multinomialResult")), System.IO.Compression.CompressionMode.Decompress))
+        {
+            zipped.CopyTo(unzipped);
+        }
+
+        var result = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        var error = Assert.Throws<InvalidOperationException>(() => result.Deserialize(unzipped.ToArray()));
+        Assert.Contains(Replacement, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

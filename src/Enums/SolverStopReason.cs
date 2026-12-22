@@ -22,4 +22,7 @@ public enum SolverStopReason
 
     /// <summary>It stopped for a reason of its own, which its message may explain.</summary>
     SolverSpecific = 4,
+
+    /// <summary>A progress callback asked it to stop.</summary>
+    StoppedByCallback = 5,
 }
