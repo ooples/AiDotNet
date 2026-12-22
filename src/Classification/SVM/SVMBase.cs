@@ -58,8 +58,7 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     // The support vectors as row numbers of the training data; a precomputed kernel needs nothing else.
     private int[] _supportRows = Array.Empty<int>();
 
-    // Zero before training. A file without it was saved by a version that stored the model differently.
-    [RequiredState]
+    // Zero before training.
     private int _machines;
 
     // What prediction needs from the options. It is saved with the model, so a loaded model predicts the same.
@@ -361,6 +360,13 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     private void RequireProbabilities()
     {
         if (_slopes.Length > 0) return;
+        if (_iterationCount < 0)
+        {
+            throw new InvalidOperationException(
+                "This model was saved by a version whose probabilities were not fitted to data, so only its predictions and " +
+                "decision values can be restored. For probabilities, train again with SVMOptions.Probability set to true.");
+        }
+
         throw new InvalidOperationException(
             "This model was trained without probabilities. Set SVMOptions.Probability to true before training, or wrap the " +
             "model in a CalibratedClassifier. DecisionFunction works without them.");
@@ -491,6 +497,119 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
 
         var indices = ArgMaxRows(scores);
         return Engine.TensorGather(ClassLabels.AsTensor(), indices.Reshape(indices.Length), 0).AsVector();
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // Up to 0.238.0 a kernel machine stored training rows, their targets and multipliers instead of coefficients.
+        Matrix<T>? rows = null;
+        Vector<T>? targets = null;
+        Vector<T>? multipliers = null;
+        foreach (string owner in new[] { "SupportVectorClassifier", "NuSupportVectorClassifier" })
+        {
+            state.Declare($"{owner}._xTrain", () => rows, (Matrix<T>? value) => rows = value);
+            state.Declare($"{owner}._yTrain", () => targets, (Vector<T>? value) => targets = value);
+            state.Declare($"{owner}._alphas", () => multipliers, (Vector<T>? value) => multipliers = value);
+            foreach (string field in new[] { "_xTrain", "_yTrain", "_alphas" }) state.ReadOnlyFromLegacyPayloads($"{owner}.{field}");
+        }
+
+        state.ResetWhenAbsent("SVMBase._fitGamma", () => _fitGamma = 0.0);
+        state.ResetWhenAbsent("SVMBase._fitOneVsRest", () => _fitOneVsRest = false);
+        state.DeclareLayoutVersion("SVMBase.$layout", 1, saved =>
+        {
+            if (saved == 0) RestoreOlderLayout(rows, targets, multipliers);
+            (rows, targets, multipliers) = (null, null, null);
+        });
+    }
+
+    // Turns the older layout into support vectors and coefficients that give the same decisions.
+    private void RestoreOlderLayout(Matrix<T>? rows, Vector<T>? targets, Vector<T>? multipliers)
+    {
+        _machines = 0;
+        _supportRows = Array.Empty<int>();
+        _slopes = new Vector<double>(0);
+        _offsets = new Vector<double>(0);
+        _iterationCount = -1;
+        _stopReason = -1;
+        _stopMessage = string.Empty;
+        _objectiveHistory = new Vector<T>(0);
+        if (NumClasses == 0) return;
+
+        if (rows is null || targets is null || multipliers is null || _intercept is null || ClassLabels is null)
+        {
+            throw new InvalidDataException(
+                "This file holds no support vectors or coefficients, so the model cannot be restored. Train it again.");
+        }
+
+        double[] labels = DoubleArrays.From(ClassLabels), target = DoubleArrays.From(targets), alpha = DoubleArrays.From(multipliers);
+        int classes = labels.Length, machines = _intercept.Length;
+        int expected = classes == 2 ? 1 : _fitOneVsRest ? classes : classes * (classes - 1) / 2;
+        if (classes < 2 || machines != expected)
+        {
+            throw new InvalidDataException(
+                $"This file holds {machines} machine(s) for {classes} classes, and predicting them takes {Math.Max(1, expected)}. The " +
+                "version that saved it only told the last class from the rest. Train the model again.");
+        }
+
+        if (target.Length != rows.Rows || alpha.Length != rows.Rows * machines || rows.Columns != NumFeatures)
+        {
+            throw new InvalidDataException("The training rows, targets and multipliers in this file do not match in size.");
+        }
+
+        var coefficients = new double[alpha.Length];
+        for (int i = 0; i < target.Length; i++)
+        {
+            int at = i * machines;
+            if (classes == 2)
+            {
+                // Targets of two classes were stored as -1 and 1.
+                coefficients[at] = alpha[at] * target[i];
+                continue;
+            }
+
+            for (int first = 0; first < classes; first++)
+            {
+                if (_fitOneVsRest)
+                {
+                    coefficients[at + first] = target[i] == labels[first] ? alpha[at + first] : -alpha[at + first];
+                    continue;
+                }
+
+                for (int second = first + 1; second < classes; second++, at++)
+                {
+                    coefficients[at] = target[i] == labels[first] ? alpha[at] : target[i] == labels[second] ? -alpha[at] : 0.0;
+                }
+            }
+        }
+
+        int[] kept = Enumerable.Range(0, target.Length)
+            .Where(i => Enumerable.Range(i * machines, machines).Any(at => coefficients[at] != 0.0)).ToArray();
+        var byMachine = new double[machines * kept.Length];
+        for (int m = 0; m < machines; m++)
+        {
+            for (int s = 0; s < kept.Length; s++) byMachine[m * kept.Length + s] = coefficients[kept[s] * machines + m];
+        }
+
+        _supportRows = kept;
+        _supportVectors = kept.Length == 0 ? null : rows.GetRows(kept);
+        _dualCoef = DoubleArrays.ToMatrix<T>(byMachine, machines, kept.Length);
+        _machines = machines;
+
+        // Those versions computed a precomputed kernel as a linear one, broke ties by the sum of the decisions, and
+        // ignored the decision threshold.
+        _fitKernel = (int)(Options.Kernel == KernelType.Precomputed ? KernelType.Linear : Options.Kernel);
+        _fitCustomKernel = false;
+        _fitGamma = Options.Gamma ?? (_fitGamma > 0.0 ? _fitGamma : 1.0 / Math.Max(1, NumFeatures));
+        _fitCoef0 = Options.Coef0;
+        _fitDegree = Options.Degree;
+        _fitBreakTies = true;
+        _fitThreshold = 0.5;
+
+        // Their iteration limit counted passes over the data, so it is not a limit for the solver of this version.
+        Options.MaxIterations = -1;
     }
 
     /// <inheritdoc/>

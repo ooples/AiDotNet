@@ -61,7 +61,8 @@ with `MultinomialLogisticRegression`, to test that they are refused with a clear
 `svm.py` writes `ModelFamilyTests/Classification/ReferenceData/svm.json`: scikit-learn 1.10.0's `SVC` and `NuSVC` with every
 kernel, sample weights, class weights and both ways to handle more than two classes, at the smallest tolerance LIBSVM reaches.
 The probabilities depend on random folds, so the file holds their mean and spread over 400 seeds. `SupportVectorClassifierPaperTests`
-and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1.
+and `NuSupportVectorClassifierPaperTests` read it. `svm-0.236.1.json` holds files written by the published AiDotNet 0.236.1
+package and what that version predicted, for the tests that load older files.
 
 ## Robust, beta and isotonic regression
 
