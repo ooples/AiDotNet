@@ -23,6 +23,10 @@ namespace AiDotNet.Regression;
 /// The leaves keep every training target rather than their mean, which is what makes the quantiles consistent.
 /// </para>
 /// <para>
+/// A trained forest, and so a saved one, therefore holds every training target and the leaf each observation reached in
+/// each tree. It does not hold the training features.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> While standard Random Forests tell you the average prediction, Quantile Regression Forests can tell you about
 /// the entire range of possible outcomes. For example, they can predict not just the expected value, but also the
 /// 10th percentile (a pessimistic scenario) or the 90th percentile (an optimistic scenario). This is particularly
@@ -93,10 +97,13 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </value>
     private Random _random;
 
-    /// <summary>The training features, dropped down every tree to find each leaf's training observations.</summary>
-    private Matrix<T> _trainX = new Matrix<T>(0, 0);
+    // Meinshausen's weights need to know which training observations share a leaf with an input row, not their features:
+    // the leaf number of every observation in the first tree, then in the second, and so on.
+    private int[] _trainLeaves = Array.Empty<int>();
 
-    /// <summary>The training targets whose leaf-weighted distribution gives the quantiles.</summary>
+    /// <summary>
+    /// The training targets. The prediction rule needs every one of them, so they are part of a saved model.
+    /// </summary>
     private Vector<T> _trainY = new Vector<T>(0);
 
     /// <summary>
@@ -151,7 +158,28 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
 
     private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
 
-    private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);
+    private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
+    {
+        if (_trainY.Length > 0 && !(roots.Count == _trees.Count && roots.Zip(_trees, (root, tree) => SameSplits(root, tree.Root)).All(same => same)))
+        {
+            throw new NotSupportedException(
+                "Other splits would move training observations between leaves, and a trained quantile forest does not keep " +
+                "their features. Train the forest instead.");
+        }
+
+        ReplaceRoots(_trees, roots);
+    }
+
+    private static bool SameSplits(DecisionTreeNode<T>? first, DecisionTreeNode<T>? second)
+    {
+        if (first is null || second is null) return first is null && second is null;
+        if (first.IsLeaf || second.IsLeaf) return first.IsLeaf && second.IsLeaf;
+        return first.FeatureIndex == second.FeatureIndex
+            && first.MissingGoesLeft == second.MissingGoesLeft
+            && EqualityComparer<T>.Default.Equals(first.SplitValue, second.SplitValue)
+            && SameSplits(first.Left, second.Left)
+            && SameSplits(first.Right, second.Right);
+    }
 
     /// <summary>
     /// Asynchronously trains the Quantile Regression Forests model on the provided data.
@@ -207,8 +235,10 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         }));
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-        _trainX = x;
-        _trainY = y;
+        var leafTasks = _trees.Select(tree => new Func<int[]>(() => tree.ApplyLeaves(x, tree.NumberLeaves())));
+        var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        _trainLeaves = leaves.SelectMany(tree => tree).ToArray();
+        _trainY = y.Clone();
         RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
@@ -254,13 +284,15 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
             throw new InvalidOperationException("The forest has no trees to take a quantile over; train it first.");
         }
 
-        // Per tree: the leaf of every training observation and of every input row, numbered consistently.
+        // Per tree: the leaf of every training observation and of every input row.
         // A soft forest places every input row in each leaf with its gate weight; a hard one in one leaf with weight 1.
         bool soft = UseSoftTree;
-        var leafTasks = _trees.Select(tree => new Func<(int[] Train, List<(int Leaf, double Weight)>[] Input, int Leaves)>(() =>
+        int observations = _trainY.Length;
+        var leafTasks = _trees.Select((tree, t) => new Func<(int[] Train, List<(int Leaf, double Weight)>[] Input, int Leaves)>(() =>
         {
-            var numbers = new Dictionary<DecisionTreeNode<T>, int>();
-            var train = tree.ApplyLeaves(_trainX, numbers);
+            var numbers = tree.NumberLeaves();
+            var train = new int[observations];
+            Array.Copy(_trainLeaves, t * observations, train, 0, observations);
             var rows = soft
                 ? tree.SoftLeafWeights(input, numbers)
                 : tree.ApplyLeaves(input, numbers)

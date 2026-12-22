@@ -531,12 +531,29 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     internal T PredictRowOf(Matrix<T> input, int row) => PredictRow(input, row, UseSoftTree ? SoftSettings.Gates() : null);
 
     /// <summary>
-    /// The leaf every row of <paramref name="input"/> reaches, as a leaf number (leaves numbered in the
-    /// order they are first reached), routed exactly as <see cref="Predict"/> routes them.
+    /// The number of each leaf, counted from the left, so the same tree always gets the same numbers, also after loading.
+    /// </summary>
+    internal Dictionary<DecisionTreeNode<T>, int> NumberLeaves()
+    {
+        var numbers = new Dictionary<DecisionTreeNode<T>, int>();
+        var stack = new Stack<DecisionTreeNode<T>>();
+        if (Root != null) stack.Push(Root);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node.IsLeaf) numbers[node] = numbers.Count;
+            if (node.Right != null) stack.Push(node.Right);
+            if (node.Left != null) stack.Push(node.Left);
+        }
+
+        return numbers;
+    }
+
+    /// <summary>
+    /// The leaf every row of <paramref name="input"/> reaches, routed exactly as <see cref="Predict"/> routes them.
     /// </summary>
     /// <param name="input">The rows to route.</param>
-    /// <param name="leafNumbers">The numbering to extend; pass the same dictionary to number a second
-    /// matrix consistently with the first.</param>
+    /// <param name="leafNumbers">The numbers of the leaves, from <see cref="NumberLeaves"/>.</param>
     /// <returns>One leaf number per row.</returns>
     [AiDotNet.Attributes.ScalarKernel("A tree walk compares one feature per level, depth-many per row, against a node threshold; there is no array operation to vectorize.")]
     internal int[] ApplyLeaves(Matrix<T> input, Dictionary<DecisionTreeNode<T>, int> leafNumbers)
@@ -557,13 +574,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                 continue;
             }
 
-            if (!leafNumbers.TryGetValue(node, out int number))
-            {
-                number = leafNumbers.Count;
-                leafNumbers[node] = number;
-            }
-
-            leaves[row] = number;
+            leaves[row] = leafNumbers[node];
         }
 
         return leaves;
@@ -575,7 +586,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// weights of a row sum to 1; as the temperature goes to 0 they become the single leaf the hard walk reaches.
     /// </summary>
     /// <param name="input">The rows to place.</param>
-    /// <param name="leafNumbers">The leaf numbering, extended with any leaf not yet numbered.</param>
+    /// <param name="leafNumbers">The numbers of the leaves, from <see cref="NumberLeaves"/>.</param>
     /// <returns>Per row, the (leaf number, weight) pairs with positive weight.</returns>
     [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and multiplies scalar gates along each path.")]
     internal List<(int Leaf, double Weight)>[] SoftLeafWeights(Matrix<T> input, Dictionary<DecisionTreeNode<T>, int> leafNumbers)
@@ -597,13 +608,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                 var (node, weight) = stack.Pop();
                 if (node.IsLeaf)
                 {
-                    if (!leafNumbers.TryGetValue(node, out int number))
-                    {
-                        number = leafNumbers.Count;
-                        leafNumbers[node] = number;
-                    }
-
-                    weights.Add((number, weight));
+                    weights.Add((leafNumbers[node], weight));
                     continue;
                 }
 
