@@ -1,4 +1,4 @@
-"""scikit-learn's exact results for KMeans, DBSCAN and PCA, option by option.
+"""scikit-learn's exact results for KMeans, MiniBatchKMeans, DBSCAN and PCA, option by option.
 
 Writes tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json. The
 data is in the file, rounded so that both libraries read the same doubles.
@@ -17,8 +17,9 @@ os.environ.setdefault("OMP_NUM_THREADS", "4")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
 import numpy as np
-from sklearn.cluster import DBSCAN, KMeans
+from sklearn.cluster import DBSCAN, KMeans, MiniBatchKMeans
 from sklearn.decomposition import PCA
+from threadpoolctl import threadpool_limits
 
 warnings.filterwarnings("ignore")
 
@@ -89,6 +90,48 @@ def kmeans_cases(rng):
         inertias[key] = sorted(
             float(KMeans(n_clusters=8, init=init, n_init=1, random_state=seed).fit(hard).inertia_) for seed in range(SEEDS))
     return {"cases": cases, "seeds": {"data": plain(hard), "inertias": inertias}}
+
+
+def mini_batch_cases(rng):
+    x = blobs(rng, [(0, 0, 0), (4, 1, 0), (0, 5, 2), (3, 4, 4)], 45, 1.1)
+    x = x[rng.permutation(len(x))]
+    weights = np.round(rng.uniform(0, 3, size=len(x)), 3)
+    weights[::7] = 0.0
+    start = x[[0, 1, 2, 40, 41]]
+    unused = np.vstack([x[[0, 40, 70]], [[90, 90, 90]]])
+
+    def stream(name, init, weights=None):
+        # Reassignment is off: it draws random rows. Everything else in partial_fit is deterministic.
+        model = MiniBatchKMeans(n_clusters=len(init), init=init, n_init=1, reassignment_ratio=0.0)
+        steps = []
+        for first in range(0, len(x), 60):
+            batch = slice(first, first + 60)
+            model.partial_fit(x[batch], sample_weight=None if weights is None else weights[batch])
+            steps.append({"data": plain(x[batch]), "weights": None if weights is None else plain(weights[batch]),
+                          "centers": plain(model.cluster_centers_), "labels": plain(model.labels_),
+                          "inertia": float(model.inertia_)})
+        return {"name": name, "init": plain(init), "steps": steps, "predicted": plain(model.predict(x)),
+                "distances": plain(model.transform(x)), "data": plain(x)}
+
+    hard = blobs(rng, rng.uniform(0, 6, size=(12, 2)), 40, 0.8)
+    hard_weights = np.round(rng.uniform(0, 3, size=len(hard)), 3)
+    hard_weights[::5] = 0.0
+    seeds = []
+    for name, weighted, options in (
+            ("defaults", False, {}),
+            ("random-starts", False, {"init": "random"}),
+            ("small-batches", False, {"batch_size": 32}),
+            ("weighted-small-batches", True, {"batch_size": 32}),
+            ("tolerance", False, {"batch_size": 32, "tol": 0.01, "max_no_improvement": None, "max_iter": 20}),
+            ("one-pass-small-init", False, {"batch_size": 32, "max_iter": 1, "init_size": 24, "n_init": 2}),
+            ("strong-reassignment", False, {"batch_size": 32, "reassignment_ratio": 0.4, "max_no_improvement": 3})):
+        with threadpool_limits(1):  # the threads cost more than they save on batches this small
+            fitted = [MiniBatchKMeans(n_clusters=8, random_state=seed, **options).fit(
+                hard, sample_weight=hard_weights if weighted else None) for seed in range(SEEDS)]
+        seeds.append({"name": name, "weighted": weighted, "inertias": sorted(float(m.inertia_) for m in fitted),
+                      "iterations": sorted(int(m.n_iter_) for m in fitted)})
+    return {"streams": [stream("plain", start), stream("weighted", start, weights), stream("unused-center", unused)],
+            "seedData": plain(hard), "seedWeights": plain(hard_weights), "seeds": seeds}
 
 
 def dbscan_cases(rng):
@@ -186,6 +229,7 @@ def main():
     document = {
         "versions": versions,
         "kmeans": kmeans_cases(np.random.default_rng(11)),
+        "miniBatchKMeans": mini_batch_cases(np.random.default_rng(14)),
         "dbscan": dbscan_cases(np.random.default_rng(12)),
         "pca": pca_cases(np.random.default_rng(13)),
     }
@@ -199,6 +243,9 @@ def main():
         print(case["name"], case["iterations"], round(case["inertia"], 4), sorted(set(case["labels"])))
     for key, values in document["kmeans"]["seeds"]["inertias"].items():
         print(key, values[0], values[len(values) // 2], values[-1])
+    for case in document["miniBatchKMeans"]["seeds"]:
+        values = case["inertias"]
+        print(case["name"], values[0], values[len(values) // 2], values[-1], case["iterations"][len(values) // 2])
     for case in document["pca"]:
         print(case["name"], len(case["axes"]), case["noise"], "scores" in case)
 

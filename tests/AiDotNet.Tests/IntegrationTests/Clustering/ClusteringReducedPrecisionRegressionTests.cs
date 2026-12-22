@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 using AiDotNet.Clustering.AutoK;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.DistanceMetrics;
@@ -308,21 +307,19 @@ public class ClusteringReducedPrecisionRegressionTests
     [Fact]
     public void MiniBatchKMeans_Half_LargeCenterCountStaysFinite()
     {
-        // A center with 100000 earlier points: the count is infinite in half precision.
-        var model = new MiniBatchKMeans<Half>(new MiniBatchKMeansOptions<Half> { NumClusters = 1 });
-        var countsField = typeof(MiniBatchKMeans<Half>).GetField("_centerCounts", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("_centerCounts field not found.");
-        countsField.SetValue(model, new[] { 100_000 });
-        var update = typeof(MiniBatchKMeans<Half>).GetMethod("UpdateCentersWithBatch", BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("UpdateCentersWithBatch not found.");
-        var centers = HalfMatrix(new double[,] { { 1 } });
-
-        update.Invoke(model, new object?[] { HalfMatrix(new double[,] { { 3 } }), centers });
+        // Two rows of weight 50000: their total is infinite in half precision.
+        var model = new MiniBatchKMeans<Half>(new MiniBatchKMeansOptions<Half> { NumClusters = 1, Seed = 1 });
+        model.PartialFit(HalfMatrix(new double[,] { { 1 }, { 1 } }), new Vector<Half>(new[] { H(50_000), H(50_000) }));
+        model.PartialFit(HalfMatrix(new double[,] { { 3 } }));
 
         // (100000 * 1 + 3) / 100001
+        var centers = model.ClusterCenters ?? throw new InvalidOperationException("The model has no centers.");
         double center = D(centers[0, 0]);
         Assert.True(IsFinite(center) && Math.Abs(center - 1.0) < 1e-2, $"Updated center was {center}.");
-        Assert.Equal(100_001, ((int[])(countsField.GetValue(model) ?? Array.Empty<int>()))[0]);
+
+        // The earlier weight still counts: as much again at 3 brings the center to 2.
+        model.PartialFit(HalfMatrix(new double[,] { { 3 }, { 3 } }), new Vector<Half>(new[] { H(50_000), H(50_000) }));
+        Assert.Equal(2.0, D((model.ClusterCenters ?? centers)[0, 0]), 2);
     }
 
     [Fact]

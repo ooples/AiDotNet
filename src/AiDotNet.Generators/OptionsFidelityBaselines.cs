@@ -879,7 +879,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Clustering.Options.HierarchicalOptions<T>",
             "AiDotNet.Clustering.Options.KMedoidsOptions<T>",
             "AiDotNet.Clustering.Options.MeanShiftOptions<T>",
-            "AiDotNet.Clustering.Options.MiniBatchKMeansOptions<T>",
             "AiDotNet.Clustering.Options.OPTICSOptions<T>",
             "AiDotNet.Clustering.Options.OnlineKMeansOptions<T>",
             "AiDotNet.Clustering.Options.SOMOptions<T>",

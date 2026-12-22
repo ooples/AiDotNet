@@ -44,7 +44,8 @@ public class IterativeClusteringOptions<T> : ClusteringOptions<T>
     /// </summary>
     /// <value>
     /// The number of runs, or null for the algorithm's own rule. Default is null. For <see cref="KMeansOptions{T}"/>
-    /// that is 1 run from k-means++ or given centers and 10 from random rows (scikit-learn's <c>n_init='auto'</c>);
+    /// that is 1 run from k-means++ or given centers and 10 from random rows (scikit-learn's <c>n_init='auto'</c>); for
+    /// <see cref="MiniBatchKMeansOptions{T}"/> it is 1 and 3;
     /// every other algorithm that restarts runs 10 times unless its own options say otherwise.
     /// </value>
     /// <remarks>

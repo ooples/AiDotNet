@@ -135,6 +135,9 @@ internal sealed class RowMetric
     public double SquaredToReduced(double squared)
         => _form is Form.Euclidean or Form.Mahalanobis ? squared : ToReduced(Math.Sqrt(squared));
 
+    /// <summary>Whether <see cref="Reduced"/> is the squared distance.</summary>
+    public bool ReducedIsSquared => _form is Form.Euclidean or Form.Mahalanobis;
+
     /// <summary>The distance whose reduced form is <paramref name="reduced"/>.</summary>
     public double FromReduced(double reduced) => _form switch
     {

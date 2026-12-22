@@ -7,7 +7,7 @@ using Xunit;
 namespace AiDotNet.Tests.IntegrationTests.Clustering;
 
 /// <summary>
-/// scikit-learn 1.10.0's results for KMeans, DBSCAN and PCA, written by
+/// scikit-learn 1.10.0's results for KMeans, MiniBatchKMeans, DBSCAN and PCA, written by
 /// scripts/reference-fixtures/classical_unsupervised.py.
 /// </summary>
 internal static class ClassicalUnsupervisedReference
