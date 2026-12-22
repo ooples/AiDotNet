@@ -290,8 +290,21 @@ public class ClusteringFeatureSelectionTests
     {
         await Task.Yield();
         var data = Blobs();
+        CheckRowsInFile(name, data, model => model.Train(data));
+        CheckRowsInFile(name, data, model => model.Fit(data));
+        CheckRowsInFile(name, data, model => model.FitPredict(data));
+        CheckRowsInFile(name, data, model => model.Train(data, new Vector<double>(data.Rows)));
+
+        var keeping = Create(name, saveTrainingRows: true);
+        keeping.Train(data);
+        Assert.Equal(data.Rows, RowsIn(keeping.Serialize(), data));
+    }
+
+    // In versions before this test, Train(x), Fit(x) and FitPredict(x) saved the rows and Train(x, y) did not.
+    private static void CheckRowsInFile(string name, Matrix<double> data, Action<ClusteringBase<double>> train)
+    {
         var model = Create(name);
-        model.Train(data);
+        train(model);
         int saved = RowsIn(model.Serialize(), data);
         switch (name)
         {
@@ -308,10 +321,6 @@ public class ClusteringFeatureSelectionTests
                 Assert.Equal(0, saved);
                 break;
         }
-
-        var keeping = Create(name, saveTrainingRows: true);
-        keeping.Train(data);
-        Assert.Equal(data.Rows, RowsIn(keeping.Serialize(), data));
     }
 
     [Theory(Timeout = 300000)]

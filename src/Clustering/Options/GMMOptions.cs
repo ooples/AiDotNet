@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -28,6 +29,9 @@ namespace AiDotNet.Clustering.Options;
 /// - Data might have overlapping clusters
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "scikit-learn 1.10.0, GaussianMixture: max_iter=100")]
+[PaperDefault(nameof(Tolerance), 1e-3, Source = "scikit-learn 1.10.0, GaussianMixture: tol=1e-3")]
+[PaperDefault(nameof(NumInitializations), 1, Source = "scikit-learn 1.10.0, GaussianMixture: n_init=1")]
 public class GMMOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
@@ -37,14 +41,16 @@ public class GMMOptions<T> : IterativeClusteringOptions<T>
     {
         // Override base defaults with GMM-specific values
         MaxIterations = 100;
+        Tolerance = 1e-3;
         NumInitializations = 1;
     }
 
     /// <summary>
     /// Gets or sets the number of mixture components.
     /// </summary>
-    /// <value>The number of Gaussian components. Default is 2.</value>
-    public int NumComponents { get; set; } = 2;
+    /// <value>The number of Gaussian components. Default is 1, which describes the data by a single Gaussian.</value>
+    [PaperDefault(1, Source = "scikit-learn 1.10.0, GaussianMixture: n_components=1")]
+    public int NumComponents { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the type of covariance parameters to use.
@@ -58,6 +64,7 @@ public class GMMOptions<T> : IterativeClusteringOptions<T>
     /// - Spherical: All clusters are spheres (simplest)
     /// </para>
     /// </remarks>
+    [PaperDefault(CovarianceType.Full, Source = "scikit-learn 1.10.0, GaussianMixture: covariance_type='full'")]
     public CovarianceType CovarianceType { get; set; } = CovarianceType.Full;
 
     /// <summary>
@@ -67,37 +74,50 @@ public class GMMOptions<T> : IterativeClusteringOptions<T>
     /// <remarks>
     /// Prevents singular covariance matrices that can occur with too few samples.
     /// </remarks>
+    [PaperDefault(1e-6, Source = "scikit-learn 1.10.0, GaussianMixture: reg_covar=1e-6")]
     public double RegularizationCovariance { get; set; } = 1e-6;
 
     /// <summary>
     /// Gets or sets the initialization method.
     /// </summary>
     /// <value>The initialization method. Default is KMeans.</value>
+    [PaperDefault(GMMInitMethod.KMeans, Source = "scikit-learn 1.10.0, GaussianMixture: init_params='kmeans'")]
     public GMMInitMethod InitMethod { get; set; } = GMMInitMethod.KMeans;
 
     /// <summary>
-    /// Gets or sets the weight concentration prior (for Dirichlet process).
+    /// Gets or sets the weights to start from, instead of those of the starting responsibilities.
     /// </summary>
-    /// <value>Weight concentration prior, or null for maximum likelihood.</value>
-    public double? WeightConcentrationPrior { get; set; }
+    /// <value>One value per component, each between 0 and 1 and together 1, or null (the default).</value>
+    public Vector<T>? InitialWeights { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to compute the lower bound during training.
+    /// Gets or sets the means to start from, instead of those of the starting responsibilities.
     /// </summary>
-    /// <value>True to compute lower bound. Default is true.</value>
-    public bool ComputeLowerBound { get; set; } = true;
+    /// <value>One row per component, or null (the default).</value>
+    public Matrix<T>? InitialMeans { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to allow components with very low weights.
+    /// Gets or sets the precisions (inverse covariances) to start from, instead of those of the starting responsibilities.
     /// </summary>
-    /// <value>True to allow low weights. Default is false.</value>
-    public bool AllowLowWeights { get; set; } = false;
+    /// <value>
+    /// Null (the default), or a tensor whose shape depends on <see cref="CovarianceType"/>: [components, features, features]
+    /// for Full, [features, features] for Tied, [components, features] for Diagonal and [components] for Spherical.
+    /// </value>
+    public Tensor<T>? InitialPrecisions { get; set; }
 
     /// <summary>
-    /// Gets or sets the minimum weight threshold for components.
+    /// Gets or sets whether training a fitted model again continues from its parameters instead of starting anew.
     /// </summary>
-    /// <value>Minimum weight. Default is 1e-3.</value>
-    public double MinWeight { get; set; } = 1e-3;
+    /// <value>
+    /// Default is false. With true, the second and later fits make a single run from the fitted parameters, as long as the
+    /// number of components and features is unchanged.
+    /// </value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Useful when you fit often on data that changes little, or want to add iterations to a
+    /// fit that stopped too early.</para>
+    /// </remarks>
+    [PaperDefault(false, Source = "scikit-learn 1.10.0, GaussianMixture: warm_start=False")]
+    public bool WarmStart { get; set; }
 }
 
 /// <summary>
@@ -136,20 +156,23 @@ public enum CovarianceType
 public enum GMMInitMethod
 {
     /// <summary>
-    /// Initialize using K-Means clustering.
-    /// Most common and usually works well.
+    /// One k-means run: every row starts in its cluster. The default, and usually the best start.
     /// </summary>
-    KMeans,
+    KMeans = 0,
 
     /// <summary>
-    /// Random initialization.
-    /// May require more restarts but is faster per initialization.
+    /// Random membership degrees for every row. All components then start near the middle of the data, so this needs more
+    /// iterations and more runs.
     /// </summary>
-    Random,
+    Random = 1,
 
     /// <summary>
-    /// K-Means++ style initialization for means.
-    /// Better spread of initial centers.
+    /// The components start at rows picked by k-means++, which spreads them out.
     /// </summary>
-    KMeansPlusPlus
+    KMeansPlusPlus = 2,
+
+    /// <summary>
+    /// The components start at different rows picked at random.
+    /// </summary>
+    RandomFromData = 3
 }

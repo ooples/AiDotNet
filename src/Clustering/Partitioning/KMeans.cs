@@ -492,7 +492,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// center, the one whose potential (the total of those squared distances once it is added) is lowest, the first drawn
     /// on a tie. One trial is classic k-means++, which takes the drawn row.
     /// </summary>
-    private Matrix<T> InitializeKMeansPlusPlus(KMeansData data)
+    private int[] PlusPlusRows(KMeansData data)
     {
         var x = data.X;
         int rows = x.Rows;
@@ -510,7 +510,7 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             // One cluster is the first center alone: no distances to compute, and no draws past the first.
             if (_options.NumClusters > 1)
                 KMeansPlusPlusOfDoubles(data, chosen, trials);
-            return ClusteringTensorOps.SelectRows(x, chosen);
+            return chosen;
         }
 #endif
         Vector<T>? minDistances = null;
@@ -550,12 +550,24 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             minDistances = Engine.Reshape(Engine.TensorSlice(lowered, new[] { 0, best }, new[] { rows, 1 }), new[] { rows }).ToVector();
         }
 
-        return ClusteringTensorOps.SelectRows(x, chosen);
+        return chosen;
+    }
+
+    private Matrix<T> InitializeKMeansPlusPlus(KMeansData data) => ClusteringTensorOps.SelectRows(data.X, PlusPlusRows(data));
+
+    /// <summary>The rows that k-means++ picks as starting centers, for other models that start from them.</summary>
+    internal static int[] PlusPlusRows(Matrix<T> x, int clusters, int seed)
+    {
+        var model = new KMeans<T>(new KMeansOptions<T> { NumClusters = clusters, Seed = seed })
+        {
+            _random = RandomHelper.CreateSeededRandom(seed)
+        };
+        return model.PlusPlusRows(new KMeansData(x, euclidean: true, model.NumOps.Zero));
     }
 
 #if NET7_0_OR_GREATER
     /// <summary>
-    /// <see cref="InitializeKMeansPlusPlus"/> for double Euclidean data, filling <paramref name="chosen"/> after its
+    /// <see cref="PlusPlusRows(KMeansData)"/> for double Euclidean data, filling <paramref name="chosen"/> after its
     /// first entry. It keeps one running nearest-distance array, lowered in O(rows) per new center, and draws each
     /// candidate from the running sum in place.
     /// </summary>

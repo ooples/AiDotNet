@@ -30200,3 +30200,25 @@ AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetFeatureImportances(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Clustering.Base.ClusteringBase<T>.TrainingColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, bool continues = false) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 AiDotNet.Clustering.Base.ClusteringBase<T>.SelectedColumns(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.AllowLowWeights.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.AllowLowWeights.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.ComputeLowerBound.get -> bool
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.ComputeLowerBound.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.MinWeight.get -> double
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.MinWeight.set -> void
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.WeightConcentrationPrior.get -> double?
+*REMOVED*AiDotNet.Clustering.Options.GMMOptions<T>.WeightConcentrationPrior.set -> void
+AiDotNet.Clustering.Options.GMMInitMethod.RandomFromData = 3 -> AiDotNet.Clustering.Options.GMMInitMethod
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialWeights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialWeights.set -> void
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialMeans.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialMeans.set -> void
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialPrecisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Clustering.Options.GMMOptions<T>.InitialPrecisions.set -> void
+AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.get -> bool
+AiDotNet.Clustering.Options.GMMOptions<T>.WarmStart.set -> void
+AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Precisions.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.UsedSeed.get -> int?
+AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.ScoreSamples(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Bic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double
+AiDotNet.Clustering.Probabilistic.GaussianMixtureModel<T>.Aic(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x) -> double

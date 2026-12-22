@@ -195,25 +195,6 @@ public class ClusteringReducedPrecisionRegressionTests
     }
 
     [Fact]
-    public void GaussianMixtureCholesky_ZeroPivot_StaysFinite()
-    {
-        var gmm = new GaussianMixtureModel<double>();
-        var factor = gmm.Cholesky(new Matrix<double>(new double[,] { { 1, 0 }, { 0, 0 } }), 0.0, 0.0);
-
-        for (int i = 0; i < 2; i++)
-        {
-            for (int j = 0; j < 2; j++)
-            {
-                Assert.True(IsFinite(factor[i, j]), $"L[{i},{j}] = {factor[i, j]}.");
-            }
-        }
-
-        Assert.Equal(1.0, factor[0, 0]);
-        Assert.Equal(0.0, factor[0, 1]);
-        Assert.Equal(0.0, factor[1, 0]);
-    }
-
-    [Fact]
     public void KMeans_Half_SerializeRoundTrip_KeepsCenters()
     {
         var x = HalfMatrix(new double[,] { { 0, 0 }, { 0.5, 0 }, { 10, 10 }, { 10.5, 10 } });

@@ -20,10 +20,14 @@ namespace AiDotNet.Clustering.Probabilistic;
 /// </para>
 /// <para>
 /// Algorithm steps (EM):
-/// 1. Initialize means, covariances, and weights
-/// 2. E-step: Compute responsibility of each component for each point
-/// 3. M-step: Update parameters to maximize expected log-likelihood
-/// 4. Repeat until convergence
+/// 1. Start from responsibilities (by default the clusters of one k-means run) and estimate the parameters from them
+/// 2. E-step: Compute the responsibility of each component for each point
+/// 3. M-step: Update the parameters to maximize the expected log-likelihood
+/// 4. Repeat until the mean log-likelihood per row changes by less than <c>Tolerance</c>
+/// </para>
+/// <para>
+/// Defaults and results follow scikit-learn's <c>GaussianMixture</c>. The fit computes in double whatever
+/// <typeparamref name="T"/> is.
 /// </para>
 /// <para><b>For Beginners:</b> GMM is like soft K-Means.
 ///
@@ -40,12 +44,15 @@ namespace AiDotNet.Clustering.Probabilistic;
 /// - M-step: Update cluster parameters based on these probabilities
 /// - Repeat until stable
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains the weights, means and covariances, not the training rows, unless
+/// <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. A component that holds a single row has that row as its
+/// mean.</para>
 /// </remarks>
 /// <example>
 /// <code>
 /// var dataMatrix = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 1.5, 1.8 }, { 5.0, 8.0 }, { 8.0, 8.0 }, { 1.0, 0.6 }, { 9.0, 11.0 } });
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new GaussianMixtureModel&lt;double&gt;(new GMMOptions&lt;double&gt;()))
+///     .ConfigureModel(new GaussianMixtureModel&lt;double&gt;(new GMMOptions&lt;double&gt; { NumComponents = 2, Seed = 42 }))
 ///     .Build(dataMatrix);
 ///
 /// // one cluster index per row
@@ -70,9 +77,10 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     private Matrix<T>? _means;
     [AiDotNet.Attributes.FittedParameter]
     private Tensor<T>? _covariances;
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _responsibilities;
     private T _lowerBound = MathHelper.GetNumericOperations<T>().Zero;
+
+    // Draws the samples of Sample; restarted by every fit, so that UsedSeed repeats them too.
+    private Random _sampler;
 
     /// <summary>
     /// Initializes a new GaussianMixtureModel instance.
@@ -82,33 +90,58 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         : base(options ??= new GMMOptions<T>())
     {
         _options = options;
+        _sampler = RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
         NumClusters = _options.NumComponents;
     }
 
-    private Vector<T> FittedWeights => _weights ?? throw new InvalidOperationException("Model not fitted. Call Fit() or FitPredict() first.");
-    private Matrix<T> FittedMeans => _means ?? throw new InvalidOperationException("Model not fitted. Call Fit() or FitPredict() first.");
-    private Tensor<T> FittedCovariances => _covariances ?? throw new InvalidOperationException("Model not fitted. Call Fit() or FitPredict() first.");
-    private Matrix<T> FittedResponsibilities => _responsibilities ?? throw new InvalidOperationException("Model not fitted. Call Fit() or FitPredict() first.");
-
     /// <summary>
-    /// Gets the mixture weights.
+    /// Gets the mixture weights: the share of the data each component accounts for. They sum to one.
     /// </summary>
     public Vector<T>? Weights => _weights;
 
     /// <summary>
-    /// Gets the component means.
+    /// Gets the component means, one per row.
     /// </summary>
     public Matrix<T>? Means => _means;
 
     /// <summary>
-    /// Gets the component covariances.
+    /// Gets the component covariances as [components, features, features], for every covariance type.
     /// </summary>
     public Tensor<T>? Covariances => _covariances;
 
     /// <summary>
-    /// Gets the lower bound (ELBO) from the last training.
+    /// Gets the inverses of <see cref="Covariances"/>, as [components, features, features].
+    /// </summary>
+    public Tensor<T>? Precisions
+    {
+        get
+        {
+            if (_covariances is not { } covariances) return null;
+            int k = covariances.Shape[0], d = covariances.Shape[1];
+            var inverse = GaussianMixtureParameters.Inverse(
+                CovarianceType.Full, covariances.Contiguous().Cast<double>().ToArray(), d);
+            return new Tensor<double>(inverse, new[] { k, d, d }).Cast<T>();
+        }
+    }
+
+    /// <summary>
+    /// Gets the mean log-likelihood per row that the best run reached (scikit-learn's <c>lower_bound_</c>). It belongs to
+    /// the last E step, so it is that of the parameters just before the last update.
     /// </summary>
     public T LowerBound => _lowerBound;
+
+    /// <summary>
+    /// Gets the seed the last fit drew from: the configured seed, or the random one chosen when none was configured. Null
+    /// before fitting. Setting <c>Seed</c> to this value repeats the fit exactly.
+    /// </summary>
+    public int? UsedSeed { get; private set; }
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+    }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -119,493 +152,322 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    /// <exception cref="InvalidOperationException">A component's covariance is not positive definite.</exception>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
-        int k = _options.NumComponents;
+        ValidateOptions(x);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "A Gaussian mixture does not accept NaN or infinite values.");
 
-        NumFeatures = d;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        var previous = _options.WarmStart && IsTrained && _means is { } means && means.Rows == _options.NumComponents
+            && means.Columns == x.Columns
+            ? FittedParameters()
+            : null;
 
-        if (n < k)
+        GaussianMixtureParameters? best = null;
+        double bestBound = double.NegativeInfinity;
+        int runs = previous is null ? _options.NumInitializations ?? 1 : 1;
+        for (int run = 0; run < runs; run++)
         {
-            throw new ArgumentException($"Number of samples ({n}) must be >= number of components ({k}).");
-        }
-
-        T bestLowerBound = NumOps.MinValue;
-        Vector<T>? bestWeights = null;
-        Matrix<T>? bestMeans = null;
-        Tensor<T>? bestCovariances = null;
-        Matrix<T>? bestResponsibilities = null;
-
-        // Run multiple initializations
-        for (int init = 0; init < (_options.NumInitializations ?? 1); init++)
-        {
-            // Initialize parameters
-            InitializeParameters(x, n, d, k);
-
-            T prevLowerBound = NumOps.MinValue;
-
-            // EM iterations
-            for (int iter = 0; iter < _options.MaxIterations; iter++)
+            var parameters = previous ?? StartingParameters(x, rows, random);
+            var responsibilities = new double[x.Rows * _options.NumComponents];
+            double bound = double.NegativeInfinity;
+            for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
             {
-                // E-step: Compute responsibilities
-                EStep(x, n, d, k);
-
-                // M-step: Update parameters
-                MStep(x, n, d, k);
-
-                // Compute lower bound
-                if (_options.ComputeLowerBound)
-                {
-                    _lowerBound = ComputeLowerBound(x, n, d, k);
-
-                    // Check convergence
-                    if (HasConverged(_lowerBound, prevLowerBound))
-                    {
-                        break;
-                    }
-                    prevLowerBound = _lowerBound;
-                }
+                double before = bound;
+                bound = parameters.Expect(rows, responsibilities).Average();
+                for (int i = 0; i < responsibilities.Length; i++) responsibilities[i] = Math.Exp(responsibilities[i]);
+                parameters = GaussianMixtureParameters.Maximize(
+                    rows, responsibilities, _options.NumComponents, _options.CovarianceType,
+                    _options.RegularizationCovariance, Normalized);
+                if (Math.Abs(bound - before) < _options.Tolerance) break;
             }
 
-            // Keep best result
-            if (IsHigher(_lowerBound, bestLowerBound))
-            {
-                bestLowerBound = _lowerBound;
-                bestWeights = AiDotNet.Training.HostStateCheckpoint<T>.Capture(FittedWeights, bestWeights);
-                bestMeans = AiDotNet.Training.HostStateCheckpoint<T>.Capture(FittedMeans, bestMeans);
-                if (bestCovariances is null)
-                    bestCovariances = AiDotNet.Training.TensorCheckpoint<T>.Capture(new[] { FittedCovariances })[0];
-                else
-                    AiDotNet.Training.TensorCheckpoint<T>.CopyValues(FittedCovariances, bestCovariances);
-                bestResponsibilities = AiDotNet.Training.HostStateCheckpoint<T>.Capture(FittedResponsibilities, bestResponsibilities);
-            }
+            if (best is not null && !(bound > bestBound)) continue;
+            best = parameters;
+            bestBound = bound;
         }
 
-        // Use best result
-        _weights = bestWeights;
-        _means = bestMeans;
-        _covariances = bestCovariances;
-        _responsibilities = bestResponsibilities;
-        _lowerBound = bestLowerBound;
+        if (best is null) throw new InvalidOperationException("No run was made.");
+        UsedSeed = seed;
+        _sampler = RandomHelper.CreateSeededRandom(unchecked(seed + 1));
+        NumClusters = _options.NumComponents;
+        _lowerBound = NumOps.FromDouble(bestBound);
+        Publish(best, x.Columns);
 
-        // Assign labels based on maximum responsibility (first component on ties)
-        Labels = ClusteringTensorOps.FromIntArray<T>(
-            Engine.TensorArgMax(Tensor<T>.FromMatrix(FittedResponsibilities), 1).ToArray());
-
-        // Set cluster centers
-        ClusterCenters = FittedMeans.GetSubMatrix(0, 0, k, d);
-
-        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        // From the final parameters, not from the last E step, which ran before the last update.
+        Labels = MostLikely(x);
         IsTrained = true;
     }
 
-    /// <summary>True when the lower bound moved by less than the configured tolerance.</summary>
-    private bool HasConverged(T current, T previous)
-        => NumOps.LessThan(NumOps.Abs(NumOps.Subtract(current, previous)), NumOps.FromDouble(_options.Tolerance));
-
-    /// <summary>True when <paramref name="value"/> is strictly greater than <paramref name="best"/>.</summary>
-    private bool IsHigher(T value, T best) => NumOps.GreaterThan(value, best);
-
-    private void InitializeParameters(Matrix<T> data, int n, int d, int k)
+    private void ValidateOptions(Matrix<T> x)
     {
-        // Uniform weights and zero responsibilities
-        _weights = Engine.Fill(k, NumOps.Divide(NumOps.One, NumOps.FromDouble(k)));
-        _means = new Matrix<T>(k, d);
-        _covariances = new Tensor<T>([k, d, d]);
-        _responsibilities = new Matrix<T>(n, k);
+        if (_options.NumComponents < 1)
+        {
+            throw new ArgumentException($"NumComponents must be at least 1, got {_options.NumComponents}.");
+        }
 
-        // Initialize means based on method
+        if (x.Rows < _options.NumComponents)
+        {
+            throw new ArgumentException(
+                $"Number of samples ({x.Rows}) must be >= number of components ({_options.NumComponents}).");
+        }
+
+        if (x.Columns == 0) throw new ArgumentException("The data has no columns.", nameof(x));
+        if (_options.MaxIterations < 1)
+        {
+            throw new ArgumentException($"MaxIterations must be at least 1, got {_options.MaxIterations}.");
+        }
+
+        if (_options.NumInitializations is < 1)
+        {
+            throw new ArgumentException($"NumInitializations must be at least 1, got {_options.NumInitializations}.");
+        }
+
+        if (!(_options.Tolerance >= 0)) throw new ArgumentException($"Tolerance must not be negative, got {_options.Tolerance}.");
+        if (!(_options.RegularizationCovariance >= 0))
+        {
+            throw new ArgumentException(
+                $"RegularizationCovariance must not be negative, got {_options.RegularizationCovariance}.");
+        }
+    }
+
+    private static double[] Normalized(double[] totals)
+    {
+        double sum = totals.Sum();
+        return Array.ConvertAll(totals, total => total / sum);
+    }
+
+    /// <summary>
+    /// The parameters estimated from the starting responsibilities, each replaced by the configured one where given.
+    /// </summary>
+    private GaussianMixtureParameters StartingParameters(Matrix<T> x, double[] rows, Random random)
+    {
+        int k = _options.NumComponents, d = x.Columns;
+        var type = _options.CovarianceType;
+        var weights = GivenWeights();
+        var means = GivenMeans(d);
+        var precisions = GivenPrecisions(d);
+        if (weights is not null && means is not null && precisions is not null)
+        {
+            return GaussianMixtureParameters.FromPrecisions(type, weights, means, precisions);
+        }
+
+        // Divided by the number of rows and not normalized, as in scikit-learn: responsibilities that pick single rows do
+        // not sum to one per row.
+        var estimated = GaussianMixtureParameters.Maximize(
+            rows, StartingResponsibilities(x, random), k, type, _options.RegularizationCovariance,
+            totals => Array.ConvertAll(totals, total => total / x.Rows));
+        weights ??= estimated.Weights;
+        means ??= estimated.Means;
+        return precisions is null
+            ? new GaussianMixtureParameters(type, weights, means, estimated.Covariances)
+            : GaussianMixtureParameters.FromPrecisions(type, weights, means, precisions);
+    }
+
+    /// <summary>[rows, components] responsibilities to start from, by <see cref="GMMOptions{T}.InitMethod"/>.</summary>
+    private double[] StartingResponsibilities(Matrix<T> x, Random random)
+    {
+        int n = x.Rows, k = _options.NumComponents;
+        var responsibilities = new double[n * k];
         switch (_options.InitMethod)
         {
             case GMMInitMethod.KMeans:
-                InitializeWithKMeans(data, n, d, k);
-                break;
-            case GMMInitMethod.KMeansPlusPlus:
-                InitializeWithKMeansPlusPlus(data, n, d, k);
+                var kmeans = new KMeans<T>(new KMeansOptions<T> { NumClusters = k, NumInitializations = 1, Seed = random.Next() });
+                kmeans.Train(x, new Vector<T>(n));
+                var labels = ClusteringTensorOps.ToIntArray(
+                    kmeans.Labels ?? throw new InvalidOperationException("k-means assigned no labels."));
+                for (int i = 0; i < n; i++) responsibilities[i * k + labels[i]] = 1.0;
                 break;
             case GMMInitMethod.Random:
+                for (int i = 0; i < n; i++)
+                {
+                    double sum = 0.0;
+                    for (int c = 0; c < k; c++) sum += responsibilities[i * k + c] = random.NextDouble();
+                    for (int c = 0; c < k; c++) responsibilities[i * k + c] /= sum;
+                }
+
+                break;
+            case GMMInitMethod.RandomFromData:
+                var order = Enumerable.Range(0, n).ToArray();
+                for (int c = 0; c < k; c++)
+                {
+                    int other = random.Next(c, n);
+                    (order[c], order[other]) = (order[other], order[c]);
+                    responsibilities[order[c] * k + c] = 1.0;
+                }
+
+                break;
+            case GMMInitMethod.KMeansPlusPlus:
+                var chosen = KMeans<T>.PlusPlusRows(x, k, random.Next());
+                for (int c = 0; c < k; c++) responsibilities[chosen[c] * k + c] = 1.0;
+                break;
             default:
-                InitializeRandom(data, n, d, k);
-                break;
+                throw new ArgumentException($"Unknown InitMethod {_options.InitMethod}.");
         }
 
-        // Initialize covariances
-        InitializeCovariances(data, n, d, k);
+        return responsibilities;
     }
 
-    private void InitializeWithKMeans(Matrix<T> data, int n, int d, int k)
+    private double[]? GivenWeights()
     {
-        var kmeans = new KMeans<T>(new KMeansOptions<T>
+        if (_options.InitialWeights is not { } given) return null;
+        var weights = HostDoubles.Of(given);
+        if (weights.Length != _options.NumComponents)
         {
-            NumClusters = k,
-            MaxIterations = 10,
-            NumInitializations = 10,
-            Seed = _options.Seed ?? 42
-        });
-        kmeans.Train(data);
+            throw new ArgumentException($"InitialWeights has {weights.Length} values for {_options.NumComponents} components.");
+        }
 
-        // Copy means from KMeans (may have fewer clusters after degenerate merge)
-        if (kmeans.ClusterCenters is not null && _means is not null)
+        // The sum may miss one by the rounding of T.
+        double allowed = typeof(T) == typeof(double) || typeof(T) == typeof(decimal) ? 1e-8 : 1e-3;
+        if (weights.Any(weight => !(weight >= 0.0 && weight <= 1.0)) || !(Math.Abs(weights.Sum() - 1.0) <= allowed))
         {
-            int actualK = Math.Min(k, kmeans.ClusterCenters.Rows);
-            var centers = actualK > 0 ? kmeans.ClusterCenters.GetSubMatrix(0, 0, actualK, d) : new Matrix<T>(0, d);
-            if (actualK >= k)
+            throw new ArgumentException("InitialWeights must lie between 0 and 1 and sum to 1.");
+        }
+
+        return weights;
+    }
+
+    private double[]? GivenMeans(int columns)
+    {
+        if (_options.InitialMeans is not { } given) return null;
+        given = SelectedColumns(given);
+        if (given.Rows != _options.NumComponents || given.Columns != columns)
+        {
+            throw new ArgumentException(
+                $"InitialMeans is {given.Rows} x {given.Columns}; it must be {_options.NumComponents} x {columns}.");
+        }
+
+        var means = HostDoubles.Of(given);
+        HostDoubles.RequireFinite(means, "InitialMeans contains NaN or infinite values.");
+        return means;
+    }
+
+    private double[]? GivenPrecisions(int columns)
+    {
+        if (_options.InitialPrecisions is not { } given) return null;
+        var expected = GaussianMixtureParameters.ShapeOf(_options.CovarianceType, _options.NumComponents, columns);
+        var actual = given.Shape.ToArray();
+        if (!actual.SequenceEqual(expected))
+        {
+            throw new ArgumentException(
+                $"InitialPrecisions has shape [{string.Join(", ", actual)}]; covariance type {_options.CovarianceType} needs " +
+                $"[{string.Join(", ", expected)}].");
+        }
+
+        var precisions = given.Contiguous().Cast<double>().ToArray();
+        HostDoubles.RequireFinite(precisions, "InitialPrecisions contains NaN or infinite values.");
+        if (_options.CovarianceType is CovarianceType.Diagonal or CovarianceType.Spherical)
+        {
+            if (precisions.Any(value => value <= 0.0)) throw new ArgumentException("InitialPrecisions must be positive.");
+            return precisions;
+        }
+
+        for (int offset = 0; offset < precisions.Length; offset += columns * columns)
+        {
+            for (int i = 0; i < columns; i++)
             {
-                _means = centers;
-                return;
-            }
-
-            // If KMeans returned fewer clusters, fill remaining rows c with mean_0 + c * 0.01
-            int missing = k - actualK;
-            var first = actualK > 0 ? centers.GetRow(0) : new Vector<T>(d);
-            var offsets = Engine.TensorMultiplyScalar(Engine.TensorArange<T>(actualK, k, 1), NumOps.FromDouble(0.01));
-            var padding = Engine.TensorAdd(
-                ClusteringTensorOps.TileRow(first, missing),
-                Engine.TensorBroadcastTo(Engine.Reshape(offsets, new[] { missing, 1 }), new[] { missing, d }));
-            _means = actualK > 0
-                ? Engine.TensorConcatenate(new[] { Tensor<T>.FromMatrix(centers), padding }, 0).ToMatrix()
-                : padding.ToMatrix();
-        }
-    }
-
-    private void InitializeWithKMeansPlusPlus(Matrix<T> data, int n, int d, int k)
-    {
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-
-        // First center: random
-        var chosen = new int[k];
-        chosen[0] = rand.Next(n);
-        var minDistances = ClusteringTensorOps.SquaredDistancesToPoint(data.GetRow(chosen[0]), data);
-
-        // Subsequent centers: probability proportional to the squared distance to the nearest chosen center
-        for (int c = 1; c < k; c++)
-        {
-            int next = ClusteringTensorOps.SampleProportionalOrNone(minDistances, rand);
-            chosen[c] = next >= 0 ? next : n - 1;
-            minDistances = Engine.Min(minDistances, ClusteringTensorOps.SquaredDistancesToPoint(data.GetRow(chosen[c]), data));
-        }
-
-        _means = ClusteringTensorOps.SelectRows(data, chosen);
-    }
-
-    private void InitializeRandom(Matrix<T> data, int n, int d, int k)
-    {
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-        var selectedIndices = new HashSet<int>();
-        var chosen = new int[k];
-
-        for (int c = 0; c < k; c++)
-        {
-            int idx;
-            do
-            {
-                idx = rand.Next(n);
-            } while (selectedIndices.Contains(idx) && selectedIndices.Count < n);
-            selectedIndices.Add(idx);
-            chosen[c] = idx;
-        }
-
-        _means = ClusteringTensorOps.SelectRows(data, chosen);
-    }
-
-    private void InitializeCovariances(Matrix<T> data, int n, int d, int k)
-    {
-        T reg = NumOps.FromDouble(_options.RegularizationCovariance);
-        T nMinus1 = NumOps.FromDouble(n - 1);
-        var centered = ClusteringTensorOps.SubtractRow(data, ClusteringTensorOps.ColumnMeans(data));
-        var identity = Engine.TensorEye<T>(d);
-
-        // Sample variances of each feature (n - 1 denominator)
-        Tensor<T> Variances() => Engine.TensorDivideScalar(
-            Engine.ReduceSum(Engine.TensorSquare(centered), new[] { 0 }, false), nMinus1);
-
-        Tensor<T> shared;
-        switch (_options.CovarianceType)
-        {
-            case CovarianceType.Full:
-            case CovarianceType.Tied:
-                // Empirical covariance + regularization
-                shared = Engine.TensorAdd(
-                    Engine.TensorDivideScalar(Engine.TensorMatMul(Engine.TensorTranspose(centered), centered), nMinus1),
-                    Engine.TensorMultiplyScalar(identity, reg));
-                break;
-
-            case CovarianceType.Diagonal:
-                // Variances + regularization
-                shared = DiagonalBlocks(Engine.Reshape(Engine.TensorAddScalar(Variances(), reg), new[] { 1, d }));
-                break;
-
-            case CovarianceType.Spherical:
-                // Average variance + regularization
-                shared = Engine.TensorMultiplyScalar(identity, NumOps.Add(Engine.TensorMean(Variances()), reg));
-                break;
-
-            default:
-                return;
-        }
-
-        _covariances = Engine.TensorTile(Engine.Reshape(shared, new[] { 1, d, d }), new[] { k, 1, 1 });
-    }
-
-    /// <summary>[m, d, d] diagonal matrices whose diagonals are the rows of <paramref name="diagonals"/> [m, d].</summary>
-    private Tensor<T> DiagonalBlocks(Tensor<T> diagonals)
-    {
-        int m = diagonals.Shape[0];
-        int d = diagonals.Shape[1];
-        var shape = new[] { m, d, d };
-        var onDiagonal = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorEye<T>(d), new[] { 1, d, d }), shape);
-        var values = Engine.TensorBroadcastTo(Engine.Reshape(diagonals, new[] { m, 1, d }), shape);
-        return Engine.TensorWhere(onDiagonal, values, Tensor<T>.CreateZeros(shape));
-    }
-
-    /// <summary>The d x d covariance matrix of one component.</summary>
-    private Matrix<T> ComponentCovariance(int component)
-    {
-        int d = FittedCovariances.Shape[1];
-        return Engine.Reshape(
-            Engine.TensorSlice(FittedCovariances, new[] { component, 0, 0 }, new[] { 1, d, d }), new[] { d, d }).ToMatrix();
-    }
-
-    private void EStep(Matrix<T> data, int n, int d, int k)
-    {
-        // Responsibilities from the per-component log probabilities (log-sum-exp for stability)
-        _responsibilities = Normalize(LogProbabilities(data, k), out _).ToMatrix();
-    }
-
-    /// <summary>
-    /// [n, k] log(w_c) + log N(x_i | mu_c, Sigma_c) for the first <paramref name="k"/> components, with the
-    /// Mahalanobis term evaluated through the Cholesky factor: (x - mu)^T Sigma^-1 (x - mu) = ||L^-1 (x - mu)||^2.
-    /// </summary>
-    private Tensor<T> LogProbabilities(Matrix<T> x, int k)
-    {
-        int n = x.Rows;
-        int d = x.Columns;
-        T half = NumOps.FromDouble(0.5);
-        T dLog2Pi = NumOps.Multiply(NumOps.FromDouble(d), NumOps.Log(NumOps.FromDouble(2 * Math.PI)));
-        T choleskyFloor = NumOps.FromDouble(1e-6);
-        T zero = NumOps.Zero;
-
-        var mahalanobis = new Tensor<T>[k];
-        var halfLogDets = new Tensor<T>[k];
-        for (int c = 0; c < k; c++)
-        {
-            var factor = Cholesky(ComponentCovariance(c), zero, choleskyFloor);
-
-            // log det Sigma = 2 * sum(log diag(L))
-            halfLogDets[c] = Engine.ReduceSum(Engine.TensorLog(Engine.TensorDiagonal(Tensor<T>.FromMatrix(factor))), new[] { 0 }, true);
-
-            var centered = ClusteringTensorOps.SubtractRow(x, FittedMeans.GetRow(c));
-            var whitened = Engine.TensorMatMul(centered, Engine.TensorTranspose(Tensor<T>.FromMatrix(InverseLower(factor))));
-            mahalanobis[c] = Engine.ReduceSum(Engine.TensorSquare(whitened), new[] { 1 }, true);
-        }
-
-        // log w_c - (d log(2 pi) + log det Sigma_c) / 2
-        var logDets = Engine.TensorMultiplyScalar(Engine.TensorConcatenate(halfLogDets, 0), NumOps.FromDouble(2.0));
-        var logWeights = Engine.TensorLog(Engine.TensorSlice(FittedWeights.AsTensor(), new[] { 0 }, new[] { k }));
-        var offsets = Engine.TensorSubtract(logWeights, Engine.TensorMultiplyScalar(Engine.TensorAddScalar(logDets, dLog2Pi), half));
-
-        var shape = new[] { n, k };
-        return Engine.TensorSubtract(
-            Engine.TensorBroadcastTo(Engine.Reshape(offsets, new[] { 1, k }), shape),
-            Engine.TensorMultiplyScalar(Engine.TensorConcatenate(mahalanobis, 1), half));
-    }
-
-    /// <summary>Row-wise softmax of [n, k] log probabilities; <paramref name="logSumExp"/> is the [n, 1] normaliser.</summary>
-    private Tensor<T> Normalize(Tensor<T> logProbs, out Tensor<T> logSumExp)
-    {
-        var shape = new[] { logProbs.Shape[0], logProbs.Shape[1] };
-        var maxLog = Engine.ReduceMax(logProbs, new[] { 1 }, true);
-        var sumExp = Engine.ReduceSum(
-            Engine.TensorExp(Engine.TensorSubtract(logProbs, Engine.TensorBroadcastTo(maxLog, shape))), new[] { 1 }, true);
-        logSumExp = Engine.TensorAdd(maxLog, Engine.TensorLog(sumExp));
-        return Engine.TensorExp(Engine.TensorSubtract(logProbs, Engine.TensorBroadcastTo(logSumExp, shape)));
-    }
-
-    /// <summary>
-    /// Lower Cholesky factor (matrix = L L^T), built column by column. A pivot that is not above
-    /// <paramref name="threshold"/> is replaced by <paramref name="floor"/>, keeping near-singular covariances usable.
-    /// </summary>
-    internal Matrix<T> Cholesky(Matrix<T> matrix, T threshold, T floor)
-    {
-        int d = matrix.Rows;
-        var factor = new Matrix<T>(d, d);
-        var identity = Engine.TensorEye<T>(d).ToMatrix();
-        var strictlyBelow = Engine.TensorTranspose(Engine.TensorTriu(Engine.TensorOnesLike(Tensor<T>.FromMatrix(matrix)), 1)).ToMatrix();
-
-        for (int j = 0; j < d; j++)
-        {
-            // s_i = A_ij - sum_{m<j} L_im L_jm (columns >= j of L are still zero)
-            var s = Engine.TensorSubtract(
-                matrix.GetColumn(j).AsTensor(),
-                Engine.Reshape(
-                    Engine.TensorMatMul(Tensor<T>.FromMatrix(factor), Engine.Reshape(factor.GetRow(j).AsTensor(), new[] { d, 1 })),
-                    new[] { d }));
-
-            var roots = Engine.TensorSqrt(Engine.TensorWhere(Engine.TensorGreaterThan(s, threshold), s, Engine.TensorFullLike(s, floor)));
-            T pivot = Engine.TensorSum(Engine.TensorWhere(identity.GetColumn(j).AsTensor(), roots, Engine.TensorZerosLike(roots)));
-
-            // L_jj = pivot, L_ij = s_i / pivot below the diagonal, zero above. The entries above are selected
-            // away rather than multiplied by zero: 0 * inf (a zero or overflowing pivot) would be NaN.
-            var below = Engine.TensorWhere(
-                strictlyBelow.GetColumn(j).AsTensor(), Engine.TensorDivideScalar(s, pivot), Engine.TensorZerosLike(s));
-            var column = Engine.TensorAdd(below, Engine.TensorMultiplyScalar(identity.GetColumn(j).AsTensor(), pivot));
-            Engine.SetColumn(factor, j, column.ToVector());
-        }
-
-        return factor;
-    }
-
-    /// <summary>Inverse of a lower-triangular matrix with a non-zero diagonal, by forward substitution.</summary>
-    private Matrix<T> InverseLower(Matrix<T> lower)
-    {
-        int d = lower.Rows;
-        var shape = new[] { d, d };
-        var lowerTensor = Tensor<T>.FromMatrix(lower);
-        var inverseDiagonal = Engine.TensorReciprocal(Engine.TensorDiagonal(lowerTensor));
-
-        // L = D U with U unit lower-triangular, so L^-1 = U^-1 D^-1
-        var unit = Engine.TensorMultiply(lowerTensor, Engine.TensorBroadcastTo(Engine.Reshape(inverseDiagonal, new[] { d, 1 }), shape)).ToMatrix();
-        var identity = Engine.TensorEye<T>(d).ToMatrix();
-        var unitInverse = new Matrix<T>(d, d);
-        for (int i = 0; i < d; i++)
-        {
-            // Row i of U^-1 = e_i - U[i, :] U^-1 (rows >= i of U^-1 are still zero)
-            var row = Engine.TensorSubtract(
-                identity.GetRow(i).AsTensor(),
-                Engine.Reshape(
-                    Engine.TensorMatMul(Engine.Reshape(unit.GetRow(i).AsTensor(), new[] { 1, d }), Tensor<T>.FromMatrix(unitInverse)),
-                    new[] { d }));
-            Engine.SetRow(unitInverse, i, row.ToVector());
-        }
-
-        return Engine.TensorMultiply(
-            Tensor<T>.FromMatrix(unitInverse),
-            Engine.TensorBroadcastTo(Engine.Reshape(inverseDiagonal, new[] { 1, d }), shape)).ToMatrix();
-    }
-
-    private void MStep(Matrix<T> data, int n, int d, int k)
-    {
-        T reg = NumOps.FromDouble(_options.RegularizationCovariance);
-        T nT = NumOps.FromDouble(n);
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        T minWeight = NumOps.FromDouble(_options.MinWeight);
-        var resp = Tensor<T>.FromMatrix(FittedResponsibilities);
-
-        // Effective number of points per component (floored at epsilon)
-        var nk = Engine.TensorMax(Engine.ReduceSum(resp, new[] { 0 }, false), epsilon);
-
-        // Update weights, then normalize
-        var weights = Engine.TensorDivideScalar(nk, nT);
-        if (!_options.AllowLowWeights)
-        {
-            weights = Engine.TensorMax(weights, minWeight);
-        }
-        _weights = Engine.TensorDivideScalar(weights, Engine.TensorSum(weights)).ToVector();
-
-        // Update means: responsibility-weighted averages
-        var nkColumn = Engine.Reshape(nk, new[] { k, 1 });
-        _means = Engine.TensorDivide(
-            Engine.TensorMatMul(Engine.TensorTranspose(resp), Tensor<T>.FromMatrix(data)),
-            Engine.TensorBroadcastTo(nkColumn, new[] { k, d })).ToMatrix();
-
-        // Update covariances based on type
-        var blockShape = new[] { k, d, d };
-        var regIdentity = Engine.TensorBroadcastTo(
-            Engine.Reshape(Engine.TensorMultiplyScalar(Engine.TensorEye<T>(d), reg), new[] { 1, d, d }), blockShape);
-        switch (_options.CovarianceType)
-        {
-            case CovarianceType.Full:
-                _covariances = Engine.TensorAdd(
-                    Engine.TensorDivide(WeightedScatter(data, resp), Engine.TensorBroadcastTo(Engine.Reshape(nk, new[] { k, 1, 1 }), blockShape)),
-                    regIdentity);
-                break;
-
-            case CovarianceType.Tied:
-            {
-                // Weighted average covariance shared by all components
-                var shared = Engine.TensorDivideScalar(
-                    Engine.ReduceSum(WeightedScatter(data, resp), new[] { 0 }, false), Engine.TensorSum(nk));
-                _covariances = Engine.TensorAdd(
-                    Engine.TensorBroadcastTo(Engine.Reshape(shared, new[] { 1, d, d }), blockShape), regIdentity);
-                break;
-            }
-
-            case CovarianceType.Diagonal:
-                _covariances = DiagonalBlocks(Engine.TensorAddScalar(
-                    Engine.TensorDivide(WeightedSquares(data, resp), Engine.TensorBroadcastTo(nkColumn, new[] { k, d })), reg));
-                break;
-
-            case CovarianceType.Spherical:
-            {
-                // Average weighted variance over the features
-                var total = Engine.ReduceSum(WeightedSquares(data, resp), new[] { 1 }, true);
-                var average = Engine.TensorAddScalar(
-                    Engine.TensorDivide(total, Engine.TensorMultiplyScalar(nkColumn, NumOps.FromDouble(d))), reg);
-                _covariances = DiagonalBlocks(Engine.TensorBroadcastTo(average, new[] { k, d }));
-                break;
+                for (int j = 0; j < i; j++)
+                {
+                    double below = precisions[offset + i * columns + j], above = precisions[offset + j * columns + i];
+                    if (Math.Abs(below - above) > 1e-5 * Math.Abs(above) + 1e-8)
+                    {
+                        throw new ArgumentException("InitialPrecisions must be symmetric.");
+                    }
+                }
             }
         }
+
+        return precisions;
     }
 
-    /// <summary>[k, d, d] responsibility-weighted scatter sum_i r_ic (x_i - mu_c)(x_i - mu_c)^T per component.</summary>
-    private Tensor<T> WeightedScatter(Matrix<T> data, Tensor<T> resp)
+    /// <summary>Stores the parameters in <typeparamref name="T"/>, with one full covariance matrix per component.</summary>
+    private void Publish(GaussianMixtureParameters parameters, int d)
     {
-        int k = resp.Shape[1];
-        var respMatrix = resp.ToMatrix();
-        var blocks = new Tensor<T>[k];
+        int k = _options.NumComponents;
+        _weights = HostDoubles.ToVector<T>(parameters.Weights);
+        _means = HostDoubles.ToMatrix<T>(parameters.Means, k, d);
+        ClusterCenters = _means.Clone();
+
+        var full = new double[k * d * d];
         for (int c = 0; c < k; c++)
         {
-            var centered = ClusteringTensorOps.SubtractRow(data, FittedMeans.GetRow(c));
-            blocks[c] = Engine.TensorMatMul(Engine.TensorTranspose(WeightRows(centered, respMatrix.GetColumn(c))), centered);
+            for (int i = 0; i < d; i++)
+            {
+                for (int j = 0; j < d; j++)
+                {
+                    full[(c * d + i) * d + j] = _options.CovarianceType switch
+                    {
+                        CovarianceType.Full => parameters.Covariances[(c * d + i) * d + j],
+                        CovarianceType.Tied => parameters.Covariances[i * d + j],
+                        CovarianceType.Diagonal => i == j ? parameters.Covariances[c * d + j] : 0.0,
+                        _ => i == j ? parameters.Covariances[c] : 0.0
+                    };
+                }
+            }
         }
 
-        return Engine.TensorStack(blocks, 0);
+        _covariances = new Tensor<double>(full, new[] { k, d, d }).Cast<T>();
     }
 
-    /// <summary>[k, d] responsibility-weighted squared deviations sum_i r_ic (x_ip - mu_cp)^2 per component.</summary>
-    private Tensor<T> WeightedSquares(Matrix<T> data, Tensor<T> resp)
+    /// <summary>The published parameters, in the shape of the covariance type.</summary>
+    private GaussianMixtureParameters FittedParameters()
     {
-        int k = resp.Shape[1];
-        var respMatrix = resp.ToMatrix();
-        var rows = new Tensor<T>[k];
-        for (int c = 0; c < k; c++)
+        if (_weights is null || _means is null || _covariances is null)
         {
-            var centered = ClusteringTensorOps.SubtractRow(data, FittedMeans.GetRow(c));
-            rows[c] = Engine.ReduceSum(WeightRows(Engine.TensorSquare(centered), respMatrix.GetColumn(c)), new[] { 0 }, false);
+            throw new InvalidOperationException("Model must be trained before performing this operation.");
         }
 
-        return Engine.TensorStack(rows, 0);
+        int k = _means.Rows, d = _means.Columns;
+        var full = _covariances.Contiguous().Cast<double>().ToArray();
+        var type = _options.CovarianceType;
+        var covariances = type switch
+        {
+            CovarianceType.Full => full,
+            CovarianceType.Tied => full.Take(d * d).ToArray(),
+            CovarianceType.Diagonal => Enumerable.Range(0, k * d).Select(i => full[i * d + i % d]).ToArray(),
+            _ => Enumerable.Range(0, k).Select(c => full[c * d * d]).ToArray()
+        };
+        return new GaussianMixtureParameters(type, HostDoubles.Of(_weights), HostDoubles.Of(_means), covariances);
     }
 
-    /// <summary>Scales row i of an [n, d] tensor by weights[i].</summary>
-    private Tensor<T> WeightRows(Tensor<T> rows, Vector<T> weights)
-        => Engine.TensorMultiply(
-            Engine.TensorBroadcastTo(Tensor<T>.FromVector(weights, new[] { weights.Length, 1 }), new[] { rows.Shape[0], rows.Shape[1] }),
-            rows);
-
-    private T ComputeLowerBound(Matrix<T> data, int n, int d, int k)
+    /// <summary>The log density of each row, and its log responsibilities [rows, components].</summary>
+    private double[] LogDensities(Matrix<T> x, out double[] logResponsibilities)
     {
-        // sum over (i, c) with r_ic > epsilon of r_ic * (log p(x_i, c) - log r_ic)
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        var resp = Tensor<T>.FromMatrix(FittedResponsibilities);
-        var terms = Engine.TensorMultiply(
-            resp, Engine.TensorSubtract(LogProbabilities(data, k), Engine.TensorLog(Engine.TensorMax(resp, epsilon))));
-        var counted = Engine.TensorGreaterThan(resp, epsilon);
-        return Engine.TensorSum(Engine.TensorWhere(counted, terms, Engine.TensorFullLike(terms, NumOps.Zero)));
+        var parameters = FittedParameters();
+        if (x.Columns * parameters.Weights.Length != parameters.Means.Length)
+        {
+            throw new ArgumentException(
+                $"The data has {x.Columns} columns; the model was trained with {parameters.Means.Length / parameters.Weights.Length}.",
+                nameof(x));
+        }
+
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "A Gaussian mixture does not accept NaN or infinite values.");
+        logResponsibilities = new double[x.Rows * parameters.Weights.Length];
+        return parameters.Expect(rows, logResponsibilities);
+    }
+
+    private Vector<T> MostLikely(Matrix<T> x)
+    {
+        LogDensities(x, out var logResponsibilities);
+        int k = x.Rows == 0 ? 1 : logResponsibilities.Length / x.Rows;
+        var labels = new int[x.Rows];
+        for (int i = 0; i < logResponsibilities.Length; i++)
+        {
+            if (logResponsibilities[i] > logResponsibilities[i / k * k + labels[i / k]]) labels[i / k] = i % k;
+        }
+
+        return ClusteringTensorOps.FromIntArray<T>(labels);
     }
 
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
-        x = SelectedColumns(x);
         ValidateIsTrained();
-
-        // Assign to component with highest probability (first on ties)
-        return ClusteringTensorOps.FromIntArray<T>(
-            Engine.TensorArgMax(Tensor<T>.FromMatrix(PredictProba(x)), 1).ToArray());
+        return MostLikely(SelectedColumns(x));
     }
 
     /// <summary>
@@ -615,25 +477,66 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <returns>Matrix of probabilities [samples x components].</returns>
     public Matrix<T> PredictProba(Matrix<T> x)
     {
-        x = SelectedColumns(x);
         ValidateIsTrained();
-
-        return Normalize(LogProbabilities(x, NumClusters), out _).ToMatrix();
+        x = SelectedColumns(x);
+        LogDensities(x, out var probabilities);
+        for (int i = 0; i < probabilities.Length; i++) probabilities[i] = Math.Exp(probabilities[i]);
+        return HostDoubles.ToMatrix<T>(probabilities, x.Rows, NumClusters);
     }
 
     /// <summary>
-    /// Computes log-likelihood of data under the model.
+    /// The log-likelihood of each row under the mixture: low values mark rows unlike the training data.
+    /// </summary>
+    /// <param name="x">The rows to score.</param>
+    /// <returns>One log density per row.</returns>
+    public Vector<T> ScoreSamples(Matrix<T> x)
+    {
+        ValidateIsTrained();
+        return HostDoubles.ToVector<T>(LogDensities(SelectedColumns(x), out _));
+    }
+
+    /// <summary>
+    /// The mean log-likelihood per row, the average of <see cref="ScoreSamples"/>: higher means a better description.
     /// </summary>
     /// <param name="x">Input data.</param>
-    /// <returns>Log-likelihood score.</returns>
-    public T Score(Matrix<T> x)
-    {
-        x = SelectedColumns(x);
-        ValidateIsTrained();
+    /// <returns>Mean log-likelihood per row.</returns>
+    public T Score(Matrix<T> x) => NumOps.FromDouble(MeanLogLikelihood(x));
 
-        // Sum over samples of log sum_c w_c N(x_i | mu_c, Sigma_c)
-        Normalize(LogProbabilities(x, NumClusters), out var logSumExp);
-        return Engine.TensorSum(logSumExp);
+    /// <summary>
+    /// The Bayesian information criterion on the given rows. Compare models with different numbers of components or
+    /// covariance types on the same rows: the lowest value is the best trade between fit and size.
+    /// </summary>
+    /// <param name="x">Input data.</param>
+    /// <returns>The criterion; lower is better.</returns>
+    public double Bic(Matrix<T> x) => -2.0 * MeanLogLikelihood(x) * x.Rows + FreeParameters() * Math.Log(x.Rows);
+
+    /// <summary>
+    /// The Akaike information criterion on the given rows. It is used like <see cref="Bic"/>, but penalizes additional
+    /// components less.
+    /// </summary>
+    /// <param name="x">Input data.</param>
+    /// <returns>The criterion; lower is better.</returns>
+    public double Aic(Matrix<T> x) => -2.0 * MeanLogLikelihood(x) * x.Rows + 2.0 * FreeParameters();
+
+    private double MeanLogLikelihood(Matrix<T> x)
+    {
+        ValidateIsTrained();
+        x = SelectedColumns(x);
+        if (x.Rows == 0) throw new ArgumentException("There are no rows to score.", nameof(x));
+        return LogDensities(x, out _).Average();
+    }
+
+    private double FreeParameters()
+    {
+        double k = NumClusters, d = NumFeatures;
+        double covariance = _options.CovarianceType switch
+        {
+            CovarianceType.Full => k * d * (d + 1) / 2,
+            CovarianceType.Tied => d * (d + 1) / 2,
+            CovarianceType.Diagonal => k * d,
+            _ => k
+        };
+        return covariance + k * d + k - 1;
     }
 
     /// <inheritdoc />
@@ -644,61 +547,34 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Samples from the fitted mixture model.
+    /// Samples from the fitted mixture model. The draws continue from call to call and start again with each fit.
     /// </summary>
-    /// <param name="numSamples">Number of samples to generate.</param>
-    /// <returns>Generated samples.</returns>
+    /// <param name="numSamples">Number of samples to generate, at least 1.</param>
+    /// <returns>Generated samples, one per row, in random order of their components.</returns>
     public Matrix<T> Sample(int numSamples)
     {
         ValidateIsTrained();
+        if (numSamples < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(numSamples), numSamples, "At least one sample must be drawn.");
+        }
 
-        var rand = Random ?? RandomHelper.CreateSecureRandom();
-        int k = NumClusters;
-        int d = NumFeatures;
-
-        // Per sample, one uniform draw (component choice) followed by d standard normal draws, consumed
-        // from the caller's Random in that order so seeded sampling stays reproducible.
-        var noise = new Matrix<T>(numSamples, d + 1);
+        var parameters = FittedParameters();
+        var components = new int[numSamples];
+        var samples = new double[numSamples * NumFeatures];
         for (int i = 0; i < numSamples; i++)
         {
-            for (int j = 0; j <= d; j++)
+            double threshold = _sampler.NextDouble() * parameters.Weights.Sum();
+            while (components[i] < parameters.Weights.Length - 1 && threshold >= parameters.Weights[components[i]])
             {
-                noise[i, j] = NumOps.FromDouble(j == 0 ? rand.NextDouble() : rand.NextGaussian());
+                threshold -= parameters.Weights[components[i]];
+                components[i]++;
             }
+
+            for (int j = 0; j < NumFeatures; j++) samples[i * NumFeatures + j] = _sampler.NextGaussian();
         }
 
-        if (numSamples == 0 || k == 0)
-        {
-            return new Matrix<T>(numSamples, d);
-        }
-
-        // Component: first c with u < cumulative weight c (k - 1 when none), i.e. k - #{c : u < cumulative_c}
-        var noiseDraws = Tensor<T>.FromMatrix(noise);
-        var cumulative = Engine.TensorCumSum(Engine.TensorSlice(FittedWeights.AsTensor(), new[] { 0 }, new[] { k }), 0);
-        var shape = new[] { numSamples, k };
-        var above = Engine.TensorGreaterThan(
-            Engine.TensorBroadcastTo(Engine.Reshape(cumulative, new[] { 1, k }), shape),
-            Engine.TensorBroadcastTo(Engine.TensorSlice(noiseDraws, new[] { 0, 0 }, new[] { numSamples, 1 }), shape));
-        var components = Engine.TensorMin(
-            Engine.ScalarMinusTensor(NumOps.FromDouble(k), Engine.ReduceSum(above, new[] { 1 }, true)), NumOps.FromDouble(k - 1));
-        var chosen = Engine.TensorEquals(
-            Engine.TensorBroadcastTo(components, shape),
-            Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorArange<T>(0, k, 1), new[] { 1, k }), shape)).ToMatrix();
-
-        // sample = mean + L z for the chosen component's Cholesky factor L
-        T floor = NumericTolerance.Of<T>(1e-10);
-        var z = Engine.TensorSlice(noiseDraws, new[] { 0, 1 }, new[] { numSamples, d });
-        var samples = Tensor<T>.CreateZeros(new[] { numSamples, d });
-        for (int c = 0; c < k; c++)
-        {
-            var factor = Cholesky(ComponentCovariance(c), floor, floor);
-            var drawn = Engine.TensorAdd(
-                Engine.TensorMatMul(z, Engine.TensorTranspose(Tensor<T>.FromMatrix(factor))),
-                ClusteringTensorOps.TileRow(FittedMeans.GetRow(c), numSamples));
-            var mask = Engine.TensorBroadcastTo(Tensor<T>.FromVector(chosen.GetColumn(c), new[] { numSamples, 1 }), new[] { numSamples, d });
-            samples = Engine.TensorWhere(mask, drawn, samples);
-        }
-
-        return samples.ToMatrix();
+        parameters.Shape(samples, components);
+        return HostDoubles.ToMatrix<T>(samples, numSamples, NumFeatures);
     }
 }
