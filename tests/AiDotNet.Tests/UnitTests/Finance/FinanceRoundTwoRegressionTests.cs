@@ -296,8 +296,8 @@ public sealed class FinanceRoundTwoRegressionTests
         var history = new Tensor<double>(Enumerable.Range(0, 8).Select(i => (double)i).ToArray(), new[] { 1, 8, 1 });
 
         // Without the layers the prediction was the history itself, one value wide.
-        var shape = model.Predict(history).Shape.ToArray();
-        Assert.Equal(6, shape[shape.Length - 1]);
+        var prediction = model.Predict(history);
+        Assert.Equal(6, prediction.Shape[prediction.Rank - 1]);
     }
 
     private static Tensor<double> Variables(int batch, double scaleVariable3, double shiftVariable3 = 0.0)
