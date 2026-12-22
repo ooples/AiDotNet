@@ -42,7 +42,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2307.11494
 /// </para>
 /// </remarks>
-public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
+public class TSDiffOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TSDiffOptions{T}"/> class with default values.
@@ -54,6 +54,7 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TSDiffOptions()
     {
+        DropoutRate = 0.1;
         // Seed is INHERITED from ModelOptions and set here rather than shadowed with `new`,
         // which would leave anything holding a ModelOptions reference reading null.
         //
@@ -71,7 +72,7 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public TSDiffOptions(TSDiffOptions<T> other)
+    public TSDiffOptions(TSDiffOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -79,10 +80,8 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
-        NumFeatures = other.NumFeatures;
         HiddenDimension = other.HiddenDimension;
         NumResidualBlocks = other.NumResidualBlocks;
         NumDiffusionSteps = other.NumDiffusionSteps;
@@ -96,8 +95,6 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
         LearningRate = other.LearningRate;
         UseSelfGuidance = other.UseSelfGuidance;
         UseObservationGuidance = other.UseObservationGuidance;
-        DropoutRate = other.DropoutRate;
-        NumAttentionHeads = other.NumAttentionHeads;
         KernelSize = other.KernelSize;
     }
 
@@ -309,28 +306,6 @@ public class TSDiffOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public bool UseObservationGuidance { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout randomly disables neurons during training
-    /// to prevent overfitting.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
-    /// Gets or sets the number of attention heads in self-attention layers.
-    /// </summary>
-    /// <value>The number of attention heads, defaulting to 4.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Attention heads allow the model to attend to
-    /// different aspects of the time series simultaneously.
-    /// </para>
-    /// </remarks>
-    public int NumAttentionHeads { get; set; } = 4;
 
     /// <summary>
     /// Gets or sets the kernel size for temporal convolutions.

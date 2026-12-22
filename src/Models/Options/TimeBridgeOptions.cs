@@ -17,22 +17,23 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> "TimeBridge: Non-Stationarity Matters for Long-term Time Series Forecasting", 2024.
 /// </para>
 /// </remarks>
-public class TimeBridgeOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeBridgeOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public TimeBridgeOptions() { }
+    public TimeBridgeOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TimeBridgeOptions(TimeBridgeOptions<T> other)
+    public TimeBridgeOptions(TimeBridgeOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -40,7 +41,6 @@ public class TimeBridgeOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         BridgeDimension = other.BridgeDimension;
         UseStationarityGating = other.UseStationarityGating;
@@ -61,8 +61,6 @@ public class TimeBridgeOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumHeads { get; set; } = 8;
     /// <summary>Width of the feed-forward layer inside each transformer block.</summary>
     public int IntermediateSize { get; set; } = 2048;
-    /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Preset size of the foundation model.</summary>
     public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
 

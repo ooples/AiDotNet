@@ -49,7 +49,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.08278
 /// </para>
 /// </remarks>
-public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
+public class LagLlamaOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="LagLlamaOptions{T}"/> class with default values.
@@ -61,6 +61,7 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public LagLlamaOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -72,7 +73,7 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public LagLlamaOptions(LagLlamaOptions<T> other)
+    public LagLlamaOptions(LagLlamaOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -80,7 +81,6 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
@@ -88,9 +88,7 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
         LagIndices = (int[])other.LagIndices.Clone();
-        DropoutRate = other.DropoutRate;
         DistributionOutput = other.DistributionOutput;
-        UseRoPE = other.UseRoPE;
     }
 
     /// <summary>
@@ -176,16 +174,6 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
     public int[] LagIndices { get; set; } = [1, 2, 3, 7, 14, 28, 365];
 
     /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the distribution type for probabilistic output.
     /// </summary>
     /// <value>The distribution output type, defaulting to "StudentT".</value>
@@ -199,16 +187,4 @@ public class LagLlamaOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public string DistributionOutput { get; set; } = "StudentT";
 
-    /// <summary>
-    /// Gets or sets whether to use Rotary Position Embeddings (RoPE).
-    /// </summary>
-    /// <value>True to use RoPE, defaulting to true.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> RoPE is a modern position encoding method that:
-    /// - Encodes relative positions, not absolute
-    /// - Generalizes better to different sequence lengths
-    /// - Is more efficient than learned position embeddings
-    /// </para>
-    /// </remarks>
-    public bool UseRoPE { get; set; } = true;
 }

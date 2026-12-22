@@ -167,7 +167,6 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>
     /// Patch stride.
     /// </summary>
-    private int _patchStride;
 
     /// <summary>
     /// Hidden dimension size.
@@ -202,7 +201,6 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>
     /// Temperature for sampling during generation.
     /// </summary>
-    private double _generationTemperature;
 
     /// <summary>
     /// Number of input features.
@@ -242,7 +240,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     public override int PatchSize => _patchLength;
 
     /// <inheritdoc/>
-    public override int Stride => _patchStride;
+    public override int Stride => _patchLength;
 
     /// <inheritdoc/>
     public override bool IsChannelIndependent => true;
@@ -268,14 +266,6 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     public bool UseAutoregressiveDecoding => _useAutoregressiveDecoding;
 
-    /// <summary>
-    /// Gets the generation temperature.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Temperature controls randomness in generation.
-    /// </para>
-    /// </remarks>
-    public double GenerationTemperature => _generationTemperature;
 
     /// <inheritdoc/>
     public override FoundationModelSize ModelSize => FoundationModelSize.Base;
@@ -332,20 +322,16 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
-        _patchStride = options.PatchStride;
         _hiddenDimension = options.HiddenDimension;
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
         _maskRatio = options.MaskRatio;
         _useAutoregressiveDecoding = options.UseAutoregressiveDecoding;
-        _generationTemperature = options.GenerationTemperature;
         _numFeatures = _options.NumFeatures;
 
         if (_patchLength < 1)
             throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length must be at least 1.");
-        if (_patchStride < 1)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchStride), "Patch stride must be at least 1.");
         if (_patchLength > _contextLength)
             throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length cannot exceed context length.");
         if (_maskRatio < 0 || _maskRatio >= 1)
@@ -401,20 +387,16 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
         _patchLength = options.PatchLength;
-        _patchStride = options.PatchStride;
         _hiddenDimension = options.HiddenDimension;
         _numLayers = options.NumLayers;
         _numHeads = options.NumHeads;
         _dropout = options.DropoutRate;
         _maskRatio = options.MaskRatio;
         _useAutoregressiveDecoding = options.UseAutoregressiveDecoding;
-        _generationTemperature = options.GenerationTemperature;
         _numFeatures = options.NumFeatures;
 
         if (_patchLength < 1)
             throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length must be at least 1.");
-        if (_patchStride < 1)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchStride), "Patch stride must be at least 1.");
         if (_patchLength > _contextLength)
             throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length cannot exceed context length.");
         if (_maskRatio < 0 || _maskRatio >= 1)
@@ -452,7 +434,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
             // One series per token stream: every variate is forecast by the same single-series decoder (S3).
             Layers.AddRange(LayerHelper<T>.CreateDefaultTimerLayers(
                 _contextLength, _forecastHorizon, numFeatures: 1,
-                _patchLength, _patchStride, _hiddenDimension, _numLayers, _numHeads, _dropout));
+                _patchLength, _patchLength, _hiddenDimension, _numLayers, _numHeads, _dropout));
 
             ExtractLayerReferences();
         }
@@ -568,13 +550,11 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
                 { "ContextLength", _contextLength },
                 { "ForecastHorizon", _forecastHorizon },
                 { "PatchLength", _patchLength },
-                { "PatchStride", _patchStride },
                 { "HiddenDimension", _hiddenDimension },
                 { "NumLayers", _numLayers },
                 { "NumHeads", _numHeads },
                 { "MaskRatio", _maskRatio },
                 { "UseAutoregressiveDecoding", _useAutoregressiveDecoding },
-                { "GenerationTemperature", _generationTemperature },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
@@ -1007,26 +987,14 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
 
         var result = new Tensor<T>(new[] { 1, steps, 1 });
         var currentInput = normalizedInput;
-        var rand = RandomHelper.CreateSecureRandom();
 
         for (int step = 0; step < steps; step++)
         {
             // Get next value prediction - pass 3D input to Forward
             var prediction = Forward(currentInput);
 
-            // Apply temperature scaling and sample
-            T nextValue;
-            if (_generationTemperature != 1.0 && _generationTemperature > 0)
-            {
-                // Scale by temperature and add some randomness
-                double predValue = NumOps.ToDouble(prediction.Data.Span[0]);
-                double noise = (rand.NextDouble() - 0.5) * _generationTemperature * 0.1;
-                nextValue = NumOps.FromDouble(predValue + noise);
-            }
-            else
-            {
-                nextValue = prediction.Data.Span[0];
-            }
+            // Timer decodes greedily: the next value is the prediction itself (no sampling).
+            T nextValue = prediction.Data.Span[0];
 
             result.Data.Span[step] = nextValue;
 

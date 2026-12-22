@@ -33,19 +33,20 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Part of Chronos family, Amazon, Nov 2024.
 /// </para>
 /// </remarks>
-public class ChronosBoltOptions<T> : TimeSeriesRegressionOptions<T>
+public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public ChronosBoltOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public ChronosBoltOptions(ChronosBoltOptions<T> other)
+    public ChronosBoltOptions(ChronosBoltOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -53,7 +54,6 @@ public class ChronosBoltOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -62,7 +62,6 @@ public class ChronosBoltOptions<T> : TimeSeriesRegressionOptions<T>
         NumEncoderLayers = other.NumEncoderLayers;
         NumDecoderLayers = other.NumDecoderLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         NumQuantiles = other.NumQuantiles;
         LearningRate = other.LearningRate;
@@ -142,15 +141,6 @@ public class ChronosBoltOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Each head focuses on different temporal patterns. Must divide into encoder/decoder hidden dims.</para>
     /// </remarks>
     public int NumHeads { get; set; } = 8;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Regularization to prevent overfitting. Set to 0 to disable.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

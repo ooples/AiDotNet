@@ -17,13 +17,14 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Shen &amp; Kwok, "Non-autoregressive Conditional Diffusion Models for Time Series Prediction", ICML 2023.
 /// </para>
 /// </remarks>
-public class TimeDiffOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeDiffOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public TimeDiffOptions()
     {
+        DropoutRate = 0.1;
         // Seed is INHERITED from ModelOptions and set here rather than shadowed with `new`,
         // which would leave anything holding a ModelOptions reference reading null.
         //
@@ -37,20 +38,16 @@ public class TimeDiffOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TimeDiffOptions(TimeDiffOptions<T> other)
+    public TimeDiffOptions(TimeDiffOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
         DiffusionSteps = other.DiffusionSteps;
-        DropoutRate = other.DropoutRate;
         BetaStart = other.BetaStart;
         BetaEnd = other.BetaEnd;
         LearningRate = other.LearningRate;
@@ -67,12 +64,8 @@ public class TimeDiffOptions<T> : TimeSeriesRegressionOptions<T>
     public int HiddenDimension { get; set; } = 128;
     /// <summary>Number of layers of the denoising network.</summary>
     public int NumLayers { get; set; } = 4;
-    /// <summary>Number of attention heads.</summary>
-    public int NumHeads { get; set; } = 8;
     /// <summary>Number of diffusion steps.</summary>
     public int DiffusionSteps { get; set; } = 100;
-    /// <summary>Dropout probability applied during training.</summary>
-    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Noise variance (beta) at the first diffusion step of the noise schedule.</summary>
     public double BetaStart { get; set; } = 0.0001;
     /// <summary>

@@ -35,13 +35,14 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2502.00816
 /// </para>
 /// </remarks>
-public class SundialOptions<T> : TimeSeriesRegressionOptions<T>
+public class SundialOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public SundialOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -49,7 +50,7 @@ public class SundialOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public SundialOptions(SundialOptions<T> other)
+    public SundialOptions(SundialOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -57,7 +58,6 @@ public class SundialOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -65,7 +65,6 @@ public class SundialOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         NumQuantiles = other.NumQuantiles;
         UseFlashAttention = other.UseFlashAttention;
@@ -112,12 +111,6 @@ public class SundialOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <value>Defaults to 4096 (4x hidden dimension).</value>
     public int IntermediateSize { get; set; } = 4096;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

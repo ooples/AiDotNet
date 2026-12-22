@@ -41,11 +41,12 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2101.12072
 /// </para>
 /// </remarks>
-public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeGradOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>Creates options with the paper's defaults.</summary>
     public TimeGradOptions()
     {
+        DropoutRate = 0.1;
         // Seed is INHERITED from ModelOptions and assigned here rather than shadowed with `new`,
         // so every ModelOptions reader sees the same value. A default makes inference reproducible
         // out of the box; callers who want fresh draws per call can set it back to null.
@@ -53,7 +54,7 @@ public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
     }
 
     /// <summary>Copies every setting of <paramref name="other"/>.</summary>
-    public TimeGradOptions(TimeGradOptions<T> other)
+    public TimeGradOptions(TimeGradOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -61,7 +62,6 @@ public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
@@ -71,7 +71,6 @@ public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
         BetaEnd = other.BetaEnd;
         BetaSchedule = other.BetaSchedule;
         NumSamples = other.NumSamples;
-        DropoutRate = other.DropoutRate;
         DenoisingNetworkDim = other.DenoisingNetworkDim;
         ResidualLayers = other.ResidualLayers;
         ResidualChannels = other.ResidualChannels;
@@ -204,20 +203,6 @@ public class TimeGradOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumSamples { get; set; } = 100;
-
-    /// <summary>
-    /// Gets or sets the dropout applied between stacked RNN layers.
-    /// </summary>
-    /// <value>A probability in [0, 1); 0.1 by default.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Randomly ignores some values during training so the model does not memorize the data.
-    /// </para>
-    /// <para>
-    /// Default: 0.1, the reference implementation's RNN dropout.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the width the diffusion-step embedding is projected to before each residual block.

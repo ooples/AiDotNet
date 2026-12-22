@@ -184,7 +184,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     private int[] _lagIndices;
     private double _dropout;
     private string _distributionOutput;
-    private bool _useRoPE;
 
     #endregion
 
@@ -288,7 +287,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         _lagIndices = (int[])options.LagIndices.Clone();
         _dropout = options.DropoutRate;
         _distributionOutput = options.DistributionOutput;
-        _useRoPE = options.UseRoPE;
     }
 
     /// <summary>
@@ -336,7 +334,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         _lagIndices = (int[])options.LagIndices.Clone();
         _dropout = options.DropoutRate;
         _distributionOutput = options.DistributionOutput;
-        _useRoPE = options.UseRoPE;
 
         InitializeLayers();
     }
@@ -582,7 +579,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                 { "IntermediateSize", _intermediateSize },
                 { "LagIndices", string.Join(",", _lagIndices) },
                 { "DistributionOutput", _distributionOutput },
-                { "UseRoPE", _useRoPE },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },

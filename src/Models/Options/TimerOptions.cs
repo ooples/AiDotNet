@@ -43,7 +43,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2402.02368
 /// </para>
 /// </remarks>
-public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimerOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimerOptions{T}"/> class with default values.
@@ -55,6 +55,7 @@ public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TimerOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -62,32 +63,39 @@ public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public TimerOptions(TimerOptions<T> other)
+    public TimerOptions(TimerOptions<T> other) : base(other)
     {
+        NumFeatures = other.NumFeatures;
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
-        PatchStride = other.PatchStride;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         MaskRatio = other.MaskRatio;
         UseAutoregressiveDecoding = other.UseAutoregressiveDecoding;
-        GenerationTemperature = other.GenerationTemperature;
         MaxContextLength = other.MaxContextLength;
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         LearningRateDecay = other.LearningRateDecay;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>Gets or sets the AdamW learning rate for downstream forecasting.</summary>
     /// <value>The optimizer step size, defaulting to <c>3e-5</c>.</value>
@@ -147,17 +155,6 @@ public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
     public int PatchLength { get; set; } = 16;
 
     /// <summary>
-    /// Gets or sets the patch stride.
-    /// </summary>
-    /// <value>The patch stride, defaulting to 8.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How much to slide the window for each patch.
-    /// Stride less than patch length creates overlapping patches.
-    /// </para>
-    /// </remarks>
-    public int PatchStride { get; set; } = 8;
-
-    /// <summary>
     /// Gets or sets the hidden dimension size.
     /// </summary>
     /// <value>The hidden dimension, defaulting to 768.</value>
@@ -191,17 +188,6 @@ public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
     public int NumHeads { get; set; } = 12;
 
     /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting by randomly
-    /// dropping connections during training.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
-
-    /// <summary>
     /// Gets or sets the mask ratio for masked modeling pre-training.
     /// </summary>
     /// <value>The mask ratio, defaulting to 0.4.</value>
@@ -224,20 +210,6 @@ public class TimerOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public bool UseAutoregressiveDecoding { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the temperature for sampling during generation.
-    /// </summary>
-    /// <value>The temperature, defaulting to 1.0.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Temperature controls randomness in generation:
-    /// - Lower values (e.g., 0.1) = more deterministic/confident predictions
-    /// - Higher values (e.g., 2.0) = more diverse/random predictions
-    /// - 1.0 = balanced
-    /// Use lower temperature for point forecasts, higher for sampling diverse scenarios.
-    /// </para>
-    /// </remarks>
-    public double GenerationTemperature { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the maximum context length for Timer-XL.

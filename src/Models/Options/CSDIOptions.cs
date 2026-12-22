@@ -43,7 +43,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2107.03502
 /// </para>
 /// </remarks>
-public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
+public class CSDIOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="CSDIOptions{T}"/> class with default values.
@@ -55,6 +55,7 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public CSDIOptions()
     {
+        DropoutRate = 0.1;
         // Seed is INHERITED from ModelOptions and set here rather than shadowed with `new`,
         // which would leave anything holding a ModelOptions reference reading null.
         //
@@ -73,7 +74,7 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public CSDIOptions(CSDIOptions<T> other)
+    public CSDIOptions(CSDIOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -81,7 +82,6 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         SequenceLength = other.SequenceLength;
         NumFeatures = other.NumFeatures;
         HiddenDimension = other.HiddenDimension;
@@ -94,11 +94,20 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
         NumHeads = other.NumHeads;
         TimeEmbeddingDim = other.TimeEmbeddingDim;
         FeatureEmbeddingDim = other.FeatureEmbeddingDim;
-        DropoutRate = other.DropoutRate;
         UseSideInfo = other.UseSideInfo;
         SideInfoDim = other.SideInfoDim;
         UseAttention = other.UseAttention;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the sequence length (time steps).
@@ -233,17 +242,6 @@ public class CSDIOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int FeatureEmbeddingDim { get; set; } = 16;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout randomly disables neurons during training
-    /// to prevent overfitting. Applied in attention and feedforward layers.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets whether to use side information (covariates).

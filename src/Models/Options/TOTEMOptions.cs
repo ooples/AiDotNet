@@ -27,12 +27,15 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Talukder et al., "TOTEM: TOkenized Time Series EMbeddings for General Time Series Analysis", 2024.
 /// </para>
 /// </remarks>
-public class TOTEMOptions<T> : TimeSeriesRegressionOptions<T>
+public class TOTEMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public TOTEMOptions() { }
+    public TOTEMOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
@@ -45,7 +48,6 @@ public class TOTEMOptions<T> : TimeSeriesRegressionOptions<T>
         HiddenDimension = other.HiddenDimension; NumLayers = other.NumLayers;
         NumHeads = other.NumHeads; CodebookSize = other.CodebookSize;
         CodebookDimension = other.CodebookDimension; NumCodebooks = other.NumCodebooks;
-        DropoutRate = other.DropoutRate;
         LearningRate = other.LearningRate;
         TotalTrainingSteps = other.TotalTrainingSteps;
     }
@@ -124,15 +126,6 @@ public class TOTEMOptions<T> : TimeSeriesRegressionOptions<T>
     /// time step. More codebooks = more expressive representations but more parameters.</para>
     /// </remarks>
     public int NumCodebooks { get; set; } = 4;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1 (10%).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Prevents overfitting during training.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the peak Adam learning rate for forecasting.

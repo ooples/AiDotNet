@@ -41,13 +41,14 @@ namespace AiDotNet.Models.Options;
 /// ICML 2024. https://arxiv.org/abs/2402.03885
 /// </para>
 /// </remarks>
-public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
+public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public MOMENTOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -55,7 +56,7 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public MOMENTOptions(MOMENTOptions<T> other)
+    public MOMENTOptions(MOMENTOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -63,7 +64,6 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -71,7 +71,6 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         Task = other.Task;
         NumClasses = other.NumClasses;
@@ -152,12 +151,6 @@ public class MOMENTOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int IntermediateSize { get; set; } = 4096;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

@@ -138,14 +138,14 @@ public class ForecastBatchRowIndependenceTests
         new TSDiffOptions<double>
         {
             SequenceLength = Context, ForecastHorizon = Horizon, HiddenDimension = 16, NumResidualBlocks = 1,
-            NumDiffusionSteps = 5, NumSamples = 1, NumAttentionHeads = 2, Seed = 1,
+            NumDiffusionSteps = 5, NumSamples = 1, Seed = 1,
         }).Predict);
 
     [Fact]
     public void TimeDiff_BatchedForecast_EqualsEachSeriesAlone() => AssertBatchEqualsRowsAlone(new TimeDiff<double>(Arch(),
         new TimeDiffOptions<double>
         {
-            ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
+            ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 16, NumLayers = 1,
             DiffusionSteps = 5, Seed = 1,
         }).Predict);
 

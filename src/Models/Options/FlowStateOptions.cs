@@ -31,19 +31,20 @@ namespace AiDotNet.Models.Options;
 /// https://research.ibm.com/blog/SSM-time-series-model
 /// </para>
 /// </remarks>
-public class FlowStateOptions<T> : TimeSeriesRegressionOptions<T>
+public class FlowStateOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
     public FlowStateOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
-    public FlowStateOptions(FlowStateOptions<T> other)
+    public FlowStateOptions(FlowStateOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -51,13 +52,11 @@ public class FlowStateOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         StateDimension = other.StateDimension;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         SSMRank = other.SSMRank;
         UseDiscretization = other.UseDiscretization;
@@ -112,15 +111,6 @@ public class FlowStateOptions<T> : TimeSeriesRegressionOptions<T>
     /// model. More layers allow deeper temporal reasoning.</para>
     /// </remarks>
     public int NumLayers { get; set; } = 8;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>Defaults to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Regularization to prevent overfitting.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

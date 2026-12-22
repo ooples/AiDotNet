@@ -33,31 +33,31 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Zhou et al., "One Fits All: Power General Time Series Analysis by Pretrained LM", 2023.
 /// </para>
 /// </remarks>
-public class GPT4TSOptions<T> : TimeSeriesRegressionOptions<T>
+public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance with default values.
     /// </summary>
-    public GPT4TSOptions() { }
+    public GPT4TSOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     /// <param name="other">The instance to copy from.</param>
-    public GPT4TSOptions(GPT4TSOptions<T> other)
+    public GPT4TSOptions(GPT4TSOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         Task = other.Task;
         FreezeBackbone = other.FreezeBackbone;
@@ -120,15 +120,6 @@ public class GPT4TSOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Should match the pretrained GPT-2 model. GPT-2 base has 12 heads.</para>
     /// </remarks>
     public int NumHeads { get; set; } = 12;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>Defaults to 0.1 (10%).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Applied only to the trainable task head, not the frozen backbone.</para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the model size variant.

@@ -38,7 +38,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.01728
 /// </para>
 /// </remarks>
-public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimeLLMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimeLLMOptions{T}"/> class with default values.
@@ -50,6 +50,7 @@ public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TimeLLMOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -61,15 +62,15 @@ public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public TimeLLMOptions(TimeLLMOptions<T> other)
+    public TimeLLMOptions(TimeLLMOptions<T> other) : base(other)
     {
+        NumFeatures = other.NumFeatures;
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -78,9 +79,18 @@ public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
         NumPrototypes = other.NumPrototypes;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         LLMBackbone = other.LLMBackbone;
     }
+
+    /// <summary>
+    /// Gets or sets the number of input features (variables) per time step.
+    /// </summary>
+    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
+    /// several related series are forecast together.</para>
+    /// </remarks>
+    public int NumFeatures { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the context length (input sequence length).
@@ -168,16 +178,6 @@ public class TimeLLMOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumHeads { get; set; } = 8;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets the LLM backbone type.

@@ -17,20 +17,21 @@ namespace AiDotNet.Models.Options;
 /// <b>Reference:</b> Datadog, "Introducing Toto: A state-of-the-art time series foundation model", 2025.
 /// </para>
 /// </remarks>
-public class TOTOOptions<T> : TimeSeriesRegressionOptions<T>
+public class TOTOOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>Creates options with the default values.</summary>
-    public TOTOOptions() { }
+    public TOTOOptions()
+    {
+        DropoutRate = 0.1;
+    }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public TOTOOptions(TOTOOptions<T> other)
+    public TOTOOptions(TOTOOptions<T> other) : base(other)
     {
-        if (other == null) throw new ArgumentNullException(nameof(other));
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
@@ -38,7 +39,6 @@ public class TOTOOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
         IntermediateSize = other.IntermediateSize;
-        DropoutRate = other.DropoutRate;
         ModelSize = other.ModelSize;
         LearningRate = other.LearningRate;
         Beta1 = other.Beta1;
@@ -82,11 +82,6 @@ public class TOTOOptions<T> : TimeSeriesRegressionOptions<T>
     /// <value>Defaults to 2048, matching Appendix A, Table A.1 of the Toto paper.</value>
     /// <remarks><para><b>For Beginners:</b> This is the width of each layer's feed-forward block.</para></remarks>
     public int IntermediateSize { get; set; } = 2048;
-
-    /// <summary>Gets or sets the dropout probability.</summary>
-    /// <value>Defaults to 0.1.</value>
-    /// <remarks><para><b>For Beginners:</b> Dropout randomly hides activations during training to reduce overfitting.</para></remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Gets or sets the public size label for this configuration.</summary>
     /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>

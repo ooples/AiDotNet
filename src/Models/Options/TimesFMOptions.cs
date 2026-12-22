@@ -49,7 +49,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/2310.10688
 /// </para>
 /// </remarks>
-public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
+public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
     /// Initializes a new instance of the <see cref="TimesFMOptions{T}"/> class with default values.
@@ -61,6 +61,7 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// </remarks>
     public TimesFMOptions()
     {
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -72,7 +73,7 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> Creates a copy of existing options.
     /// </para>
     /// </remarks>
-    public TimesFMOptions(TimesFMOptions<T> other)
+    public TimesFMOptions(TimesFMOptions<T> other) : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
@@ -80,14 +81,12 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
         // Seed is declared on ModelOptions rather than in this file, so a copy constructor
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
-        Seed = other.Seed;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         PatchLength = other.PatchLength;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumHeads = other.NumHeads;
-        DropoutRate = other.DropoutRate;
         UsePretrainedWeights = other.UsePretrainedWeights;
         MaxContextLength = other.MaxContextLength;
         OutputPatchLength = other.OutputPatchLength;
@@ -190,17 +189,6 @@ public class TimesFMOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public int NumHeads { get; set; } = 4;
-
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
-    /// For pre-trained models, this is mainly used during fine-tuning.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
     /// Gets or sets whether to use pre-trained weights.
