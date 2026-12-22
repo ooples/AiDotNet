@@ -167,6 +167,10 @@ public class Florence2Options : VisionEncoderOptions
         if (TextFeedForwardDim <= 0) throw new ArgumentException("TextFeedForwardDim must be positive.", nameof(TextFeedForwardDim));
         if (NumLayers <= 0 || NumDecoderLayers <= 0) throw new ArgumentException("NumLayers and NumDecoderLayers must be positive.", nameof(NumLayers));
         if (DropoutRate < 0 || DropoutRate >= 1) throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(DropoutRate));
+        if (LearningRate is { } rate && !(rate > 0 && !double.IsInfinity(rate)))
+            throw new ArgumentException($"LearningRate ({rate}) must be finite and positive.", nameof(LearningRate));
+        if (WeightDecay is { } decay && !(decay >= 0 && !double.IsInfinity(decay)))
+            throw new ArgumentException($"WeightDecay ({decay}) must be finite and non-negative.", nameof(WeightDecay));
         if (NumLocationBins < 2 || NumLocationBins > VocabSize - 4)
             throw new ArgumentException(
                 $"NumLocationBins ({NumLocationBins}) must be at least 2 and leave BOS, PAD, EOS and text tokens in a vocabulary of {VocabSize}.",

@@ -411,6 +411,14 @@ internal static class PaperOptimizerFactory
                     if (!double.IsNaN(recipe.Epsilon)) lamb.Epsilon = recipe.Epsilon;
                     if (!double.IsNaN(recipe.WeightDecay)) lamb.WeightDecay = recipe.WeightDecay;
                     break;
+                // Muon's momentum is its own setting; the betas and epsilon are those of its AdamW step.
+                case MuonOptimizerOptions<T, TInput, TOutput> muon:
+                    if (!double.IsNaN(recipe.Momentum)) muon.Momentum = recipe.Momentum;
+                    if (!double.IsNaN(recipe.Beta1)) muon.AuxiliaryBeta1 = recipe.Beta1;
+                    if (!double.IsNaN(recipe.Beta2)) muon.AuxiliaryBeta2 = recipe.Beta2;
+                    if (!double.IsNaN(recipe.Epsilon)) muon.Epsilon = recipe.Epsilon;
+                    if (!double.IsNaN(recipe.WeightDecay)) muon.WeightDecay = recipe.WeightDecay;
+                    break;
                 case ScaledAdamOptimizerOptions<T, TInput, TOutput> scaledAdam:
                     if (!double.IsNaN(recipe.Beta1)) scaledAdam.Beta1 = recipe.Beta1;
                     if (!double.IsNaN(recipe.Beta2)) scaledAdam.Beta2 = recipe.Beta2;
@@ -510,6 +518,11 @@ internal static class PaperOptimizerFactory
 
             OptimizerKind.ScaledAdam => new ScaledAdamOptimizer<T, TInput, TOutput>(
                 model, Configured(new ScaledAdamOptimizerOptions<T, TInput, TOutput>())),
+
+            // Moonlight orthogonalizes every hidden matrix whatever its size; only the embedding and the output head take
+            // the AdamW step, and the optimizer finds those by layer. The size cap is for networks it cannot read.
+            OptimizerKind.Muon => new MuonOptimizer<T, TInput, TOutput>(
+                model, Configured(new MuonOptimizerOptions<T, TInput, TOutput> { MaxOrthogonalizedVocabDim = int.MaxValue })),
 
                 // Unspecified, and optimizers with no gradient-based implementation here, fall
                 // through to the caller's own default rather than being approximated by a

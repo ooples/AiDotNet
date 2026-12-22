@@ -16,6 +16,8 @@ using AiDotNet.TextToSpeech.Classic;
 using AiDotNet.VisionLanguage.Encoders;
 using AiDotNet.VisionLanguage.Foundational;
 using AiDotNet.VisionLanguage.Generative;
+using AiDotNet.VisionLanguage.Grounding;
+using AiDotNet.VisionLanguage.Reasoning;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -63,6 +65,8 @@ public class ModelOptionsLearningRateTests
         new object[] { new GenerativeVLMOptions(), 1e-4, 0.01 },
         new object[] { new FoundationalVLMOptions(), 1e-4, 0.01 },
         new object[] { new ContrastiveEncoderOptions(), 5e-4, 0.2 },
+        new object[] { new ViTOptions(), 1e-4, 0.05 },
+        new object[] { new GroundedSAM2Options(), 1e-4, 1e-4 },
     };
 
     [Theory]
@@ -128,6 +132,10 @@ public class ModelOptionsLearningRateTests
     {
         Assert.Null(new GenerativeVLMOptions(new GenerativeVLMOptions()).LearningRate);
         Assert.Equal(1e-4, new GenerativeVLMOptions(new GenerativeVLMOptions { LearningRate = 1e-4 }).LearningRate);
+        Assert.Null(new DINOv2Options(new DINOv2Options()).WeightDecay);
+        Assert.Equal(0.3, new DINOv2Options(new DINOv2Options { WeightDecay = 0.3 }).WeightDecay);
+        Assert.Null(new GroundedSAM2Options(new GroundedSAM2Options()).LearningRate);
+        Assert.Equal(2e-5, new GroundedSAM2Options(new GroundedSAM2Options { LearningRate = 2e-5 }).LearningRate);
     }
 
     [Fact]
@@ -174,4 +182,67 @@ public class ModelOptionsLearningRateTests
         var schedule = Assert.IsType<StepLRScheduler>(set.LearningRateScheduler);
         Assert.Equal(new[] { 0.005, 0.0025, 0.0025, 0.00125 }, Enumerable.Range(0, 4).Select(_ => schedule.Step()).ToArray());
     }
+
+    [PaperOptimizer(OptimizerKind.Muon, LearningRate = 1e-4, WeightDecay = 0.1, Momentum = 0.9, Beta1 = 0.8, Beta2 = 0.9,
+        Epsilon = 1e-6, Source = "Test recipe: Muon.")]
+    private sealed class MuonRecipeProbe(ModelOptions options) : Probe(options);
+
+    private static MuonOptimizerOptions<double, Tensor<double>, Tensor<double>> MuonSettings(object? optimizer)
+        => Assert.IsType<MuonOptimizerOptions<double, Tensor<double>, Tensor<double>>>(
+            Assert.IsType<MuonOptimizer<double, Tensor<double>, Tensor<double>>>(optimizer).GetOptions());
+
+    [Fact]
+    public void AMuonRecipe_BuildsMuonWithItsValues_AndTheUsersWin()
+    {
+        var paper = MuonSettings(PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(
+            new MuonRecipeProbe(new GenerativeVLMOptions())));
+        Assert.Equal(1e-4, paper.InitialLearningRate);
+        Assert.Equal(0.1, paper.WeightDecay);
+        Assert.Equal(0.9, paper.Momentum);
+        Assert.Equal(0.8, paper.AuxiliaryBeta1);
+        Assert.Equal(0.9, paper.AuxiliaryBeta2);
+        Assert.Equal(1e-6, paper.Epsilon);
+        // Every hidden matrix is orthogonalized, as in Moonlight, whatever its size.
+        Assert.Equal(int.MaxValue, paper.MaxOrthogonalizedVocabDim);
+
+        var user = MuonSettings(PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(
+            new MuonRecipeProbe(new GenerativeVLMOptions { LearningRate = 3e-5, WeightDecay = 0.2 })));
+        Assert.Equal(3e-5, user.InitialLearningRate);
+        Assert.Equal(0.2, user.WeightDecay);
+    }
+
+    [Fact]
+    public void KimiVL_TrainsWithMuon_AtTheRateAndDecayOfItsOptions()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 8);
+        KimiVLOptions Tiny() => new()
+        {
+            ImageSize = 32, MaxVisualTokens = 16, VisionDim = 8, DecoderDim = 8, NumVisionLayers = 1, NumDecoderLayers = 1,
+            NumHeads = 1, VocabSize = 128, MaxSequenceLength = 16,
+        };
+        static object? OptimizerOf(object model)
+            => model.GetType().GetField("_optimizer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(model);
+
+        var paper = MuonSettings(OptimizerOf(new KimiVL<double>(architecture, Tiny())));
+        Assert.Equal(0.1, paper.WeightDecay);
+        Assert.Equal(0.95, paper.Momentum);
+
+        var options = Tiny();
+        options.LearningRate = 2e-5;
+        options.WeightDecay = 0.05;
+        var user = MuonSettings(OptimizerOf(new KimiVLThinking<double>(architecture, new KimiVLThinkingOptions
+        {
+            ImageSize = 32, MaxVisualTokens = 16, VisionDim = 8, DecoderDim = 8, NumVisionLayers = 1, NumDecoderLayers = 1,
+            NumHeads = 1, VocabSize = 128, MaxSequenceLength = 16, LearningRate = 2e-5, WeightDecay = 0.05,
+        })));
+        Assert.Equal(2e-5, user.InitialLearningRate);
+        Assert.Equal(0.05, user.WeightDecay);
+        Assert.Equal(2e-5, MuonSettings(OptimizerOf(new KimiVL<double>(architecture, options))).InitialLearningRate);
+    }
+
+    [Fact]
+    public void Florence2_RejectsARateThatCannotTrain()
+        => Assert.Throws<ArgumentException>(() => new Florence2Options { LearningRate = double.NaN }.Validate());
 }

@@ -895,6 +895,7 @@ AiDotNet.Enums.GraniteSpeechTrainingStage
 AiDotNet.SpeechRecognition.Streaming.Moshi<T>
 AiDotNet.Enums.OptimizerKind.RAdam = 17 -> AiDotNet.Enums.OptimizerKind
 AiDotNet.Enums.OptimizerKind.ScaledAdam = 18 -> AiDotNet.Enums.OptimizerKind
+AiDotNet.Enums.OptimizerKind.Muon = 19 -> AiDotNet.Enums.OptimizerKind
 AiDotNet.Enums.Phi4AudioTrainingStage.Joint = 0 -> AiDotNet.Enums.Phi4AudioTrainingStage
 AiDotNet.Enums.Phi4AudioTrainingStage.EncoderAlignment = 1 -> AiDotNet.Enums.Phi4AudioTrainingStage
 AiDotNet.Enums.Phi4AudioTrainingStage.ProjectorAndLora = 2 -> AiDotNet.Enums.Phi4AudioTrainingStage
@@ -5592,6 +5593,10 @@ AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.SamIouHiddenDim.set -> voi
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.SamIouHiddenDim.get -> int
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.MaskThreshold.get -> double
 AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.MaskThreshold.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.LearningRate.get -> double?
+AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.LearningRate.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.WeightDecay.get -> double?
+AiDotNet.VisionLanguage.Grounding.GroundedSAM2Options.WeightDecay.set -> void
 override AiDotNet.TimeSeries.AnomalyDetection.DeepANT<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T>.SetTrainingMode(bool isTraining) -> void
 override AiDotNet.TimeSeries.AnomalyDetection.DeepANT<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
@@ -30315,6 +30320,10 @@ override AiDotNet.Video.Enhancement.MIAVSR<T>.SupportsFusedCompiledTraining.get 
 AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.LearningRate.get -> double?
 *REMOVED*AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double
 AiDotNet.VisionLanguage.Encoders.ContrastiveEncoderOptions.WeightDecay.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Encoders.VisionEncoderOptions.LearningRate.get -> double
+AiDotNet.VisionLanguage.Encoders.VisionEncoderOptions.LearningRate.get -> double?
+*REMOVED*AiDotNet.VisionLanguage.Encoders.VisionEncoderOptions.WeightDecay.get -> double
+AiDotNet.VisionLanguage.Encoders.VisionEncoderOptions.WeightDecay.get -> double?
 *REMOVED*AiDotNet.VisionLanguage.Foundational.FoundationalVLMOptions.LearningRate.get -> double
 AiDotNet.VisionLanguage.Foundational.FoundationalVLMOptions.LearningRate.get -> double?
 *REMOVED*AiDotNet.VisionLanguage.Foundational.FoundationalVLMOptions.WeightDecay.get -> double

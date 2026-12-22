@@ -92,4 +92,11 @@ public enum OptimizerKind
     /// <summary>ScaledAdam: Adam scaled by each tensor's rms, learning each tensor's scale (k2-fsa icefall).</summary>
     /// <remarks>GPT-SoVITS trains its text-to-semantic model with it (AR/modules/optim.py).</remarks>
     ScaledAdam,
+
+    /// <summary>Muon: momentum orthogonalized by Newton-Schulz for hidden matrices, AdamW for the rest.</summary>
+    /// <remarks>
+    /// Jordan et al. 2024, with the weight decay and update scale of Liu et al. 2025 (Moonlight). Kimi-VL trains all
+    /// its parameters with it (Kimi-VL Technical Report, Sec. 2.2).
+    /// </remarks>
+    Muon,
 }

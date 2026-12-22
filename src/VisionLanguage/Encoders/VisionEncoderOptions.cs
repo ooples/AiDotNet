@@ -14,7 +14,7 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// </para>
 /// </remarks>
 [DimensionDivisibility(nameof(EmbeddingDim), nameof(NumHeads))]
-public class VisionEncoderOptions : ModelOptions
+public class VisionEncoderOptions : ModelOptions, AiDotNet.Optimizers.IModelTrainingDefaults
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public VisionEncoderOptions() { }
@@ -99,12 +99,18 @@ public class VisionEncoderOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
 
     /// <summary>
-    /// Gets or sets the initial learning rate.
+    /// Gets or sets the learning rate the model trains with when it is given no optimizer. Null, the default, uses the
+    /// rate the model's paper states, or 1e-4 when the paper states none (1e-5 for Florence-2, whose
+    /// paper states no peak rate).
     /// </summary>
-    public double LearningRate { get; set; } = 1e-4;
+    public double? LearningRate { get; set; }
 
     /// <summary>
-    /// Gets or sets the weight decay for regularization.
+    /// Gets or sets the weight decay the model trains with when it is given no optimizer. Null, the default, uses the
+    /// value the model's paper states, or 0.05 when the paper states none (0.01 for Florence-2).
     /// </summary>
-    public double WeightDecay { get; set; } = 0.05;
+    public double? WeightDecay { get; set; }
+
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultLearningRate => 1e-4;
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultWeightDecay => 0.05;
 }

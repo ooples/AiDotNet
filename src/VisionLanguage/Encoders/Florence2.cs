@@ -140,13 +140,15 @@ public partial class Florence2<T> : VisionLanguageModelBase<T>, IVisualEncoder<T
         _options.Validate();
         _useNativeMode = true;
         // Florence-2 fine-tunes AdamW with cosine decay; the paper gives no peak rate. 1e-5 is the stable end
-        // of ViT/transformer fine-tuning, and higher rates overshoot this deep seq2seq stack early on.
+        // of ViT/transformer fine-tuning, and higher rates overshoot this deep seq2seq stack early on. A rate or
+        // decay set in the options wins.
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = 1e-5,
+                    InitialLearningRate = _options.LearningRate ?? 1e-5,
+                    WeightDecay = _options.WeightDecay ?? 0.01,
                 }));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;

@@ -11,7 +11,7 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// widths 144 to 1152; heads 2 to 16; windows 8, 4, 16, 8; global attention in blocks 23, 33 and 43) at 1024 px.</para>
 /// <para><b>For Beginners:</b> These options configure the two models Grounded SAM 2 runs one after the other.</para>
 /// </remarks>
-public class GroundedSAM2Options : ModelOptions
+public class GroundedSAM2Options : ModelOptions, AiDotNet.Optimizers.IModelTrainingDefaults
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
@@ -35,6 +35,8 @@ public class GroundedSAM2Options : ModelOptions
         SamDecoderMlpDim = other.SamDecoderMlpDim;
         SamIouHiddenDim = other.SamIouHiddenDim;
         MaskThreshold = other.MaskThreshold;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -81,4 +83,19 @@ public class GroundedSAM2Options : ModelOptions
 
     /// <summary>Gets or sets the mask logit above which a pixel belongs to the mask (0, the image predictor's).</summary>
     public double MaskThreshold { get; set; } = 0.0;
+
+    /// <summary>
+    /// Gets or sets the learning rate the model trains with when it is given no optimizer. Null, the default, uses
+    /// Grounding DINO's 1e-4.
+    /// </summary>
+    public double? LearningRate { get; set; }
+
+    /// <summary>
+    /// Gets or sets the weight decay the model trains with when it is given no optimizer. Null, the default, uses
+    /// Grounding DINO's 1e-4.
+    /// </summary>
+    public double? WeightDecay { get; set; }
+
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultLearningRate => 1e-4;
+    double AiDotNet.Optimizers.IModelTrainingDefaults.DefaultWeightDecay => 1e-4;
 }

@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
@@ -56,6 +57,18 @@ namespace AiDotNet.VisionLanguage.Reasoning;
     Year = 2025,
     Authors = "Moonshot AI"
 )]
+[PaperOptimizer(OptimizerKind.Muon, LearningRate = 1e-4, WeightDecay = 0.1, Momentum = 0.95,
+                ReferenceBatchSize = 4096, WarmupSteps = 100,
+                Schedule = LearningRateSchedulerType.LinearWarmup,
+                PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear, MinLearningRate = 0,
+                Provenance = RecipeProvenance.DerivedFromCitedWork,
+                Source = "Kimi-VL Technical Report (2025), Sec. 2.2-2.3: the enhanced Muon of Liu et al. 2025 (Moonlight) "
+                        + "with weight decay trains all parameters; joint pre-training resumes from Moonlight's checkpoint "
+                        + "after 5.2T tokens \"using the same learning rate scheduler\" and states no values. The values are "
+                        + "Moonlight's for the stage that follows that checkpoint (Liu et al. 2025, arXiv 2502.16982, Sec. 4): "
+                        + "weight decay 0.1 in every stage, momentum 0.95, a rise to 1e-4 over 100 steps and a linear "
+                        + "decay to 0, at a batch of 4096 sequences. Kimi-VL's own fine-tuning decays from 2e-5 to 2e-6 "
+                        + "in a shape it does not state, so no fine-tuning recipe is declared.")]
 public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
 {
     private readonly KimiVLOptions _options;
@@ -106,7 +119,9 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         // ctor guard and InitializeLayers' validation.
         _options.ValidateVisualSizing();
         _useNativeMode = true;
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? throw new InvalidOperationException("Kimi-VL declares its paper recipe.");
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
