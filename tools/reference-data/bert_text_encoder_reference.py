@@ -51,11 +51,8 @@ def main():
     if args.write:
         state = {f"bert.{k}": v.float().contiguous() for k, v in model.state_dict().items()}
         save_file(state, _fixture.fixture_path(f"{DATA}/bert_text_encoder_reference.safetensors"))
-        _fixture.write_json(path, fixture)
-    else:
-        old = _fixture.load(f"{DATA}/bert_text_encoder_reference.json")
-        assert [c["ids"] for c in old["cases"]] == [c["ids"] for c in cases]
-        print("verified")
+    # Double-precision hidden states differ between BLAS builds in the last few bits; ids, masks and sizes are exact.
+    _fixture.write_or_verify(path, fixture, args.write, relative_tolerance=1e-12)
 
 
 if __name__ == "__main__":
