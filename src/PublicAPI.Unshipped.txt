@@ -30432,3 +30432,8 @@ override AiDotNet.Regression.GAMLSSRegression<T>.GetOptions() -> AiDotNet.Models
 override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.SuperLearner<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.ZeroInflatedRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ModelFactory.get -> System.Func<AiDotNet.Models.HyperparameterValues!, AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>!>?
+AiDotNet.Models.Options.HyperparameterSearchOptions<T, TInput, TOutput>.ModelFactory.set -> void
+AiDotNet.Models.HyperparameterValues
+AiDotNet.Models.HyperparameterValues.Get<TValue>(string! name) -> TValue
+AiDotNet.Models.HyperparameterValues.Contains(string! name) -> bool

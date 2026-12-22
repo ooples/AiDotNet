@@ -20,15 +20,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private sealed class SearchData
     {
         public SearchData(
-            OptimizationInputData<T, TInput, TOutput> split, TrainingRowData<T, TInput, TOutput>? rowData)
+            OptimizationInputData<T, TInput, TOutput> split, TrainingRowData<T, TInput, TOutput>? rowData,
+            Func<TInput> warmupSample)
         {
             Split = split;
             RowData = rowData;
+            WarmupSample = warmupSample;
         }
 
         public OptimizationInputData<T, TInput, TOutput> Split { get; }
 
         public TrainingRowData<T, TInput, TOutput>? RowData { get; }
+
+        /// <summary>One raw input, from which a model learns its layer sizes before LoRA adapters are attached.</summary>
+        public Func<TInput> WarmupSample { get; }
     }
 
     /// <summary>
@@ -52,13 +57,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"{nameof(HyperparameterSearchOptions<T, TInput, TOutput>)}.{nameof(options.CrossValidator)}.");
         }
 
-        bool usesOptimizer = !UseDirectTrainingPath(model)
-            && !(model is IDirectFitModel { FitsInTrain: true }
-                && _optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>);
-        var assignment = new HyperparameterAssignment(
-            searchSpace,
-            (model as IConfigurableModel<T>)?.GetOptions(),
-            usesOptimizer ? optimizer.GetOptions() : null);
+        Func<IReadOnlyDictionary<string, object>, (IFullModel<T, TInput, TOutput>, IOptimizer<T, TInput, TOutput>)> install;
+        if (_modelFactorySession is { } session)
+        {
+            CheckFactoryNames(session, model, optimizer);
+            install = values => InstallFactoryTrial(session, values, data);
+        }
+        else
+        {
+            var assignment = new HyperparameterAssignment(
+                searchSpace, (model as IConfigurableModel<T>)?.GetOptions(), OptimizerOptionsFor(model, optimizer));
+            install = values => InstallTrial(model, optimizer, assignment, values);
+        }
+
         var configured = (Model: _model, Optimizer: _optimizer);
         var ops = MathHelper.GetNumericOperations<T>();
         ExceptionDispatchInfo? firstFailure = null;
@@ -71,7 +82,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 trialStarted(values);
-                var (trialModel, trialOptimizer) = InstallTrial(model, optimizer, assignment, values);
+                var (trialModel, trialOptimizer) = install(values);
                 double score = options.CrossValidator is { } validator
                     ? ScoreFolds(validator, trialModel, trialOptimizer, data, scoring)
                     : ScoreOnValidationRows(trialModel, trialOptimizer, data, scoring);
@@ -86,7 +97,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             catch (Exception ex)
             {
                 firstFailure ??= ExceptionDispatchInfo.Capture(ex);
-                if (ex is OperationCanceledException || options.ThrowOnTrialFailure)
+                if (ex is OperationCanceledException or ModelFactoryContractException || options.ThrowOnTrialFailure)
                 {
                     stopped = true;
                     firstFailure = ExceptionDispatchInfo.Capture(ex);
@@ -123,10 +134,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (result.BestTrial is null) throw EveryTrialFailed(firstFailure?.SourceException);
 
         if (search.Maximize != scoring.HigherIsBetter) result = WithNegatedScores(result);
-        _configuredBeforeSearch = configured;
-        var (winner, winnerOptimizer) = InstallTrial(model, optimizer, assignment, result.BestParameters);
+        // A factory's model is only in place for the length of the build, which removes it itself.
+        if (_modelFactorySession is null) _configuredBeforeSearch = configured;
+        var (winner, winnerOptimizer) = install(result.BestParameters);
         return (result, winner, winnerOptimizer);
     }
+
+    /// <summary>The optimizer options a search may change, or <c>null</c> when no optimizer trains the model.</summary>
+    private object? OptimizerOptionsFor(IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizer)
+        => !UseDirectTrainingPath(model)
+            && !(model is IDirectFitModel { FitsInTrain: true }
+                && _optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput>)
+            ? optimizer.GetOptions()
+            : null;
 
     /// <summary>Puts the configured model and optimizer back once a build that searched has ended.</summary>
     private void RestoreConfigurationAfterSearch()
@@ -172,6 +192,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _model = model;
         ApplyConfiguredLossFunction();
         ApplyConfiguredCreditRule();
+        return (model, InstallTrialOptimizer(model, optimizerTemplate, assignment, values));
+    }
+
+    /// <summary>Gives the installed trial model an optimizer of its own, with the trial's values.</summary>
+    private IOptimizer<T, TInput, TOutput> InstallTrialOptimizer(
+        IFullModel<T, TInput, TOutput> model, IOptimizer<T, TInput, TOutput> optimizerTemplate,
+        HyperparameterAssignment assignment, IReadOnlyDictionary<string, object> values)
+    {
         var mixedPrecision = _mixedPrecisionConfig is null ? null : ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
         if (mixedPrecision is not null && model is NeuralNetworkBase<T> { IsMixedPrecisionEnabled: false } network)
         {
@@ -194,7 +222,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         optimizer.Reset();
         optimizer.SetModel(model);
         if (_optimizer is not null) _optimizer = optimizer;
-        return (model, optimizer);
+        return optimizer;
     }
 
     private IOptimizer<T, TInput, TOutput> CreateTrialOptimizer(
@@ -239,6 +267,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "Search optimizer options only, or remove the LoRA configuration.");
         }
 
+        return WithModelOptions(template, assignment, values);
+    }
+
+    /// <summary>Rebuilds a model, untrained, with one trial's values in its options.</summary>
+    private static IFullModel<T, TInput, TOutput> WithModelOptions(
+        IFullModel<T, TInput, TOutput> template, HyperparameterAssignment assignment,
+        IReadOnlyDictionary<string, object> values)
+    {
         // Built twice: the second time from the changed options, for a model that reads them when it is constructed.
         var draft = (IFullModel<T, TInput, TOutput>)CloneEngine.CopyConfiguration(template);
         var draftOptions = (draft as IConfigurableModel<T>)?.GetOptions()

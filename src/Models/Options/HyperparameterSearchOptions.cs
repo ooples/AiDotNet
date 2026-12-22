@@ -56,4 +56,22 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// <value>Default <c>false</c>: a failed trial is recorded with its error and the search goes on. When every trial
     /// fails, the build throws in either case.</value>
     public bool ThrowOnTrialFailure { get; set; }
+
+    /// <summary>
+    /// Builds each trial's model from that trial's values, or <c>null</c> to search the options of the configured model.
+    /// </summary>
+    /// <value>Default <c>null</c>.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Use a factory to search what a model's options cannot express, such as the number and
+    /// the width of a network's layers, or which kind of model to use. The factory replaces <c>ConfigureModel</c>;
+    /// configuring both is an error. Everything else you configure, such as the loss, the optimizer or LoRA, is applied
+    /// to every model the factory returns.</para>
+    /// <para>The factory must return a new, untrained model each time. Before the first trial it is called up to 20
+    /// times with random values to find out which names it reads. A name it reads belongs to it. Any other name sets an
+    /// option of the model it returned or of the optimizer. A name that nothing uses is an error, unless it starts with
+    /// <c>factory.</c>, which is how to name a setting the factory reads only in rare cases.</para>
+    /// <para>The final model is one more call, with the best values. Saving, loading and copying the result do not
+    /// use the factory.</para>
+    /// </remarks>
+    public Func<HyperparameterValues, IFullModel<T, TInput, TOutput>>? ModelFactory { get; set; }
 }

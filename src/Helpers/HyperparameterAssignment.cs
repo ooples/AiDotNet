@@ -49,6 +49,9 @@ internal sealed class HyperparameterAssignment
 
     private readonly Dictionary<string, Target> _targets = new(StringComparer.Ordinal);
 
+    // Names of the search space that set no option of this model.
+    private readonly HashSet<string> _unused = new(StringComparer.Ordinal);
+
     private readonly struct Target
     {
         public Target(bool isModel, string property)
@@ -68,11 +71,39 @@ internal sealed class HyperparameterAssignment
     /// <param name="optimizerOptions">The optimizer's options, or <c>null</c> when no optimizer trains the model.</param>
     /// <exception cref="ArgumentException">A name matches nothing or two options, or a value does not convert.</exception>
     public HyperparameterAssignment(HyperparameterSearchSpace searchSpace, object? modelOptions, object? optimizerOptions)
+        : this(searchSpace, modelOptions, optimizerOptions, belongsToFactory: null, unmatched: null)
+    {
+    }
+
+    /// <summary>Matches the names a model factory does not read to the options of the model it built.</summary>
+    /// <param name="searchSpace">The names and the values each may take.</param>
+    /// <param name="modelOptions">The model's options, or <c>null</c> when it has none.</param>
+    /// <param name="optimizerOptions">The optimizer's options, or <c>null</c> when no optimizer trains the model.</param>
+    /// <param name="belongsToFactory">Whether the factory uses a name itself. Such a name sets no option.</param>
+    /// <param name="unmatched">Told each name that matches no option of this model, which another model the factory
+    /// builds may have; <c>null</c> to throw for it.</param>
+    public HyperparameterAssignment(
+        HyperparameterSearchSpace searchSpace, object? modelOptions, object? optimizerOptions,
+        Func<string, bool>? belongsToFactory, Action<string, ArgumentException>? unmatched)
     {
         var claimed = new Dictionary<(bool, string), string>();
         foreach (var parameter in searchSpace.Parameters)
         {
-            var target = Match(parameter.Key, modelOptions, optimizerOptions);
+            if (belongsToFactory?.Invoke(parameter.Key) == true)
+            {
+                _unused.Add(parameter.Key);
+                continue;
+            }
+
+            if (Match(parameter.Key, modelOptions, optimizerOptions) is not { } target)
+            {
+                var unknown = Unknown(parameter.Key, modelOptions, optimizerOptions);
+                if (unmatched is null) throw unknown;
+                unmatched(parameter.Key, unknown);
+                _unused.Add(parameter.Key);
+                continue;
+            }
+
             if (claimed.TryGetValue((target.IsModel, target.Property), out string? other))
             {
                 throw new ArgumentException(
@@ -124,7 +155,7 @@ internal sealed class HyperparameterAssignment
         {
             if (!_targets.TryGetValue(value.Key, out var target))
             {
-                if (SearchOwnNames.Contains(value.Key)) continue;
+                if (_unused.Contains(value.Key) || SearchOwnNames.Contains(value.Key)) continue;
                 throw new ArgumentException($"'{value.Key}' is not in the search space.", nameof(values));
             }
 
@@ -162,20 +193,20 @@ internal sealed class HyperparameterAssignment
         holder.SetValue(options, rebased);
     }
 
-    private static Target Match(string name, object? modelOptions, object? optimizerOptions)
+    private static Target? Match(string name, object? modelOptions, object? optimizerOptions)
     {
         if (name.StartsWith(ModelPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            string property = FindName(modelOptions, name.Substring(ModelPrefix.Length))
-                ?? throw Unknown(name, modelOptions, optimizerOptions);
-            return new Target(true, property);
+            return FindName(modelOptions, name.Substring(ModelPrefix.Length)) is { } property
+                ? new Target(true, property)
+                : null;
         }
 
         if (name.StartsWith(OptimizerPrefix, StringComparison.OrdinalIgnoreCase))
         {
-            string property = FindName(optimizerOptions, name.Substring(OptimizerPrefix.Length))
-                ?? throw Unknown(name, modelOptions, optimizerOptions);
-            return new Target(false, property);
+            return FindName(optimizerOptions, name.Substring(OptimizerPrefix.Length)) is { } property
+                ? new Target(false, property)
+                : null;
         }
 
         string? onModel = FindName(modelOptions, name);
@@ -188,8 +219,7 @@ internal sealed class HyperparameterAssignment
         }
 
         if (onModel is not null) return new Target(true, onModel);
-        if (onOptimizer is not null) return new Target(false, onOptimizer);
-        throw Unknown(name, modelOptions, optimizerOptions);
+        return onOptimizer is null ? null : new Target(false, onOptimizer);
     }
 
     private static ArgumentException Unknown(string name, object? modelOptions, object? optimizerOptions)
@@ -278,8 +308,16 @@ internal sealed class HyperparameterAssignment
             || type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte);
 
     private static object ConvertValue(string name, object? value, PropertyInfo property)
+        => ConvertValue(name, value, property.PropertyType, property.Name);
+
+    /// <summary>Converts a search space value without changing it, or throws.</summary>
+    /// <param name="name">The name in the search space.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="wanted">The type to convert to.</param>
+    /// <param name="reader">What reads the value, for the error message.</param>
+    internal static object ConvertValue(string name, object? value, Type wanted, string reader)
     {
-        var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+        var type = Nullable.GetUnderlyingType(wanted) ?? wanted;
         if (value is not null)
         {
             if (type.IsInstanceOfType(value)) return value;
@@ -299,7 +337,7 @@ internal sealed class HyperparameterAssignment
         {
             string allowed = type.IsEnum ? $" It takes {string.Join(", ", Enum.GetNames(type))}." : string.Empty;
             return new ArgumentException(
-                $"'{name}' cannot take {value ?? "null"}: {property.Name} is a {type.Name}.{allowed}", reason);
+                $"'{name}' cannot take {value ?? "null"}: {reader} takes a {type.Name}.{allowed}", reason);
         }
     }
 

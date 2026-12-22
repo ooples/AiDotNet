@@ -1471,7 +1471,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return _hyperparameterSearchOptions?.ModelFactory is null
+                ? BuildCoreAsync(cancellationToken)
+                : BuildWithModelFactoryAsync(cancellationToken);
         }
         finally
         {
