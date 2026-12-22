@@ -114,42 +114,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     private Adam8BitOptimizerOptions<T, TInput, TOutput> _options => (Adam8BitOptimizerOptions<T, TInput, TOutput>)Options;
 
     /// <summary>
-    /// Quantized first moment vector (moving average of gradients).
-    /// Span-optimized <see cref="Vector{T}"/> over <c>byte</c>; backed by
-    /// span-aware memory the engine can address without extra copies.
-    /// </summary>
-    private Vector<byte>? _mQuantized;
-
-    /// <summary>
-    /// Quantized second moment vector (moving average of squared gradients).
-    /// </summary>
-    private Vector<byte>? _vQuantized;
-
-    /// <summary>
-    /// Scaling factors for first moment quantization blocks.
-    /// </summary>
-    private Vector<double>? _mScales;
-
-    /// <summary>
-    /// Scaling factors for second moment quantization blocks.
-    /// </summary>
-    private Vector<double>? _vScales;
-
-    /// <summary>
-    /// Full-precision first moment vector (used when CompressBothMoments is false).
-    /// </summary>
-    private Vector<T>? _mFullPrecision;
-
-    // Non-null when the flat parameter vector is shorter than Min8BitSize: both moments are then full precision
-    // (_mFullPrecision holds m) and the quantized fields are null.
-    private Vector<T>? _vFullPrecision;
-
-    /// <summary>
-    /// The current time step (iteration count).
-    /// </summary>
-    private int _t;
-
-    /// <summary>
     /// The current value of beta1 (exponential decay rate for first moment estimates).
     /// </summary>
     private T _currentBeta1;
@@ -158,16 +122,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     /// The current value of beta2 (exponential decay rate for second moment estimates).
     /// </summary>
     private T _currentBeta2;
-
-    /// <summary>
-    /// Number of quantization blocks.
-    /// </summary>
-    private int _numBlocks;
-
-    /// <summary>
-    /// Length of the parameter vector.
-    /// </summary>
-    private int _parameterLength;
 
     /// <summary>
     /// Initializes a new instance of the Adam8BitOptimizer class.
@@ -185,7 +139,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         : base(model, options ?? new())
     {
         ValidateAdam8BitOptions(_options);
-        _t = 0;
         _currentBeta1 = NumOps.Zero;
         _currentBeta2 = NumOps.Zero;
 
@@ -221,157 +174,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         _currentBeta2 = NumOps.FromDouble(_options.Beta2);
     }
 
-    /// <summary>
-    /// Initializes the quantized optimizer state buffers.
-    /// </summary>
-    /// <param name="length">The number of parameters to optimize.</param>
-    private void InitializeQuantizedState(int length)
-    {
-        _parameterLength = length;
-        _numBlocks = (length + _options.BlockSize - 1) / _options.BlockSize;
-
-        if (length < _options.Min8BitSize)
-        {
-            _mQuantized = null;
-            _vQuantized = null;
-            _mScales = null;
-            _vScales = null;
-            _mFullPrecision = new Vector<T>(length);
-            _vFullPrecision = new Vector<T>(length);
-            return;
-        }
-        _vFullPrecision = null;
-
-        // Always-quantized second moment. Vector<byte> is the span-aware
-        // wrapper over the byte buffer the engine kernels can address
-        // without extra copies.
-        _vQuantized = new Vector<byte>(length);
-        _vScales = new Vector<double>(_numBlocks);
-
-        if (_options.CompressBothMoments)
-        {
-            _mQuantized = new Vector<byte>(length);
-            _mScales = new Vector<double>(_numBlocks);
-            _mFullPrecision = null;
-
-            // m starts at zero: the signed dynamic codebook's zero entry.
-            _mQuantized.Fill(DynamicQuantizationMap.SignedZeroIndex);
-        }
-        else
-        {
-            _mQuantized = null;
-            _mScales = null;
-            _mFullPrecision = new Vector<T>(length);
-        }
-
-        // Initialize scales (scale of 1.0 works with the zero-initialized state).
-        _mScales?.Fill(1.0);
-        _vScales.Fill(1.0);
-    }
-
-    /// <summary>
-    /// Quantizes a full-precision vector to 8-bit representation.
-    /// </summary>
-    /// <param name="values">The full-precision values to quantize.</param>
-    /// <param name="quantized">The output quantized byte vector (span-backed).</param>
-    /// <param name="scales">The output scaling factors per block.</param>
-    /// <param name="isSigned">Whether to use signed quantization (for m) or unsigned (for v).</param>
-    private void Quantize(Vector<T> values, Vector<byte> quantized, Vector<double> scales, bool isSigned)
-    {
-        // Blocks are independent (disjoint slices + own scale[b]) — parallelize.
-        // Stochastic rounding uses RandomHelper.ThreadSafeRandom (per-thread
-        // LockedRandom) so it stays thread-safe; exact seed reproducibility can't
-        // survive parallel work-stealing regardless, and the default path is
-        // deterministic round-to-nearest (UseStochasticRounding == false).
-        int blockSize = _options.BlockSize;
-        int length = _parameterLength;
-        CpuParallelSettings.ParallelForOrSerial(0, _numBlocks, (long)length, b =>
-        {
-            int blockStart = b * blockSize;
-            int blockEnd = Math.Min(blockStart + blockSize, length);
-
-            // Find the scale for this block
-            double maxAbs = 0;
-            if (_options.QuantizationPercentile >= 100)
-            {
-                // Use absolute maximum
-                for (int i = blockStart; i < blockEnd; i++)
-                {
-                    double val = Math.Abs(NumOps.ToDouble(values[i]));
-                    if (val > maxAbs) maxAbs = val;
-                }
-            }
-            else
-            {
-                // Use percentile-based scale (collect values, sort, take percentile).
-                int count = blockEnd - blockStart;
-                var absValues = ArrayPool<double>.Shared.Rent(count);
-                try
-                {
-                    for (int i = blockStart; i < blockEnd; i++)
-                    {
-                        absValues[i - blockStart] = Math.Abs(NumOps.ToDouble(values[i]));
-                    }
-
-                    Array.Sort(absValues, 0, count);
-                    int percentileIdx = (int)((count - 1) * _options.QuantizationPercentile / 100.0);
-                    maxAbs = absValues[percentileIdx];
-                }
-                finally
-                {
-                    ArrayPool<double>.Shared.Return(absValues);
-                }
-            }
-
-            // Block-wise dynamic quantization (Dettmers et al., ICLR 2022): the scale is the block absmax (or the configured
-            // percentile) and each value is stored as its nearest dynamic-codebook entry. Linear absmax quantization rounded
-            // every second moment below ~1/510 of its block maximum to zero, collapsing Adam's denominator to epsilon.
-            double scale = DynamicQuantizationMap.Scale(maxAbs);
-            scales[b] = scale;
-            double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
-
-            // Quantize values in this block
-            for (int i = blockStart; i < blockEnd; i++)
-            {
-                double value = NumOps.ToDouble(values[i]);
-                quantized[i] = _options.UseStochasticRounding
-                    ? DynamicQuantizationMap.EncodeStochastic(value, scale, code, RandomHelper.ThreadSafeRandom.NextDouble())
-                    : DynamicQuantizationMap.Encode(value, scale, code);
-            }
-        });
-    }
-
-    /// <summary>
-    /// Dequantizes an 8-bit representation back to full precision.
-    /// </summary>
-    /// <param name="quantized">The quantized byte vector.</param>
-    /// <param name="scales">The scaling factors per block.</param>
-    /// <param name="isSigned">Whether the quantization used signed format.</param>
-    /// <returns>The dequantized full-precision vector.</returns>
-    private Vector<T> Dequantize(Vector<byte> quantized, Vector<double> scales, bool isSigned)
-    {
-        var result = new Vector<T>(_parameterLength);
-
-        // Blocks are independent (disjoint slices + own scale) — parallelize over
-        // them; the grain gate keeps small parameters serial.
-        int blockSize = _options.BlockSize;
-        int length = _parameterLength;
-        CpuParallelSettings.ParallelForOrSerial(0, _numBlocks, (long)length, b =>
-        {
-            int blockStart = b * blockSize;
-            int blockEnd = Math.Min(blockStart + blockSize, length);
-            double scale = scales[b];
-            double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
-
-            for (int i = blockStart; i < blockEnd; i++)
-            {
-                result[i] = NumOps.FromDouble(DynamicQuantizationMap.Decode(quantized[i], scale, code));
-            }
-        });
-
-        return result;
-    }
-
     /// <inheritdoc/>
     protected override bool SupportsModelOwnStep => true;
 
@@ -387,29 +189,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        if (currentSolution is NeuralNetworks.NeuralNetworkBase<T> && SupportsModelOwnStep)
-        {
-            // Tape-stepped neural networks maintain per-parameter quantized moments in _tapeStates (via StepCore) and
-            // may have lazy-shape layers whose full parameter count is not materialized before the first forward pass.
-            // Deferring flat state initialization avoids a full-model contiguous GetParameters() LOH allocation and
-            // prevents GetMemoryStats() from double-counting flat + tape parameter lengths; UpdateParameters still
-            // lazy-initializes flat state if ever reached.
-            _parameterLength = 0;
-            _numBlocks = 0;
-            _mQuantized = null;
-            _vQuantized = null;
-            _mScales = null;
-            _vScales = null;
-            _mFullPrecision = null;
-            _vFullPrecision = null;
-            _t = 0;
-        }
-        else
-        {
-            var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-            InitializeQuantizedState(parameters.Length);
-            _t = 0;
-        }
         InitializeAdaptiveParameters();
 
         var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
@@ -422,7 +201,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                _t++;
                 if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;   // the network's own step; see GradientBasedOptimizerBase
                 var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
                 var newSolution = UpdateSolution(currentSolution, gradient);
@@ -585,7 +363,8 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             // Mirror PrepareTapeState: tolerate null parameter slots — skip restoring/updating their
             // tape state but keep advancing parameterIndex so the stable parameter ordering is preserved.
             if (param is null) continue;
-            RestorePendingTapeState(parameterIndex, param);
+            // The recorded index, not the position in this call: a call may hold only part of the step's parameters.
+            RestorePendingTapeState(TryGetTapeParameterIndex(param, out int stableIndex) ? stableIndex : parameterIndex, param);
 
             // True sparse scatter Adam8Bit: dequant + Adam + requant only on the
             // BLOCKS that contain touched indices. The block granularity is
@@ -1186,7 +965,7 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
         bool canUseGpu8Bit = _options.CompressBothMoments
             && _options.QuantizationPercentile >= 100.0
             && !_options.UseStochasticRounding
-            && (_options.FullPrecisionUpdateFrequency <= 0 || (_tapeStep % _options.FullPrecisionUpdateFrequency) != 0);
+            && (_options.FullPrecisionUpdateFrequency <= 0 || (GlobalStep(_tapeStep) % _options.FullPrecisionUpdateFrequency) != 0);
         if (!canUseGpu8Bit)
             return false;
 
@@ -1699,285 +1478,14 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
 
-        if (_mQuantized == null && _mFullPrecision == null)
-        {
-            InitializeQuantizedState(parameters.Length);
-        }
-
-        // Dequantize current moment estimates
-        bool fullPrecisionMoments = _vFullPrecision is not null;
-        Vector<T> m;
-        Vector<T> v;
-        if (fullPrecisionMoments)
-        {
-            m = RequireMoment(_mFullPrecision, nameof(_mFullPrecision));
-            v = RequireMoment(_vFullPrecision, nameof(_vFullPrecision));
-        }
-        else
-        {
-            m = _options.CompressBothMoments
-                ? Dequantize(RequireMoment(_mQuantized, nameof(_mQuantized)), RequireMoment(_mScales, nameof(_mScales)), isSigned: true)
-                : RequireMoment(_mFullPrecision, nameof(_mFullPrecision));
-            v = Dequantize(RequireMoment(_vQuantized, nameof(_vQuantized)), RequireMoment(_vScales, nameof(_vScales)), isSigned: false);
-        }
-
-        // Compute Adam update using full precision
-        T beta1 = _currentBeta1;
-        T beta2 = _currentBeta2;
-        T oneMinusBeta1 = NumOps.Subtract(NumOps.One, beta1);
-        T oneMinusBeta2 = NumOps.Subtract(NumOps.One, beta2);
-        T biasCorrection1 = NumOps.Subtract(NumOps.One, NumOps.Power(beta1, NumOps.FromDouble(_t)));
-        T biasCorrection2 = NumOps.Subtract(NumOps.One, NumOps.Power(beta2, NumOps.FromDouble(_t)));
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-
-        // Update biased first moment: m = beta1 * m + (1 - beta1) * gradient
-        var mScaled = (Vector<T>)Engine.Multiply(m, beta1);
-        var gradScaled = (Vector<T>)Engine.Multiply(gradient, oneMinusBeta1);
-        m = (Vector<T>)Engine.Add(mScaled, gradScaled);
-
-        // Update biased second moment: v = beta2 * v + (1 - beta2) * gradient^2
-        var gradSquared = (Vector<T>)Engine.Multiply(gradient, gradient);
-        var vScaled = (Vector<T>)Engine.Multiply(v, beta2);
-        var gradSquaredScaled = (Vector<T>)Engine.Multiply(gradSquared, oneMinusBeta2);
-        v = (Vector<T>)Engine.Add(vScaled, gradSquaredScaled);
-
-        // Re-quantize the updated moments
-        if (fullPrecisionMoments)
-        {
-            _mFullPrecision = m;
-            _vFullPrecision = v;
-        }
-        else
-        {
-            if (_options.CompressBothMoments)
-            {
-                Quantize(m, RequireMoment(_mQuantized, nameof(_mQuantized)), RequireMoment(_mScales, nameof(_mScales)), isSigned: true);
-            }
-            else
-            {
-                _mFullPrecision = m;
-            }
-            Quantize(v, RequireMoment(_vQuantized, nameof(_vQuantized)), RequireMoment(_vScales, nameof(_vScales)), isSigned: false);
-        }
-
-        // Compute bias-corrected first moment: mHat = m / (1 - beta1^t)
-        var mHat = (Vector<T>)Engine.Divide(m, biasCorrection1);
-
-        // Compute bias-corrected second moment: vHat = v / (1 - beta2^t)
-        var vHat = (Vector<T>)Engine.Divide(v, biasCorrection2);
-
-        // Compute update: update = learningRate * mHat / (sqrt(vHat) + epsilon)
-        var vHatSqrt = (Vector<T>)Engine.Sqrt(vHat);
-        var epsilonVec = Vector<T>.CreateDefault(vHatSqrt.Length, epsilon);
-        var denominator = (Vector<T>)Engine.Add(vHatSqrt, epsilonVec);
-        var updateDiv = (Vector<T>)Engine.Divide(mHat, denominator);
-        var update = (Vector<T>)Engine.Multiply(updateDiv, CurrentLearningRate);
-
-        // Apply update: parameters = parameters - update
-        var updatedParams = (Vector<T>)Engine.Subtract(parameters, update);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(updatedParams);
-    }
-
-    /// <summary>
-    /// Updates a vector of parameters using the 8-bit Adam optimization algorithm.
-    /// </summary>
-    public override Vector<T> UpdateParameters(Vector<T> parameters, Vector<T> gradient)
-    {
-        if (parameters.Length != gradient.Length)
-        {
-            throw new ArgumentException(
-                $"Parameter vector length ({parameters.Length}) must match gradient vector length ({gradient.Length}).",
-                nameof(gradient));
-        }
-
-        if (_mQuantized == null && _mFullPrecision == null || _parameterLength != parameters.Length)
-        {
-            InitializeQuantizedState(parameters.Length);
-            _t = 0;
-        }
-
-        _t++;
-
-        T beta1 = _currentBeta1;
-        T beta2 = _currentBeta2;
-        T oneMinusBeta1 = NumOps.Subtract(NumOps.One, beta1);
-        T oneMinusBeta2 = NumOps.Subtract(NumOps.One, beta2);
-        T epsilon = NumOps.FromDouble(_options.Epsilon);
-        double beta1Double = Convert.ToDouble(beta1);
-        double beta2Double = Convert.ToDouble(beta2);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(beta1Double, _t));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(beta2Double, _t));
-
-        var updatedParameters = new Vector<T>(parameters.Length, skipZeroInit: true);
-        var parameterSpan = parameters.AsSpan();
-        var gradientSpan = gradient.AsSpan();
-        var updatedSpan = updatedParameters.AsWritableSpan();
-
-        if (_vFullPrecision is not null)
-        {
-            // Below Min8BitSize: plain Adam on full-precision moments.
-            var engine = Engine;
-            var gradientTensor = gradient.AsTensor();
-            var mState = RequireMoment(_mFullPrecision, nameof(_mFullPrecision)).AsTensor();
-            var vState = _vFullPrecision.AsTensor();
-            var mNew = engine.TensorAddScaled(mState, gradientTensor, beta1, oneMinusBeta1);
-            var vNew = engine.TensorAdd(
-                engine.TensorMultiplyScalar(vState, beta2),
-                engine.TensorMultiplyScalar(engine.TensorMultiply(gradientTensor, gradientTensor), oneMinusBeta2));
-            engine.TensorCopy(mNew, mState);
-            engine.TensorCopy(vNew, vState);
-            var fullDenominator = engine.TensorAddScalar(
-                engine.TensorSqrt(engine.TensorDivideScalar(vNew, biasCorrection2)), epsilon);
-            var fullUpdate = engine.TensorMultiplyScalar(
-                engine.TensorDivide(engine.TensorDivideScalar(mNew, biasCorrection1), fullDenominator), CurrentLearningRate);
-            return engine.TensorSubtract(parameters.AsTensor(), fullUpdate).AsVector();
-        }
-        // Resolved once, outside the per-element loop. The quantized first moment exists only when both moments are
-        // compressed; otherwise m lives in _mFullPrecision.
-        Vector<byte>? mQuantizedState = _options.CompressBothMoments ? RequireMoment(_mQuantized, nameof(_mQuantized)) : null;
-        Vector<double>? mScaleState = _options.CompressBothMoments ? RequireMoment(_mScales, nameof(_mScales)) : null;
-        var vQuantizedState = RequireMoment(_vQuantized, nameof(_vQuantized));
-        var vScaleState = RequireMoment(_vScales, nameof(_vScales));
-        Span<T> fullPrecisionMSpan = mQuantizedState is not null
-            ? Span<T>.Empty
-            : RequireMoment(_mFullPrecision, nameof(_mFullPrecision)).AsWritableSpan();
-        int blockSize = _options.BlockSize;
-
-        T[] mBlock = ArrayPool<T>.Shared.Rent(blockSize);
-        T[] vBlock = ArrayPool<T>.Shared.Rent(blockSize);
-        double[] absoluteValues = ArrayPool<double>.Shared.Rent(blockSize);
-        try
-        {
-            for (int block = 0; block < _numBlocks; block++)
-            {
-                int blockStart = block * blockSize;
-                int blockLength = Math.Min(blockSize, parameters.Length - blockStart);
-                double oldMScale = mScaleState is not null ? mScaleState[block] : 0.0;
-                double oldVScale = vScaleState[block];
-
-                for (int j = 0; j < blockLength; j++)
-                {
-                    int i = blockStart + j;
-                    T g = gradientSpan[i];
-                    T oldM = mQuantizedState is not null
-                        ? NumOps.FromDouble(DynamicQuantizationMap.Decode(mQuantizedState[i], oldMScale, DynamicQuantizationMap.Signed))
-                        : fullPrecisionMSpan[i];
-                    T oldV = NumOps.FromDouble(DynamicQuantizationMap.Decode(vQuantizedState[i], oldVScale, DynamicQuantizationMap.Unsigned));
-                    T newM = NumOps.Add(
-                        NumOps.Multiply(beta1, oldM),
-                        NumOps.Multiply(oneMinusBeta1, g));
-                    T newV = NumOps.Add(
-                        NumOps.Multiply(beta2, oldV),
-                        NumOps.Multiply(oneMinusBeta2, NumOps.Multiply(g, g)));
-
-                    mBlock[j] = newM;
-                    vBlock[j] = newV;
-                    if (!_options.CompressBothMoments)
-                    {
-                        fullPrecisionMSpan[i] = newM;
-                    }
-
-                    T mHat = NumOps.Divide(newM, biasCorrection1);
-                    T vHat = NumOps.Divide(newV, biasCorrection2);
-                    T denominator = NumOps.Add(NumOps.Sqrt(vHat), epsilon);
-                    T update = NumOps.Multiply(
-                        CurrentLearningRate,
-                        NumOps.Divide(mHat, denominator));
-                    updatedSpan[i] = NumOps.Subtract(parameterSpan[i], update);
-                }
-
-                if (mQuantizedState is not null && mScaleState is not null)
-                {
-                    QuantizeBlock(mBlock, blockLength, blockStart, block, mQuantizedState, mScaleState, true, absoluteValues);
-                }
-                QuantizeBlock(vBlock, blockLength, blockStart, block, vQuantizedState, vScaleState, false, absoluteValues);
-            }
-        }
-        finally
-        {
-            ArrayPool<T>.Shared.Return(mBlock, clearArray: true);
-            ArrayPool<T>.Shared.Return(vBlock, clearArray: true);
-            ArrayPool<double>.Shared.Return(absoluteValues);
-        }
-
-        return updatedParameters;
-    }
-
-    private void QuantizeBlock(
-        T[] values,
-        int count,
-        int targetOffset,
-        int block,
-        Vector<byte> quantized,
-        Vector<double> scales,
-        bool isSigned,
-        double[] absoluteValues)
-    {
-        double maxAbs = 0.0;
-        if (_options.QuantizationPercentile >= 100)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                double absoluteValue = Math.Abs(NumOps.ToDouble(values[i]));
-                if (absoluteValue > maxAbs) maxAbs = absoluteValue;
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                absoluteValues[i] = Math.Abs(NumOps.ToDouble(values[i]));
-            }
-            Array.Sort(absoluteValues, 0, count);
-            int percentileIndex = (int)((count - 1) * _options.QuantizationPercentile / 100.0);
-            maxAbs = absoluteValues[percentileIndex];
-        }
-
-        // Block-wise dynamic quantization (Dettmers et al., ICLR 2022): the scale is the block absmax (or the configured
-        // percentile) and each value is stored as its nearest dynamic-codebook entry. Linear absmax quantization rounded
-        // every second moment below ~1/510 of its block maximum to zero, collapsing Adam's denominator to epsilon.
-        double scale = DynamicQuantizationMap.Scale(maxAbs);
-        scales[block] = scale;
-        double[] code = isSigned ? DynamicQuantizationMap.Signed : DynamicQuantizationMap.Unsigned;
-
-        for (int i = 0; i < count; i++)
-        {
-            double value = NumOps.ToDouble(values[i]);
-            quantized[targetOffset + i] = _options.UseStochasticRounding
-                ? DynamicQuantizationMap.EncodeStochastic(value, scale, code, RandomHelper.ThreadSafeRandom.NextDouble())
-                : DynamicQuantizationMap.Encode(value, scale, code);
-        }
-    }
-
-    /// <summary>
-    /// Updates a matrix of parameters using the 8-bit Adam optimization algorithm.
-    /// </summary>
-    public override Matrix<T> UpdateParameters(Matrix<T> parameters, Matrix<T> gradient)
-    {
-        int totalSize = parameters.Rows * parameters.Columns;
-
-        // Flatten matrix to vector
-        var paramVec = parameters.ToRowVector();
-        var gradVec = gradient.ToRowVector();
-
-        // Update using vector method
-        var updatedVec = UpdateParameters(paramVec, gradVec);
-
-        // Unflatten vector back to matrix
-        var updatedMatrix = new Matrix<T>(parameters.Rows, parameters.Columns);
-        updatedVec.AsSpan().CopyTo(updatedMatrix.AsWritableSpan());
-
-        return updatedMatrix;
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -1986,16 +1494,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     public override void Reset()
     {
         base.Reset();
-        // Legacy flat-state path (Step(IFullModel) / UpdateSolution).
-        _mQuantized = null;
-        _vQuantized = null;
-        _mScales = null;
-        _vScales = null;
-        _mFullPrecision = null;
-        _vFullPrecision = null;
-        _t = 0;
-        _parameterLength = 0;
-        _numBlocks = 0;
         // Tape-state path (Step(TapeStepContext)). Without these clears,
         // a fresh Reset() leaves stale per-parameter moments + bias-
         // correction step counter in place — the next training run
@@ -2035,38 +1533,19 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
 
         // Quantized state memory
         long quantizedStateMemory = 0;
-        if (_mQuantized != null) quantizedStateMemory += _mQuantized.Length;
-        if (_vQuantized != null) quantizedStateMemory += _vQuantized.Length;
 
         // Scaling factors memory (8 bytes per double)
         long scalesMemory = 0;
-        if (_mScales != null) scalesMemory += _mScales.Length * 8;
-        if (_vScales != null) scalesMemory += _vScales.Length * 8;
 
         // Type size for T (float = 4 bytes, double = 8 bytes)
         int bytesPerElement = typeof(T) == typeof(float) ? 4 : 8;
 
         // Full precision state memory (if used)
         long fullPrecisionMemory = 0;
-        if (_mFullPrecision != null)
-        {
-            fullPrecisionMemory += _mFullPrecision.Length * bytesPerElement;
-        }
-        if (_vFullPrecision != null)
-        {
-            fullPrecisionMemory += _vFullPrecision.Length * bytesPerElement;
-        }
 
         // Tape-mode state memory: Step(TapeStepContext<T>) writes its
-        // per-parameter Adam moments into _tapeStates rather than the
-        // legacy flat _m*/_v* fields. After a tape-only run those legacy
-        // fields are still null and the dictionary holds the actual byte/
-        // scale buffers — which is the resident optimizer memory the
-        // 8× saving claim is measured against. Walk the dictionary and
-        // attribute each QuantizedTapeState's contribution to the same
-        // category (quantized / scales / full-precision) so the
-        // saving math stays apples-to-apples regardless of which Step
-        // path the optimizer drove.
+        // per-parameter Adam moments into _tapeStates. Attribute each QuantizedTapeState to its
+        // category (quantized / scales / full-precision).
         long tapeStateCount = 0;
         long tapeParameterLength = 0;
         foreach (var kvp in _tapeStates)
@@ -2102,13 +1581,8 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
 
         // Calculate savings compared to standard Adam. Standard Adam's m
         // and v are both at full precision, so its baseline is
-        // 2 × paramLength × bytesPerElement. For a legacy-Step run that's
-        // _parameterLength; for a tape-Step run it's the sum of every
-        // tape state's Length (each tape entry corresponds to a distinct
-        // model parameter the tape touched). For a mixed run, both add
-        // — the optimizer is bookkeeping for both populations.
-        long totalParamLength = _parameterLength + tapeParameterLength;
-        long standardAdamMemory = totalParamLength * 2 * bytesPerElement;
+        // 2 × paramLength × bytesPerElement, over the parameters stepped so far.
+        long standardAdamMemory = tapeParameterLength * 2 * bytesPerElement;
         stats["StandardAdamBytes"] = standardAdamMemory;
         stats["MemorySavingsBytes"] = standardAdamMemory - stats["TotalBytes"];
 
@@ -2627,71 +2101,15 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             writer.Write(Adam8BitV2Magic);
             writer.Write(StateFormatVersion);
 
-            // Serialize 8-bit Adam-specific state
-            writer.Write(_t);
-            writer.Write(_parameterLength);
-            writer.Write(_numBlocks);
-
-            // Serialize quantized first moment (if used). Always emit a
-            // hasMState flag BEFORE the conditional payload so Deserialize
-            // doesn't blindly read length+data when the optimizer was never
-            // initialized (legacy UpdateSolution path) or when only the
-            // tape Step has run (no _mQuantized / _mFullPrecision yet).
-            // The previous serialization wrote the data conditionally but
-            // Deserialize unconditionally read it, producing
-            // EndOfStreamException on uninitialized state.
-            // The compressBothMoments flag is written for cross-checking on
-            // load — _options.CompressBothMoments is the authoritative source
-            // of truth (it round-trips through the options JSON above), but
-            // emitting it here lets Deserialize fail fast on a tampered or
-            // mode-mismatched payload before allocating the wrong moment
-            // representation.
+            // Version 3 reserves these fields for the flat-vector moments earlier releases kept beside the tape
+            // moments. Nothing writes them any more; they stay, empty, so the layout and its readers are unchanged.
+            writer.Write(0);     // step count
+            writer.Write(0);     // parameter length
+            writer.Write(0);     // block count
             writer.Write(_options.CompressBothMoments);
-            // Below Min8BitSize both moments are full precision and are written after v instead (version 3).
-            bool hasMState = _vFullPrecision is null && (_options.CompressBothMoments
-                ? _mQuantized is not null
-                : _mFullPrecision is not null);
-            writer.Write(hasMState);
-            if (hasMState)
-            {
-                if (_options.CompressBothMoments)
-                {
-                    writer.Write((_mQuantized ?? throw new InvalidOperationException("_mQuantized is null where it is required.")).Length);
-                    WriteVectorBytesChunked(writer, _mQuantized);
-                    foreach (var scale in (_mScales ?? throw new InvalidOperationException("_mScales is null where it is required.")))
-                    {
-                        writer.Write(scale);
-                    }
-                }
-                else
-                {
-                    writer.Write((_mFullPrecision ?? throw new InvalidOperationException("_mFullPrecision is null where it is required.")).Length);
-                    foreach (var value in _mFullPrecision)
-                    {
-                        writer.Write(Convert.ToDouble(value));
-                    }
-                }
-            }
-
-            // Serialize quantized second moment
-            writer.Write(_vQuantized is not null);
-            if (_vQuantized is not null)
-            {
-                writer.Write(_vQuantized.Length);
-                WriteVectorBytesChunked(writer, _vQuantized);
-                foreach (var scale in (_vScales ?? throw new InvalidOperationException("_vScales is null where it is required.")))
-                {
-                    writer.Write(scale);
-                }
-            }
-
-            writer.Write(_vFullPrecision is not null);
-            if (_vFullPrecision is not null)
-            {
-                writer.Write(_vFullPrecision.Length);
-                foreach (var value in RequireMoment(_mFullPrecision, nameof(_mFullPrecision))) writer.Write(Convert.ToDouble(value));
-                foreach (var value in _vFullPrecision) writer.Write(Convert.ToDouble(value));
-            }
+            writer.Write(false); // first moment
+            writer.Write(false); // second moment
+            writer.Write(false); // full-precision moments
 
             // Tape-state checkpoint: persist both the bias-correction step
             // counter and the per-parameter quantized moments by parameter
@@ -2792,15 +2210,11 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
                     $"this build.");
             }
 
-            // Deserialize state
-            int t = reader.ReadInt32();
+            // The flat-vector moments an earlier release may have saved here have no owner any more: they are checked,
+            // skipped and ignored.
+            _ = reader.ReadInt32(); // step count
             int parameterLength = reader.ReadInt32();
             int numBlocks = reader.ReadInt32();
-            Vector<byte>? mQuantized = null;
-            Vector<double>? mScales = null;
-            Vector<T>? mFullPrecision = null;
-            Vector<byte>? vQuantized = null;
-            Vector<double>? vScales = null;
 
             // Bounds-check ALL structural fields before allocating anything
             // sized off them. Untrusted/tampered checkpoints could otherwise:
@@ -2839,19 +2253,6 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
                     $"parameterLength={parameterLength} and BlockSize={blockSize} " +
                     $"(expected {expectedNumBlocksLong}). Checkpoint may be corrupted.");
 
-            // The m-quantized and v-quantized read branches below each
-            // cap their declared length against the remaining stream
-            // bytes (ms.Length - ms.Position) so a payload claiming
-            // mLength=int.MaxValue can't force a 2 GB ReadBytes
-            // allocation before the truncation check fires.
-
-            // Deserialize first moment. The hasMState flag (added in #1240
-            // follow-up) tells us whether m was actually initialized at
-            // serialize time. If false, leave the m fields null so the
-            // first Step / UpdateSolution call after deser allocates them
-            // freshly — matches the contract of an optimizer that was
-            // serialized before any training had run.
-            //
             // The streamed compressBothMoments flag is cross-checked
             // against restoredOptions.CompressBothMoments (the authoritative
             // value, just deserialized from the options JSON). A
@@ -2868,135 +2269,16 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
                     $"JSON is the source of truth — a mismatch here means the payload's " +
                     $"m-state layout is inconsistent with the options that were " +
                     $"serialized alongside it. Re-serialize from a consistent build.");
-            bool hasMState = reader.ReadBoolean();
-            if (hasMState)
+            if (reader.ReadBoolean())
             {
-                if (restoredOptions.CompressBothMoments)
-                {
-                    int mLength = reader.ReadInt32();
-                    if (mLength != parameterLength)
-                        throw new InvalidOperationException(
-                            $"Adam8BitOptimizer: m-quantized length {mLength} does not " +
-                            $"match parameterLength={parameterLength}.");
-                    // Pre-check: payload can't exceed the remaining stream
-                    // bytes — protects against a malformed payload whose
-                    // declared length passes the parameterLength check but
-                    // the actual data was truncated upstream. Without this,
-                    // ReadBytes would allocate a full-sized array and only
-                    // then notice the truncation.
-                    long mAfter = ms.Position + mLength;
-                    if (mLength < 0 || mAfter > ms.Length)
-                        throw new InvalidOperationException(
-                            $"Adam8BitOptimizer: m-quantized declared length {mLength} exceeds " +
-                            $"remaining stream bytes ({ms.Length - ms.Position}). Checkpoint truncated.");
-                    // Bulk read — per-element copy was O(N) writer touches
-                    // and unnecessarily slow for large checkpoints. ReadBytes
-                    // returns a single contiguous byte[] which we copy into
-                    // the Vector<byte>. The bounds check above caps the
-                    // allocation at remaining stream bytes so a tampered
-                    // length can't force a multi-GB phantom allocation.
-                    var mBytes = reader.ReadBytes(mLength);
-                    if (mBytes.Length != mLength)
-                        throw new InvalidOperationException(
-                            $"Adam8BitOptimizer: m-quantized truncated (expected {mLength} " +
-                            $"bytes, got {mBytes.Length}). Checkpoint is corrupted.");
-                    mQuantized = new Vector<byte>(mLength);
-                    for (int i = 0; i < mLength; i++) mQuantized[i] = mBytes[i];
-                    mScales = new Vector<double>(numBlocks);
-                    for (int i = 0; i < numBlocks; i++)
-                    {
-                        mScales[i] = reader.ReadDouble();
-                    }
-                    // Clear stale full-precision m on mode switch — see
-                    // OzYc: deserializing a CompressBothMoments=true payload
-                    // into an instance that previously held mFullPrecision
-                    // would otherwise leave that buffer resident, inflating
-                    // GetMemoryUsage and breaking the 8x savings claim.
-                    mFullPrecision = null;
-                }
-                else
-                {
-                    int mLength = reader.ReadInt32();
-                    if (mLength != parameterLength)
-                        throw new InvalidOperationException(
-                            $"Adam8BitOptimizer: m-fullprecision length {mLength} does not " +
-                            $"match parameterLength={parameterLength}.");
-                    mFullPrecision = new Vector<T>(mLength);
-                    for (int i = 0; i < mLength; i++)
-                    {
-                        mFullPrecision[i] = NumOps.FromDouble(reader.ReadDouble());
-                    }
-                    // Clear stale quantized m on mode switch (symmetric
-                    // with the compressBothMoments branch above).
-                    mQuantized = null;
-                    mScales = null;
-                }
+                SkipLegacyFlatMoments(reader, parameterLength, restoredOptions.CompressBothMoments
+                    ? sizeof(byte) * (long)parameterLength + sizeof(double) * (long)numBlocks
+                    : sizeof(double) * (long)parameterLength);
             }
-            else
-            {
-                mQuantized = null;
-                mFullPrecision = null;
-                mScales = null;
-            }
-
-            // Deserialize second moment
-            bool hasVQuantized = reader.ReadBoolean();
-            if (hasVQuantized)
-            {
-                int vLength = reader.ReadInt32();
-                if (vLength != parameterLength)
-                    throw new InvalidOperationException(
-                        $"Adam8BitOptimizer: v-quantized length {vLength} does not " +
-                        $"match parameterLength={parameterLength}.");
-                // Pre-check declared length against remaining stream — see
-                // the m-quantized branch for rationale.
-                long vAfter = ms.Position + vLength;
-                if (vLength < 0 || vAfter > ms.Length)
-                    throw new InvalidOperationException(
-                        $"Adam8BitOptimizer: v-quantized declared length {vLength} exceeds " +
-                        $"remaining stream bytes ({ms.Length - ms.Position}). Checkpoint truncated.");
-                var vBytes = reader.ReadBytes(vLength);
-                if (vBytes.Length != vLength)
-                    throw new InvalidOperationException(
-                        $"Adam8BitOptimizer: v-quantized truncated (expected {vLength} " +
-                        $"bytes, got {vBytes.Length}). Checkpoint is corrupted.");
-                vQuantized = new Vector<byte>(vLength);
-                for (int i = 0; i < vLength; i++) vQuantized[i] = vBytes[i];
-                vScales = new Vector<double>(numBlocks);
-                for (int i = 0; i < numBlocks; i++)
-                {
-                    vScales[i] = reader.ReadDouble();
-                }
-            }
-            else
-            {
-                // Clear stale v state when deserializing into a reused
-                // optimizer instance. Without this, an instance that
-                // previously held vQuantized / vScales from an earlier
-                // load would carry that state forward when a fresh,
-                // never-stepped checkpoint is loaded — silently producing
-                // wrong updates. Symmetric with the m-state else branch
-                // above.
-                vQuantized = null;
-                vScales = null;
-            }
-
-            Vector<T>? vFullPrecision = null;
+            if (reader.ReadBoolean())
+                SkipLegacyFlatMoments(reader, parameterLength, sizeof(byte) * (long)parameterLength + sizeof(double) * (long)numBlocks);
             if (!legacyLinearEncoding && reader.ReadBoolean())
-            {
-                int fullLength = reader.ReadInt32();
-                if (fullLength != parameterLength)
-                    throw new InvalidOperationException(
-                        $"Adam8BitOptimizer: full-precision moment length {fullLength} does not " +
-                        $"match parameterLength={parameterLength}.");
-                ValidateDeclaredCount(reader, fullLength, 2 * sizeof(double), "full-precision moments");
-                var mFull = new Vector<T>(fullLength);
-                var vFull = new Vector<T>(fullLength);
-                for (int i = 0; i < fullLength; i++) mFull[i] = NumOps.FromDouble(reader.ReadDouble());
-                for (int i = 0; i < fullLength; i++) vFull[i] = NumOps.FromDouble(reader.ReadDouble());
-                mFullPrecision = mFull;
-                vFullPrecision = vFull;
-            }
+                SkipLegacyFlatMoments(reader, parameterLength, 2L * sizeof(double) * parameterLength);
 
             // Tape-state checkpoint (matches Serialize): read the global
             // step counter plus per-parameter quantized moments. Some older
@@ -3038,22 +2320,13 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             // A version-2 checkpoint holds linear per-block quantization; re-encode it into the dynamic codebook now,
             // on the parsed copies, so the conversion is part of the staged restore and never touches live state.
             if (legacyLinearEncoding)
-                ConvertLegacyLinearState(mQuantized, mScales, vQuantized, vScales, restoredTapeStates, blockSize);
+                ConvertLegacyLinearState(restoredTapeStates, blockSize);
 
             // Everything above only read and validated. Install it all together: the base optimizer first (declared
             // state, options, extension), then this optimizer's moments and tape states.
             return new StagedRestore(baseRestore.Options, () =>
             {
                 baseRestore.Commit();
-                _t = t;
-                _parameterLength = parameterLength;
-                _numBlocks = numBlocks;
-                _mQuantized = mQuantized;
-                _mScales = mScales;
-                _mFullPrecision = mFullPrecision;
-                _vFullPrecision = vFullPrecision;
-                _vQuantized = vQuantized;
-                _vScales = vScales;
                 // Cleared under the same lock as the pending map, as Reset() does: a concurrent Step moving an old
                 // pending entry into _tapeStates between the two clears would otherwise shadow the restored one.
                 lock (_pendingTapeStatesLock)
@@ -3097,25 +2370,11 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
     }
 
     /// <summary>
-    /// Returns a moment buffer the current layout guarantees is allocated, or reports the broken invariant by name.
-    /// </summary>
-    private static TBuffer RequireMoment<TBuffer>(TBuffer? buffer, string name) where TBuffer : class
-        => buffer ?? throw new InvalidOperationException(
-            $"Adam8BitOptimizer: {name} is not allocated although the moment layout requires it. The optimizer state " +
-            "is inconsistent; call Reset() or restore a consistent checkpoint.");
-
-    /// <summary>
     /// Re-encodes quantized state read from a version-2 checkpoint (linear per-block quantization) into the dynamic
     /// codebook this optimizer now uses, block by block, so a resumed run continues from the same moments.
     /// </summary>
-    private static void ConvertLegacyLinearState(
-        Vector<byte>? mQuantized, Vector<double>? mScales, Vector<byte>? vQuantized, Vector<double>? vScales,
-        Dictionary<int, QuantizedTapeState>? tapeStates, int blockSize)
+    private static void ConvertLegacyLinearState(Dictionary<int, QuantizedTapeState>? tapeStates, int blockSize)
     {
-        if (mQuantized is not null && mScales is not null)
-            ConvertLegacyLinearBlocks(mQuantized, mScales, mQuantized.Length, blockSize, signed: true);
-        if (vQuantized is not null && vScales is not null)
-            ConvertLegacyLinearBlocks(vQuantized, vScales, vQuantized.Length, blockSize, signed: false);
         if (tapeStates is null) return;
 
         foreach (var state in tapeStates.Values)
@@ -3125,6 +2384,21 @@ public class Adam8BitOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<
             if (state.VQuantized is not null && state.VScales is not null)
                 ConvertLegacyLinearBlocks(state.VQuantized, state.VScales, state.Length, blockSize, signed: false);
         }
+    }
+
+    /// <summary>Steps over one saved flat-vector moment: its element count, which must match, then its payload.</summary>
+    private static void SkipLegacyFlatMoments(BinaryReader reader, int parameterLength, long payloadBytes)
+    {
+        int length = reader.ReadInt32();
+        if (length != parameterLength)
+            throw new InvalidOperationException(
+                $"Adam8BitOptimizer: saved moment length {length} does not match parameterLength={parameterLength}.");
+        var stream = reader.BaseStream;
+        if (payloadBytes > stream.Length - stream.Position)
+            throw new InvalidOperationException(
+                $"Adam8BitOptimizer: saved moments of {payloadBytes} bytes exceed the remaining stream bytes " +
+                $"({stream.Length - stream.Position}). Checkpoint truncated.");
+        stream.Position += payloadBytes;
     }
 
     private static void ConvertLegacyLinearBlocks(

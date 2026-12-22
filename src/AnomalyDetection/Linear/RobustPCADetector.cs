@@ -123,9 +123,11 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         _nSamples = X.Rows;
         _nFeatures = X.Columns;
 
-        // Compute mean and center data
+        // Center on the mean of the values that are not gross outliers of their column. The plain mean moves toward a
+        // large outlier, which shifts every inlier by the same vector along the outlier's direction; that shift is
+        // itself a rank-1 component, so L absorbed the outlier's direction and its residual vanished.
         var values = AnomalyTensorOps.ToTensor(X);
-        var mean = Engine.ReduceMean(values, new[] { 0 }, false);
+        var mean = OutlierSkippedMean(values);
         _mean = mean.ToVector();
         var data = AnomalyTensorOps.SubtractRow(values, mean);
 
@@ -143,6 +145,25 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
         SetThresholdFromContamination(trainingScores);
 
         _isFitted = true;
+    }
+
+    // Hampel's skipped mean: the column mean over the values within 3.5 robust standard deviations (1.4826 MAD) of the
+    // column median. Equal to the plain mean when no value is that far out, or when the column's MAD is zero.
+    private Tensor<T> OutlierSkippedMean(Tensor<T> values)
+    {
+        const double cutoff = 3.5 * 1.4826;
+        var engine = Engine;
+        var zeros = Tensor<T>.CreateZeros(new[] { _nSamples, _nFeatures });
+        var ones = engine.TensorAddScalar(zeros, NumOps.One);
+        var deviations = engine.TensorAbs(AnomalyTensorOps.SubtractRow(values, AnomalyTensorOps.ColumnMedians(values)));
+        var mad = AnomalyTensorOps.ColumnMedians(deviations);
+        var beyond = engine.TensorGreaterThan(
+            AnomalyTensorOps.SubtractRow(deviations, engine.TensorMultiplyScalar(mad, NumOps.FromDouble(cutoff))), NumOps.Zero);
+        var hasSpread = engine.TensorGreaterThan(AnomalyTensorOps.BroadcastRow(mad, _nSamples), NumOps.Zero);
+        var kept = engine.TensorSubtract(ones,
+            engine.TensorMultiply(engine.TensorWhere(beyond, ones, zeros), engine.TensorWhere(hasSpread, ones, zeros)));
+        return engine.TensorDivide(engine.ReduceSum(engine.TensorMultiply(values, kept), new[] { 0 }, false),
+            engine.ReduceSum(kept, new[] { 0 }, false));
     }
 
     private void SolveADMM(Tensor<T> M, T lambda)

@@ -436,6 +436,7 @@ public partial class FireRedTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     private PromptInfo PromptOf(Tensor<T> audio, int rate)
     {
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         using var _ = new NoGradScope<T>();
         return new PromptInfo { Speaker = SpeakerEmbedding(To16k(audio, rate)), Mel = FlowMel(audio, rate) };
     }

@@ -78,7 +78,7 @@ public class AdafactorTests
         var parameters = new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 });
         var enormous = new Vector<double>(new[] { 1e6, 1e6, 1e6, 1e6 });
 
-        var updated = optimizer.UpdateParameters(parameters, enormous);
+        var updated = optimizer.StepJoined(parameters, enormous);
 
         for (int i = 0; i < updated.Length; i++)
         {
@@ -103,16 +103,16 @@ public class AdafactorTests
         var parameters = new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 });
         var gradient = new Vector<double>(new[] { 0.5, 0.5, 0.5, 0.5 });
 
-        double firstMove = Math.Abs(optimizer.UpdateParameters(parameters, gradient)[0] - 1.0);
+        double firstMove = Math.Abs(optimizer.StepJoined(parameters, gradient)[0] - 1.0);
 
         // Still capped well inside the constant region.
-        for (int i = 0; i < 50; i++) optimizer.UpdateParameters(parameters, gradient);
-        double earlyMove = Math.Abs(optimizer.UpdateParameters(parameters, gradient)[0] - 1.0);
+        for (int i = 0; i < 50; i++) optimizer.StepJoined(parameters, gradient);
+        double earlyMove = Math.Abs(optimizer.StepJoined(parameters, gradient)[0] - 1.0);
         Assert.Equal(firstMove, earlyMove, precision: 6);
 
         // Past the crossover the cap no longer binds and the step shrinks.
-        for (int i = 0; i < 12_000; i++) optimizer.UpdateParameters(parameters, gradient);
-        double lateMove = Math.Abs(optimizer.UpdateParameters(parameters, gradient)[0] - 1.0);
+        for (int i = 0; i < 12_000; i++) optimizer.StepJoined(parameters, gradient);
+        double lateMove = Math.Abs(optimizer.StepJoined(parameters, gradient)[0] - 1.0);
 
         Assert.True(lateMove < firstMove,
             $"past 10,000 steps the move was {lateMove} against {firstMove} early; the 1/sqrt(t) "
@@ -132,7 +132,7 @@ public class AdafactorTests
 
         for (int step = 0; step < 100; step++)
         {
-            parameters = optimizer.UpdateParameters(parameters, gradient);
+            parameters = optimizer.StepJoined(parameters, gradient);
         }
 
         for (int i = 0; i < parameters.Length; i++)
@@ -155,7 +155,7 @@ public class AdafactorTests
         });
 
         var parameters = new Vector<double>(new[] { 1.0, -2.0, 3.0 });
-        var updated = optimizer.UpdateParameters(parameters, new Vector<double>(new[] { 0.0, 0.0, 0.0 }));
+        var updated = optimizer.StepJoined(parameters, new Vector<double>(new[] { 0.0, 0.0, 0.0 }));
 
         for (int i = 0; i < updated.Length; i++)
         {
@@ -174,7 +174,7 @@ public class AdafactorTests
         });
 
         var parameters = new Vector<double>(new[] { 2.0, -2.0 });
-        var updated = optimizer.UpdateParameters(
+        var updated = optimizer.StepJoined(
             parameters, new Vector<double>(new[] { 0.0, 0.0 }));
 
         Assert.Equal(1.9, updated[0], precision: 10);

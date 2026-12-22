@@ -193,11 +193,16 @@ public static class ModelStateEnvelope
         }
     }
 
+    /// <remarks>
+    /// <paramref name="isComplete"/> is false when the payload lacks an entry the state declares, because it was
+    /// written before that entry existed. Those members keep their current value unless the caller resets them.
+    /// </remarks>
     internal static Action Stage<T>(
-        ModelStateRegistry<T> state, byte[] payload, out byte[] inner, out bool hasFallibleCommit)
+        ModelStateRegistry<T> state, byte[] payload, out byte[] inner, out bool hasFallibleCommit, out bool isComplete)
     {
         if (payload is null) throw new ArgumentNullException(nameof(payload));
         hasFallibleCommit = false;
+        isComplete = state is null || state.Count == 0;
         inner = payload;
         if (payload.Length < TrailerLength) return () => { };
 
@@ -213,7 +218,7 @@ public static class ModelStateEnvelope
         {
             using var buffer = new MemoryStream(payload, innerLength, blockLength);
             using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
-            commit = state.StageAll(reader, restoreAfterParameters: null, out hasFallibleCommit);
+            commit = state.StageAll(reader, restoreAfterParameters: null, out hasFallibleCommit, out isComplete);
         }
 
         inner = new byte[innerLength];
@@ -3265,6 +3270,14 @@ public sealed class ModelStateRegistry<T>
     /// through another object (a child model, a layer, a random generator) or runs a repair callback.
     /// </summary>
     internal Action StageAll(BinaryReader reader, bool? restoreAfterParameters, out bool hasFallibleCommit)
+        => StageAll(reader, restoreAfterParameters, out hasFallibleCommit, out _);
+
+    /// <summary>
+    /// The staging above, also reporting in <paramref name="isComplete"/> whether the payload carries every entry
+    /// this model writes.
+    /// </summary>
+    internal Action StageAll(
+        BinaryReader reader, bool? restoreAfterParameters, out bool hasFallibleCommit, out bool isComplete)
     {
         int count = reader.ReadInt32();
 
@@ -3360,6 +3373,7 @@ public sealed class ModelStateRegistry<T>
         }
 
         hasFallibleCommit = commits.Exists(commit => commit.Target is FallibleCommit);
+        isComplete = _entries.TrueForAll(entry => entry.ReadOnly || present.Contains(entry.Name));
         return () =>
         {
             foreach (var commit in commits) commit();

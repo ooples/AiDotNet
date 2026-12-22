@@ -78,11 +78,6 @@ internal static class DpSgdTrainingStep<T>
         }
 
         T meanLoss = NumOps.FromDouble(lossSum / exampleCount);
-        var updated = new List<Tensor<T>>(parameters.Count);
-        foreach (var parameter in parameters)
-            if (parameter is not null && noisedAverage.ContainsKey(parameter))
-                updated.Add(parameter);
-
         // A line-searching optimizer re-evaluates the batch objective: the mean per-example loss (unclipped, noiseless).
         var engine = AiDotNetEngine.Current;
         Tensor<T> MeanObjective()
@@ -99,7 +94,7 @@ internal static class DpSgdTrainingStep<T>
 
         var placeholder = new Tensor<T>(new[] { 1 });
         optimizer.Step(new TapeStepContext<T>(
-            updated, noisedAverage, meanLoss, placeholder, placeholder,
+            TapeTrainingStepper<T>.StepParameters(parameters), noisedAverage, meanLoss, placeholder, placeholder,
             (_, _) => MeanObjective(), (value, _) => value, parameterBuffer: null));
         if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> scheduled)
             scheduled.OnBatchEnd();

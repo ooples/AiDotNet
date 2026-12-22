@@ -82,6 +82,12 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _trainingOptimizer ??= CreateTrainingOptimizer();
 
+    /// <summary>
+    /// Trains with Adam at <paramref name="learningRate"/> instead of the model's own optimizer, for a run from random
+    /// weights of a model whose published rate fine-tunes pretrained ones.
+    /// </summary>
+    internal void UseAdamForTraining(double learningRate) => _trainingOptimizer = PaperAdam(learningRate);
+
     /// <summary>Adam (Kingma and Ba 2015) with betas (0.9, 0.999) and epsilon 1e-8.</summary>
     protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PaperAdam(double learningRate)
         => PaperAdam(learningRate, null);
