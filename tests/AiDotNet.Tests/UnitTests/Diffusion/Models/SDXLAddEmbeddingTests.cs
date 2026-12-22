@@ -207,7 +207,13 @@ public class SDXLAddEmbeddingTests
             crossAttentionDim: dual ? 24 : 12,
             seed: 3);
 
-        var pooled = model.PoolTextEmbedding(model.EncodeTextDual("a cat")).ToArray();
+        var states = model.EncodeTextDual("a cat");
+        var pooled = model.PoolTextEmbedding(states).ToArray();
+        // The U-Net reads each encoder's second-to-last hidden state, not the encoding that is pooled.
+        var penultimate = second.EncodeWithPenultimate(second.Tokenize("a cat")).Penultimate;
+        Assert.Equal(new[] { 1, 9, dual ? 24 : 12 }, states.Shape.ToArray());
+        for (int s = 0; s < 9; s++)
+            for (int i = 0; i < 12; i++) Assert.Equal(penultimate[0, s, i], states[0, s, (dual ? 12 : 0) + i]);
 
         var ids = second.Tokenize("a cat");
         var own = second.EncodeText(ids);
