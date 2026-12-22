@@ -95,7 +95,7 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
     // come from PanopticSegmentationBase -> SegmentationModelBase.
     // The caller's loss argument, kept verbatim (including null) so the clone plan replays null rather than
     // NeuralNetworkBase.LossFunction's resolved default: a clone then still trains the set-prediction loss.
-    private readonly ILossFunction<T>? _lossFunction;
+    private ILossFunction<T>? _lossFunction;
     // The frozen text encoder that embeds the class names (X-Decoder's lang_encoder); null uses the fixed table.
     // Retained so the clone plan replays the text-encoder constructor.
     private readonly AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>? _textEncoder;
@@ -285,6 +285,10 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
 
     /// <summary>Trains with the Mask2Former set-prediction loss when no loss function was given to the constructor.</summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
