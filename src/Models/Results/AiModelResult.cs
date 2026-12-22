@@ -6056,6 +6056,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        CopyUncertaintyStateTo(copy);
         copy._clusteringScores = _clusteringScores;
         return copy;
     }
@@ -6360,6 +6361,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                         Model.Deserialize(modelBytes);
                     OptimizationResult.BestSolution = Model;
                 }
+
+                RestoreUncertaintyStateFrom(deserializedObject);
 
                 // Recompute layer metadata from the live model (serialized snapshots may be stale)
                 if (Model is ILayeredModel<T> layeredModel)

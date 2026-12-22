@@ -34,9 +34,11 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         {
             property.Writable |= member is PropertyInfo info && info.GetSetMethod(nonPublic: true) is not null;
         }
-        else if (definition == typeof(OptimizationResult<,,>)
-            && member.Name == nameof(OptimizationResult<double, object, object>.BestSolution)
-            && property.PropertyType is not null)
+        else if (property.PropertyType is not null
+            && (definition == typeof(OptimizationResult<,,>)
+                && member.Name == nameof(OptimizationResult<double, object, object>.BestSolution)
+                || definition == typeof(SavedModel<,,>)
+                && member.Name == nameof(SavedModel<double, object, object>.Skeleton)))
         {
             property.Converter = new ModelSkeletonConverter(property.PropertyType);
         }
