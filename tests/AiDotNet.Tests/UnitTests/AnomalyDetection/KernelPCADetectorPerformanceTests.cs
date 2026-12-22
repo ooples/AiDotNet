@@ -1,6 +1,9 @@
+using System;
 using System.Diagnostics;
+using System.Linq;
 using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.Linear;
+using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
@@ -9,10 +12,9 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 
 /// <summary>
 /// Issue #2973 section 7: KernelPCADetector.Fit took 205 s on 2000 x 7 standard normal rows (PyOD's KPCA: 0.8 s)
-/// because it ran a full Jacobi eigendecomposition of the 2000 x 2000 centered kernel although only the leading
-/// 50 or fewer eigenpairs are used. Fit now computes just those with a restarted block Krylov solver
-/// (AnomalyTensorOps.LeadingSymmetricEigenDescending) converged to residual 1e-11 relative to the largest
-/// eigenvalue, so the scores still equal the full-decomposition ones.
+/// because it ran a Jacobi eigendecomposition of the 2000 x 2000 centered kernel. Fit now uses SymmetricEigenSolver, or,
+/// for a small number of components, a restarted block Krylov solver (AnomalyTensorOps.LeadingSymmetricEigenDescending)
+/// converged to residual 1e-11 relative to the largest eigenvalue.
 /// </summary>
 public class KernelPCADetectorPerformanceTests
 {
@@ -27,7 +29,7 @@ public class KernelPCADetectorPerformanceTests
         detector.Fit(x);
         watch.Stop();
 
-        // The full eigendecomposition took 205 s here; the truncated solver needs a few GEMM-bound seconds
+        // The Jacobi eigendecomposition took 205 s here
         Assert.True(watch.Elapsed.TotalSeconds < 30, $"KernelPCA Fit on 2000 x 7 took {watch.Elapsed.TotalSeconds:F1} s");
         var scores = detector.ScoreAnomalies(StandardNormal(20, 7, seed: 7));
         for (int i = 0; i < scores.Length; i++)
@@ -37,24 +39,23 @@ public class KernelPCADetectorPerformanceTests
     }
 
     [Theory(Timeout = 300000)]
-    [InlineData(KernelPCADetector<double>.KernelType.RBF)]
-    [InlineData(KernelPCADetector<double>.KernelType.Polynomial)]
-    [InlineData(KernelPCADetector<double>.KernelType.Linear)]
-    public async Task TruncatedSolver_MatchesFullEigendecompositionScores(KernelPCADetector<double>.KernelType kernel)
+    [InlineData(KernelType.RBF)]
+    [InlineData(KernelType.Polynomial)]
+    [InlineData(KernelType.Linear)]
+    public async Task TruncatedSolver_MatchesFullEigendecompositionScores(KernelType kernel)
     {
         await Task.Yield();
         var x = StandardNormal(300, 5, seed: 11);
         var query = StandardNormal(40, 5, seed: 12);
 
-        var truncated = new KernelPCADetector<double>(kernel: kernel) { TruncatedEigenMinSize = 0 };
-        var full = new KernelPCADetector<double>(kernel: kernel) { TruncatedEigenMinSize = int.MaxValue };
+        var truncated = new KernelPCADetector<double>(4, kernel) { TruncatedEigenMinSize = 0 };
+        var full = new KernelPCADetector<double>(4, kernel) { TruncatedEigenMinSize = int.MaxValue };
         truncated.Fit(x);
         full.Fit(x);
 
         AssertClose(full.ScoreAnomalies(x), truncated.ScoreAnomalies(x), "training");
         AssertClose(full.ScoreAnomalies(query), truncated.ScoreAnomalies(query), "query");
-        double fullSquared = full.Threshold * full.Threshold;
-        Assert.True(Math.Abs(fullSquared - truncated.Threshold * truncated.Threshold) <= 1e-9 * Math.Max(1.0, fullSquared),
+        Assert.True(Math.Abs(full.Threshold - truncated.Threshold) <= 1e-9 * Math.Max(1.0, full.Threshold),
             $"threshold: full {full.Threshold:R}, truncated {truncated.Threshold:R}");
     }
 
@@ -105,15 +106,59 @@ public class KernelPCADetectorPerformanceTests
         }
     }
 
+    /// <summary>
+    /// Every eigenpair, orthonormal, for a full spectrum, repeated and zero eigenvalues, a diagonal and a tiny or huge scale.
+    /// </summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("kernel", 200)]
+    [InlineData("repeated", 90)]
+    [InlineData("zero", 40)]
+    [InlineData("diagonal", 35)]
+    [InlineData("tiny", 50)]
+    [InlineData("huge", 50)]
+    [InlineData("kernel", 1)]
+    [InlineData("kernel", 2)]
+    [InlineData("kernel", 3)]
+    public async Task EigenSolver_ReturnsEveryEigenpair(string kind, int n)
+    {
+        await Task.Yield();
+        double factor = kind == "tiny" ? 1e-150 : kind == "huge" ? 1e150 : 1.0;
+        double[] a = kind switch
+        {
+            "repeated" => Enumerable.Range(0, n * n).Select(i => i / n % 3 == i % n % 3 ? 1.0 : 0.0).ToArray(),
+            "zero" => new double[n * n],
+            "diagonal" => Enumerable.Range(0, n * n).Select(i => i / n == i % n ? (i % n * 7 % 5) - 2.0 : 0.0).ToArray(),
+            _ => CenteredRbfKernel(StandardNormal(n, 4, seed: 9), 0.25).ToArray().Select(v => v * factor).ToArray(),
+        };
+        var solver = new SymmetricEigenSolver(a, n);
+        var vectors = solver.Vectors(n);
+        double scale = Math.Max(double.Epsilon, a.Max(v => Math.Abs(v)));
+        for (int i = 0; i < n; i++)
+        {
+            Assert.True(i == 0 || solver.Values[i] <= solver.Values[i - 1]);
+            for (int j = 0; j < n; j++)
+            {
+                double dot = 0;
+                double residual = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    dot += vectors[i * n + k] * vectors[j * n + k];
+                    residual += a[j * n + k] / scale * vectors[i * n + k];
+                }
+
+                Assert.Equal(i == j ? 1.0 : 0.0, dot, 1e-12);
+                Assert.Equal(0.0, residual - solver.Values[i] / scale * vectors[i * n + j], 1e-11);
+            }
+        }
+    }
+
     private static void AssertClose(Vector<double> expected, Vector<double> actual, string what)
     {
         Assert.Equal(expected.Length, actual.Length);
-        // Compared as squared scores (Hoffmann's reconstruction error itself): a row inside the retained subspace has
-        // an error at rounding level, whose square root differs between any two solvers by ~1e-8
         for (int i = 0; i < expected.Length; i++)
         {
-            double e = expected[i] * expected[i];
-            double a = actual[i] * actual[i];
+            double e = expected[i];
+            double a = actual[i];
             Assert.True(Math.Abs(e - a) <= 1e-9 * Math.Max(1.0, e),
                 $"{what} row {i}: full {expected[i]:R}, truncated {actual[i]:R}");
         }
@@ -188,8 +233,8 @@ public class KernelPCADetectorPerformanceTests
     public async Task Scores_MatchSklearnKernelPCAReconstructionError()
     {
         // Reference: scikit-learn 1.10.0. 300 x 5 rows from ReferenceLcg(7) (row 0 shifted by +4), RBF kernel with
-        // gamma = 1/5. KernelPCA(n_components=50, eigen_solver='dense').eigenvalues_ reach 95% of their total at 39
-        // components; with Z = KernelPCA(n_components=39, kernel='rbf', gamma=0.2, eigen_solver='dense').fit(X).transform(X)
+        // gamma = 1/5. KernelPCA(n_components=50, eigen_solver='dense').eigenvalues_ reach 95% of the sum of those 50 at
+        // 39 components; with Z = KernelPCA(n_components=39, kernel='rbf', gamma=0.2, eigen_solver='dense').fit(X).transform(X)
         // and K = rbf_kernel(X, X, gamma=0.2), the Hoffmann (2007) reconstruction error is
         // sqrt(1 - 2 mean_j K[i, j] + mean(K) - ||Z_i||^2). n = 300 >= 256, so the truncated eigensolver runs.
         await Task.Yield();
@@ -209,9 +254,10 @@ public class KernelPCADetectorPerformanceTests
         }
 
         var x = new Matrix<double>(data);
-        var detector = new KernelPCADetector<double>();
+        var detector = new KernelPCADetector<double>(39);
         detector.Fit(x);
-        var scores = detector.ScoreAnomalies(x);
+        // The detector reports the squared error
+        var scores = detector.ScoreAnomalies(x).ToArray().Select(Math.Sqrt).ToArray();
 
         Assert.Equal(0.5461145126651923, scores[0], 1e-8);
         Assert.Equal(0.5360939299186609, scores[1], 1e-8);

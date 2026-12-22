@@ -30198,3 +30198,37 @@ AiDotNet.AnomalyDetection.ClusterBased.HDBSCANDetector<T>.Alpha.get -> double
 AiDotNet.AnomalyDetection.DistanceBased.LDCOFDetector<T>.NInit.get -> int
 AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.get -> int
 AiDotNet.Models.Options.LDCOFDetectorOptions.NInit.set -> void
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.PCADetector(int? nComponents = null, int? nSelectedComponents = null, double contamination = 0.1, int randomSeed = 42, bool weighted = true, bool standardize = true, bool projectionDistance = true) -> void
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NSelectedComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.Weighted.get -> bool
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.Standardize.get -> bool
+AiDotNet.AnomalyDetection.Linear.PCADetector<T>.ProjectionDistance.get -> bool
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelPCADetector(int? nComponents = null, AiDotNet.Enums.KernelType kernel = AiDotNet.Enums.KernelType.RBF, double? gamma = null, double contamination = 0.1, int randomSeed = 42, int degree = 3, double coef0 = 1, double? explainedVariance = null) -> void
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.NComponents.get -> int?
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Kernel.get -> AiDotNet.Enums.KernelType
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Gamma.get -> double?
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Degree.get -> int
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Coef0.get -> double
+AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.ExplainedVariance.get -> double
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.RobustPCADetector(double? lambda = null, int maxIterations = 1000, double tolerance = 1E-07, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Lambda.get -> double?
+AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Tolerance.get -> double
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.BayesianDetector(double priorStrength = 0.01, double? priorDegreesOfFreedom = null, AiDotNet.Tensors.LinearAlgebra.Vector<T>? priorMean = null, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? priorCovariance = null, double alpha = 0.05, double? contamination = null, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorDegreesOfFreedom.get -> double?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorMean.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.PriorCovariance.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.Alpha.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Gamma.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.Kernel.get -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelPCADetector(double gamma = -1, double varianceRatio = 0.95, AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType kernel = AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.RBF, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.Linear = 2 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.Polynomial = 1 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType.RBF = 0 -> AiDotNet.AnomalyDetection.Linear.KernelPCADetector<T>.KernelType
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.NComponents.get -> int
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.PCADetector(int? nComponents = null, double varianceThreshold = 0.95, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Linear.PCADetector<T>.VarianceThreshold.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.Lambda.get -> double
+*REMOVED*AiDotNet.AnomalyDetection.Linear.RobustPCADetector<T>.RobustPCADetector(double lambda = -1, int maxIterations = 1000, double tolerance = 1E-07, double contamination = 0.1, int randomSeed = 42) -> void
+*REMOVED*AiDotNet.AnomalyDetection.Probabilistic.BayesianDetector<T>.BayesianDetector(double priorStrength = 0.01, double contamination = 0.1, int randomSeed = 42) -> void

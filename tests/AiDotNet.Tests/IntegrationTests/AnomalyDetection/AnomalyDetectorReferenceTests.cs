@@ -39,28 +39,21 @@ public class AnomalyDetectorReferenceTests
     }
 
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task RobustPCA_ScoresTheResidualOffTheLowRankSubspace()
+    public async System.Threading.Tasks.Task RobustPCA_ScoresTheLengthOfTheSparsePart()
     {
         await System.Threading.Tasks.Task.Yield();
-        // Reference: tensorly 0.10.0's robust_pca (inexact ALM Principal Component Pursuit, Candes et al. 2011) on the
-        // centered data with reg_E = lambda = 1/sqrt(max(n, m)) and reg_J = 0.5 (tensorly sums the nuclear norms of
-        // both unfoldings of a matrix, so 0.5 gives ||L||_*), tol 1e-14, learning_rate 1.01, mu_init 1e-3; the score
-        // is ||(x - mean) - P_L (x - mean)|| with P_L the projector onto the row space of L (rank 1 here). The old score
-        // ||x - mean - mean_rows(L)|| was ~ the distance to the mean: 3.005 for row 0, 0.0125 for row 20 and 0.4875
-        // for the off-line row 39, which ranked only 21st.
+        // Reference: the optimum of Principal Component Pursuit (Candes et al. 2011) on the data as given, solved in numpy
+        // to 1e-14 and checked against its optimality conditions (pursuit in anomaly_detectors.py). The score is the
+        // length of the row's sparse part. With three columns that part is not sparse, so the off-line row does not stand
+        // out here: the method is made for many columns. See RobustPCA_FindsCorruptedRowsOfLowRankData.
         var x = LineWithOffLineRow();
-        var detector = new RobustPCADetector<double>();
+        var detector = new RobustPCADetector<double>(maxIterations: 10000, tolerance: 1e-12);
         detector.Fit(x);
         var scores = detector.ScoreAnomalies(x);
 
-        Assert.Equal(0.0021352064323784123, scores[0], 1e-4);
-        Assert.Equal(0.012099503116736344, scores[20], 1e-4);
-        Assert.Equal(0.4441229379319439, scores[39], 1e-4);
-        for (int i = 0; i < 39; i++)
-        {
-            Assert.True(scores[39] > 10 * scores[i],
-                $"Off-line row scored {scores[39]}, on-line row {i} scored {scores[i]}.");
-        }
+        Assert.Equal(1.9217452567545905, scores[0], 1e-8);
+        Assert.Equal(0.4310811611111074, scores[20], 1e-8);
+        Assert.Equal(0.4157661182895199, scores[39], 1e-8);
 
         // Fit's threshold is calibrated on the same scores ScoreAnomalies returns.
         var labels = detector.Predict(x);
@@ -68,6 +61,37 @@ public class AnomalyDetectorReferenceTests
         {
             Assert.Equal(scores[i] > detector.Threshold ? -1.0 : 1.0, labels[i]);
         }
+    }
+
+    /// <summary>The paper's own setting: a low-rank matrix with a few corrupted entries, which the sparse part recovers.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task RobustPCA_FindsCorruptedRowsOfLowRankData()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var random = new ReferenceLcg(11);
+        var left = Enumerable.Range(0, 200).Select(_ => random.Normal()).ToArray();
+        var right = Enumerable.Range(0, 80).Select(_ => random.Normal()).ToArray();
+        var data = new double[100, 40];
+        for (int i = 0; i < 100; i++)
+        {
+            for (int j = 0; j < 40; j++) data[i, j] = left[2 * i] * right[2 * j] + left[2 * i + 1] * right[2 * j + 1];
+        }
+
+        for (int i = 0; i < 100; i += 10) data[i, i / 10 * 3] += 5.0;
+        var x = new Matrix<double>(data);
+        var detector = new RobustPCADetector<double>();
+        detector.Fit(x);
+        var scores = detector.ScoreAnomalies(x);
+        for (int i = 0; i < 100; i++) Assert.Equal(i % 10 == 0 ? 5.0 : 0.0, scores[i], 1e-4);
+        Assert.Equal(10, detector.Predict(x).ToArray().Count(label => label == -1.0));
+
+        // A new row on the same two axes scores 0, and its corrupted copy the size of the corruption
+        var rows = new double[2, 40];
+        for (int j = 0; j < 40; j++) rows[0, j] = rows[1, j] = 0.7 * right[2 * j] - 0.3 * right[2 * j + 1];
+        rows[1, 4] -= 3.0;
+        var query = detector.ScoreAnomalies(new Matrix<double>(rows));
+        Assert.Equal(0.0, query[0], 1e-4);
+        Assert.Equal(3.0, query[1], 1e-4);
     }
 
     private static Matrix<double> GaussianBlobs(int seed, double scale)
@@ -364,7 +388,7 @@ public class AnomalyDetectorReferenceTests
         var fresh = CreateDetector(name);
         var error = Assert.Throws<System.IO.InvalidDataException>(() => fresh.Deserialize(legacy));
         Assert.Contains("scoring version 0", error.Message);
-        Assert.Contains("version 1", error.Message);
+        Assert.Contains(name == "RobustPCA" ? "version 2" : "version 1", error.Message);
         Assert.Contains("Refit", error.Message);
     }
 }

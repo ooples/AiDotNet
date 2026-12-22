@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.AnomalyDetection.Linear;
@@ -21,7 +22,8 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// 1. Decompose data matrix M = L + S
 /// 2. L is low-rank (captures normal patterns)
 /// 3. S is sparse (captures anomalies)
-/// 4. Solve via convex optimization (ADMM)
+/// 4. Solve via convex optimization (alternating directions)
+/// 5. Score = the length of the row's part of S; new rows are split by the same optimization
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -49,46 +51,47 @@ namespace AiDotNet.AnomalyDetection.Linear;
 [ResearchPaper("Robust Principal Component Analysis?", "https://doi.org/10.1145/1970392.1970395", Year = 2011, Authors = "Emmanuel J. Candes, Xiaodong Li, Yi Ma, John Wright")]
 public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly double _lambda;
+    private readonly double? _lambda;
     private readonly int _maxIterations;
     private readonly double _tolerance;
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _lowRank;
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _sparse;
-    // Orthonormal basis (rows, [rank, features]) of the row space of the low-rank component L.
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _components;
+    // The row space of the low-rank part: orthonormal axes ([rank, features]) and the singular values along them
     [Buffer]
-    private Vector<T>? _mean;
-    private int _nSamples;
+    private Matrix<T>? _axes;
+    [Buffer]
+    private Vector<T>? _singularValues;
+    private double _penalty;
     private int _nFeatures;
 
     /// <inheritdoc/>
-    /// <remarks>Version 1: the residual off the low-rank subspace of L (was the distance to a shifted mean).</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>Version 2: the size of a row's sparse part (was the residual off the low-rank subspace).</remarks>
+    private protected override int ScoringVersion => 2;
 
-    /// <summary>
-    /// Gets the lambda parameter (sparsity penalty).
-    /// </summary>
-    public double Lambda => _lambda;
+    /// <summary>Gets the weight of the sparse part, or null for the paper's 1 / sqrt(max(rows, columns)).</summary>
+    public double? Lambda => _lambda;
 
     /// <summary>
     /// Gets the maximum iterations.
     /// </summary>
     public int MaxIterations => _maxIterations;
 
+    /// <summary>Gets the relative error at which the iterations stop.</summary>
+    public double Tolerance => _tolerance;
+
     /// <summary>
     /// Creates a new Robust PCA anomaly detector.
     /// </summary>
     /// <param name="lambda">
-    /// Sparsity penalty. -1 means auto (1/sqrt(max(n,m))). Default is -1.
+    /// Weight of the sparse part; a larger value puts less into it. Null (the default) is the paper's
+    /// 1 / sqrt(max(rows, columns)).
     /// </param>
-    /// <param name="maxIterations">Maximum iterations for ADMM. Default is 1000.</param>
-    /// <param name="tolerance">Convergence tolerance. Default is 1e-7.</param>
+    /// <param name="maxIterations">Maximum iterations. Default is 1000.</param>
+    /// <param name="tolerance">
+    /// Stop when the part of the data that neither component explains, and the last change of the sparse part, are at most
+    /// this share of the data. Default is 1e-7, as in the paper.
+    /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public RobustPCADetector(double lambda = -1, int maxIterations = 1000, double tolerance = 1e-7,
+    /// <param name="randomSeed">Not used by the method, which has no randomness. Default is 42.</param>
+    public RobustPCADetector(double? lambda = null, int maxIterations = 1000, double tolerance = 1e-7,
         double contamination = 0.1, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
@@ -98,16 +101,15 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
                 "MaxIterations must be at least 1. Recommended is 1000.");
         }
 
-        if (tolerance <= 0)
+        if (!(tolerance > 0 && tolerance < 1))
         {
             throw new ArgumentOutOfRangeException(nameof(tolerance),
-                "Tolerance must be positive. Recommended is 1e-7.");
+                "Tolerance must be between 0 and 1. Recommended is 1e-7.");
         }
 
-        if (lambda != -1 && lambda <= 0)
+        if (lambda is double value && !(value > 0 && !double.IsInfinity(value)))
         {
-            throw new ArgumentOutOfRangeException(nameof(lambda),
-                "Lambda must be -1 (auto) or a positive value.");
+            throw new ArgumentOutOfRangeException(nameof(lambda), "Lambda must be positive, or null.");
         }
 
         _lambda = lambda;
@@ -120,128 +122,75 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        _nSamples = X.Rows;
-        _nFeatures = X.Columns;
+        int n = X.Rows;
+        int d = X.Columns;
+        var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
+        _nFeatures = d;
+        _penalty = _lambda ?? 1.0 / Math.Sqrt(Math.Max(n, d));
+        var (axes, singular) = RowSpace(AnomalyTensorOps.FromDoubles<double>(values, n, d), values.Sum(v => Math.Abs(v)));
+        _axes = axes;
+        _singularValues = RowDistances.ToVector<T>(singular);
 
-        // Compute mean and center data
-        var values = AnomalyTensorOps.ToTensor(X);
-        var mean = Engine.ReduceMean(values, new[] { 0 }, false);
-        _mean = mean.ToVector();
-        var data = AnomalyTensorOps.SubtractRow(values, mean);
-
-        // Set lambda if auto
-        T effectiveLambda = _lambda > 0
-            ? NumOps.FromDouble(_lambda)
-            : NumOps.Divide(NumOps.One, NumOps.Sqrt(NumOps.FromDouble(Math.Max(_nSamples, _nFeatures))));
-
-        // Run Robust PCA via ADMM
-        SolveADMM(data, effectiveLambda);
-
-        // Score the training rows with the same rule ScoreAnomalies uses (the residual off the
-        // low-rank subspace), so Threshold and ScoreAnomalies are on one scale.
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        SetThresholdFromContamination(Score(values, n));
         _isFitted = true;
     }
 
-    private void SolveADMM(Tensor<T> M, T lambda)
+    // Principal Component Pursuit (Candes et al. 2011, Algorithm 1): min ||L||_* + lambda ||S||_1 with L + S = M, by
+    // alternating directions with their step mu = n d / (4 ||M||_1). Only the row space of L is kept.
+    private (Matrix<T> Axes, double[] Singular) RowSpace(Tensor<double> data, double absoluteSum)
     {
+        int d = _nFeatures;
+        if (!(absoluteSum > 0.0)) return (new Matrix<T>(1, d), new double[1]);
+
         var engine = Engine;
-        int n = _nSamples;
-        int m = _nFeatures;
-
-        // Initialize
-        var lowRank = Tensor<T>.CreateZeros(new[] { n, m });
-        var sparse = Tensor<T>.CreateZeros(new[] { n, m });
-        var Y = Tensor<T>.CreateZeros(new[] { n, m }); // Dual variable
-        _lowRank = lowRank.ToMatrix();
-        _sparse = sparse.ToMatrix();
-        _components = null;
-
-        // Guard against zero-norm inputs to avoid NaN/Inf
-        T normL1 = engine.TensorSum(engine.TensorAbs(M));
-        T eps = NumOps.FromDouble(1e-10);
-        if (NumOps.LessThan(normL1, eps))
-            return;
-
-        T mu = NumOps.Divide(NumOps.FromDouble(n * m), NumOps.Multiply(NumOps.FromDouble(4), normL1));
-        T muInv = NumOps.Divide(NumOps.One, mu);
-        T lambdaMuInv = NumOps.Multiply(lambda, muInv);
-        T toleranceT = NumOps.FromDouble(_tolerance);
-        T nm = NumOps.FromDouble(n * m);
-        var components = Tensor<T>.CreateZeros(new[] { 0, m });
-
-        for (int iter = 0; iter < _maxIterations; iter++)
+        double mu = data.Length / (4.0 * absoluteSum);
+        double limit = _tolerance * Norm(data);
+        var sparse = Tensor<double>.CreateZeros(new[] { data.Shape[0], d });
+        var dual = sparse; // The paper's Y / mu
+        Tensor<double> axes;
+        double[] singular;
+        int iteration = 0;
+        while (true)
         {
-            // Update L: singular value thresholding of M - S + Y / mu
-            var scaledDual = engine.TensorMultiplyScalar(Y, muInv);
-            lowRank = SingularValueThreshold(engine.TensorAdd(engine.TensorSubtract(M, sparse), scaledDual), muInv,
-                out components);
-
-            // Update S: soft thresholding of M - L + Y / mu
-            sparse = SoftThreshold(engine.TensorAdd(engine.TensorSubtract(M, lowRank), scaledDual), lambdaMuInv);
-
-            // Update Y: Y = Y + mu(M - L - S)
-            var residual = engine.TensorSubtract(engine.TensorSubtract(M, lowRank), sparse);
-            Y = engine.TensorAdd(Y, engine.TensorMultiplyScalar(residual, mu));
-            // Converged when sqrt(||M - L - S||_F^2) / (n m) < tolerance
-            var primalResidual = engine.ReduceSum(engine.Reshape(engine.TensorSquare(residual), new[] { n * m }),
-                new[] { 0 }, true);
-            var converged = engine.TensorLessThan(engine.TensorDivideScalar(engine.TensorSqrt(primalResidual), nm), toleranceT);
-            if (converged.Cast<int>().ToArray()[0] != 0)
+            var (u, s, vh) = LinalgDispatch<double>.Svd(engine.TensorAdd(engine.TensorSubtract(data, sparse), dual), false);
+            var shrunk = engine.TensorMax(engine.TensorSubtractScalar(s, 1.0 / mu), 0.0);
+            var lowRank = engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(u, shrunk), vh);
+            var rest = engine.TensorAdd(engine.TensorSubtract(data, lowRank), dual);
+            var previous = sparse;
+            sparse = engine.TensorSubtract(
+                engine.TensorMax(engine.TensorSubtractScalar(rest, _penalty / mu), 0.0),
+                engine.TensorMax(engine.TensorSubtractScalar(engine.TensorNegate(rest), _penalty / mu), 0.0));
+            var residual = engine.TensorSubtract(engine.TensorSubtract(data, lowRank), sparse);
+            dual = engine.TensorAdd(dual, residual);
+            // The paper tests the residual alone, which can be tiny while the split itself still moves
+            if (++iteration >= _maxIterations
+                || (Norm(residual) <= limit && Norm(engine.TensorSubtract(sparse, previous)) <= limit))
+            {
+                singular = shrunk.ToArray().Where(value => value > 0.0).ToArray();
+                axes = vh;
                 break;
+            }
         }
 
-        _lowRank = lowRank.ToMatrix();
-        _sparse = sparse.ToMatrix();
-        // Rank 0 (everything went to S): the projection is zero, so the score is ||x - mean||.
-        _components = components.Shape[0] > 0 ? components.ToMatrix() : null;
+        // A low-rank part of zero is kept as one axis of length zero
+        int rank = singular.Length;
+        return rank == 0 ? (new Matrix<T>(1, d), new double[1])
+            : (engine.TensorSlice(axes, new[] { 0, 0 }, new[] { rank, d }).Cast<T>().ToMatrix(), singular);
     }
 
-    // Singular value thresholding: U diag(max(s - tau, 0)) V^T from the (exact) thin SVD of M.
-    // `components` receives the right singular vectors whose thresholded singular value is
-    // positive: an orthonormal basis of the row space of the returned low-rank matrix.
-    private Tensor<T> SingularValueThreshold(Tensor<T> M, T tau, out Tensor<T> components)
-    {
-        var engine = Engine;
-        var (U, S, Vh) = LinalgDispatch<T>.Svd(M, false);
-        var thresholded = engine.TensorMax(engine.TensorSubtractScalar(S, tau), NumOps.Zero);
-        var kept = AnomalyTensorOps.NonzeroIndices(thresholded);
-        components = AnomalyTensorOps.SelectRows(Vh, kept);
-        return engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(U, thresholded), Vh);
-    }
-
-    // x - t where x > t, x + t where x < -t, else 0.
-    private Tensor<T> SoftThreshold(Tensor<T> x, T threshold)
-    {
-        var engine = Engine;
-        var zeros = Tensor<T>.CreateZeros(new[] { x.Shape[0], x.Shape[1] });
-        return engine.TensorWhere(engine.TensorGreaterThan(x, threshold), engine.TensorSubtractScalar(x, threshold),
-            engine.TensorWhere(engine.TensorLessThan(x, NumOps.Negate(threshold)), engine.TensorAddScalar(x, threshold), zeros));
-    }
+    private double Norm(Tensor<double> values) => Math.Sqrt(Engine.TensorSum(Engine.TensorSquare(values)));
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The score is the length of the row's sparse part. At the solution, the nuclear norm splits over the rows: with the
+    /// axes v_k and singular values s_k of the low-rank part, each row x solves min sum a_k^2 / (2 s_k) + lambda ||x - a V||_1.
+    /// That returns exactly the training rows' own sparse parts, and gives new rows theirs by the same rule. The paper itself
+    /// only splits the matrix it is given; this extension to new rows follows from its objective.
+    /// </remarks>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
-    }
-
-    // Robust PCA residual score (Candes et al. 2011): the norm of the centered row's component
-    // orthogonal to the low-rank subspace recovered by Principal Component Pursuit,
-    // || (x - mean) - P_L (x - mean) ||, where P_L projects onto the row space of L.
-    // Training rows and new rows use the same rule, so Fit's Threshold matches ScoreAnomalies.
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
         ValidateInput(X);
-
-        var mean = _mean;
-        if (mean == null)
-        {
-            throw new InvalidOperationException("Model has not been fitted. Call Fit() first.");
-        }
-
         if (X.Columns != _nFeatures)
         {
             throw new ArgumentException(
@@ -249,18 +198,134 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>
                 nameof(X));
         }
 
-        var engine = Engine;
-        var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
-        var residual = centered;
-        var components = _components;
-        if (components != null && components.Rows > 0)
+        return Score(AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), X.Rows);
+    }
+
+    private Vector<T> Score(double[] rows, int n)
+    {
+        if (_axes is not { } fittedAxes || _singularValues is not { } fittedValues)
         {
-            var basis = AnomalyTensorOps.ToTensor(components);
-            var coordinates = engine.TensorMatMul(centered, engine.TensorTranspose(basis));
-            residual = engine.TensorSubtract(centered, engine.TensorMatMul(coordinates, basis));
+            throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        var score = engine.ReduceSum(engine.TensorSquare(residual), new[] { 1 }, false);
-        return engine.TensorSqrt(score).ToVector();
+        // Q = V' diag(s) V
+        int d = _nFeatures;
+        var axes = AnomalyTensorOps.ToTensor(fittedAxes).Cast<double>();
+        var curvature = Engine.TensorMatMul(Engine.TensorTranspose(axes),
+            AnomalyTensorOps.MultiplyColumn(axes, fittedValues.AsTensor().Cast<double>())).ToArray();
+        var scores = new double[n];
+        CpuParallelSettings.ParallelForOrSerial(0, n, 20L * n * d * d, i => scores[i] = SparseLength(rows, i * d, curvature));
+        return RowDistances.ToVector<T>(scores);
+    }
+
+    // The length of one row's sparse part, from the dual of its problem: min y'Qy / 2 - y'x over |y_j| <= lambda, for which
+    // the sparse part is x - Qy. Coordinate descent settles which y_j are at the limit, and a linear system for the others
+    // then gives the exact answer.
+    private double SparseLength(double[] rows, int offset, double[] curvature)
+    {
+        int d = _nFeatures;
+        var row = new double[d];
+        Array.Copy(rows, offset, row, 0, d);
+        double limit = _tolerance * row.Max(v => Math.Abs(v));
+        var dual = new double[d];
+        var sparse = (double[])row.Clone();
+        int nextSolve = 4;
+        for (int sweep = 1; sweep <= _maxIterations; sweep++)
+        {
+            double largest = 0.0;
+            for (int j = 0; j < d; j++)
+            {
+                double diagonal = curvature[j * d + j];
+                if (!(diagonal > 0.0)) continue;
+                double change = Math.Max(-_penalty, Math.Min(_penalty, dual[j] + sparse[j] / diagonal)) - dual[j];
+                if (change == 0.0) continue;
+                dual[j] += change;
+                for (int k = 0; k < d; k++) sparse[k] -= change * curvature[j * d + k];
+                largest = Math.Max(largest, Math.Abs(change) * diagonal);
+            }
+
+            if (sweep == nextSolve || largest <= limit || sweep == _maxIterations)
+            {
+                if (SolveFree(row, dual, curvature) is { } exact) return exact;
+                if (largest <= limit) break;
+                nextSolve *= 2;
+            }
+        }
+
+        // Not exactly solvable at rounding level: entries whose dual value is inside the limit belong to the low-rank part
+        double squares = 0.0;
+        for (int j = 0; j < d; j++)
+        {
+            if (Math.Abs(dual[j]) >= _penalty || !(curvature[j * d + j] > 0.0)) squares += sparse[j] * sparse[j];
+        }
+
+        return Math.Sqrt(squares);
+    }
+
+    // Fixes the entries at the limit and solves for the others, whose sparse part is 0. Null when that is not the solution.
+    private double? SolveFree(double[] row, double[] dual, double[] curvature)
+    {
+        int d = row.Length;
+        var free = Enumerable.Range(0, d).Where(j => Math.Abs(dual[j]) < _penalty && curvature[j * d + j] > 0.0).ToArray();
+        int m = free.Length;
+        var fixedPart = (double[])row.Clone();
+        for (int j = 0; j < d; j++)
+        {
+            if (Math.Abs(dual[j]) < _penalty) continue;
+            for (int k = 0; k < d; k++) fixedPart[k] -= dual[j] * curvature[j * d + k];
+        }
+
+        // Cholesky; the axes have rank below d, so a dependent entry gets no weight of its own
+        var factor = new double[m * m];
+        var solution = new double[m];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double sum = curvature[free[i] * d + free[j]];
+                for (int k = 0; k < j; k++) sum -= factor[i * m + k] * factor[j * m + k];
+                double pivot = factor[j * m + j];
+                factor[i * m + j] = i > j ? (pivot > 0.0 ? sum / pivot : 0.0)
+                    : sum > 1e-12 * curvature[free[i] * d + free[i]] ? Math.Sqrt(sum) : 0.0;
+            }
+
+            double value = fixedPart[free[i]];
+            for (int k = 0; k < i; k++) value -= factor[i * m + k] * solution[k];
+            solution[i] = factor[i * m + i] > 0.0 ? value / factor[i * m + i] : 0.0;
+        }
+
+        for (int i = m - 1; i >= 0; i--)
+        {
+            double value = solution[i];
+            for (int k = i + 1; k < m; k++) value -= factor[k * m + i] * solution[k];
+            solution[i] = factor[i * m + i] > 0.0 ? value / factor[i * m + i] : 0.0;
+            if (Math.Abs(solution[i]) > _penalty * (1.0 + 1e-9)) return null;
+        }
+
+        for (int i = 0; i < m; i++)
+        {
+            for (int k = 0; k < d; k++) fixedPart[k] -= solution[i] * curvature[free[i] * d + k];
+        }
+
+        double rounding = 1e-10 * row.Max(v => Math.Abs(v));
+        double squares = 0.0;
+        for (int j = 0; j < d; j++)
+        {
+            if (Math.Abs(dual[j]) >= _penalty)
+            {
+                if (fixedPart[j] * Math.Sign(dual[j]) < -rounding) return null;
+                squares += fixedPart[j] * fixedPart[j];
+            }
+            else if (curvature[j * d + j] > 0.0)
+            {
+                if (Math.Abs(fixedPart[j]) > rounding) return null;
+            }
+            else
+            {
+                squares += fixedPart[j] * fixedPart[j];
+            }
+        }
+
+        return Math.Sqrt(squares);
     }
 }

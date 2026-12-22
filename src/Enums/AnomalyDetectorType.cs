@@ -414,8 +414,7 @@ public enum AnomalyDetectorType
     ECOD,
 
     /// <summary>
-    /// Bayesian Network based detection.
-    /// Models dependencies using a Bayesian network.
+    /// Bayesian detection: a Gaussian model that combines prior expectations with the data and flags improbable rows.
     /// </summary>
     Bayesian,
 

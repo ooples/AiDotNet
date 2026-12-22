@@ -21,7 +21,7 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// 1. Compute kernel matrix (e.g., RBF kernel)
 /// 2. Center the kernel matrix
 /// 3. Extract principal components in kernel space
-/// 4. Compute reconstruction error for each point
+/// 4. Score = the squared reconstruction error of the point in kernel space
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -33,7 +33,7 @@ namespace AiDotNet.AnomalyDetection.Linear;
 /// <b>Industry Standard Defaults:</b>
 /// - Kernel: RBF (Gaussian)
 /// - Gamma: 1/n_features (auto)
-/// - Number of components: 0.95 (95% variance)
+/// - Number of components: as many as explain 95% of the variance (explainedVariance)
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
@@ -57,71 +57,124 @@ namespace AiDotNet.AnomalyDetection.Linear;
 [ResearchPaper("Kernel PCA for Novelty Detection", "https://doi.org/10.1016/j.patcog.2006.07.009", Year = 2007, Authors = "Heiko Hoffmann")]
 public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
 {
-    private readonly double _gamma;
-    private readonly double _varianceRatio;
+    private const double DefaultExplainedVariance = 0.95;
+
+    private readonly int? _nComponents;
     private readonly KernelType _kernel;
+    private readonly double? _gamma;
+    private readonly int _degree;
+    private readonly double _coef0;
+    private readonly double _explainedVariance;
+    // The share of the variance that the fitted axes explain
+    private double _fittedShare = double.NaN;
     [Buffer]
     private Matrix<T>? _trainingData;
+    // The mean kernel value of every training row with all training rows
     [Buffer]
-    private Matrix<T>? _kernelMatrix;
-    private Matrix<T>? _alphas; // Eigenvectors in kernel space (nComponents x n)
-    private Vector<T>? _lambdas; // Eigenvalues
-    private int _nComponents;
+    private Vector<T>? _rowMeans;
+    // The axes in terms of the training rows ([components, n]), divided by the roots of their eigenvalues
     [Buffer]
-    private Vector<T>? _mean; // For centering
+    private Matrix<T>? _axes;
+
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the squared reconstruction error (was its root), with the variance share taken of the total.</remarks>
+    private protected override int ScoringVersion => 1;
 
     // Kernel size from which Fit computes the leading eigenpairs with the truncated Krylov solver instead of a
     // full eigendecomposition (tests lower it to compare the two paths).
     internal int TruncatedEigenMinSize { get; set; } = AnomalyTensorOps.TruncatedEigenMinSize;
 
-    /// <summary>
-    /// Type of kernel function.
-    /// </summary>
-    public enum KernelType
-    {
-        /// <summary>RBF (Gaussian) kernel.</summary>
-        RBF,
-        /// <summary>Polynomial kernel.</summary>
-        Polynomial,
-        /// <summary>Linear kernel (equivalent to standard PCA).</summary>
-        Linear
-    }
+    /// <summary>Gets the number of principal axes, or null for as many as <see cref="ExplainedVariance"/> asks for.</summary>
+    public int? NComponents => _nComponents;
 
-    /// <summary>
-    /// Gets the gamma parameter for RBF kernel.
-    /// </summary>
-    public double Gamma => _gamma;
-
-    /// <summary>
-    /// Gets the kernel type.
-    /// </summary>
+    /// <summary>Gets the kernel.</summary>
     public KernelType Kernel => _kernel;
+
+    /// <summary>Gets the kernel's gamma, or null for one over the number of columns.</summary>
+    public double? Gamma => _gamma;
+
+    /// <summary>Gets the degree of the polynomial kernel.</summary>
+    public int Degree => _degree;
+
+    /// <summary>Gets the constant term of the polynomial and sigmoid kernels.</summary>
+    public double Coef0 => _coef0;
+
+    /// <summary>Gets the share of the variance in effect.</summary>
+    /// <remarks>
+    /// Without a number of components this is the share asked for, 0.95 unless you set it. When <see cref="NComponents"/>
+    /// decides, it is the share that those axes turned out to explain, or NaN before training.
+    /// </remarks>
+    public double ExplainedVariance => _nComponents is null ? _explainedVariance : _fittedShare;
 
     /// <summary>
     /// Creates a new Kernel PCA anomaly detector.
     /// </summary>
-    /// <param name="gamma">
-    /// Gamma parameter for RBF kernel. -1 means auto (1/n_features). Default is -1.
+    /// <param name="nComponents">
+    /// Number of principal axes in the kernel's space. Null (the default) takes the fewest that explain
+    /// <paramref name="explainedVariance"/>. PyOD's default is all of them; every training row is then reproduced exactly,
+    /// which leaves only rounding noise as its score. Pass the number of rows to get that.
     /// </param>
-    /// <param name="varianceRatio">
-    /// Fraction of variance to retain (0-1). Default is 0.95 (95%).
+    /// <param name="kernel">
+    /// Linear, RBF (the default), Polynomial or Sigmoid. With a Sigmoid kernel, axes of negative variance are left out.
     /// </param>
-    /// <param name="kernel">Kernel type. Default is RBF.</param>
+    /// <param name="gamma">Scale of the RBF, polynomial and sigmoid kernels. Null (the default) is 1 / columns.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public KernelPCADetector(double gamma = -1, double varianceRatio = 0.95,
-        KernelType kernel = KernelType.RBF, double contamination = 0.1, int randomSeed = 42)
+    /// <param name="randomSeed">Not used by the method, which has no randomness. Default is 42.</param>
+    /// <param name="degree">Degree of the polynomial kernel. Default is 3.</param>
+    /// <param name="coef0">Constant term of the polynomial and sigmoid kernels. Default is 1.</param>
+    /// <param name="explainedVariance">
+    /// The share of the total variance in the kernel's space that the axes explain, above 0 and at most 1. Null (the
+    /// default) is 0.95. Set either this or <paramref name="nComponents"/>, not both.
+    /// </param>
+    public KernelPCADetector(int? nComponents = null, KernelType kernel = KernelType.RBF, double? gamma = null,
+        double contamination = 0.1, int randomSeed = 42, int degree = 3, double coef0 = 1,
+        double? explainedVariance = null)
         : base(contamination, randomSeed)
     {
-        if (varianceRatio <= 0 || varianceRatio > 1)
+        if (nComponents < 1)
         {
-            throw new ArgumentOutOfRangeException(nameof(varianceRatio),
-                "VarianceRatio must be between 0 (exclusive) and 1 (inclusive). Recommended is 0.95.");
+            throw new ArgumentOutOfRangeException(nameof(nComponents), "NComponents must be at least 1, or null.");
         }
 
-        _gamma = gamma;
-        _varianceRatio = varianceRatio;
+        if (kernel is not (KernelType.Linear or KernelType.RBF or KernelType.Polynomial or KernelType.Sigmoid))
+        {
+            throw new ArgumentOutOfRangeException(nameof(kernel),
+                $"The {kernel} kernel is not supported here. Use Linear, RBF, Polynomial or Sigmoid.");
+        }
+
+        if (gamma is double value && !(value > 0.0 && !double.IsInfinity(value)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(gamma), "Gamma must be positive, or null.");
+        }
+
+        if (degree < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(degree), "Degree must be at least 1.");
+        }
+
+        if (double.IsNaN(coef0) || double.IsInfinity(coef0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(coef0), "Coef0 must be a finite number.");
+        }
+
+        if (nComponents is not null && explainedVariance is not null)
+        {
+            throw new ArgumentException(
+                $"Set either {nameof(nComponents)} or {nameof(explainedVariance)}, not both: each decides the number of axes.");
+        }
+
+        if (explainedVariance is double share && !(share > 0.0 && share <= 1.0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(explainedVariance),
+                "ExplainedVariance must be above 0 and at most 1. Recommended is 0.95.");
+        }
+
+        _nComponents = nComponents;
         _kernel = kernel;
+        _gamma = gamma;
+        _degree = degree;
+        _coef0 = coef0;
+        _explainedVariance = explainedVariance ?? DefaultExplainedVariance;
     }
 
     /// <inheritdoc/>
@@ -130,191 +183,131 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int n = X.Rows;
-        int d = X.Columns;
-
-        _trainingData = X;
-
-        // Set gamma if auto
-        T effectiveGamma = _gamma > 0 ? NumOps.FromDouble(_gamma) : NumOps.Divide(NumOps.One, NumOps.FromDouble(d));
-
-        // Compute kernel matrix and center it
         var engine = Engine;
-        var data = AnomalyTensorOps.ToTensor(X);
-        var (centeredKernel, rowMeans) = CenterKernelMatrix(ComputeKernel(data, data, effectiveGamma));
-        _kernelMatrix = centeredKernel.ToMatrix();
-        _mean = rowMeans.ToVector();
+        var data = Rows(X);
+        var kernel = KernelValues(data, data);
+        var rowMeans = engine.ReduceMean(kernel, new[] { 1 }, false);
+        var centered = engine.TensorAddScalar(
+            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.SubtractColumn(kernel, rowMeans), rowMeans), engine.TensorMean(rowMeans));
 
-        // Eigendecomposition: the leading eigenpairs (at most 50) down to the first eigenvalue below 1e-10. Only
-        // those are computed (a truncated Krylov solver for large n), not the full n x n decomposition.
-        int maxComponents = Math.Min(n, 50);
-        var (allValues, allVectors) = AnomalyTensorOps.LeadingSymmetricEigenDescending(centeredKernel, maxComponents,
-            TruncatedEigenMinSize);
-        var leading = allValues;
-        var belowFloor = engine.TensorLessThan(leading, NumOps.FromDouble(1e-10));
-        int kept = NumOps.GreaterThan(engine.TensorSum(belowFloor), NumOps.Zero)
-            ? AnomalyTensorOps.FirstArgMax(belowFloor)
-            : maxComponents;
-
-        // Select components based on variance ratio: the first count whose cumulative eigenvalue sum
-        // reaches the ratio of the total (all kept components when it never does)
-        _nComponents = kept;
-        if (kept > 0)
+        // The trace is the total variance, so the leading axes tell when their share is reached
+        double total = Enumerable.Range(0, n).Sum(i => centered.AsSpan()[i * n + i]);
+        double wanted = _explainedVariance * total;
+        int kept = 0;
+        double[] variances = Array.Empty<double>();
+        Tensor<double>? vectors = null;
+        // A few leading axes come faster from an iteration that finds only those
+        if (_nComponents is int few && n >= TruncatedEigenMinSize && few <= n / 10)
         {
-            var eigenvalues = engine.TensorSlice(allValues, new[] { 0 }, new[] { kept });
-            var cumulative = engine.TensorCumSum(eigenvalues, 0);
-            T totalVariance = engine.TensorSum(engine.TensorSlice(cumulative, new[] { kept - 1 }, new[] { 1 }));
-            if (NumOps.GreaterThan(totalVariance, NumOps.Zero))
-            {
-                var reached = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(
-                    engine.TensorDivideScalar(cumulative, totalVariance), NumOps.FromDouble(_varianceRatio)));
-                if (NumOps.GreaterThan(engine.TensorSum(reached), NumOps.Zero))
-                {
-                    _nComponents = AnomalyTensorOps.FirstArgMax(reached) + 1;
-                }
-            }
+            (var values, vectors) = AnomalyTensorOps.LeadingSymmetricEigenDescending(centered, few, TruncatedEigenMinSize);
+            variances = values.ToArray();
+            kept = Kept(variances, wanted);
         }
 
-        _lambdas = engine.TensorSlice(allValues, new[] { 0 }, new[] { _nComponents }).ToVector();
-        _alphas = engine.TensorSlice(allVectors, new[] { 0, 0 }, new[] { _nComponents, n }).ToMatrix();
+        if (vectors is null)
+        {
+            var solver = new SymmetricEigenSolver(centered.ToArray(), n);
+            variances = solver.Values;
+            kept = Kept(variances, wanted);
+            vectors = AnomalyTensorOps.FromDoubles<double>(solver.Vectors(Math.Max(1, kept)), Math.Max(1, kept), n);
+        }
 
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        _fittedShare = total > 0.0 ? Math.Min(1.0, variances.Take(kept).Sum() / total) : 1.0;
+        var roots = variances.Take(kept).Select(v => 1.0 / Math.Sqrt(v)).ToArray();
+        // No variance at all is kept as one axis of length zero
+        _axes = kept == 0 ? new Matrix<T>(1, n) : AnomalyTensorOps.MultiplyColumn(
+            engine.TensorSlice(vectors, new[] { 0, 0 }, new[] { kept, n }),
+            AnomalyTensorOps.FromDoubles<double>(roots, kept)).Cast<T>().ToMatrix();
+        _rowMeans = rowMeans.Cast<T>().ToVector();
+        _trainingData = X.Clone();
 
+        SetThresholdFromContamination(Score(X));
         _isFitted = true;
     }
 
-    // K_c[i,j] = K[i,j] - mean[i] - mean[j] + grandMean, with mean the row means and grandMean their mean.
-    private (Tensor<T> centered, Tensor<T> rowMeans) CenterKernelMatrix(Tensor<T> kernel)
+    // How many of the leading axes to use; all of them when their variances do not yet reach the wanted sum.
+    private int Kept(double[] variances, double wanted)
     {
-        var engine = Engine;
-        int n = kernel.Shape[0];
-        var rowMeans = engine.ReduceMean(kernel, new[] { 1 }, false);
-        T grandMean = engine.TensorMean(rowMeans);
-        var centered = engine.TensorAddScalar(
-            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.SubtractColumn(kernel, rowMeans), rowMeans), grandMean);
-        return (centered, rowMeans);
-    }
-
-    // Kernel between the rows of a ([m, d]) and b ([n, d]).
-    private Tensor<T> ComputeKernel(Tensor<T> a, Tensor<T> b, T gamma)
-    {
-        var engine = Engine;
-        switch (_kernel)
+        // scikit-learn's limit for an eigenvalue that is zero up to rounding
+        double floor = Math.Max(0.0, 1e-12 * variances[0]);
+        int most = Math.Min(variances.Length, _nComponents ?? variances.Length);
+        double explained = 0.0;
+        int kept = 0;
+        for (; kept < most && variances[kept] > floor; kept++)
         {
-            case KernelType.RBF:
-                return engine.TensorExp(engine.TensorNegate(
-                    engine.TensorMultiplyScalar(AnomalyTensorOps.PairwiseSquaredDistances(a, b), gamma)));
-            case KernelType.Polynomial:
-                return engine.TensorPower(
-                    engine.TensorAddScalar(engine.TensorMatMul(a, engine.TensorTranspose(b)), NumOps.One), NumOps.FromDouble(3));
-            case KernelType.Linear:
-                return engine.TensorMatMul(a, engine.TensorTranspose(b));
-            default:
-                return Tensor<T>.CreateZeros(new[] { a.Shape[0], b.Shape[0] });
+            if (_nComponents is null && _explainedVariance < 1.0 && explained >= wanted) break;
+            explained += variances[kept];
         }
-    }
 
-    // k(x, x) for every row of a.
-    private Tensor<T> SelfKernel(Tensor<T> a)
-    {
-        var engine = Engine;
-        int m = a.Shape[0];
-        var squaredNorm = engine.ReduceSum(engine.TensorSquare(a), new[] { 1 }, false);
-        switch (_kernel)
-        {
-            case KernelType.RBF:
-                return Tensor<T>.CreateOnes(new[] { m });
-            case KernelType.Polynomial:
-                return engine.TensorPower(engine.TensorAddScalar(squaredNorm, NumOps.One), NumOps.FromDouble(3));
-            case KernelType.Linear:
-                return squaredNorm;
-            default:
-                return Tensor<T>.CreateZeros(new[] { m });
-        }
+        return kept;
     }
 
     /// <inheritdoc/>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
+        return Score(X);
     }
 
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
+    private static Tensor<double> Rows(Matrix<T> X) => AnomalyTensorOps.FromDoubles<double>(
+        AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), X.Rows, X.Columns);
+
+    // k(a, b) for the rows of a ([m, d]) and b ([n, d]).
+    private Tensor<double> KernelValues(Tensor<double> a, Tensor<double> b)
+    {
+        var engine = Engine;
+        double gamma = _gamma ?? 1.0 / a.Shape[1];
+        return _kernel == KernelType.RBF
+            ? engine.TensorExp(engine.TensorMultiplyScalar(AnomalyTensorOps.PairwiseSquaredDistances(a, b), -gamma))
+            : OfProducts(engine.TensorMatMul(a, engine.TensorTranspose(b)), gamma);
+    }
+
+    // The linear, polynomial and sigmoid kernels are functions of the inner product.
+    private Tensor<double> OfProducts(Tensor<double> products, double gamma)
+    {
+        var engine = Engine;
+        if (_kernel == KernelType.Linear) return products;
+        var shifted = engine.TensorAddScalar(engine.TensorMultiplyScalar(products, gamma), _coef0);
+        return _kernel == KernelType.Polynomial ? engine.TensorPower(shifted, _degree) : engine.Tanh(shifted);
+    }
+
+    private Vector<T> Score(Matrix<T> X)
     {
         ValidateInput(X);
-
-        // Capture nullable fields in local variables (guaranteed non-null after EnsureFitted)
-        var trainingData = _trainingData;
-        var mean = _mean;
-        var alphas = _alphas;
-        var lambdas = _lambdas;
-
-        if (trainingData == null || mean == null || alphas == null || lambdas == null)
+        if (_trainingData is not { } trainingData || _rowMeans is not { } rowMeans || _axes is not { } axes)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        int nTrain = trainingData.Rows;
-        T effectiveGamma = _gamma > 0
-            ? NumOps.FromDouble(_gamma)
-            : NumOps.Divide(NumOps.One, NumOps.FromDouble(X.Columns));
-
-        var engine = Engine;
-        var training = AnomalyTensorOps.ToTensor(trainingData);
-        var meanTensor = mean.AsTensor();
-        T grandMean = engine.TensorMean(meanTensor);
-        T two = NumOps.FromDouble(2);
-        int k = _nComponents;
-        Tensor<T>? inverse = null;
-        Tensor<T>? alphasT = null;
-        if (k > 0)
+        if (X.Columns != trainingData.Columns)
         {
-            var lambdaTensor = lambdas.AsTensor();
-            var significant = engine.TensorGreaterThan(lambdaTensor, NumOps.FromDouble(1e-10));
-            inverse = engine.TensorWhere(significant,
-                engine.TensorReciprocal(engine.TensorWhere(significant, lambdaTensor, Tensor<T>.CreateOnes(new[] { k }))),
-                Tensor<T>.CreateZeros(new[] { k }));
-            alphasT = engine.TensorTranspose(AnomalyTensorOps.ToTensor(alphas));
+            throw new ArgumentException(
+                $"Input has {X.Columns} features, but model was fitted with {trainingData.Columns} features.", nameof(X));
         }
 
-        // Query rows are scored in bounded blocks: each block's kernel with the training data is
-        // [block, nTrain], never the whole [m, nTrain] matrix
-        var scores = AnomalyTensorOps.MapRowBlocks(AnomalyTensorOps.ToTensor(X), nTrain,
-            points => ScoreBlock(points, training, meanTensor, grandMean, two, effectiveGamma, inverse, alphasT));
-        return scores.ToVector();
-    }
-
-    // Kernel PCA reconstruction-error scores of one block of query rows.
-    private Tensor<T> ScoreBlock(Tensor<T> points, Tensor<T> training, Tensor<T> meanTensor, T grandMean, T two,
-        T effectiveGamma, Tensor<T>? inverse, Tensor<T>? alphasT)
-    {
         var engine = Engine;
+        var training = Rows(trainingData);
+        var means = rowMeans.AsTensor().Cast<double>();
+        double grandMean = engine.TensorMean(means);
+        double gamma = _gamma ?? 1.0 / X.Columns;
+        var directions = engine.TensorTranspose(AnomalyTensorOps.ToTensor(axes).Cast<double>());
 
-        // Kernel vectors with the training data, centered like the training kernel matrix
-        var kVec = ComputeKernel(points, training, effectiveGamma);
-        var kMean = engine.ReduceMean(kVec, new[] { 1 }, false);
-        var centered = engine.TensorAddScalar(
-            AnomalyTensorOps.SubtractRow(AnomalyTensorOps.SubtractColumn(kVec, kMean), meanTensor), grandMean);
-
-        // Reconstruction error in the CENTERED kernel feature space is the KPCA novelty score
-        // (Hoffmann, "Kernel PCA for novelty detection", Pattern Recognition 40(3):863-874, 2007):
-        // ||phi~(x)||^2 = k(x,x) - 2 mean(k_vec) + grandMean, minus the squared projections
-        // beta_c^2 = (u_c . k~vec)^2 / lambda_c onto the unit principal components (lambda_c > 1e-10).
-        // A point far from the training distribution cannot be reconstructed from the learned principal
-        // subspace, so its residual is large -> higher score = more anomalous.
-        var reconstructionError = engine.TensorAddScalar(
-            engine.TensorSubtract(SelfKernel(points), engine.TensorMultiplyScalar(kMean, two)), grandMean);
-        if (inverse is not null && alphasT is not null)
+        // Hoffmann (2007): the squared length of a centred row in the kernel's space, k(x, x) - 2 mean k(x, .) + mean k(., .),
+        // minus its squared projections on the axes. Blocks of rows bound the size of the kernel matrix.
+        var scores = AnomalyTensorOps.MapRowBlocks(Rows(X), trainingData.Rows, rows =>
         {
-            var proj = engine.TensorMatMul(centered, alphasT);
-            reconstructionError = engine.TensorSubtract(reconstructionError, engine.ReduceSum(
-                AnomalyTensorOps.MultiplyRow(engine.TensorSquare(proj), inverse), new[] { 1 }, false));
-        }
-
-        // The residual is non-negative in exact arithmetic; clamp tiny negative values from numerical
-        // error before taking the square root for a distance-like, well-scaled score.
-        return engine.TensorSqrt(engine.TensorMax(reconstructionError, NumOps.Zero));
+            var kernel = KernelValues(rows, training);
+            var kernelMeans = engine.ReduceMean(kernel, new[] { 1 }, false);
+            var self = _kernel == KernelType.RBF
+                ? Tensor<double>.CreateOnes(new[] { rows.Shape[0] })
+                : OfProducts(engine.ReduceSum(engine.TensorSquare(rows), new[] { 1 }, false), gamma);
+            var lengths = engine.TensorAddScalar(
+                engine.TensorSubtract(self, engine.TensorMultiplyScalar(kernelMeans, 2.0)), grandMean);
+            var centered = engine.TensorAddScalar(
+                AnomalyTensorOps.SubtractRow(AnomalyTensorOps.SubtractColumn(kernel, kernelMeans), means), grandMean);
+            return engine.TensorSubtract(lengths, engine.ReduceSum(
+                engine.TensorSquare(engine.TensorMatMul(centered, directions)), new[] { 1 }, false));
+        });
+        return RowDistances.ToVector<T>(scores.ToArray());
     }
 }

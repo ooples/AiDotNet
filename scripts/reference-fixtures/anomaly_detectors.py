@@ -16,6 +16,10 @@ AnomalyDetectorLibraryReferenceTests compares the detectors with:
     SOSDetector          PyOD SOS, on distances (squaredDistances false) and on squared distances (true, the paper)
     ABODDetector, FastABODDetector   PyOD ABOD; the paper's weighted variance with numpy
     LOCIDetector (default), INFLODetector, LoOPDetector   the papers' definitions with numpy; no library scores them this way
+    PCADetector          the paper's sum of squared projections with numpy; PyOD PCA (projectionDistance false)
+    KernelPCADetector    PyOD KPCA with as many components as explain 95% of the variance, and with all of them
+    RobustPCADetector    the optimum of Principal Component Pursuit, checked against its optimality conditions
+    BayesianDetector     scipy's multivariate_t with the posterior of Murphy (2007), and its F quantile
     IsolationForest      scikit-learn IsolationForest: per row, the mean and standard deviation over 50 seeds
 
 Datasets: "plain" (normal cluster plus scattered rows), "constant" (the same with constant columns), "duplicates"
@@ -46,16 +50,19 @@ from pyod.models.cblof import CBLOF  # noqa: E402
 from pyod.models.gmm import GMM  # noqa: E402
 from pyod.models.hbos import HBOS  # noqa: E402
 from pyod.models.knn import KNN  # noqa: E402
+from pyod.models.kpca import KPCA  # noqa: E402
 from pyod.models.loci import LOCI  # noqa: E402
 from pyod.models.mad import MAD  # noqa: E402
+from pyod.models.pca import PCA  # noqa: E402
 from pyod.models.sos import SOS  # noqa: E402
 from scipy.sparse.csgraph import connected_components, minimum_spanning_tree  # noqa: E402
 from scipy.spatial.distance import cdist  # noqa: E402
 from scipy.special import erf  # noqa: E402
-from scipy.stats import chi2, t as student  # noqa: E402
+from scipy.stats import chi2, f as fisher, multivariate_t, t as student  # noqa: E402
 from sklearn.cluster import DBSCAN, KMeans  # noqa: E402
 from sklearn.covariance import EllipticEnvelope  # noqa: E402
 from sklearn.ensemble import IsolationForest  # noqa: E402
+from sklearn.metrics.pairwise import pairwise_kernels  # noqa: E402
 from sklearn.neighbors import LocalOutlierFactor  # noqa: E402
 
 PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10",
@@ -435,6 +442,147 @@ def neighbour_cases(data):
     return cases
 
 
+def pca(x, q, selected, weighted, standardize):
+    """Shyu et al. (2003): the squared projections on the principal axes, each over the variance along its axis."""
+    mean, scale = x.mean(0), x.std(0) if standardize else np.ones(x.shape[1])
+    scale = np.where(np.ptp(x, 0) == 0, 1, scale)
+    z = (x - mean) / scale
+    values, vectors = np.linalg.eigh(np.cov(z.T))
+    usable = values > 1e-12 * values.max()
+    values, vectors = values[usable][:selected], vectors[:, usable][:, :selected]  # smallest first
+    return tuple((((a - mean) / scale @ vectors) ** 2 / (values if weighted else 1)).sum(1) for a in (x, q))
+
+
+def pursuit(x, lam):
+    """min ||L||_* + lam ||S||_1 with L + S = x; returns the axes and singular values of L, and S."""
+    mu = x.size / (4 * np.abs(x).sum())
+    sparse, dual = np.zeros_like(x), np.zeros_like(x)
+    for _ in range(200000):
+        u, s, v = np.linalg.svd(x - sparse + dual, full_matrices=False)
+        s = np.maximum(s - 1 / mu, 0)
+        low = u * s @ v
+        rest = x - low + dual
+        previous, sparse = sparse, np.sign(rest) * np.maximum(np.abs(rest) - lam / mu, 0)
+        dual = dual + x - low - sparse
+        if max(np.linalg.norm(x - low - sparse), np.linalg.norm(sparse - previous)) <= 1e-14 * np.linalg.norm(x):
+            break
+    # The multiplier is a subgradient of both terms exactly at the optimum
+    y, keep = dual * mu, s > 0
+    assert np.abs(y).max() <= lam * (1 + 1e-9) and np.linalg.norm(y, 2) <= 1 + 1e-9
+    assert np.allclose(y[sparse != 0], lam * np.sign(sparse[sparse != 0]), atol=1e-9)
+    assert np.allclose(u[:, keep].T @ y @ v[keep].T, np.eye(keep.sum()), atol=1e-7)
+    return v[keep], s[keep], sparse
+
+
+def split(row, axes, singular, lam):
+    """The sparse part of one row: min sum a^2 / (2 singular) + lam ||row - a axes||_1.
+
+    Solved through its dual, min y'Qy / 2 - y'row over |y| <= lam with Q = axes' diag(singular) axes: the sparse part is
+    row - Qy. Coordinate descent finds which |y| are at the limit, a linear system then gives the exact answer.
+    """
+    q = axes.T * singular @ axes
+    y, small = np.zeros_like(row), 1e-11 * np.abs(row).max()
+    for sweep in range(100000):
+        for j in np.flatnonzero(np.diag(q) > 0):
+            y[j] = np.clip(y[j] + (row[j] - q[j] @ y) / q[j, j], -lam, lam)
+        if sweep % 20 == 19:
+            free = (np.abs(y) < lam) & (np.diag(q) > 0)
+            exact = np.where(free, 0, y)
+            exact[free] = np.linalg.lstsq(q[np.ix_(free, free)], (row - q @ exact)[free], rcond=1e-13)[0]
+            sparse = np.where(free, 0, row - q @ exact)
+            if (np.abs(exact) <= lam * (1 + 1e-12)).all() and (sparse * np.sign(exact) >= -small).all() \
+                    and np.allclose((q @ exact + sparse), row, rtol=0, atol=small):
+                return sparse
+    raise AssertionError("not solved")
+
+
+def bayes(x, q, alpha, strength=0.01, degrees=None, mean=None, covariance=None):
+    """Murphy (2007), section 9: minus the log posterior predictive density, and its value at the F cut-off."""
+    n, d = x.shape
+    degrees = d + 2 if degrees is None else degrees
+    mean = x.mean(0) if mean is None else mean
+    covariance = np.diag(x.var(0, ddof=1)) if covariance is None else covariance
+    centred, off = x - x.mean(0), x.mean(0) - mean
+    posterior = strength + n
+    scatter = covariance * (degrees - d - 1) + centred.T @ centred + strength * n / posterior * np.outer(off, off)
+    location = (strength * mean + n * x.mean(0)) / posterior
+    df = degrees + n - d + 1
+    shape = scatter * (posterior + 1) / (posterior * df)
+    student_t = multivariate_t(location, shape, df=df)
+    # A row at the critical squared distance along one principal axis
+    values, vectors = np.linalg.eigh(shape)
+    edge = location + vectors[:, -1] * np.sqrt(values[-1] * d * fisher.isf(alpha, d, df))
+    return -student_t.logpdf(x), -student_t.logpdf(q), float(-student_t.logpdf(edge))
+
+
+def decomposition_cases(data):
+    cases = []
+
+    def add(detector, name, train, query, k=0, option="", threshold=None):
+        cut = float(np.percentile(train, 100 * (1 - CONTAMINATION)) if threshold is None else threshold)
+        cases.append({"detector": detector, "data": name, "k": k, "option": option, "metric": "Euclidean",
+                      "threshold": cut, "trainFlagged": int((train > cut).sum()), "trainScores": numbers(train),
+                      "queryScores": numbers(query), "queryLabels": labels(query > cut)})
+
+    for name in ("plain", "constant", "duplicates", "wide"):
+        x, q = data[name]
+        add("PCADetector", name, *pca(x, q, None, True, True), 0, "paper")
+        add("PCADetector", name, *pca(x, q, 2, True, True), 2, "paper")
+        add("PCADetector", name, *pca(x, q, None, True, False), 0, "paper-raw")
+        for option, arguments in (("pyod", {}), ("pyod-raw", {"standardization": False})):
+            if (name, option) == ("duplicates", "pyod"):
+                continue  # the axes of two standardized columns are (1, 1) and (1, -1): PyOD's sign is a matter of rounding
+            for k in (0, 2):
+                m = PCA(n_selected_components=k or None, **arguments).fit(x)
+                add("PCADetector", name, m.decision_scores_, m.decision_function(q), k, option)
+    x, q = data["plain"]
+    add("PCADetector", "plain", *pca(x, q, None, False, True), 0, "paper-unweighted")
+    m = PCA(weighted=False).fit(x)
+    add("PCADetector", "plain", m.decision_scores_, m.decision_function(q), 0, "pyod-unweighted")
+
+    for name, kernel, option in (("plain", "rbf", "RBF"), ("constant", "rbf", "RBF"), ("duplicates", "rbf", "RBF"),
+                                 ("wide", "rbf", "RBF"), ("blobs", "rbf", "RBF"), ("plain", "poly", "Polynomial"),
+                                 ("wide", "linear", "Linear")):
+        x, q = data[name]
+        n = len(x)
+        gram = pairwise_kernels(x, metric=kernel, **({} if kernel == "linear" else {"gamma": 1 / x.shape[1]}))
+        centre = np.eye(n) - 1 / n
+        values = np.linalg.eigvalsh(centre @ gram @ centre)[::-1]
+        share = int(np.searchsorted(np.cumsum(values), 0.95 * values.sum()) + 1)
+        for k in (0, 3):
+            m = KPCA(n_components=k or share, kernel=kernel, eigen_solver="dense").fit(x)
+            add("KernelPCADetector", name, m.decision_scores_, m.decision_function(q), k, option)
+    x, q = data["plain"]
+    m = KPCA(n_components=2, kernel="linear", eigen_solver="dense").fit(x)  # a third axis would leave only rounding
+    add("KernelPCADetector", "plain", m.decision_scores_, m.decision_function(q), 2, "Linear")
+    m = KPCA(n_components=4, kernel="poly", gamma=0.2, degree=2, coef0=0.5, eigen_solver="dense").fit(x)
+    add("KernelPCADetector", "plain", m.decision_scores_, m.decision_function(q), 4, "options")
+
+    for name in ("plain", "constant", "duplicates", "wide"):
+        x, q = data[name]
+        for option, lam in (("default", 1 / np.sqrt(max(x.shape))), ("0.2", 0.2)):
+            axes, singular, sparse = pursuit(x, lam)
+            train = np.linalg.norm(sparse, axis=1)
+            again = np.array([np.linalg.norm(split(r, axes, singular, lam)) if r.any() else 0 for r in x])
+            assert np.allclose(train, again, atol=1e-6), (name, lam)
+            query = np.array([np.linalg.norm(split(r, axes, singular, lam)) if r.any() else 0 for r in q])
+            add("RobustPCADetector", name, again, query, 0, option)
+
+    for name in ("plain", "duplicates", "wide"):
+        x, q = data[name]
+        d = x.shape[1]
+        train, query, cut = bayes(x, q, 0.05)
+        add("BayesianDetector", name, train, query, 0, "default", cut)
+        add("BayesianDetector", name, train, query, 0, "share")
+        covariance = np.eye(d) + 0.5
+        add("BayesianDetector", name, *(lambda r: (r[0], r[1], 0, "prior", r[2]))(
+            bayes(x, q, 0.01, 5, d + 10.5, np.full(d, 0.5), covariance)))
+    x, q = data["constant"]
+    train, query, cut = bayes(x, q, 0.01, 5, x.shape[1] + 10.5, np.full(x.shape[1], 0.5), np.eye(x.shape[1]) + 0.5)
+    add("BayesianDetector", "constant", train, query, 0, "prior", cut)
+    return cases
+
+
 def build():
     data = datasets()
     cases = []
@@ -534,6 +682,7 @@ def build():
                       "queryScores": numbers(np.sqrt(m.mahalanobis(q))), "queryLabels": [int(v) for v in m.predict(q)]})
     cases += neighbour_cases(data)
     cases += cluster_cases(data)
+    cases += decomposition_cases(data)
     for case in cases:
         case.setdefault("option", "mean" if case["detector"] == "KNNDetector" else "")
         case.setdefault("metric", "Euclidean")

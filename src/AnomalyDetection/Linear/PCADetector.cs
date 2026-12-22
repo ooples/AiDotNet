@@ -8,35 +8,31 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.AnomalyDetection.Linear;
 
 /// <summary>
-/// Detects anomalies using Principal Component Analysis (PCA) reconstruction error.
+/// Detects anomalies by their distance along the principal axes of the data.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> PCA-based anomaly detection works by projecting data onto
-/// the main directions of variation (principal components) and measuring how well
-/// points can be reconstructed. Anomalies have high reconstruction error.
+/// <b>For Beginners:</b> Principal axes are the directions in which the data varies, from the most to the least. This
+/// detector asks how far a row lies from the centre along each axis, compared with how far rows usually lie there. A row
+/// that breaks a relation between the columns stands out along an axis on which the others hardly vary.
 /// </para>
 /// <para>
-/// The algorithm works by:
-/// 1. Fit PCA on training data to find principal components
-/// 2. Project each point onto these components
-/// 3. Reconstruct the point from the projection
-/// 4. Score = T^2 / median(training T^2) + SPE / median(training SPE): Hotelling's T^2 in the retained
-///    components (unitless) and the squared reconstruction error SPE (squared feature units), each made
-///    unitless by its training median, so a change of units does not change the anomalies
+/// The score is the sum over the selected axes of the squared projection divided by the variance along the axis. With all
+/// axes that is the squared Mahalanobis distance; with nSelectedComponents it is the paper's test on the minor axes.
 /// </para>
 /// <para>
 /// <b>When to use:</b>
-/// - Linear relationships in data
-/// - When anomalies deviate from the main data structure
-/// - High-dimensional data that can be compressed
+/// - Linear relationships between the columns
+/// - When anomalies break those relationships
 /// </para>
 /// <para>
-/// <b>Industry Standard Defaults:</b>
-/// - Components: min(n_samples, n_features) or specified
-/// - Variance threshold: 0.95 (keep 95% of variance)
-/// - Contamination: 0.1 (10%)
+/// PyOD cites the same paper but measures the distance from a row to the end of each axis vector, so its scores depend on
+/// which way an axis points. Pass projectionDistance: false to get them.
+/// </para>
+/// <para>
+/// Reference: Shyu, M., et al. (2003). "A Novel Anomaly Detection Scheme Based on Principal Component Classifier." ICDM
+/// Foundation and New Direction of Data Mining workshop.
 /// </para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -44,67 +40,84 @@ namespace AiDotNet.AnomalyDetection.Linear;
 [ModelTask(ModelTask.AnomalyDetection)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("A Geometric Framework for Unsupervised Anomaly Detection", "https://doi.org/10.1007/978-1-4615-0755-0")]
+[ResearchPaper("A Novel Anomaly Detection Scheme Based on Principal Component Classifier", "https://apps.dtic.mil/sti/citations/ADA465712", Year = 2003, Authors = "Mei-Ling Shyu, Shu-Ching Chen, Kanoksri Sarinnapakorn, LiWu Chang")]
 public partial class PCADetector<T> : AnomalyDetectorBase<T>
 {
-    /// <summary>Eigenvalues below this threshold are treated as zero to avoid division by near-zero values in Mahalanobis distance.</summary>
-    private const double EigenvalueFloor = 1e-10;
-
     private readonly int? _nComponents;
-    private readonly double _varianceThreshold;
-    private int _fittedComponents;
+    private readonly int? _nSelectedComponents;
+    private readonly bool _weighted;
+    private readonly bool _standardize;
+    private readonly bool _projectionDistance;
     [Buffer]
     private Vector<T>? _mean;
-    private Vector<T> FittedMean => _mean ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
-    private Matrix<T>? _components;
-    private Matrix<T> FittedComponents => _components ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
     [Buffer]
-    private Vector<T>? _explainedVariance;
-    private Vector<T> FittedExplainedVariance => _explainedVariance ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
-    // Training-set scales of [T^2, SPE] each statistic is divided by before they are added
+    private Vector<T>? _scale;
+    // The selected axes, one per row, and what each term is divided by
     [Buffer]
-    private Vector<T>? _statisticScales;
+    private Matrix<T>? _axes;
+    [Buffer]
+    private Vector<T>? _weights;
 
-    /// <summary>
-    /// Gets the number of components used.
-    /// </summary>
-    public int NComponents => _fittedComponents;
+    /// <inheritdoc/>
+    /// <remarks>Version 1: squared projections over the axis variances (was T^2 plus the residual, each over its median).</remarks>
+    private protected override int ScoringVersion => 1;
 
-    /// <summary>
-    /// Gets the variance threshold.
-    /// </summary>
-    public double VarianceThreshold => _varianceThreshold;
+    /// <summary>Gets the number of principal axes, or null for as many as the data allows.</summary>
+    public int? NComponents => _nComponents;
+
+    /// <summary>Gets how many of the axes count in the score, or null for all of them.</summary>
+    public int? NSelectedComponents => _nSelectedComponents;
+
+    /// <summary>Gets whether every axis is weighted by the inverse of its variance.</summary>
+    public bool Weighted => _weighted;
+
+    /// <summary>Gets whether the columns are scaled to unit variance first.</summary>
+    public bool Standardize => _standardize;
+
+    /// <summary>Gets whether a row is measured by its projections (the paper) or by its distance to the axis vectors (PyOD).</summary>
+    public bool ProjectionDistance => _projectionDistance;
 
     /// <summary>
     /// Creates a new PCA anomaly detector.
     /// </summary>
     /// <param name="nComponents">
-    /// Number of principal components. If null, determined by variance threshold.
+    /// Number of principal axes, largest variance first. Null (the default) takes the smaller of the numbers of rows and
+    /// columns.
     /// </param>
-    /// <param name="varianceThreshold">
-    /// Proportion of variance to retain. Default is 0.95 (95%).
-    /// Used when nComponents is not specified.
+    /// <param name="nSelectedComponents">
+    /// How many of those axes count in the score, taken from the end with the least variance, where rows that break the
+    /// usual relations between the columns stand out. Null (the default) uses all of them.
     /// </param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public PCADetector(int? nComponents = null, double varianceThreshold = 0.95,
-        double contamination = 0.1, int randomSeed = 42)
+    /// <param name="randomSeed">Not used by the method, which has no randomness. Default is 42.</param>
+    /// <param name="weighted">
+    /// Whether to divide every term by the variance of its axis. Default is true. Axes without variance are then left out.
+    /// </param>
+    /// <param name="standardize">Whether to scale the columns to unit variance first. Default is true.</param>
+    /// <param name="projectionDistance">
+    /// True (the default) adds the squared projections of a row on the axes, as in the paper. False gives PyOD's scores: the
+    /// distances from the row to the unit axis vectors themselves, over their shares of the variance.
+    /// </param>
+    public PCADetector(int? nComponents = null, int? nSelectedComponents = null, double contamination = 0.1,
+        int randomSeed = 42, bool weighted = true, bool standardize = true, bool projectionDistance = true)
         : base(contamination, randomSeed)
     {
-        if (nComponents.HasValue && nComponents.Value < 1)
+        if (nComponents < 1)
         {
-            throw new ArgumentOutOfRangeException(nameof(nComponents),
-                "NComponents must be at least 1 if specified.");
+            throw new ArgumentOutOfRangeException(nameof(nComponents), "NComponents must be at least 1, or null.");
         }
 
-        if (varianceThreshold <= 0 || varianceThreshold > 1)
+        if (nSelectedComponents < 1 || nSelectedComponents > nComponents)
         {
-            throw new ArgumentOutOfRangeException(nameof(varianceThreshold),
-                "VarianceThreshold must be between 0 (exclusive) and 1 (inclusive). Recommended is 0.95.");
+            throw new ArgumentOutOfRangeException(nameof(nSelectedComponents),
+                "NSelectedComponents must be at least 1 and at most NComponents, or null.");
         }
 
         _nComponents = nComponents;
-        _varianceThreshold = varianceThreshold;
+        _nSelectedComponents = nSelectedComponents;
+        _weighted = weighted;
+        _standardize = standardize;
+        _projectionDistance = projectionDistance;
     }
 
     /// <inheritdoc/>
@@ -112,38 +125,52 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        var engine = Engine;
         int n = X.Rows;
         int d = X.Columns;
+        int most = Math.Min(n, d);
+        int components = _nComponents ?? most;
+        if (n < 2)
+        {
+            throw new ArgumentException("At least two rows are needed to measure variance.", nameof(X));
+        }
 
-        // Compute mean and center data
-        var data = AnomalyTensorOps.ToTensor(X);
-        var mean = engine.ReduceMean(data, new[] { 0 }, false);
-        _mean = mean.ToVector();
-        var centered = AnomalyTensorOps.SubtractRow(data, mean);
+        if (components > most || _nSelectedComponents > components)
+        {
+            throw new ArgumentException(
+                $"NComponents and NSelectedComponents can be at most {most} for {n} rows and {d} columns.", nameof(X));
+        }
 
-        // Compute covariance matrix (sample, n - 1) and its eigendecomposition (largest eigenvalues first)
-        var covariance = AnomalyTensorOps.Covariance(centered, NumOps.FromDouble(n - 1));
-        var (eigenvalues, eigenvectors) = AnomalyTensorOps.SymmetricEigenDescending(covariance);
+        var engine = Engine;
+        var data = AnomalyTensorOps.FromDoubles<double>(
+            AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), n, d);
+        var (means, deviations) = AnomalyTensorOps.ColumnMeanStd(data.ToMatrix());
+        var scale = _standardize ? deviations.Select(s => s > 0.0 ? s : 1.0).ToArray() : Enumerable.Repeat(1.0, d).ToArray();
+        var standardized = AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(data, means.AsTensor()),
+            AnomalyTensorOps.FromDoubles<double>(scale, d));
+        var (values, vectors) = AnomalyTensorOps.SymmetricEigenDescending(AnomalyTensorOps.Covariance(standardized, n - 1.0));
 
-        // Determine number of components
-        _fittedComponents = _nComponents ?? DetermineComponents(eigenvalues);
-        _fittedComponents = Math.Min(_fittedComponents, d);
+        var variances = values.ToArray();
+        var kept = Enumerable.Range(0, components).ToArray();
+        if (_weighted)
+        {
+            // PyOD's limit for a variance that is zero up to rounding
+            double floor = 16 * d * 2.220446049250313e-16 * Math.Max(0.0, variances[0]);
+            kept = kept.Where(c => variances[c] > floor).ToArray();
+            if (kept.Length == 0)
+            {
+                throw new ArgumentException("All rows are equal, so there is no variance to measure rows against.", nameof(X));
+            }
+        }
 
-        // Store components (top eigenvectors)
-        _components = engine.TensorSlice(eigenvectors, new[] { 0, 0 }, new[] { _fittedComponents, d }).ToMatrix();
-        _explainedVariance = engine.TensorSlice(eigenvalues, new[] { 0 }, new[] { _fittedComponents }).ToVector();
+        kept = kept.Skip(Math.Max(0, kept.Length - (_nSelectedComponents ?? components))).ToArray();
+        double total = _projectionDistance ? 1.0 : variances.Sum(v => Math.Max(0.0, v));
+        var weights = kept.Select(c => _weighted ? variances[c] / total : 1.0).ToArray();
+        _mean = RowDistances.ToVector<T>(means.ToArray());
+        _scale = RowDistances.ToVector<T>(scale);
+        _axes = AnomalyTensorOps.SelectRows(vectors, kept).Cast<T>().ToMatrix();
+        _weights = RowDistances.ToVector<T>(weights);
 
-        // Scale of each statistic: its training median (the mean if the median is 0, the mean eigenvalue if
-        // both are 0), so T^2 (unitless) and SPE (squared feature units) are added as unitless ratios
-        var (t2, spe) = Statistics(X);
-        T meanEigenvalue = NumOps.Divide(engine.TensorSum(eigenvalues), NumOps.FromDouble(d));
-        _statisticScales = new Vector<T>(new[] { Scale(t2, NumOps.One), Scale(spe, meanEigenvalue) });
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        SetThresholdFromContamination(Score(X));
         _isFitted = true;
     }
 
@@ -151,89 +178,38 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     public override Vector<T> ScoreAnomalies(Matrix<T> X)
     {
         EnsureFitted();
-        return ScoreAnomaliesInternal(X);
+        return Score(X);
     }
 
-    private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
-    {
-        var scales = _statisticScales ?? throw new InvalidOperationException("PCADetector not fitted. Call Fit() first.");
-        var (t2, spe) = Statistics(X);
-
-        // Hotelling's T^2 and SPE (Q) are separate monitoring statistics in different units; each is divided by
-        // its training scale, so the sum, and the anomalies, do not depend on the units of the features.
-        var engine = Engine;
-        return engine.TensorAdd(engine.TensorDivideScalar(t2, scales[0]), engine.TensorDivideScalar(spe, scales[1])).ToVector();
-    }
-
-    // Hotelling's T^2 (squared Mahalanobis distance in the retained components) and SPE / Q (squared
-    // reconstruction error) of every row.
-    private (Tensor<T> T2, Tensor<T> Spe) Statistics(Matrix<T> X)
+    private Vector<T> Score(Matrix<T> X)
     {
         ValidateInput(X);
-
-        var engine = Engine;
-        var components = AnomalyTensorOps.ToTensor(FittedComponents);
-        var explained = FittedExplainedVariance.AsTensor();
-
-        // Center the points, project onto the components and reconstruct from the projection
-        var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), FittedMean.AsTensor());
-        var projected = engine.TensorMatMul(centered, engine.TensorTranspose(components));
-
-        // Only components whose eigenvalue is above the floor reconstruct the point: deviations along
-        // retained zero-variance directions stay in the residual instead of vanishing from both terms
-        int k = _fittedComponents;
-        var significant = engine.TensorGreaterThan(explained, NumOps.FromDouble(EigenvalueFloor));
-        var reconstructed = engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(projected, significant), components);
-        var spe = engine.ReduceSum(
-            engine.TensorSquare(engine.TensorSubtract(centered, reconstructed)), new[] { 1 }, false);
-
-        // T^2 over the eigenvalues above the floor
-        var inverse = engine.TensorWhere(significant,
-            engine.TensorReciprocal(engine.TensorWhere(significant, explained, Tensor<T>.CreateOnes(new[] { k }))),
-            Tensor<T>.CreateZeros(new[] { k }));
-        var t2 = engine.ReduceSum(
-            AnomalyTensorOps.MultiplyRow(engine.TensorSquare(projected), inverse), new[] { 1 }, false);
-        return (t2, spe);
-    }
-
-    // Median of the training values (even count: mean of the two middle values); their mean when the median is
-    // not positive; the fallback when both are 0.
-    private T Scale(Tensor<T> values, T fallback)
-    {
-        var engine = Engine;
-        int n = values.Length;
-        T median = AnomalyTensorOps.ColumnMedians(engine.Reshape(values, new[] { n, 1 })).ToVector()[0];
-        if (NumOps.GreaterThan(median, NumOps.Zero))
+        if (_mean is not { } mean || _scale is not { } scale || _axes is not { } axes || _weights is not { } weights)
         {
-            return median;
+            throw new InvalidOperationException("Model not properly fitted.");
         }
 
-        T mean = engine.TensorMean(values);
-        return NumOps.GreaterThan(mean, NumOps.Zero) ? mean : fallback;
-    }
+        if (X.Columns != mean.Length)
+        {
+            throw new ArgumentException(
+                $"Input has {X.Columns} features, but model was fitted with {mean.Length} features.", nameof(X));
+        }
 
-    private int DetermineComponents(Tensor<T> eigenvalues)
-    {
-        // Find number of components to explain variance threshold: the first count whose cumulative
-        // positive variance reaches the threshold fraction of the total positive variance
         var engine = Engine;
-        int count = eigenvalues.Length;
-        var positive = engine.TensorWhere(engine.TensorGreaterThan(eigenvalues, NumOps.Zero), eigenvalues,
-            Tensor<T>.CreateZeros(new[] { count }));
-        var cumulative = engine.TensorCumSum(positive, 0);
-        T totalVariance = engine.TensorSum(engine.TensorSlice(cumulative, new[] { count - 1 }, new[] { 1 }));
-        if (!NumOps.GreaterThan(totalVariance, NumOps.Zero))
+        var rows = AnomalyTensorOps.FromDoubles<double>(
+            AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), X.Rows, X.Columns);
+        var directions = AnomalyTensorOps.ToTensor(axes).Cast<double>();
+        // PyOD measures from the origin when it does not standardize
+        if (_projectionDistance || _standardize)
         {
-            return count;
+            rows = AnomalyTensorOps.DivideRow(
+                AnomalyTensorOps.SubtractRow(rows, mean.AsTensor().Cast<double>()), scale.AsTensor().Cast<double>());
         }
 
-        var reached = engine.ScalarMinusTensor(NumOps.One, engine.TensorLessThan(
-            engine.TensorDivideScalar(cumulative, totalVariance), NumOps.FromDouble(_varianceThreshold)));
-        if (!NumOps.GreaterThan(engine.TensorSum(reached), NumOps.Zero))
-        {
-            return count;
-        }
-
-        return AnomalyTensorOps.FirstArgMax(reached) + 1;
+        var terms = _projectionDistance
+            ? engine.TensorSquare(engine.TensorMatMul(rows, engine.TensorTranspose(directions)))
+            : AnomalyTensorOps.PairwiseDistances(rows, directions);
+        var sums = engine.ReduceSum(AnomalyTensorOps.DivideRow(terms, weights.AsTensor().Cast<double>()), new[] { 1 }, false);
+        return RowDistances.ToVector<T>(sums.ToArray());
     }
 }

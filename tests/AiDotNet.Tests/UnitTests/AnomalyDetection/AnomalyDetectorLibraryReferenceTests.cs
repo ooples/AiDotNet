@@ -519,6 +519,142 @@ public class AnomalyDetectorLibraryReferenceTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task DecompositionDetectors_RefuseWhatTheyCannotUse()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PCADetector<double>(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PCADetector<double>(2, 3));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KernelPCADetector<double>(kernel: KernelType.Laplacian));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KernelPCADetector<double>(kernel: KernelType.Precomputed));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KernelPCADetector<double>(gamma: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new KernelPCADetector<double>(degree: 0));
+        foreach (double share in new[] { 0.0, 1.1, double.NaN })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => new KernelPCADetector<double>(explainedVariance: share));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RobustPCADetector<double>(lambda: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RobustPCADetector<double>(tolerance: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BayesianDetector<double>(priorStrength: 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new BayesianDetector<double>(alpha: 1));
+
+        var (x, _) = Data<double>("plain");
+        var missing = x.Clone();
+        missing[3, 1] = double.NaN;
+        Assert.Throws<ArgumentException>(() => new PCADetector<double>(4).Fit(x));
+        Assert.Throws<ArgumentException>(() => new BayesianDetector<double>(priorDegreesOfFreedom: 4).Fit(x));
+        Assert.Throws<ArgumentException>(() => new BayesianDetector<double>(priorMean: new Vector<double>(new[] { 1.0, 2.0 })).Fit(x));
+        foreach (var values in new[] { new double[,] { { 1, 2, 0 }, { 2, 1, 0 }, { 0, 0, 1 } }, new double[,] { { 1, 0.5, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } })
+        {
+            Assert.Throws<ArgumentException>(() => new BayesianDetector<double>(priorCovariance: new Matrix<double>(values)).Fit(x));
+        }
+
+        foreach (var detector in new AnomalyDetectorBase<double>[]
+        {
+            new PCADetector<double>(), new KernelPCADetector<double>(), new RobustPCADetector<double>(), new BayesianDetector<double>(),
+        })
+        {
+            Assert.Throws<ArgumentException>(() => detector.Fit(missing));
+            detector.Fit(x);
+            Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(missing));
+            Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(Rows(new double[] { 1, 2 })));
+        }
+    }
+
+    /// <summary>One row, or rows that are all equal: a score where the method defines one, else an error that says why.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task DecompositionDetectors_OneRowAndEqualRows()
+    {
+        await Task.Yield();
+        var one = Rows(new[] { 1.0 }, new[] { 2.0 });
+        var equal = Rows(new[] { 1.0, 1, 1 }, new[] { 2.0, 2, 2 });
+        foreach (var x in new[] { one, equal })
+        {
+            Assert.Throws<ArgumentException>(() => new PCADetector<double>().Fit(x));
+            Assert.Contains("priorCovariance", Assert.Throws<InvalidOperationException>(() => new BayesianDetector<double>().Fit(x)).Message);
+            foreach (var detector in new AnomalyDetectorBase<double>[]
+            {
+                new KernelPCADetector<double>(), new RobustPCADetector<double>(),
+                new BayesianDetector<double>(priorCovariance: new Matrix<double>(new double[,] { { 1, 0 }, { 0, 1 } })),
+            })
+            {
+                detector.Fit(x);
+                var scores = detector.ScoreAnomalies(Rows(new[] { 1.0, 9 }, new[] { 2.0, -9 }));
+                Assert.True(scores[1] > scores[0], $"{detector.GetType().Name}: {scores[0]} and {scores[1]}");
+            }
+        }
+    }
+
+    /// <summary>A strong prior decides which row is the anomaly, which the data alone would answer the other way round.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Bayesian_PriorChangesRankingAndLabels()
+    {
+        await Task.Yield();
+        var (x, _) = Data<double>("plain");
+        var rows = Rows(new[] { 0.0, 6 }, new[] { 0.0, 6 }, new[] { 0.0, 6 });
+        var data = new BayesianDetector<double>();
+        var prior = new BayesianDetector<double>(1e4, 1e4, new Vector<double>(new[] { 6.0, 6, 6 }),
+            new Matrix<double>(new double[,] { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }));
+        data.Fit(x);
+        prior.Fit(x);
+        Assert.Equal(new[] { 1.0, -1.0 }, data.Predict(rows).ToArray());
+        Assert.Equal(new[] { -1.0, 1.0 }, prior.Predict(rows).ToArray());
+    }
+
+    /// <summary>More of the variance needs more axes, and all of it leaves the training rows nothing but rounding.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task KernelPca_ExplainedVarianceSetsTheNumberOfAxes()
+    {
+        await Task.Yield();
+        var (x, query) = Data<double>("plain");
+        double[] Scores(KernelPCADetector<double> detector, Matrix<double> rows)
+        {
+            detector.Fit(x);
+            return detector.ScoreAnomalies(rows).ToArray();
+        }
+
+        double[] sums = new[] { 0.5, 0.8, 0.95, 1.0 }.Select(v => Scores(new KernelPCADetector<double>(explainedVariance: v), x).Sum()).ToArray();
+        Assert.True(sums[0] > sums[1] && sums[1] > sums[2] && sums[2] > sums[3], string.Join(", ", sums));
+        Assert.All(Scores(new KernelPCADetector<double>(explainedVariance: 1), x), v => Assert.InRange(v, -1e-8, 1e-8));
+        Assert.Equal(Scores(new KernelPCADetector<double>(x.Rows), query), Scores(new KernelPCADetector<double>(explainedVariance: 1), query));
+
+        // The share in effect: the one asked for, or what the given number of axes turned out to explain
+        Assert.Equal(0.95, new KernelPCADetector<double>().ExplainedVariance);
+        Assert.Equal(0.8, new KernelPCADetector<double>(explainedVariance: 0.8).ExplainedVariance);
+        var two = new KernelPCADetector<double>(2);
+        Assert.True(double.IsNaN(two.ExplainedVariance));
+        Scores(two, query);
+        var (values, _) = AnomalyTensorOps.SymmetricEigenDescending(CenteredKernel(x));
+        double[] variances = values.ToArray();
+        Assert.Equal((variances[0] + variances[1]) / variances.Sum(), two.ExplainedVariance, 1e-12);
+
+        // The default takes the fewest axes that reach 95%
+        double running = 0;
+        int needed = variances.TakeWhile(v => (running += v) < 0.95 * variances.Sum()).Count() + 1;
+        Assert.Equal(Scores(new KernelPCADetector<double>(needed), query), Scores(new KernelPCADetector<double>(), query));
+
+        string message = Assert.Throws<ArgumentException>(() => new KernelPCADetector<double>(2, explainedVariance: 0.95)).Message;
+        Assert.Contains("nComponents", message);
+        Assert.Contains("explainedVariance", message);
+    }
+
+    // The RBF kernel with gamma = 1 / columns, centred in its feature space
+    private static Tensor<double> CenteredKernel(Matrix<double> x)
+    {
+        int n = x.Rows;
+        var kernel = new double[n * n];
+        for (int i = 0; i < n * n; i++)
+        {
+            double squared = Enumerable.Range(0, x.Columns).Sum(j => Math.Pow(x[i / n, j] - x[i % n, j], 2));
+            kernel[i] = Math.Exp(-squared / x.Columns);
+        }
+
+        var means = Enumerable.Range(0, n).Select(i => kernel.Skip(i * n).Take(n).Average()).ToArray();
+        var centered = kernel.Select((k, i) => k - means[i / n] - means[i % n] + means.Average()).ToArray();
+        return Tensor<double>.FromVector(Vector<double>.Wrap(centered), new[] { n, n });
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task ClusterDetectors_RefuseOptionsOutOfRange()
     {
         await Task.Yield();
@@ -614,7 +750,20 @@ public class AnomalyDetectorLibraryReferenceTests
         {
             Assert.Equal(scores, copy.ScoreAnomalies(query).ToArray());
             Assert.Equal(labels, copy.Predict(query).ToArray());
-            Assert.Equal(trainingScores, (copy.TrainingScores ?? throw new InvalidOperationException()).ToArray());
+            Assert.Equal(detector.Threshold, copy.Threshold);
+        }
+
+        Assert.Equal(trainingScores, (((AnomalyDetectorBase<double>)detector.DeepCopy()).TrainingScores
+            ?? throw new InvalidOperationException()).ToArray());
+        // A saved file may leave out the scores of the training rows; the loaded detector then says so
+        var error = Record.Exception(() => restored.TrainingScores);
+        if (error is null)
+        {
+            Assert.Equal(trainingScores, (restored.TrainingScores ?? throw new InvalidOperationException()).ToArray());
+        }
+        else
+        {
+            Assert.Contains("IncludeTrainingData", Assert.IsType<InvalidOperationException>(error).Message);
         }
     }
 
@@ -667,6 +816,10 @@ public class AnomalyDetectorLibraryReferenceTests
         ["LDCOFDetector"] = () => new LDCOFDetector<double>(new LDCOFDetectorOptions { NumClusters = 4, Alpha = 0.8, Beta = 3, NInit = 2 }),
         ["DBSCANDetector"] = () => new DBSCANDetector<double>(1.5, 4),
         ["HDBSCANDetector"] = () => new HDBSCANDetector<double>(6, 3, metric: DistanceMetricType.Manhattan, alpha: 1.5),
+        ["PCADetector"] = () => new PCADetector<double>(3, 2, standardize: false, projectionDistance: false),
+        ["KernelPCADetector"] = () => new KernelPCADetector<double>(null, KernelType.Polynomial, 0.2, degree: 2, coef0: 0.5, explainedVariance: 0.8),
+        ["RobustPCADetector"] = () => new RobustPCADetector<double>(0.2, 200, 1e-6),
+        ["BayesianDetector"] = () => PriorDetector<double>(3),
         ["COPODDetector"] = () => new COPODDetector<double>(),
         ["ECODDetector"] = () => new ECODDetector<double>(),
         ["ZScoreDetector"] = () => new ZScoreDetector<double>(2.5),
@@ -736,6 +889,20 @@ public class AnomalyDetectorLibraryReferenceTests
             // min_samples / alpha, 0 for the default
             "HDBSCANDetector" => new HDBSCANDetector<T>(k, option.StartsWith("0/", StringComparison.Ordinal) ? null : option[0] - '0',
                 metric: metric, alpha: double.Parse(option.Substring(2), CultureInfo.InvariantCulture)),
+            "PCADetector" => new PCADetector<T>(nSelectedComponents: k > 0 ? k : null, weighted: !option.EndsWith("unweighted", StringComparison.Ordinal),
+                standardize: !option.EndsWith("raw", StringComparison.Ordinal),
+                projectionDistance: option.StartsWith("paper", StringComparison.Ordinal)),
+            "KernelPCADetector" => option == "options"
+                ? new KernelPCADetector<T>(k, KernelType.Polynomial, 0.2, degree: 2, coef0: 0.5)
+                : new KernelPCADetector<T>(k > 0 ? k : null, (KernelType)Enum.Parse(typeof(KernelType), option)),
+            "RobustPCADetector" => new RobustPCADetector<T>(
+                option == "default" ? null : double.Parse(option, CultureInfo.InvariantCulture), 20000, 1e-12),
+            "BayesianDetector" => option switch
+            {
+                "default" => new BayesianDetector<T>(),
+                "share" => new BayesianDetector<T>(contamination: 0.1),
+                _ => PriorDetector<T>(train.Columns),
+            },
             "COPODDetector" => new COPODDetector<T>(),
             "ECODDetector" => new ECODDetector<T>(),
             "HBOSDetector" => new HBOSDetector<T>(option == "auto" ? null : int.Parse(option)),
@@ -756,6 +923,15 @@ public class AnomalyDetectorLibraryReferenceTests
         };
         detector.Fit(train);
         return detector;
+    }
+
+    // The prior of the fixture's "prior" cases: mean 0.5, covariance I + 0.5, columns + 10.5 degrees of freedom
+    private static BayesianDetector<T> PriorDetector<T>(int columns)
+    {
+        var mean = ToMatrix<T>(Enumerable.Repeat(0.5, columns).ToArray(), columns).GetRow(0);
+        var covariance = ToMatrix<T>(Enumerable.Range(0, columns * columns)
+            .Select(i => i / columns == i % columns ? 1.5 : 0.5).ToArray(), columns);
+        return new BayesianDetector<T>(5, columns + 10.5, mean, covariance, 0.01);
     }
 
     private static (Matrix<T> Train, Matrix<T> Query) Data<T>(string name)
