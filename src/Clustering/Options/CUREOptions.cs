@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -31,7 +33,7 @@ public class CUREOptions<T> : ClusteringOptions<T>
     /// Gets or sets the number of representative points per cluster.
     /// </summary>
     /// <value>
-    /// Number of representatives. Default is 5.
+    /// Number of representatives. Default is 10.
     /// More representatives = better capture of cluster shape but slower.
     /// </value>
     /// <remarks>
@@ -40,7 +42,8 @@ public class CUREOptions<T> : ClusteringOptions<T>
     /// capture complex shapes but increase computation time.
     /// </para>
     /// </remarks>
-    public int NumRepresentatives { get; set; } = 5;
+    [PaperDefault(10, Source = "Guha, Rastogi and Shim 1998, table 1: c")]
+    public int NumRepresentatives { get; set; } = 10;
 
     /// <summary>
     /// Gets or sets the shrink factor for representative points.
@@ -57,6 +60,7 @@ public class CUREOptions<T> : ClusteringOptions<T>
     /// - Too high: Loses cluster shape information
     /// </para>
     /// </remarks>
+    [PaperDefault(0.3, Source = "Guha, Rastogi and Shim 1998, table 1: shrink factor")]
     public double ShrinkFactor { get; set; } = 0.3;
 
     /// <summary>
@@ -64,27 +68,59 @@ public class CUREOptions<T> : ClusteringOptions<T>
     /// </summary>
     /// <value>
     /// Fraction of data to sample. Default is 1.0 (use all data).
-    /// For very large datasets, try 0.1-0.5.
+    /// The other rows join the cluster of their nearest representative. The paper samples about 2.5% of very large datasets.
     /// </value>
     public double SampleFraction { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets whether to use random partitioning.
+    /// Gets or sets whether to cluster random parts of the data first and then their partial clusters together.
     /// </summary>
-    /// <value>
-    /// When true, randomly partition data before clustering. Default is false.
-    /// </value>
+    /// <value>Default is false, which is one part.</value>
     /// <remarks>
-    /// <para>
-    /// Random partitioning can speed up clustering of large datasets
-    /// by processing partitions independently, then merging.
-    /// </para>
+    /// This is faster for large datasets, and the parts are clustered in parallel. The result can differ from the one
+    /// without partitions.
     /// </remarks>
+    [PaperDefault(false, Source = "Guha, Rastogi and Shim 1998, table 1: p = 1")]
     public bool UsePartitioning { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the number of partitions for parallel processing.
+    /// Gets or sets the number of parts when <see cref="UsePartitioning"/> is on.
     /// </summary>
     /// <value>Number of partitions. Default is 4.</value>
     public int NumPartitions { get; set; } = 4;
+
+    /// <summary>
+    /// Gets or sets how far each part is clustered before the parts are joined, or before the first outliers are removed.
+    /// </summary>
+    /// <value>
+    /// Default is 3: merging stops at a third of the rows. Has no effect without <see cref="UsePartitioning"/> and
+    /// <see cref="RemoveOutliers"/>.
+    /// </value>
+    [PaperDefault(3.0, Source = "Guha, Rastogi and Shim 1998, section 5: q")]
+    public double PartitionReduction { get; set; } = 3;
+
+    /// <summary>
+    /// Gets or sets whether outliers are left out while merging.
+    /// </summary>
+    /// <value>Default is true.</value>
+    /// <remarks>
+    /// <para>
+    /// Rows still alone after the first step (see <see cref="PartitionReduction"/>) are removed, and later groups of up to
+    /// <see cref="MaxOutlierGroupSize"/> rows, when twice the wanted number of clusters is left. Removed rows shape no
+    /// cluster, but still get a label, never -1: that of the cluster with the nearest representative point. Predict labels
+    /// new rows by the same rule. The training notices of the build say how many rows were removed.
+    /// </para>
+    /// <para><b>For Beginners:</b> This keeps a few odd rows from becoming clusters of their own. Turn it off if very small
+    /// groups matter to you.
+    /// </para>
+    /// </remarks>
+    [PaperDefault(true, Source = "Guha, Rastogi and Shim 1998, section 5: outliers are removed in two steps")]
+    public bool RemoveOutliers { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the largest group of rows that counts as outliers close to the end of the merging.
+    /// </summary>
+    /// <value>Default is 5. Only used with <see cref="RemoveOutliers"/>.</value>
+    [PaperDefault(5, Source = "Guha, Rastogi and Shim 1998, section 5: clusters containing as many as 5 points")]
+    public int MaxOutlierGroupSize { get; set; } = 5;
 }

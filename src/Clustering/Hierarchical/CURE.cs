@@ -26,6 +26,7 @@ namespace AiDotNet.Clustering.Hierarchical;
 /// 3. Shrink representatives toward cluster center
 /// 4. Find and merge the two clusters with closest representatives
 /// 5. Repeat until desired number of clusters is reached
+/// 6. On the way, leave out rows that stay alone or in very small groups (<see cref="CUREOptions{T}.RemoveOutliers"/>)
 /// </para>
 /// <para><b>For Beginners:</b> CURE finds clusters that aren't round:
 ///
@@ -65,33 +66,34 @@ namespace AiDotNet.Clustering.Hierarchical;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("CURE: An Efficient Clustering Algorithm for Large Databases", "https://doi.org/10.1145/276304.276312", Year = 1998, Authors = "Sudipto Guha, Rajeev Rastogi, Kyuseok Shim")]
-public partial class CURE<T> : ClusteringBase<T>
+public partial class CURE<T> : ClusteringBase<T>, ITrainingNoticeSource
 {
     private readonly CUREOptions<T> _options;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly IDistanceMetric<T> _distanceMetric;
-    private Random _random;
-    private List<CureCluster>? _clusters;
+    private Matrix<T>? _representatives;
+    private int[]? _owners; // the cluster of each representative
+    private int _removedRows;
 
     /// <summary>
     /// Initializes a new CURE instance.
     /// </summary>
     /// <param name="options">The CURE configuration options.</param>
     public CURE(CUREOptions<T>? options = null)
-        : base(options ?? new CUREOptions<T>())
+        : base(options ??= new CUREOptions<T>())
     {
-        // Use the options passed to base constructor to avoid double instantiation
-        _options = (CUREOptions<T>)Options;
-        _distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSeededRandom(42);
+        _options = options;
         NumClusters = _options.NumClusters;
     }
 
-    /// <inheritdoc />
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices => _removedRows == 0
+        ? Array.Empty<string>()
+        : new[]
+        {
+            $"CURE removed {_removedRows} {(_removedRows == 1 ? "row" : "rows")} as outliers while merging. They have the label of " +
+            "the nearest cluster. Set RemoveOutliers to false to keep every row in the merging."
+        };
 
     /// <inheritdoc />
     public override bool SupportsParameterInitialization => false;
@@ -108,134 +110,133 @@ public partial class CURE<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        ValidateInputData(x);
-
-        int n = x.Rows;
-        int d = x.Columns;
+        int n = x.Rows, d = x.Columns;
+        ValidateFit(n, d);
+        var rows = HostDoubles.Of(x);
+        HostDoubles.RequireFinite(rows, "Input data contains NaN or Infinity values.");
         NumFeatures = d;
         RetainLabelledTrainingRows(x);
 
-        // Sample data if needed
-        Matrix<T> data;
-        int[] sampleIndices;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
+        var merger = new CureMerger(rows, d, _options.NumRepresentatives, _options.ShrinkFactor, RowDistances.Between(_options.DistanceMetric, d));
+        var sample = Sample(n, random);
+        var clusters = Cluster(merger, sample);
+        _removedRows = sample.Length - clusters.Sum(cluster => cluster.Rows.Length);
 
-        if (_options.SampleFraction < 1.0 && n > 100)
-        {
-            int sampleSize = Math.Max(_options.NumClusters, (int)(n * _options.SampleFraction));
-            sampleIndices = Enumerable.Range(0, n).OrderBy(_ => _random.Next()).Take(sampleSize).ToArray();
-            data = ExtractSubMatrix(x, sampleIndices);
-        }
-        else
-        {
-            sampleIndices = Enumerable.Range(0, n).ToArray();
-            data = x;
-        }
+        // Clusters are numbered by their first row.
+        clusters = clusters.OrderBy(cluster => cluster.Rows.Min()).ToList();
+        NumClusters = clusters.Count;
+        _owners = clusters.SelectMany((cluster, index) => Enumerable.Repeat(index, cluster.Representatives.Length / d)).ToArray();
+        _representatives = HostDoubles.ToMatrix<T>(
+            clusters.SelectMany(cluster => cluster.Representatives).ToArray(), _owners.Length, d);
 
-        int sampleN = data.Rows;
-
-        // Validate NumClusters is within valid range
-        if (_options.NumClusters < 1 || _options.NumClusters > sampleN)
+        var labels = Enumerable.Repeat(-1, n).ToArray();
+        for (int cluster = 0; cluster < clusters.Count; cluster++)
         {
-            throw new ArgumentException(
-                $"NumClusters must be between 1 and {sampleN} (number of data points), got {_options.NumClusters}.");
+            foreach (int row in clusters[cluster].Rows) labels[row] = cluster;
         }
 
-        // Initialize: each point is its own cluster
-        _clusters = new List<CureCluster>();
-        for (int i = 0; i < sampleN; i++)
+        // Rows outside the sample, and removed outliers, join the cluster of their nearest representative.
+        var rest = Enumerable.Range(0, n).Where(row => labels[row] < 0).ToArray();
+        if (rest.Length > 0)
         {
-            _clusters.Add(new CureCluster
-            {
-                Points = new List<int> { i },
-                Center = data.GetRow(i),
-                Representatives = data.GetSubMatrix(i, 0, 1, d)
-            });
-        }
-
-        // Pairwise cluster distances (minimum representative distance), kept in cluster-list order
-        var clusterDist = _distanceMetric.ComputePairwise(data);
-
-        // Agglomerative clustering with cached distances
-        while (_clusters.Count > _options.NumClusters)
-        {
-            // Find closest pair (first in list order on ties)
-            var (bestI, bestJ) = FindClosestClusters(clusterDist);
-
-            if (bestI < 0 || bestJ < 0) break;
-
-            // Merge
-            var mergedCluster = MergeClusters(_clusters[bestI], _clusters[bestJ], data);
-
-            // Remove old clusters (higher index first)
-            int hi = Math.Max(bestI, bestJ), lo = Math.Min(bestI, bestJ);
-            _clusters.RemoveAt(hi);
-            _clusters.RemoveAt(lo);
-
-            // Distances between the remaining clusters are unchanged; only the merged cluster needs new ones
-            var remaining = Enumerable.Range(0, clusterDist.Rows).Where(i => i != lo && i != hi).ToArray();
-            var toMerged = DistancesToCluster(mergedCluster, _clusters);
-            _clusters.Add(mergedCluster);
-            clusterDist = AppendCluster(clusterDist, remaining, toMerged);
-        }
-
-        NumClusters = _clusters.Count;
-
-        // Assign labels to all original points
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            labels[i] = -1;
-        }
-
-        // Assign sampled points based on their cluster
-        for (int clusterIdx = 0; clusterIdx < _clusters.Count; clusterIdx++)
-        {
-            foreach (int sampleIdx in _clusters[clusterIdx].Points)
-            {
-                labels[sampleIndices[sampleIdx]] = clusterIdx;
-            }
-        }
-
-        // Assign non-sampled points to nearest cluster
-        if (sampleIndices.Length < n)
-        {
-            var sampledSet = new HashSet<int>(sampleIndices);
-            var unsampled = Enumerable.Range(0, n).Where(i => !sampledSet.Contains(i)).ToArray();
-            var nearest = FindNearestClusters(ExtractSubMatrix(x, unsampled));
-            for (int u = 0; u < unsampled.Length; u++)
-            {
-                labels[unsampled[u]] = nearest[u];
-            }
+            var nearest = NearestClusters(ClusteringTensorOps.SelectRows(x, rest));
+            for (int i = 0; i < rest.Length; i++) labels[rest[i]] = nearest[i];
         }
 
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
-
-        // Compute cluster centers
-        ComputeClusterCenters(x);
-
-        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
         IsTrained = true;
     }
 
-    /// <summary>
-    /// Distances in list order after removing two clusters and appending a new one: the rows/columns
-    /// <paramref name="remaining"/> are kept and the new cluster's distances become the last row and column.
-    /// </summary>
-    private Matrix<T> AppendCluster(Matrix<T> clusterDist, int[] remaining, Vector<T> toNew)
+    private void ValidateFit(int n, int d)
     {
-        int k = remaining.Length;
-        var result = new Matrix<T>(k + 1, k + 1);
-        if (k > 0)
+        if (n == 0 || d == 0) throw new ArgumentException("CURE needs at least one row and one column.");
+        if (_options.NumClusters < 1 || _options.NumClusters > n)
         {
-            var kept = ClusteringTensorOps.SelectColumns(
-                Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(clusterDist, remaining)), remaining).ToMatrix();
-            result.SetSubMatrix(0, 0, kept);
+            throw new ArgumentException(
+                $"NumClusters must be between 1 and the number of rows ({n}), not {_options.NumClusters}.");
         }
 
-        var edge = Vector<T>.Concatenate(new[] { toNew, Engine.Fill(1, NumOps.MaxValue) });
-        Engine.SetRow(result, k, edge);
-        Engine.SetColumn(result, k, edge);
-        return result;
+        if (_options.NumRepresentatives < 1)
+        {
+            throw new ArgumentException($"NumRepresentatives must be at least 1, not {_options.NumRepresentatives}.");
+        }
+
+        if (!(_options.ShrinkFactor >= 0 && _options.ShrinkFactor <= 1))
+        {
+            throw new ArgumentException($"ShrinkFactor must be between 0 and 1, not {_options.ShrinkFactor}.");
+        }
+
+        if (!(_options.SampleFraction > 0 && _options.SampleFraction <= 1))
+        {
+            throw new ArgumentException($"SampleFraction must be above 0 and at most 1, not {_options.SampleFraction}.");
+        }
+
+        if (_options.UsePartitioning && _options.NumPartitions < 1)
+        {
+            throw new ArgumentException($"NumPartitions must be at least 1, not {_options.NumPartitions}.");
+        }
+
+        if (!(_options.PartitionReduction > 1))
+        {
+            throw new ArgumentException($"PartitionReduction must be above 1, not {_options.PartitionReduction}.");
+        }
+
+        if (_options.RemoveOutliers && _options.MaxOutlierGroupSize < 1)
+        {
+            throw new ArgumentException($"MaxOutlierGroupSize must be at least 1, not {_options.MaxOutlierGroupSize}.");
+        }
+    }
+
+    // The rows to cluster, in random order if there is something to draw or to divide.
+    private int[] Sample(int n, Random random)
+    {
+        var rows = Enumerable.Range(0, n).ToArray();
+        if (_options.SampleFraction >= 1 && !_options.UsePartitioning) return rows;
+        for (int i = n - 1; i > 0; i--)
+        {
+            int other = random.Next(i + 1);
+            (rows[i], rows[other]) = (rows[other], rows[i]);
+        }
+
+        int size = Math.Min(n, Math.Max(_options.NumClusters, (int)Math.Round(n * _options.SampleFraction)));
+        return rows.Take(size).ToArray();
+    }
+
+    // Sections 4.2, 4.4 and 5 of the paper: each part of the sample is clustered down to a fraction of its rows, then all
+    // the partial clusters together. Outliers are single rows after the first step and small groups close to the end.
+    private List<CureMerger.Cluster> Cluster(CureMerger merger, int[] sample)
+    {
+        int wanted = _options.NumClusters;
+        int parts = _options.UsePartitioning ? Math.Min(_options.NumPartitions, sample.Length) : 1;
+        bool partial = parts > 1 || _options.RemoveOutliers;
+        var found = new List<CureMerger.Cluster>[parts];
+        Parallel.For(0, parts, part =>
+        {
+            int from = (int)((long)part * sample.Length / parts), to = (int)((long)(part + 1) * sample.Length / parts);
+            var clusters = merger.Singles(sample.Skip(from).Take(to - from));
+            if (partial)
+            {
+                // The parts together must keep at least as many clusters as wanted.
+                int least = (wanted + parts - 1) / parts;
+                merger.Merge(clusters, Math.Max(least, (int)Math.Ceiling((to - from) / _options.PartitionReduction)));
+                if (_options.RemoveOutliers) merger.RemoveSmall(clusters, 1, least);
+            }
+
+            found[part] = clusters;
+        });
+
+        var all = found.SelectMany(clusters => clusters).ToList();
+        if (_options.RemoveOutliers)
+        {
+            merger.Merge(all, 2 * wanted);
+            merger.RemoveSmall(all, _options.MaxOutlierGroupSize, wanted);
+        }
+
+        merger.Merge(all, wanted);
+        return all;
     }
 
     /// <inheritdoc />
@@ -243,215 +244,25 @@ public partial class CURE<T> : ClusteringBase<T>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
-        ValidatePredictInput(x);
-
-        int n = x.Rows;
-
-        if (_clusters is null || _clusters.Count == 0)
-        {
-            var unassigned = new Vector<T>(n);
-            return n == 0 ? unassigned : Engine.TensorFullLike(unassigned.AsTensor(), NumOps.FromDouble(-1)).ToVector();
-        }
-
-        // Training rows keep the clusters the agglomeration put them in; any other row joins the cluster of its
-        // nearest representative point
-        return PredictKeepingTrainingLabels(x, FindNearestClusters);
-    }
-
-    private (int, int) FindClosestClusters(Matrix<T> clusterDist)
-    {
-        // Pairs (i < j) in row-major order; the first strictly smallest distance below MaxValue wins
-        int k = clusterDist.Rows;
-        if (k < 2)
-        {
-            return (-1, -1);
-        }
-
-        var dist = Tensor<T>.FromMatrix(clusterDist);
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(dist), 1);
-        var candidates = Engine.Reshape(Engine.TensorWhere(upper, dist, Engine.TensorFullLike(dist, NumOps.MaxValue)), new[] { k * k }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(candidates);
-        return NumOps.LessThan(candidates[best], NumOps.MaxValue) ? (best / k, best % k) : (-1, -1);
-    }
-
-    /// <summary>Stacks the representatives of the clusters and records the owning cluster of every row.</summary>
-    private static Matrix<T> StackRepresentatives(List<CureCluster> clusters, int d, out int[] owners)
-    {
-        var ownerList = new List<int>();
-        var blocks = new List<Matrix<T>>();
-        for (int c = 0; c < clusters.Count; c++)
-        {
-            var reps = clusters[c].Representatives;
-            blocks.Add(reps);
-            ownerList.AddRange(Enumerable.Repeat(c, reps.Rows));
-        }
-
-        owners = ownerList.ToArray();
-        var stacked = new Matrix<T>(owners.Length, d);
-        int row = 0;
-        foreach (var block in blocks)
-        {
-            if (block.Rows > 0)
-            {
-                stacked.SetSubMatrix(row, 0, block);
-                row += block.Rows;
-            }
-        }
-
-        return stacked;
-    }
-
-    /// <summary>
-    /// Minimum representative distance from <paramref name="cluster"/> to each of <paramref name="others"/>
-    /// (MaxValue when either side has no representatives).
-    /// </summary>
-    private Vector<T> DistancesToCluster(CureCluster cluster, List<CureCluster> others)
-    {
-        int k = others.Count;
-        int d = cluster.Representatives.Columns;
-        var stacked = StackRepresentatives(others, d, out var owners);
-        if (k == 0 || owners.Length == 0 || cluster.Representatives.Rows == 0)
-        {
-            return k == 0 ? new Vector<T>(0) : Engine.Fill(k, NumOps.MaxValue);
-        }
-
-        // Closest representative of the cluster for every stacked representative, then the minimum per owner
-        var pairwise = Tensor<T>.FromMatrix(_distanceMetric.ComputePairwise(cluster.Representatives, stacked));
-        var closest = Engine.TensorAmin(pairwise, new[] { 0 });
-        var ownership = Engine.TensorTranspose(ClusteringTensorOps.OneHotMask(ClusteringTensorOps.FromIntArray<T>(owners), k));
-        var perOwner = Engine.TensorWhere(
-            ownership,
-            Engine.TensorBroadcastTo(Engine.Reshape(closest, new[] { 1, owners.Length }), new[] { k, owners.Length }),
-            Engine.TensorFullLike(ownership, NumOps.MaxValue));
-        return Engine.TensorAmin(perOwner, new[] { 1 }).ToVector();
-    }
-
-    private CureCluster MergeClusters(CureCluster c1, CureCluster c2, Matrix<T> data)
-    {
-        int d = data.Columns;
-
-        // Combine points
-        var mergedPoints = new List<int>(c1.Points);
-        mergedPoints.AddRange(c2.Points);
-
-        // Compute new center
-        var members = ExtractSubMatrix(data, mergedPoints.ToArray());
-        var center = ClusteringTensorOps.ColumnMeans(members);
-
-        // Select representatives using farthest-point heuristic
-        var representatives = SelectRepresentatives(members, center);
-
-        // Shrink representatives toward center: rep + s (center - rep)
-        if (representatives.Rows > 0)
-        {
-            T shrinkFactor = NumOps.FromDouble(_options.ShrinkFactor);
-            var reps = Tensor<T>.FromMatrix(representatives);
-            var toCenter = Engine.TensorSubtract(ClusteringTensorOps.TileRow(center, representatives.Rows), reps);
-            representatives = Engine.TensorAdd(reps, Engine.TensorMultiplyScalar(toCenter, shrinkFactor)).ToMatrix();
-        }
-
-        return new CureCluster
-        {
-            Points = mergedPoints,
-            Center = center,
-            Representatives = representatives
-        };
-    }
-
-    private Matrix<T> SelectRepresentatives(Matrix<T> members, Vector<T> center)
-    {
-        int m = members.Rows;
-        int numReps = Math.Min(_options.NumRepresentatives, m);
-        if (numReps <= 0)
-        {
-            return new Matrix<T>(0, members.Columns);
-        }
-
-        // Start with point farthest from center (first on ties)
-        var chosen = new List<int> { ClusteringTensorOps.ArgMax(ClusteringTensorOps.DistancesToPoint(_distanceMetric, members, center)) };
-
-        // Add more representatives using farthest-point heuristic: the point farthest from its nearest
-        // representative, skipping points that coincide (closer than 1e-10) with a representative
-        T epsilon = NumericTolerance.Of<T>(1e-10);
-        var minToReps = ClusteringTensorOps.DistancesToPoint(_distanceMetric, members, members.GetRow(chosen[0])).AsTensor();
-        var isRep = Engine.TensorLessThan(minToReps, epsilon);
-        T minusOne = NumOps.Negate(NumOps.One);
-        while (chosen.Count < numReps)
-        {
-            var candidates = Engine.TensorWhere(isRep, Engine.TensorFullLike(minToReps, minusOne), minToReps).ToVector();
-            int next = ClusteringTensorOps.ArgMax(candidates);
-            if (!IsCandidate(candidates, next))
-            {
-                break; // No more points to add
-            }
-
-            chosen.Add(next);
-            var toNext = ClusteringTensorOps.DistancesToPoint(_distanceMetric, members, members.GetRow(next)).AsTensor();
-            minToReps = Engine.TensorMin(minToReps, toNext);
-            isRep = Engine.TensorMax(isRep, Engine.TensorLessThan(toNext, epsilon));
-        }
-
-        return ClusteringTensorOps.SelectRows(members, chosen.ToArray());
-    }
-
-    /// <summary>True when the selected entry is a real candidate (non-representatives are marked by a distance above -1).</summary>
-    private bool IsCandidate(Vector<T> candidates, int index) => NumOps.GreaterThan(candidates[index], NumOps.Negate(NumOps.One));
-
-    private int[] FindNearestClusters(Matrix<T> points)
-    {
-        // Cluster owning the closest representative (first in cluster/representative order); 0 when there is none
-        var clusters = _clusters ?? throw new InvalidOperationException("CURE: Clusters not initialized.");
-        var stacked = StackRepresentatives(clusters, points.Columns, out var owners);
-        var nearest = new int[points.Rows];
-        if (owners.Length == 0 || points.Rows == 0)
-        {
-            return nearest;
-        }
-
-        var closestRep = ClusteringTensorOps.ArgMinRows(_distanceMetric.ComputePairwise(points, stacked));
-        for (int i = 0; i < nearest.Length; i++)
-        {
-            nearest[i] = owners[closestRep[i]];
-        }
-
-        return nearest;
-    }
-
-    private void ComputeClusterCenters(Matrix<T> x)
-    {
-        if (NumClusters == 0)
-        {
-            ClusterCenters = null;
-            return;
-        }
-
-        // Mean of each cluster's members (unassigned points are ignored; empty clusters stay at zero)
-        var labels = Labels ?? throw new InvalidOperationException("Labels have not been computed.");
-        ClusterCenters = ClusteringTensorOps.ClusterMeans(x, labels, NumClusters, out _);
-    }
-
-    private Matrix<T> ExtractSubMatrix(Matrix<T> data, int[] indices) => ClusteringTensorOps.SelectRows(data, indices);
-
-    private void ValidateInputData(Matrix<T> x)
-    {
-        if (x.Rows == 0 || x.Columns == 0)
-        {
-            throw new ArgumentException("Input data cannot be empty.");
-        }
-    }
-
-    private void ValidatePredictInput(Matrix<T> x)
-    {
         if (x.Columns != NumFeatures)
         {
             throw new ArgumentException($"Expected {NumFeatures} features, got {x.Columns}.");
         }
+
+        // Training rows keep the clusters the merging put them in; any other row joins the cluster of its nearest
+        // representative point
+        return PredictKeepingTrainingLabels(x, NearestClusters);
     }
 
-    private class CureCluster
+    private int[] NearestClusters(Matrix<T> points)
     {
-        public List<int> Points { get; set; } = new List<int>();
-        public Vector<T> Center { get; set; } = new Vector<T>(0);
-        public Matrix<T> Representatives { get; set; } = new Matrix<T>(0, 0);
+        if (_representatives is not { } representatives || _owners is not { } owners)
+        {
+            throw new InvalidOperationException("The model has no representative points. Train it first.");
+        }
+
+        var nearest = ClusteringTensorOps.NearestCenters(
+            _options.DistanceMetric ?? new EuclideanDistance<T>(), points, representatives);
+        return nearest.Select(representative => owners[representative]).ToArray();
     }
 }

@@ -18,5 +18,5 @@ public class CURETests : ClusteringModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(
         ClusteringReferenceCase reference, int seed)
-        => new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3 });
+        => new CURE<double>(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3, RemoveOutliers = false });
 }

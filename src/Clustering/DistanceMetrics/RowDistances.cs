@@ -88,6 +88,32 @@ internal static class RowDistances
     }
 
     /// <summary>
+    /// The distance between two points of <paramref name="columns"/> values, each given by an array and its start there.
+    /// </summary>
+    public static Func<double[], int, double[], int, double> Between<T>(IDistanceMetric<T>? metric, int columns)
+    {
+        if (metric is null or EuclideanDistance<T>)
+        {
+            return (a, i, b, j) =>
+            {
+                double sum = 0;
+                for (int c = 0; c < columns; c++)
+                {
+                    double difference = a[i + c] - b[j + c];
+                    sum += difference * difference;
+                }
+
+                return Math.Sqrt(sum);
+            };
+        }
+
+        Vector<T> Point(double[] values, int start)
+            => HostDoubles.ToVector<T>(new ArraySegment<double>(values, start, columns).ToArray());
+        var ops = MathHelper.GetNumericOperations<T>();
+        return (a, i, b, j) => ops.ToDouble(metric.Compute(Point(a, i), Point(b, j)));
+    }
+
+    /// <summary>
     /// Finds the nearest other rows of each row, nearest first. Of equal distances, the first row counts as nearer.
     /// </summary>
     /// <param name="distances">Fills its second argument with the distances from the row in its first argument.</param>
