@@ -78,6 +78,68 @@ public class AnomalyDetectorReferenceTests
         for (int i = 0; i < x.Rows; i++) Assert.Equal(centeredScores[i], shiftedScores[i], 1e-8);
     }
 
+    /// <summary>The notice appears without centring when the smaller side is below ln(larger side)^2.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(40, 3, false, true)]
+    [InlineData(40, 3, true, false)]
+    [InlineData(40, 13, false, true)] // ln(40)^2 = 13.6
+    [InlineData(40, 14, false, false)]
+    [InlineData(13, 40, false, true)]
+    [InlineData(100, 40, false, false)]
+    public async System.Threading.Tasks.Task RobustPCA_NoticesDataTooSmallForThePaper(int rows, int columns, bool center, bool expected)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var random = new ReferenceLcg(5);
+        var x = new Matrix<double>(rows, columns);
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) x[i, j] = random.Normal();
+        }
+
+        var detector = new RobustPCADetector<double>(center: center);
+        AiDotNet.Interfaces.ITrainingNoticeSource source = detector;
+        Assert.Empty(source.TrainingNotices);
+        detector.Fit(x);
+        Assert.Equal(expected, source.TrainingNotices.Count == 1);
+        if (expected) Assert.Contains("center: true", source.TrainingNotices[0]);
+
+        var loaded = new RobustPCADetector<double>(center: center);
+        loaded.Deserialize(detector.Serialize());
+        Assert.Equal(source.TrainingNotices, ((AiDotNet.Interfaces.ITrainingNoticeSource)loaded).TrainingNotices);
+        Assert.Equal(source.TrainingNotices, ((AiDotNet.Interfaces.ITrainingNoticeSource)detector.DeepCopy()).TrainingNotices);
+
+        // Training again replaces it
+        var large = new Matrix<double>(30, 20);
+        for (int i = 0; i < 30; i++)
+        {
+            for (int j = 0; j < 20; j++) large[i, j] = random.Normal();
+        }
+
+        detector.Fit(large);
+        Assert.Empty(source.TrainingNotices);
+    }
+
+    /// <summary>The notice reaches the caller of the builder and stays with the saved result.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task RobustPCA_NoticeIsInTheBuildResult()
+    {
+        var random = new ReferenceLcg(5);
+        var x = new Matrix<double>(40, 3);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int j = 0; j < x.Columns; j++) x[i, j] = random.Normal();
+        }
+
+        foreach (bool center in new[] { false, true })
+        {
+            var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+                .ConfigureModel(new RobustPCADetector<double>(center: center))
+                .ConfigureDataLoader(new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, new Vector<double>(x.Rows)))
+                .BuildAsync();
+            Assert.Equal(center ? 0 : 1, result.TrainingNotices.Count(n => n.StartsWith("Robust PCA", StringComparison.Ordinal)));
+        }
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData(false)]
     [InlineData(true)]
