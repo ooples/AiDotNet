@@ -14,7 +14,8 @@ internal static class UnsavedOptions
     /// <summary>The name of the entry with the numbers, switches and choices.</summary>
     internal const string Options = "ClusteringBase.Options";
 
-    private const string Names = "ClusteringBase.UnsavedOptions";
+    /// <summary>The name of the entry with the names of the options that a file leaves out.</summary>
+    internal const string Names = "ClusteringBase.UnsavedOptions";
 
     /// <summary>Declares the names, and what happens if a file does not contain <see cref="Options"/>.</summary>
     /// <param name="state">The registry to declare into, which already has <see cref="Options"/>.</param>

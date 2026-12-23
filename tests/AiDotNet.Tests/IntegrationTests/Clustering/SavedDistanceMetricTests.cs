@@ -53,13 +53,13 @@ public class SavedDistanceMetricTests
             (options.MinSamples, options.MaxEpsilon, options.MinClusterSize, options.ExtractionMethod, options.Seed));
     }
 
-    /// <summary>The bytes as an older version wrote them: without an entry for the options.</summary>
+    /// <summary>The bytes as an older version wrote them: without the entries for the options.</summary>
     private static byte[] WithoutOptions(byte[] file)
     {
         var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
         string text = latin.GetString(file);
         Assert.Contains(UnsavedOptions.Options, text);
-        return latin.GetBytes(text.Replace(UnsavedOptions.Options, "ClusteringBase.Option_").Replace("._options", "._option_"));
+        return latin.GetBytes(text.Replace(UnsavedOptions.Options, "ClusteringBase.Option_").Replace(UnsavedOptions.Names, "ClusteringBase.UnsavedOption_").Replace("._options", "._option_"));
     }
 
     [Theory]
@@ -139,6 +139,32 @@ public class SavedDistanceMetricTests
         Assert.Equal(new[] { "InitialMedoids" }, UnsavedOptions.Missing(names, new KMedoidsOptions<double>()));
         Assert.Empty(UnsavedOptions.Missing(names, new KMedoidsOptions<double> { InitialMedoids = new[] { 2, 3, 4 } }));
         Assert.Empty(UnsavedOptions.Set(new KMedoidsOptions<double> { DistanceMetric = new ManhattanDistance<double>() }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DbscanBorderRowBetweenTwoClusters_IsReported_OnlyWithoutTrainingRows(bool saveRows)
+    {
+        // 0..3 and 5.5..8.5 are dense. 4.4 is not, reaches 3 and 5.5, and is nearer to the second cluster, which came later.
+        double[] values = { 0, 0.5, 1, 1.5, 2, 2.5, 3, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 4.4 };
+        var data = new Matrix<double>(values.Length, 1);
+        for (int i = 0; i < values.Length; i++) data[i, 0] = values[i];
+        var model = new AiDotNet.Clustering.Density.DBSCAN<double>(
+            new DBSCANOptions<double> { Epsilon = 1.45, MinPoints = 4, SaveTrainingRows = saveRows });
+        model.Train(data, new Vector<double>(data.Rows));
+        Assert.Equal((0.0, 1.0), (model.Predict(data)[14], model.Predict(data)[13]));
+
+        var loaded = new AiDotNet.Clustering.Density.DBSCAN<double>();
+        byte[] file = model.Serialize();
+        var output = Console.Out;
+        using var written = new System.IO.StringWriter();
+        Console.SetOut(written);
+        try { loaded.Deserialize(file); }
+        finally { Console.SetOut(output); }
+
+        Assert.Equal(saveRows ? 0.0 : 1.0, loaded.Predict(data)[14]);
+        Assert.Equal(!saveRows, written.ToString().Contains("DBSCAN: Training rows on the border of several clusters: 1."));
     }
 
     [Fact]

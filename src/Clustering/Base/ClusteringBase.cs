@@ -84,11 +84,8 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     {
         RegisterGeneratedStateCore(state);
         FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
-        UnsavedOptions.Declare(state, () => Options, () => OptionsGiven, () => OptionsNeededAfterLoading, known => OptionsKnown = known,
-            notice => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}"));
-        DistanceMetricState.Declare(state, () => Options, UsesDistanceMetric
-            ? notice => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}")
-            : null);
+        UnsavedOptions.Declare(state, () => Options, () => OptionsGiven, () => OptionsNeededAfterLoading, known => OptionsKnown = known, NoticeAfterLoading);
+        DistanceMetricState.Declare(state, () => Options, UsesDistanceMetric ? NoticeAfterLoading : null);
         state.Declare(
             $"{nameof(ClusteringBase<T>)}.{nameof(TrainingDataRef)}",
             () => WritesTrainingRows || PredictsFromTrainingRows ? TrainingDataRef : null,
@@ -102,6 +99,10 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             () => WritesTrainingRows ? _importance.Rows : null,
             rows => _importance.Rows = rows ?? Array.Empty<double>());
     }
+
+    /// <summary>Tells the caller what a loaded file does not contain.</summary>
+    private protected void NoticeAfterLoading(string notice)
+        => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}");
 
     /// <summary>
     /// Whether state from which training rows can be read is written now: because

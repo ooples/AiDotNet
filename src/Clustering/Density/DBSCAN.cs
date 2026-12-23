@@ -49,7 +49,8 @@ namespace AiDotNet.Clustering.Density;
 /// dense data most rows are core points. Do not share the file if the data is private. The other rows, which are border
 /// points and noise, are left out unless <see cref="ClusteringOptions{T}.SaveTrainingRows"/> is set. Without them, a loaded
 /// model labels them by that rule: noise stays noise, but a border point within reach of two clusters joins the one with the
-/// nearest core point, which may not be the cluster that the fit put it in.</para>
+/// nearest core point, which may not be the cluster that the fit put it in. Loading such a file says how many of these points
+/// there are. Setting <see cref="ClusteringOptions{T}.SaveTrainingRows"/> before saving avoids this.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -84,6 +85,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     // nearest core point within Epsilon, otherwise it is noise (issue #2822)
     private Matrix<T>? _corePoints;
     private int[]? _coreLabels;
+
+    [AiDotNet.Attributes.Scratch] // declared in RegisterState, with whether the file has the training rows
+    private int _sharedBorderRows;
 
     // Feature normalization state for scale-invariant distance computation
     [AiDotNet.Attributes.FittedParameter]
@@ -143,6 +147,26 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         var newInstance = (DBSCAN<T>)CreateNewInstance();
         newInstance.SetParameters(parameters);
         return newInstance;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare(
+            "DBSCAN.SharedBorderRows",
+            () => new[] { _sharedBorderRows, WritesTrainingRows && TrainingDataRef is not null ? 1 : 0 },
+            values =>
+            {
+                _sharedBorderRows = values is { Length: 2 } ? values[0] : 0;
+                if (values is { Length: 2 } && values[0] > 0 && values[1] == 0)
+                {
+                    NoticeAfterLoading(
+                        $"Training rows on the border of several clusters: {values[0]}. The file does not contain them, so Predict can " +
+                        "put them in another cluster than the fit did. Set SaveTrainingRows before you save the model to avoid this; the " +
+                        "file then contains the training data.");
+                }
+            });
     }
 
     /// <inheritdoc />
@@ -243,6 +267,10 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
             ExpandCluster(i, neighbors, labels, currentCluster);
             currentCluster++;
         }
+
+        // Border points that core points of several clusters reach: the first of them got the point
+        _sharedBorderRows = Enumerable.Range(0, n).Count(i => !_corePointMask[i] && labels[i] >= 0
+            && neighbors[i].Any(neighbor => _corePointMask[neighbor] && labels[neighbor] != labels[i]));
 
         // Convert to Vector<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
