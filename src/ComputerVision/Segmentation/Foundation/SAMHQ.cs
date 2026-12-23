@@ -60,7 +60,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ResearchPaper("Segment Anything in High Quality", "https://arxiv.org/abs/2306.01567", Year = 2023, Authors = "Lei Ke, Mingqiao Ye, Martin Danelljan, Yifan Liu, Yu-Wing Tai, Chi-Keung Tang, Fisher Yu")]
 [ArchitectureFromPaper("https://arxiv.org/abs/2304.02643",
     "HQ-SAM keeps SAM's image encoder, prompt encoder and mask decoder and adds the HQ output token and global-local feature fusion to the decoder, so it runs SAM's network with the HQ decoder enabled.")]
-public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamilyModel<T>
+public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamilyModel<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />
     /// <remarks>The logits are brought back to the input's size.</remarks>
@@ -290,8 +290,28 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (!_useNativeMode) throw new InvalidOperationException("Training is not supported in ONNX mode. Use the native mode constructor for training.");
-        var training = new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor);
-        return new[] { training.Declare(input, expectedOutput, _trainingRandom) };
+        return new[] { Objective(input, expectedOutput) };
+    }
+
+    private AiDotNet.Training.TrainingObjective<T> Objective(Tensor<T> input, Tensor<T> expectedOutput)
+        => new SamTraining<T>(Engine, Network, _options.MaskFocalWeight, _options.MaskDiceWeight, _options.FocalGamma, _options.FocalAlpha, Predictor)
+            .Declare(input, expectedOutput, _trainingRandom);
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The objective Train descends, its prompts and loss points drawn from a fixed seed and the training generator
+    /// then put back (the Mask2Former family's evaluation), so the value is a function of the weights alone.</summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this, _useNativeMode ? new Func<Tensor<T>, Tensor<T>, Tensor<T>>(ObjectiveLoss) : null, input, target, _trainingRandom);
+
+    private Tensor<T> ObjectiveLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var objective = Objective(input, target);
+        return objective.Loss(objective.Data);
     }
 
     /// <summary>
