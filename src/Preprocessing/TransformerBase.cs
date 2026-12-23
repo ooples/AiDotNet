@@ -56,14 +56,6 @@ public abstract class TransformerBase<T, TInput, TOutput> : IRecordsUsedSeed, ID
     public int? UsedSeed { get => _usedSeed; private protected set => _usedSeed = value; }
 
     /// <summary>
-    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
-    /// </summary>
-    /// <remarks>
-    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
-    /// </remarks>
-    public int? UsedSeed { get; private protected set; }
-
-    /// <summary>
     /// Gets the numeric operations helper for type T.
     /// </summary>
     protected INumericOperations<T> NumOps => Operations;
