@@ -293,6 +293,39 @@ public static partial class CompiledTapeTrainingStep<T>
         return plans;
     }
 
+    /// <summary>
+    /// Retraces an objective whose host-side settings changed between training steps. The previous plan owns
+    /// the optimizer moments until the next trace takes them over, just as for a change of batch shape.
+    /// </summary>
+    internal static void RetraceObjective(object owner)
+    {
+        if (!States.TryGetValue(owner, out var states)) return;
+        lock (states.Sync)
+        {
+            if (states.BusyThread != 0)
+                throw new InvalidOperationException("Change the objective between training steps.");
+            foreach (var state in states.ByLayerSet.Values)
+            {
+                if (state.cache is null) continue;
+                if (state.configuredPlan is null)
+                {
+                    state.cache.Invalidate();
+                    state.cache = null;
+                    continue;
+                }
+                if (!PlanSupportsContinueOptimizer())
+                    throw new NotSupportedException("Changing the objective requires a plan that can continue the optimizer.");
+
+                // Keep only the currently bound input pair. None of the other shape plans can be replayed.
+                state.shapeSwitchFrom = state.configuredPlan;
+                state.retiringCache = state.cache;
+                state.cache = null;
+                state.persistentByShape = state.persistentInput is { } input && state.persistentTarget is { } target
+                    ? new List<(Tensor<T>, Tensor<T>)> { (input, target) } : null;
+            }
+        }
+    }
+
     /// <summary>Drops every compiled plan, optimizer moment and step counter of <paramref name="owner"/>.</summary>
     /// <param name="owner">The model (or, for owner-less callers, the first layer) the state belongs to.</param>
     internal static void Invalidate(object owner)

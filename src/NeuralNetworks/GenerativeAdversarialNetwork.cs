@@ -1462,9 +1462,8 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             throw new ArgumentOutOfRangeException(nameof(lambda), "λ must be finite and > 0.");
         if (_useGradientPenalty == enable && (!enable || _gradientPenaltyLambda == lambda)) return;
 
-        // The traced objective captures both the penalty branch and the coefficient. Reset only the
-        // discriminator, including its per-optimizer sessions for declared conditional objectives.
-        Discriminator.FusedSession.Reset(stickyDisable: Discriminator.FusedSession.IsDisabled);
+        // Both settings are captured during tracing. Keep the discriminator optimizer's moments across the change.
+        CompiledTapeTrainingStep<T>.RetraceObjective(Discriminator);
         if (enable) _gradientPenaltyLambda = lambda;
         _useGradientPenalty = enable;
     }
