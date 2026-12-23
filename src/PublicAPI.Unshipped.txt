@@ -30993,3 +30993,212 @@ override AiDotNet.Audio.Speaker.PyAnnote<T>.ForwardForTraining(AiDotNet.Tensors.
 *REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.get -> double
 *REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.set -> void
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.ResetState() -> void
+override AiDotNet.Audio.Effects.DemucsNoise<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.MPSENet<T>.ResetState() -> void
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BSRoFormerOptions(AiDotNet.Audio.SourceSeparation.BSRoFormerOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.HeadDim.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.HeadDim.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumMaskHiddenLayers.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumMaskHiddenLayers.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossWindowSizes.get -> int[]!
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossWindowSizes.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossHopLength.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossHopLength.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandWidths.get -> int[]!
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandWidths.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MelBandRoFormerOptions(AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.HeadDim.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.HeadDim.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.NumMaskHiddenLayers.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.NumMaskHiddenLayers.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossWindowSizes.get -> int[]!
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossWindowSizes.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossHopLength.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossHopLength.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandSplitRNNOptions(AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandWidths.get -> int[]?
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandWidths.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.BandWidths.get -> int[]?
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.BandWidths.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentOverlap.set -> void
+override AiDotNet.Audio.SourceSeparation.BSRoFormer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.BSRoFormer<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.SourceSeparation.MelBandRoFormer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.MelBandRoFormer<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.set -> void
+override AiDotNet.Audio.Enhancement.CMGAN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.MPSENet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Enhancement.TFGridNet<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.Enhancement.TFGridNetOptions.AttentionDim.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.AttentionDim.set -> void
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowSize.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowSize.set -> void
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowStride.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowStride.set -> void
+override AiDotNet.Audio.Effects.DemucsNoise<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Effects.DemucsNoise<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Effects.DemucsNoiseOptions.Resample.get -> int
+AiDotNet.Audio.Effects.DemucsNoiseOptions.Resample.set -> void
+override AiDotNet.Audio.SourceSeparation.HTDemucs<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualCompression.get -> int
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualCompression.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualDepth.get -> int
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualDepth.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.DecoderResidualBranches.get -> bool
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.DecoderResidualBranches.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.set -> void
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.set -> void
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.get -> bool
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.set -> void
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.LSTMHiddenSize.get -> int
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.LSTMHiddenSize.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FRCRNOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.FRCRNOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.TimeConstant.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.TimeConstant.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandEmbeddingDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandEmbeddingDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumSequenceRnnLayers.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumSequenceRnnLayers.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.HTDemucsOptions.NumFreqBins.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.HTDemucsOptions.NumFreqBins.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.BandEmbeddingDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.BandEmbeddingDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.FeedForwardDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.FeedForwardDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumClusters.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumClusters.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDecoderBlocks.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDecoderBlocks.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.SubBandWidth.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.SubBandWidth.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.Variant.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DecoderKernelSize.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DecoderKernelSize.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DiscriminatorLearningRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DiscriminatorLearningRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.EncoderChannels.get -> int[]!
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.EncoderChannels.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.UseDiscriminator.get -> bool
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.UseDiscriminator.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.set -> void
