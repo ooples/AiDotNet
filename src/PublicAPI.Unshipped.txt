@@ -9518,6 +9518,7 @@ AiDotNet.TextToSpeech.CodecBased.ChatTTSOptions.CodeTopK.set -> void
 AiDotNet.TextToSpeech.CodecBased.ChatTTSOptions.CodeTopK.get -> int
 AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.LoadReleasedWeights(string! modelDirectory, string! speechTokenizerFile) -> void
 AiDotNet.TextToSpeech.CodecBased.CSM<T>.LoadReferenceWeights(string! path) -> void
+AiDotNet.TextToSpeech.CodecBased.CSM<T>.LoadTokenizer(string! path) -> void
 AiDotNet.TextToSpeech.CodecBased.ChatTTSOptions.CodeRepetitionPenalty.get -> double
 AiDotNet.TextToSpeech.CodecBased.ChatTTSOptions.CodeRepetitionPenalty.set -> void
 AiDotNet.TextToSpeech.CodecBased.ChatTTSOptions.MaxNewCodeTokens.get -> int
@@ -12390,7 +12391,8 @@ override AiDotNet.SpeechRecognition.NeMo.NeMoMultitask<T>.OutputFeatureWidth.get
 AiDotNet.SpeechRecognition.Foundation.SPIRAL<T>.Pretrain(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio) -> T
 override AiDotNet.SpeechRecognition.NeMo.CanaryFlash<T>.OutputFeatureWidth.get -> int
 override AiDotNet.SpeechRecognition.Foundation.Data2VecASR<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
-static AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.Tokenizer.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
+AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.LoadTokenizer(string! path) -> void
+AiDotNet.SpeechRecognition.NeMo.NemotronSpeech<T>.Tokenizer.get -> AiDotNet.Tokenization.Algorithms.SentencePieceModel!
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.FeedForwardMultiplier.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.FeedForwardMultiplier.set -> void

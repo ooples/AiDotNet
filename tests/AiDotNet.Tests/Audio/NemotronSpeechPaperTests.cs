@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
@@ -12,6 +13,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.SpeechRecognition.NeMo;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Algorithms;
 using Xunit;
 
 namespace AiDotNet.Tests.Audio;
@@ -65,11 +67,60 @@ public class NemotronSpeechPaperTests
             configuration.CausalDownsampling));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task WithoutATokenizer_TextGivesAClearError_AndTokenScoresWork()
+    {
+        await Task.Yield();
+        var options = Tiny();
+        options.VocabSize = 1025;
+        using var model = new NemotronSpeech<double>(Architecture(), options);
+        var samples = Voice(16000, 180);
+        var audio = new Tensor<double>(new[] { samples.Length }, new Vector<double>(samples));
+        foreach (var act in new Action[] { () => model.Transcribe(audio), () => _ = model.Tokenizer })
+        {
+            string message = Assert.Throws<InvalidOperationException>(act).Message;
+            Assert.Contains("LoadTokenizer", message);
+            Assert.Contains("tokenizer.model of nvidia/nemotron-speech-streaming-en-0.6b", message);
+        }
+        Assert.Equal(1025, model.Predict(audio).Shape.ToArray().Last());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task LoadedTokenizer_WritesTheText_AndIsCloned()
+    {
+        await Task.Yield();
+        // A SentencePiece model of three pieces: <unk>, "a" and "b" (field 1 of ModelProto; piece, score, type).
+        static byte[] Piece(string text, byte type) =>
+            new byte[] { 0x0A, (byte)(text.Length + 9), 0x0A, (byte)text.Length }.Concat(System.Text.Encoding.ASCII.GetBytes(text))
+                .Concat(new byte[] { 0x15, 0, 0, 0, 0, 0x18, type }).ToArray();
+        string path = Path.Combine(Path.GetTempPath(), $"aidotnet-small-spm-{Guid.NewGuid():N}.model");
+        File.WriteAllBytes(path, Piece("<unk>", 2).Concat(Piece("a", 1)).Concat(Piece("b", 1)).ToArray());
+        try
+        {
+            var options = Tiny();
+            options.VocabSize = 4;
+            using var model = new NemotronSpeech<double>(Architecture(), options);
+            model.LoadTokenizer(path);
+            Assert.Equal(3, model.Tokenizer.Count);
+            Assert.Equal("ab", model.Tokenizer.Decode(new[] { 1, 2 }));
+            using var clone = Assert.IsType<NemotronSpeech<double>>(model.Clone());
+            Assert.Equal(3, clone.Tokenizer.Count);
+
+            options = Tiny();
+            using var other = new NemotronSpeech<double>(Architecture(), options);
+            Assert.Throws<InvalidDataException>(() => other.LoadTokenizer(path));
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact(Timeout = 60000)]
     public async Task Tokenizer_IsTheRelease()
     {
         await Task.Yield();
-        var tokenizer = NemotronSpeech<double>.Tokenizer;
+        // nvidia/nemotron-speech-streaming-en-0.6b's tokenizer.model, where AIDOTNET_TOKENIZER_DIR has it.
+        if (Environment.GetEnvironmentVariable("AIDOTNET_TOKENIZER_DIR") is not { Length: > 0 } directory
+            || Path.Combine(directory, "nemotron-speech", "tokenizer.model") is var path && !File.Exists(path)) return;
+        var tokenizer = new SentencePieceModel(File.ReadAllBytes(path));
         Assert.Equal(1024, tokenizer.Count);
         // Ids from the release's tokenizer.model through Python's sentencepiece.
         Assert.Equal(new[] { 77, 32, 944, 178, 79 }, tokenizer.Encode("hello world"));
