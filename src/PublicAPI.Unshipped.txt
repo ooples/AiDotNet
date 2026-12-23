@@ -31545,6 +31545,18 @@ AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.set -> void
 AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.get -> int
 AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.set -> void
 override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TFT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.get -> int
 AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.set -> void
 AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.get -> double
