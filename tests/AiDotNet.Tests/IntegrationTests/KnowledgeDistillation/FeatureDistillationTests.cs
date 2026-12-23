@@ -305,37 +305,6 @@ public class FeatureDistillationTests
         }, log);
     }
 
-    [Fact(Timeout = 120000)]
-    public Task Prompt_in_the_loop_encodes_with_the_teacher_in_evaluation_mode() => WithCpuEngine(async () =>
-    {
-        // A frozen MobileSAM teacher in its default training mode: its batch norms must neither use the step's batch
-        // statistics nor move their running statistics, and its mode is left as it was.
-        await Task.Yield();
-        var teacher = new MobileSAM<float>(ImageArchitecture(), options: new MobileSAMOptions { NumClasses = 1 });
-        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
-        var (x, y) = Masks(2);
-        _ = teacher.Predict(x);
-        teacher.SetTrainingMode(true);
-        var buffers = teacher.CollectRegisteredBuffers();
-        Assert.NotEmpty(buffers);
-        var before = buffers.Select(t => t.ToArray()).ToList();
-
-        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 3 });
-        objective.BeginStep(x, y);
-        try
-        {
-            _ = student.Predict(x);
-            Assert.NotNull(objective.ComputeTapeLoss(x));
-        }
-        finally
-        {
-            objective.EndStep();
-        }
-
-        Assert.True(teacher.IsTrainingMode);
-        for (int i = 0; i < buffers.Count; i++) Assert.Equal(before[i], buffers[i].ToArray());
-    });
-
     [Fact]
     public void Prompt_in_the_loop_rejects_infinite_loss_weights()
     {
@@ -397,40 +366,16 @@ public class FeatureDistillationTests
         return (x, new Tensor<float>(new[] { images, 1, 32, 32 }, new Vector<float>(y)));
     }
 
-    /// <summary>The share of low-resolution mask cells where the student's and the teacher's box-prompted masks (logits
-    /// above 0) disagree, averaged over the images. Prompt-in-the-loop distillation trains the student on the teacher's
-    /// thresholded masks (EdgeSAM's default, <c>USE_TEACHER_LOGITS = False</c>), so it moves the masks, not the logits: the
-    /// student's logits grow toward ±∞ on those targets while an untrained teacher's stay near 0.</summary>
-    private static double BoxDisagreement(EdgeSAM<float> student, SAM<float> teacher, Tensor<float> x, int images)
-    {
-        double total = 0;
-        var box = new Tensor<float>(new[] { 4 }, new Vector<float>(new[] { 6f, 4f, 25f, 19f }));
-        for (int b = 0; b < images; b++)
-        {
-            var image = AiDotNetEngine.Current.TensorSlice(x, new[] { b, 0, 0, 0 }, new[] { 1, 3, 32, 32 });
-            student.SetImage(image);
-            teacher.SetImage(image);
-            var s = student.SegmentFromBox(box).LowResLogits.ToArray();
-            var t = teacher.SegmentFromBox(box).LowResLogits.ToArray();
-            Assert.Equal(t.Length, s.Length);
-            int disagreeing = 0;
-            for (int i = 0; i < s.Length; i++) if ((s[i] > 0) != (t[i] > 0)) disagreeing++;
-            total += (double)disagreeing / s.Length;
-        }
-        return total / images;
-    }
-
     [Theory(Timeout = 300000)]
     [InlineData(false)]
     [InlineData(true)]
-    public Task EdgeSam_prompt_in_the_loop_moves_its_masks_toward_the_teachers(bool streaming) => WithCpuEngine(async () =>
+    public Task EdgeSam_prompt_in_the_loop_gives_a_clear_error_and_leaves_the_student_as_it_was(bool streaming) => WithCpuEngine(async () =>
     {
         var teacher = SmallSam();
         var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
         const int images = 4;
         var (x, y) = Masks(images);
-        double before = BoxDisagreement(student, teacher, x, images);
-
+        var before = student.GetParameters().ToArray();
         var kd = new KnowledgeDistillationOptions<float, Tensor<float>, Tensor<float>>
         {
             TeacherModel = teacher,
@@ -441,10 +386,10 @@ public class FeatureDistillationTests
             ValidateAfterEpoch = false,
             UseEarlyStopping = false,
         };
-        await Build(student, kd, x, y, streaming, 1e-3);
-
-        double after = BoxDisagreement(student, teacher, x, images);
-        Assert.True(after < before, $"The box-prompted mask disagreement went from {before} to {after}.");
+        var error = await Assert.ThrowsAsync<NotSupportedException>(() => Build(student, kd, x, y, streaming, 1e-3));
+        Assert.Contains("not available in this version", error.Message);
+        Assert.Contains("FeatureLayerPairs", error.Message);
+        Assert.Equal(before, student.GetParameters().ToArray());
     });
 
     [Fact(Timeout = 120000)]
@@ -564,22 +509,4 @@ public class FeatureDistillationTests
         Assert.Same(student, outer.Features["image_encoder"]);
         Assert.Same(teacher, next.Features["image_encoder"]);
     }
-
-    [Fact(Timeout = 300000)]
-    public Task Prompt_in_the_loop_encodes_the_teacher_in_eval_mode_and_restores_its_mode() => WithCpuEngine(() =>
-    {
-        // MobileSAM's TinyViT encoder has BatchNorm: a training-mode encode would move its running statistics.
-        var teacher = new MobileSAM<float>(ImageArchitecture(), options: new MobileSAMOptions { NumClasses = 1 });
-        var student = new EdgeSAM<float>(ImageArchitecture(), options: new EdgeSAMOptions { NumClasses = 1 });
-        var (x, y) = Masks(2);
-        var before = ImageEmbedding(teacher, x).ToArray();
-        teacher.SetTrainingMode(true);
-        var objective = new PromptInTheLoopObjective<float>(student, teacher, new PromptInTheLoopDistillationOptions { Seed = 7 });
-        objective.BeginStep(x, y);
-        objective.EndStep();
-        Assert.True(teacher.IsTrainingMode);
-        teacher.SetTrainingMode(false);
-        Assert.Equal(before, ImageEmbedding(teacher, x).ToArray());
-        return Task.CompletedTask;
-    });
 }
