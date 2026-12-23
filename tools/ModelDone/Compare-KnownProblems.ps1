@@ -73,7 +73,9 @@ function Get-Entries([string] $Commit, [string] $Path) {
     }
 
     $text = (@($lines | Where-Object { $_ -notmatch '^\s*//' }) -join "`n")
-    if ($text -match '=\s*(?:\{|\[)\s*"|=>\s*\[\s*"') { throw "${Path}: unsupported string initializer" }
+    if ($text -match '(?:=>|=)\s*[\{\[]\s*[@$]*"|=>\s*new\b[^;{]*\{|=\s*new\b[^;{]*\{\s*[@$]+"') {
+        throw "${Path}: unsupported string initializer"
+    }
     $claimed = 0
     foreach ($head in [regex]::Matches($text, '(?<name>\w+)\s*=\s*new\b[^;{]*\{')) {
         $end = $text.IndexOf('};', $head.Index + $head.Length, [StringComparison]::Ordinal)

@@ -72,6 +72,8 @@ try {
     Assert-Exit 'a list in a new file fails' 1 { Write-File 'src/Gen/OtherBaselines.cs' 'class O { static HashSet<string> More = new HashSet<string>() { "N.A.Foo<T>" }; }' } 'OtherBaselines.cs / More'
     Assert-Exit 'inline array initializers fail closed' 2 { Write-File 'src/Gen/DefectBaselines.cs' 'class D { static string[] More = { "N.A.Foo<T>" }; }' }
     Assert-Exit 'another directory cannot hide a new entry' 1 { Write-File 'src/Gen/RuntimeFidelityBaseline.cs' 'class D { static HashSet<string> OptionSensitivity = new() { "Hidden" }; }' } 'src/Gen/RuntimeFidelityBaseline.cs / OptionSensitivity'
+    Assert-Exit 'a verbatim first entry cannot hide a list' 2 { Write-File 'tests/Base/RuntimeFidelityBaseline.cs' 'class D { static string[] OptionSensitivity = { @"Hidden" }; }' } 'unsupported string initializer'
+    Assert-Exit 'an expression-bodied list cannot escape comparison' 2 { Write-File 'tests/Base/RuntimeFidelityBaseline.cs' 'class D { static string[] OptionSensitivity => new[] { "Hidden" }; }' } 'unsupported string initializer'
     Assert-Exit 'an entry the parser cannot read is an error' 2 { Write-File 'src/Gen/DefectBaselines.cs' "class D { static string[] More => [`n  `"N.A.Foo<T>`",`n ];`n}`n" }
     Assert-Exit 'a new known failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Stops', 'N.A.FooTests.Waits') } 'FooTests.Waits'
     Assert-Exit 'a swapped failing test fails' 1 { New-FailingTests @('N.A.FooTests.Runs', 'N.A.FooTests.Waits') } 'FooTests.Waits'

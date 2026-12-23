@@ -433,8 +433,8 @@ internal static class Program
                 // This run now decides the hold for this workload only.
                 openHolds.Remove(holdKey);
 
-                PerfIntent? accepted = AcceptedLevel(intents, record.Fixture, metric, current, limit, noiseFloor);
-                if (accepted is not null)
+                PerfIntent? accepted = AcceptedLevel(intents, record.Fixture, metric);
+                if (accepted is not null && (current / accepted.Value <= limit || current - accepted.Value <= noiseFloor))
                 {
                     if (held is not null || current / previous > limit && current - previous > noiseFloor)
                         diagnostics.Add(Diagnostic.Warning(record.Fixture, metric,
@@ -442,7 +442,13 @@ internal static class Program
                     continue;
                 }
 
-                if (held is not null)
+                if (accepted is not null)
+                {
+                    // Reapply the allowance to the named level on each run. A published measurement
+                    // within its noise floor does not itself establish a higher accepted cost.
+                    previous = accepted.Value;
+                }
+                else if (held is not null)
                 {
                     previous = held.Reference;
                 }
@@ -636,7 +642,7 @@ internal static class Program
                 {
                     if (ClassifyMetric(hold.Metric) is MetricStability.Memory)
                         hold.PeakSource ??= entry.PeakSource;
-                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(hold.Metric), entry.PeakSource),
+                    index.TryAdd((entry.Fixture, SeriesKey(entry.Environment, ClassifyMetric(hold.Metric), hold.PeakSource),
                         hold.Metric, hold.Workload), hold);
                 }
                 foreach (string metric in entry.Metrics.Keys)
@@ -1124,6 +1130,19 @@ internal static class Program
             || released.Count != 1 || released[0].FirstCommit != "night005")
             return Fail("an accepted level must not cover a cost beyond it");
 
+        var latest = BuildBaseline([CountedRun(Smaller, 511)], "level001", []);
+        foreach (int cost in new[] { 536, 561 })
+        {
+            comparisonDiagnostics.Clear();
+            released.Clear();
+            CompareBaseline([CountedRun(Smaller, cost)], latest, new Options(), comparisonDiagnostics,
+                [], acceptance, holds: released);
+            if (comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Entries) != (cost == 561)
+                || (cost == 561 && (released.Count != 1 || released[0].Reference != 511)))
+                return Fail("successive noise-floor increases must still be compared with the accepted level");
+            latest = BuildBaseline([CountedRun(Smaller, cost)], $"level{cost}", released);
+        }
+
         // A memory peak measured by the runner is not compared with one the shard script polled every 250 ms
         // (UnifiedMultimodalNetwork: 749 MB on seven nights, 450 MB polled once); the same source still is.
         const string Peak = "peakPrivateMemoryBytes";
@@ -1161,6 +1180,19 @@ internal static class Program
         CompareBaseline([Peaked("")], PeakedBaseline(null), new Options(), comparisonDiagnostics);
         if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
             return Fail("polled peaks must still be compared with each other");
+        carried.Clear();
+        CompareBaseline([Peaked("")], PeakedBaseline(null), new Options(), comparisonDiagnostics, holds: carried);
+        var changedSource = BuildBaseline([Peaked("runner")], "changed0", carried);
+        if (changedSource.Entries.Single().Held is not null || changedSource.UnmeasuredHolds?.Length != 1)
+            return Fail("a polled hold must stay separate from the runner measurement");
+        comparisonDiagnostics.Clear();
+        CompareBaseline([Peaked("runner")], changedSource, new Options(), comparisonDiagnostics);
+        if (comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
+            return Fail("a polled hold must not be applied to runner peaks");
+        comparisonDiagnostics.Clear();
+        CompareBaseline([Peaked("")], changedSource, new Options(), comparisonDiagnostics);
+        if (!comparisonDiagnostics.Any(d => d.Severity == "error" && d.Metric == Peak))
+            return Fail("the original polled hold must still be active when polling resumes");
         var allocationIntent = new[]
         {
             new PerfIntent
@@ -1360,15 +1392,10 @@ internal static class Program
     }
 
 
-    /// <summary>The intent that accepts <paramref name="current"/> by naming a level it does not exceed.</summary>
-    /// <remarks>
-    /// Unlike a commit lease this one does not expire, and cannot hide a later regression: a cost beyond the named level
-    /// by more than the metric's own limit is judged as if the intent did not exist.
-    /// </remarks>
-    private static PerfIntent? AcceptedLevel(IReadOnlyList<PerfIntent> intents, string fixture, string metric,
-        double current, double limit, double noiseFloor)
-        => intents.FirstOrDefault(intent => intent.Value > 0.0 && intent.Covers(fixture, metric)
-            && (current / intent.Value <= limit || current - intent.Value <= noiseFloor));
+    /// <summary>The highest explicitly accepted cost for this fixture and metric, independent of subsequent measurements.</summary>
+    private static PerfIntent? AcceptedLevel(IReadOnlyList<PerfIntent> intents, string fixture, string metric)
+        => intents.Where(intent => intent.Value > 0.0 && intent.Covers(fixture, metric))
+            .OrderByDescending(intent => intent.Value).FirstOrDefault();
 
     /// <summary>
     /// Finds an intent leased to the exact baseline used by a direct comparison.
