@@ -400,35 +400,32 @@ public class SequenceModelReferenceIssue3020Tests
         const string text = "graph networks";
         var embedding = model.EmbedWithInstruction(text, instruction).ToArray();
 
-        var ids = (instruction + text).Select(c => (double)(c % 128)).ToArray();
-        var states = model.Predict(new Tensor<double>(ids, new[] { 1, ids.Length })).ToArray();
-        var mean = new double[16];
-        for (int p = instruction.Length; p < ids.Length; p++)
-            for (int c = 0; c < 16; c++) mean[c] += states[p * 16 + c] / text.Length;
-        double norm = Math.Sqrt(mean.Sum(v => v * v));
+        // Instruction tokens are marked by adding the vocabulary size; without marks every token is pooled.
+        double[] Ids(int marked) => (instruction + text).Select((c, i) => (double)(c % 128 + (i < marked ? 128 : 0))).ToArray();
+        double[] Predict(double[] ids) => model.Predict(new Tensor<double>(ids, new[] { 1, ids.Length })).ToArray();
 
-        for (int c = 0; c < 16; c++) Assert.Equal(mean[c] / norm, embedding[c], 10);
+        var expected = Predict(Ids(instruction.Length));
+        for (int c = 0; c < 16; c++) Assert.Equal(expected[c], embedding[c], 10);
+        Assert.True(Predict(Ids(0)).Zip(embedding, (x, y) => Math.Abs(x - y)).Max() > 1e-6, "The instruction was pooled too.");
     }
 
     [Fact]
-    public void Matryoshka_EncoderWidthFollowsHiddenDimension()
+    public void Matryoshka_ShorterEmbeddingsAreNormalizedPrefixes()
     {
         var options = new MatryoshkaEmbeddingOptions
         {
-            VocabSize = 64, EmbeddingDimension = 16, HiddenDimension = 8, NestedDimensions = new[] { 8, 16 },
+            VocabSize = 128, EmbeddingDimension = 16, NestedDimensions = new[] { 8, 16 },
             NumLayers = 1, NumHeads = 4, FeedForwardDim = 16, MaxSequenceLength = 32,
         };
         var model = new MatryoshkaEmbedding<double>(
             new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
                 inputSize: 16, outputSize: 16),
-            options);
+            options, new CharTokenizer());
 
-        var output = model.Predict(new Tensor<double>(new double[] { 1, 2, 3 }, new[] { 1, 3 }));
-        Assert.Equal(16, output.Shape[output.Shape.Length - 1]);
-
-        var layers = ((ILayeredModel<double>)model).Layers;
-        var embedding = Assert.IsType<EmbeddingLayer<double>>(layers[0]);
-        // Embedding table 64 x 8, not 64 x 768.
-        Assert.Equal(64 * 8, embedding.ParameterCount);
+        var full = model.Embed("graph").ToArray();
+        var half = model.EmbedResized("graph", 8).ToArray();
+        double norm = Math.Sqrt(full.Take(8).Sum(v => v * v));
+        Assert.Equal(8, half.Length);
+        for (int c = 0; c < 8; c++) Assert.Equal(full[c] / norm, half[c], 10);
     }
 }

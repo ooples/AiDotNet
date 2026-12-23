@@ -83,7 +83,7 @@ namespace AiDotNetTests.IntegrationTests.NeuralNetworks
             var tokenizer = new MockTokenizer();
             var texts = new List<string> { "text 1", "text 2", "text 3" };
 
-            var model = new TransformerEmbeddingNetwork<double>(architecture, tokenizer: tokenizer, optimizer: null, options: new TransformerEmbeddingOptions { VocabSize = vocabSize, EmbeddingDimension = embeddingDim, NumLayers = 1, NumHeads = 2 });
+            var model = new TransformerEmbeddingNetwork<double>(architecture, tokenizer: tokenizer, optimizer: null, options: new TransformerEmbeddingOptions { VocabSize = vocabSize, EmbeddingDimension = embeddingDim, NumLayers = 1, NumHeads = 2, FeedForwardDim = 64 });
 
             // Act
             var embeddings = model.EmbedBatch(texts);

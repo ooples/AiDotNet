@@ -21,4 +21,16 @@ public static class TinyTextTokenizers
         for (char c = 'a'; c <= 'y'; c++) ids[c.ToString()] = 2 + (c - 'a');
         return new CharacterTokenizer(new AiDotNet.Tokenization.Vocabulary.Vocabulary(ids), new SpecialTokens(), lowercase: true);
     }
+
+    /// <summary>
+    /// A BERT-style tokenizer of whole words: [PAD] = 0, [UNK] = 1, [CLS] = 2, [SEP] = 3, [MASK] = 4, two unused ids, then the
+    /// given words from 7 on.
+    /// </summary>
+    public static WordPieceTokenizer Words(params string[] words)
+    {
+        var ids = new Dictionary<string, int>();
+        foreach (var token in new[] { "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "[unused0]", "[unused1]" }) ids[token] = ids.Count;
+        foreach (var word in words) ids[word] = ids.Count;
+        return new WordPieceTokenizer(new AiDotNet.Tokenization.Vocabulary.Vocabulary(ids));
+    }
 }

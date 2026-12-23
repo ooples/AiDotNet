@@ -185,7 +185,7 @@ public class InstructionEditConditioningTests
         await System.Threading.Tasks.Task.Yield();
         var model = new SmartEdit<double>(options: SmartOptions(8), seed: 3);
         var bpe = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(
-            AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
+            AiDotNet.Enums.LanguageModelBackbone.OPT, new[] { "a photo of a cat" }, vocabSize: 300);
         Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = bpe);
         Assert.Null(model.InstructionTokenizer);
     }

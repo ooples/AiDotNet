@@ -3,6 +3,9 @@ using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tests.ModelFamilyTests.Base;
+using AiDotNet.Tokenization;
+using AiDotNet.Tokenization.Interfaces;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -13,9 +16,11 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class ColBERTQueryAugmentationTests
 {
-    private const int QueryLength = 8;
+    private const int QueryLength = 8, Pad = 0, Cls = 2, Sep = 3, Mask = 4, QueryMarker = 5, DocumentMarker = 6;
 
-    private static ColBERT<double> Create() =>
+    private static readonly ITokenizer Words = TinyTextTokenizers.Words("a", "cat", "photo", "of", ".");
+
+    private static ColBERT<double> Create(ITokenizer? tokenizer = null) =>
         new ColBERT<double>(
             new NeuralNetworkArchitecture<double>(
                 inputType: InputType.OneDimensional,
@@ -23,9 +28,11 @@ public class ColBERTQueryAugmentationTests
                 inputSize: 16, outputSize: 8),
             new ColBERTOptions
             {
-                EmbeddingDimension = 16, OutputDimension = 8, MaxSequenceLength = 32, MaxQueryLength = QueryLength,
-                NumLayers = 1, NumHeads = 2, FeedForwardDim = 32,
-            });
+                VocabSize = 40, EmbeddingDimension = 16, OutputDimension = 8, MaxSequenceLength = 32, MaxDocumentLength = 32,
+                MaxQueryLength = QueryLength, NumLayers = 1, NumHeads = 2, FeedForwardDim = 32,
+                MaskTokenId = Mask, QueryMarkerTokenId = QueryMarker, DocumentMarkerTokenId = DocumentMarker,
+            },
+            tokenizer: tokenizer ?? Words);
 
     [Fact]
     public void Default_IsThePapersQueryLength()
@@ -38,126 +45,49 @@ public class ColBERTQueryAugmentationTests
     {
         var model = Create();
 
-        var query = model.EmbedQueryLateInteraction("a cat");
-        var document = model.EmbedLateInteraction("a cat");
+        // [CLS] [Q] a cat [SEP] and three [MASK]; the document has no filling.
+        AssertRows(Encode(model, Cls, QueryMarker, 7, 8, Sep, Mask, Mask, Mask), model.EmbedQueryLateInteraction("a cat"));
+        AssertRows(Encode(model, Cls, DocumentMarker, 7, 8, Sep), model.EmbedLateInteraction("a cat"));
 
-        Assert.Equal(QueryLength, query.Rows);
-        Assert.True(document.Rows < QueryLength, $"The document was padded to {document.Rows} rows; only queries are augmented.");
+        // Guards the comparison above: filling up with padding instead drops those rows.
+        var padded = Encode(model, Cls, QueryMarker, 7, 8, Sep, Pad, Pad, Pad);
+        Assert.All(Enumerable.Range(0, 8), d => Assert.Equal(0.0, padded[7, d]));
     }
 
     [Fact]
-    public void ShortQuery_PaddingIsTheMaskToken_NotAnyOtherId()
-    {
-        var tokenizer = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.RoBERTa);
-        var model = new ColBERT<double>(
-            new NeuralNetworkArchitecture<double>(
-                inputType: InputType.OneDimensional,
-                taskType: NeuralNetworkTaskType.Regression,
-                inputSize: 16, outputSize: 8),
-            new ColBERTOptions
-            {
-                EmbeddingDimension = 16, OutputDimension = 8, MaxSequenceLength = 32, MaxQueryLength = QueryLength,
-                NumLayers = 1, NumHeads = 2, FeedForwardDim = 32,
-            },
-            tokenizer: tokenizer);
-        var ids = tokenizer.Encode("a cat").TokenIds.ToList();
-        Assert.True(ids.Count < QueryLength, "The fixture query is too long to need padding.");
-        int maskId = tokenizer.Vocabulary.GetTokenId(tokenizer.SpecialTokens.MaskToken);
-        int padId = tokenizer.Vocabulary.GetTokenId(tokenizer.SpecialTokens.PadToken);
-        Assert.NotEqual(maskId, padId);
-
-        var query = model.EmbedQueryLateInteraction("a cat");
-        var paddedWithMask = Encode(model, ids, maskId);
-        var paddedWithPad = Encode(model, ids, padId);
-
-        for (int s = 0; s < QueryLength; s++)
-            for (int d = 0; d < query.Columns; d++)
-                Assert.Equal(paddedWithMask[s, d], query[s, d], 10);
-
-        // Guards the comparison above: a different padding id must change the padded rows, or it proves nothing.
-        bool differs = false;
-        for (int s = ids.Count; s < QueryLength && !differs; s++)
-            for (int d = 0; d < query.Columns && !differs; d++)
-                differs = Math.Abs(paddedWithPad[s, d] - query[s, d]) > 1e-6;
-        Assert.True(differs, "Padding with the pad token gave the same embeddings as the mask token.");
-    }
-
-    private static double[,] Encode(ColBERT<double> model, System.Collections.Generic.List<int> ids, int padWith)
-    {
-        var tokens = ids.Concat(Enumerable.Repeat(padWith, QueryLength - ids.Count)).Select(id => (double)id).ToArray();
-        var output = model.Predict(Tensor<double>.FromVector(new Vector<double>(tokens), new[] { 1, QueryLength }));
-        int width = output.Shape[2];
-        var rows = new double[QueryLength, width];
-        for (int s = 0; s < QueryLength; s++)
-        {
-            double norm = 0;
-            for (int d = 0; d < width; d++) norm += output[0, s, d] * output[0, s, d];
-            norm = Math.Sqrt(norm);
-            for (int d = 0; d < width; d++) rows[s, d] = norm > 0 ? output[0, s, d] / norm : 0;
-        }
-
-        return rows;
-    }
-
-    [Fact]
-    public void ShortQuery_WithATokenizerThatHasNoMask_IsRefusedRatherThanPaddedWithSomethingElse()
-    {
-        var gptStyle = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT);
-        var model = new ColBERT<double>(
-            new NeuralNetworkArchitecture<double>(
-                inputType: InputType.OneDimensional,
-                taskType: NeuralNetworkTaskType.Regression,
-                inputSize: 16, outputSize: 8),
-            new ColBERTOptions
-            {
-                EmbeddingDimension = 16, OutputDimension = 8, MaxSequenceLength = 32, MaxQueryLength = QueryLength,
-                NumLayers = 1, NumHeads = 2, FeedForwardDim = 32,
-            },
-            tokenizer: gptStyle);
-
-        Assert.Throws<InvalidOperationException>(() => model.EmbedQueryLateInteraction("a cat"));
-    }
-
-    [Fact]
-    public void LongQuery_IsTruncatedToTheQueryLength()
+    public void Punctuation_IsLeftOutOfADocumentButNotOfAQuery()
     {
         var model = Create();
-        string longQuery = string.Join(" ", Enumerable.Repeat("a photo of a cat", 10));
-
-        Assert.True(model.EmbedLateInteraction(longQuery).Rows > QueryLength, "The fixture query is not long enough to truncate.");
-        Assert.Equal(QueryLength, model.EmbedQueryLateInteraction(longQuery).Rows);
+        Assert.Equal(5, model.EmbedLateInteraction("a cat .").Rows);
+        Assert.Equal(QueryLength, model.EmbedQueryLateInteraction("a cat .").Rows);
     }
 
     [Fact]
-    public void LongQuery_KeepsItsTrailingSeparator()
+    public void ATokenizerWithoutClsOrWithIdsTheModelLacks_IsRefused()
     {
-        // Truncation happens before the special tokens are added; cutting the encoded ids instead drops the
-        // separator along with the overflow.
-        var tokenizer = AiDotNet.Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.RoBERTa);
-        var model = new ColBERT<double>(
-            new NeuralNetworkArchitecture<double>(
-                inputType: InputType.OneDimensional,
-                taskType: NeuralNetworkTaskType.Regression,
-                inputSize: 16, outputSize: 8),
-            new ColBERTOptions
-            {
-                EmbeddingDimension = 16, OutputDimension = 8, MaxSequenceLength = 32, MaxQueryLength = QueryLength,
-                NumLayers = 1, NumHeads = 2, FeedForwardDim = 32,
-            },
-            tokenizer: tokenizer);
-        string longQuery = string.Join(" ", Enumerable.Repeat("a photo of a cat", 10));
-        var full = tokenizer.Encode(longQuery).TokenIds;
-        Assert.True(full.Count > QueryLength, "The fixture query is not long enough to truncate.");
-        int separator = full[full.Count - 1];
-        Assert.Equal(tokenizer.Vocabulary.GetTokenId(tokenizer.SpecialTokens.SepToken), separator);
+        var gptStyle = LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT, new[] { "a photo of a cat" }, 300);
+        Assert.Throws<InvalidOperationException>(() => Create(gptStyle).EmbedQueryLateInteraction("a photo of a cat"));
+    }
 
-        var truncated = full.Take(QueryLength - 1).Concat(new[] { separator }).ToList();
-        var expected = Encode(model, truncated, separator);
-        var query = model.EmbedQueryLateInteraction(longQuery);
+    [Fact]
+    public void LongQuery_IsCutToTheQueryLength_AndKeepsItsTrailingSeparator()
+    {
+        var model = Create();
+        string longQuery = string.Join(" ", Enumerable.Repeat("a photo of a cat", 5));
 
-        for (int s = 0; s < QueryLength; s++)
-            for (int d = 0; d < query.Columns; d++)
-                Assert.Equal(expected[s, d], query[s, d], 10);
+        Assert.True(model.EmbedLateInteraction(longQuery).Rows > QueryLength, "The fixture query is not long enough to cut.");
+        AssertRows(Encode(model, Cls, QueryMarker, 7, 9, 10, 7, 8, Sep), model.EmbedQueryLateInteraction(longQuery));
+    }
+
+    private static Matrix<double> Encode(ColBERT<double> model, params int[] ids)
+        => model.Predict(new Tensor<double>(ids.Select(id => (double)id).ToArray(), new[] { ids.Length })).ToMatrix();
+
+    private static void AssertRows(Matrix<double> expected, Matrix<double> actual)
+    {
+        Assert.Equal(expected.Rows, actual.Rows);
+        for (int row = 0; row < expected.Rows; row++)
+            for (int column = 0; column < expected.Columns; column++)
+                Assert.Equal(expected[row, column], actual[row, column], 10);
     }
 
     [Theory]

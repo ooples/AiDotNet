@@ -6,7 +6,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 
 public class TransformerEmbeddingNetworkTests : EmbeddingModelTestBase<float>
 {
-    protected override int[] InputShape => [768];
+    protected override int[] InputShape => [16];
     protected override int[] OutputShape => [768];
 
     // Every other invariant (10 iterations) fits the 120s budget comfortably; only

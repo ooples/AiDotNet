@@ -18,7 +18,7 @@ public class ColBERTTests : NeuralNetworkModelTestBase<float>
     // down to 128-dim for late interaction retrieval.
     // Uses full paper parameters: 12 layers, 12 heads, 768 hidden, 3072 FFN.
     protected override int[] InputShape => [Width];
-    protected override int[] OutputShape => [128];
+    protected override int[] OutputShape => [Width, 128];
 
     private const int Width = 128;
 

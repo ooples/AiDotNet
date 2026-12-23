@@ -513,10 +513,9 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
             case EmbeddingTrainingObjective.InBatchContrastive:
                 if (size < 2)
                     throw new ArgumentException("Contrastive training needs at least two texts per group: a text and its match.", nameof(input));
-                if (batch * (size - 1) < 2)
-                    throw new ArgumentException(
-                        "Contrastive training needs something to tell the match from: a batch of at least 2 groups, or a hard " +
-                        "negative in each group.", nameof(input));
+                RequireOthers(batch * (size - 1) >= 2,
+                    "Contrastive training needs something to tell the match from: a batch of at least 2 groups, or a hard " +
+                    "negative in each group.");
                 break;
             case EmbeddingTrainingObjective.Triplet:
                 if (size != 3)
@@ -530,6 +529,18 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
                         $"The {_options.TrainingObjective} objective needs one target value per pair: expected {batch}, got {target.Length}.", nameof(target));
                 break;
         }
+    }
+
+    private bool _hasContrasted;
+
+    /// <summary>
+    /// Refuses a batch without anything to tell a match from, which would teach nothing. The small batch left over at the end of
+    /// an epoch may pass: its loss is 0.
+    /// </summary>
+    private protected void RequireOthers(bool present, string message)
+    {
+        if (!present && !_hasContrasted) throw new ArgumentException(message);
+        _hasContrasted = true;
     }
 
     /// <summary>The loss of a batch of groups.</summary>
@@ -639,10 +650,7 @@ public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBa
         {
             using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             if (TrainsOwnObjective(input))
-            {
-                CheckGroups(input, target);
                 return GroupLoss(ObjectiveData(input, target)).Data.Span[0];
-            }
 
             return LossFunction.ComputeTapeLoss(Forward(input), target).Data.Span[0];
         }

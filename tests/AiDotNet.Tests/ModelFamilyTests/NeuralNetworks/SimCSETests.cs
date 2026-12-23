@@ -30,6 +30,8 @@ public class SimCSETests : NeuralNetworkModelTestBase<float>
                 outputSize: Width),
             new SimCSEOptions
             {
+                // The supervised model keeps its MLP for Predict, so training toward targets reaches every weight.
+                Type = SimCSEType.Supervised,
                 EmbeddingDimension = Width,
                 NumLayers = 2,
                 NumHeads = 2,

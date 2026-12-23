@@ -175,7 +175,7 @@ namespace AiDotNet.Tests.Audio
             var dual = new DualTextConditioner<double>(
                 new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(),
                     options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
-                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5),
+                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5, new[] { "a photo of a cat" }),
                     options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
             Assert.Equal(dual.CLIPEmbeddingDimension, dual.EmbeddingDimension);
 
@@ -194,7 +194,7 @@ namespace AiDotNet.Tests.Audio
                     options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTL14 }),
                 new CLIPTextConditioner<double>(ClipTokenizerFactory.CreateSimple(),
                     options: new CLIPTextConditionerOptions { Variant = CLIPVariant.ViTBigG14 }),
-                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5),
+                new T5TextConditioner<double>(LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5, new[] { "a photo of a cat" }),
                     options: new T5TextConditionerOptions { Variant = T5Variant.Base }));
 
             var error = Assert.Throws<ArgumentException>(

@@ -1,7 +1,9 @@
 using System;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
@@ -11,20 +13,28 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class FastTextNgramOptionTests
 {
-    // The default tokenizer's vocabulary size; the softmax head must be the same width.
-    private const int VocabSize = 30000;
+    private const int VocabSize = 8;
 
     private static FastText<double> Create(int minN, int maxN) =>
         new FastText<double>(
             new NeuralNetworkArchitecture<double>(
                 inputType: InputType.OneDimensional,
-                taskType: NeuralNetworkTaskType.MultiClassClassification,
-                inputSize: 32, outputSize: VocabSize),
+                taskType: NeuralNetworkTaskType.Regression,
+                inputSize: 32, outputSize: 16),
             new FastTextOptions
             {
                 VocabSize = VocabSize, BucketSize = 1024, EmbeddingDimension = 16, MaxSequenceLength = 32,
-                MinNgramLength = minN, MaxNgramLength = maxN,
-            });
+                MinNgramLength = minN, MaxNgramLength = maxN, Seed = 3,
+            },
+            TinyTextTokenizers.Words("whereabouts"));
+
+    /// <summary>The weights of <paramref name="source"/>, cut to the rows <paramref name="target"/> has.</summary>
+    private static void CopyWords(FastText<double> source, FastText<double> target)
+    {
+        var from = ((ILayeredModel<double>)source).Layers[0].GetParameters();
+        var table = ((ILayeredModel<double>)target).Layers[0];
+        table.SetParameters(from.GetSubVector(0, table.GetParameters().Length));
+    }
 
     [Fact]
     public void Defaults_AreThePapersRange()
@@ -41,8 +51,8 @@ public class FastTextNgramOptionTests
         var trigramsOnly = Create(3, 3);
         var wordsOnly = Create(3, 0);
         // Same weights everywhere, so only the subword range can separate the embeddings.
-        trigramsOnly.SetParameters(paper.GetParameters());
-        wordsOnly.SetParameters(paper.GetParameters());
+        CopyWords(paper, trigramsOnly);
+        CopyWords(paper, wordsOnly);
 
         const string text = "whereabouts";
         var a = paper.Embed(text);
@@ -59,9 +69,18 @@ public class FastTextNgramOptionTests
         // Validate accepts any MinNgramLength once MaxNgramLength = 0; a minimum of 0 must not add empty n-grams.
         var reference = Create(3, 0);
         var zeroMinimum = Create(0, 0);
-        zeroMinimum.SetParameters(reference.GetParameters());
+        CopyWords(reference, zeroMinimum);
 
         Assert.Equal(0.0, MaxAbsDifference(reference.Embed("whereabouts"), zeroMinimum.Embed("whereabouts")));
+    }
+
+    [Fact]
+    public void AModelWithSubwordsButNoTokenizer_SaysWhatIsMissing()
+    {
+        var model = new FastText<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 32, outputSize: 16),
+            new FastTextOptions { VocabSize = VocabSize, BucketSize = 1024, EmbeddingDimension = 16 });
+        Assert.Contains("tokenizer", Assert.ThrowsAny<Exception>(() => model.Embed("whereabouts")).Message);
     }
 
     [Theory]

@@ -110,8 +110,7 @@ public partial class SimCSE<T> : TransformerEmbeddingNetwork<T>
             throw new ArgumentException(
                 "Unsupervised SimCSE pairs a sentence with itself and takes [batch, length]; set Type to Supervised to train on " +
                 "groups of sentences.", nameof(input));
-        if (input.Shape[0] < 2)
-            throw new ArgumentException("Unsupervised SimCSE tells each sentence from the others of its batch; the batch needs at least 2.", nameof(input));
+        RequireOthers(input.Shape[0] >= 2, "Unsupervised SimCSE tells each sentence from the others of its batch; the batch needs at least 2.");
     }
 
     /// <inheritdoc/>

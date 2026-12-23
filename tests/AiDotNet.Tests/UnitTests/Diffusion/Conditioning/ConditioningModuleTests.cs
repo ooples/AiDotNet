@@ -27,7 +27,7 @@ public class ConditioningModuleTests
 
     private static T5TextConditioner<double> NewT5(T5Variant variant = T5Variant.Base) =>
         new T5TextConditioner<double>(
-            LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5),
+            LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5, new[] { "a photo of a cat" }),
             options: new T5TextConditionerOptions { Variant = variant });
 
     #region CLIP Text Conditioner Tests

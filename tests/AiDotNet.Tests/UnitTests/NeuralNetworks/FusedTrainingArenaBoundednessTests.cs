@@ -1,4 +1,4 @@
-﻿// Regression test for the REAL #1624 OOM. The DEFAULT training route for a
+// Regression test for the REAL #1624 OOM. The DEFAULT training route for a
 // float model with a plain Adam/SGD optimizer is the fused-optimizer path
 // (NeuralNetworkBase.TryTrainWithFusedOptimizer) — it returns before the eager
 // tape's per-step arena and, before the fix, opened NO arena of its own. So when
@@ -39,8 +39,7 @@ public class FusedTrainingArenaBoundednessTests
         return new Tensor<float>(data, shape);
     }
 
-    // SimCSE's first layer is EmbeddingLayer(vocabSize: 30522, ...) -- see
-    // LayerHelper.CreateDefaultSimCSELayers -- so its input is TOKEN IDS, not continuous
+    // SimCSE's first layer is EmbeddingLayer(vocabSize: 30522, ...), so its input is TOKEN IDS, not continuous
     // features. Feeding Rand here made the model reject the very first step with
     // InputContractViolationException ("EmbeddingLayer`1.input requires token indices in
     // [0, 30522), but element 0 is 0.5"), so this test failed before reaching either of its
@@ -68,7 +67,7 @@ public class FusedTrainingArenaBoundednessTests
             taskType: NeuralNetworkTaskType.Regression,
             inputSize: dim,
             outputSize: dim);
-        var model = new SimCSE<float>(arch, options: new SimCSEOptions { EmbeddingDimension = dim, MaxSequenceLength = 256, NumLayers = 8, NumHeads = 8, FeedForwardDim = 1024 });
+        var model = new SimCSE<float>(arch, options: new SimCSEOptions { Type = SimCSEType.Supervised, EmbeddingDimension = dim, MaxSequenceLength = 256, NumLayers = 8, NumHeads = 8, FeedForwardDim = 1024 });
 
         // Default route: let the autotuner pick the eager/fused path (NOT streaming).
         // ForceOff guarantees we exercise the fused-optimizer path the fix touches.
