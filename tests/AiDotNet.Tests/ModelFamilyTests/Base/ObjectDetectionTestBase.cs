@@ -138,7 +138,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
     /// <summary>
     /// Checks one Faster R-CNN or Cascade R-CNN step on the live model. Proposal sampling is random here, so the exact
     /// objective values are checked against independent oracles in TwoStageDetectionLossTests; this invariant proves
-    /// the real training route: one image per step is enforced before any update, the recorded loss is finite and
+    /// the real training route: a batch the model cannot train on is refused before any update, the recorded loss is finite and
     /// positive, the proposal network moves, and with objects present the detection stages move as well.
     /// </summary>
     internal static void VerifyTwoStageSemanticStep(ObjectDetectorBase<T> detector, bool emptyTargets)
@@ -146,13 +146,12 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
 
+        // Cascade R-CNN takes one image per step; Faster R-CNN takes any number, each with its own targets.
         using var twoImages = new Tensor<T>(new[] { 2, 3, 64, 64 });
-        var twoTargets = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(new[]
-        {
-            Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>(),
-            Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>()
-        });
-        Assert.Throws<ArgumentException>(() => training.TrainDetections(twoImages, twoTargets));
+        bool onePerStep = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.CascadeRCNN<T>;
+        var refused = new AiDotNet.ComputerVision.Detection.DetectionTrainingBatch<T>(Enumerable.Range(0, onePerStep ? 2 : 1)
+            .Select(_ => Array.Empty<AiDotNet.ComputerVision.Detection.DetectionTrainingTarget<T>>()).ToArray());
+        Assert.Throws<ArgumentException>(() => training.TrainDetections(twoImages, refused));
         Assert.Equal(0, ops.ToDouble(detector.GetLastLoss()));
 
         using var input = new Tensor<T>(new[] { 1, 3, 64, 64 });
