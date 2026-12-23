@@ -428,7 +428,8 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
         return copy;
     }
 
-    // The persistence settings accept only this library's types, so a user's transformer is constructed again instead.
+    // Not through a file: a file cannot hold a function or an audio enhancer. A user's transformer is constructed again,
+    // since its fields may hold objects that a copy would share with this one.
     private static IDataTransformer<T, TInput, TTo> CopyTransformer<TTo>(IDataTransformer<T, TInput, TTo> transformer)
     {
         if (transformer.GetType().Assembly != typeof(PreprocessingPipeline<T, TInput, TOutput>).Assembly)
@@ -436,9 +437,7 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
             return (IDataTransformer<T, TInput, TTo>)AiDotNet.Models.CloneEngine.CopyConfiguration(transformer);
         }
 
-        string json = JsonConvert.SerializeObject(transformer, typeof(IDataTransformer<T, TInput, TTo>), PersistenceSettings());
-        return JsonConvert.DeserializeObject<IDataTransformer<T, TInput, TTo>>(json, PersistenceSettings())
-            ?? throw new InvalidOperationException($"{transformer.GetType().Name} could not be copied.");
+        return TransformerCopy.Of(transformer);
     }
 
     // The final transformer is a field, so it is copied already; the steps are held in a class of their own.
