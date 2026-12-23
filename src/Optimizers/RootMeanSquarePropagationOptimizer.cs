@@ -154,6 +154,9 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     private static void ThrowIfNotPyTorchFormula(RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> options)
     {
         if (!options.UsePyTorchFormula) return;
+        if (options.VelocityIncludesLearningRate)
+            throw new ArgumentException("UsePyTorchFormula and VelocityIncludesLearningRate exclude each other. "
+                + "PyTorch applies the learning rate after accumulating momentum.", nameof(options));
         if (options.EpsilonInsideRoot)
             throw new ArgumentException("UsePyTorchFormula and EpsilonInsideRoot exclude each other: PyTorch adds epsilon "
                 + "outside the square root. Turn one of them off.", nameof(options));
@@ -297,7 +300,25 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     // captured by the optimizer's tape-state serializer.
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeSqGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
     private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMeanGrad = new(TensorReferenceComparer<Tensor<T>>.Instance);
-    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeVelocity = new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly ConcurrentDictionary<Tensor<T>, Tensor<T>> _tapeMomentum = new(TensorReferenceComparer<Tensor<T>>.Instance);
+
+    /// <inheritdoc />
+    private protected override (string SavedAs, string Field)? RateScaledVelocityOfEarlierVersions
+        => ("_tapeVelocity", nameof(_tapeMomentum));
+
+    /// <inheritdoc />
+    private protected override bool VelocityCarriesLearningRate => _options.VelocityIncludesLearningRate;
+
+    /// <inheritdoc />
+    protected override void ValidateRestoredOptions(OptimizationAlgorithmOptions<T, TInput, TOutput> options)
+    {
+        base.ValidateRestoredOptions(options);
+        if (options is RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput> restored)
+        {
+            restored.KeepVelocityFormOf(_options);
+            ThrowIfNotPyTorchFormula(restored);
+        }
+    }
 
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
@@ -378,21 +399,21 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
                     _tapeMeanGrad[param] = meanGrad;
                 }
 
-                if (!_tapeVelocity.TryGetValue(param, out var velocity))
+                if (!_tapeMomentum.TryGetValue(param, out var velocity))
                 {
                     velocity = new Tensor<T>(param._shape);
-                    _tapeVelocity[param] = velocity;
+                    _tapeMomentum[param] = velocity;
                 }
 
                 var denominator = UpdateSecondMomentsAndDenominator(
                     grad, sqGrad, _options.Centered ? meanGrad : null, decay, oneMinusDecay, epsilon);
-                // PyTorch's velocity holds steps without the learning rate, so a rate change also scales the past ones.
+                bool rateInVelocity = _options.VelocityIncludesLearningRate;
                 var normalizedStep = Engine.TensorDivide(
-                    _options.UsePyTorchFormula ? grad : Engine.TensorMultiplyScalar(grad, CurrentLearningRate), denominator);
+                    rateInVelocity ? Engine.TensorMultiplyScalar(grad, CurrentLearningRate) : grad, denominator);
                 var nextVelocity = Engine.TensorAdd(Engine.TensorMultiplyScalar(velocity, momentum), normalizedStep);
                 Engine.TensorCopy(nextVelocity, velocity);
-                Engine.TensorSubtractInPlace(param,
-                    _options.UsePyTorchFormula ? Engine.TensorMultiplyScalar(velocity, CurrentLearningRate) : velocity);
+                Engine.TensorSubtractInPlace(
+                    param, rateInVelocity ? velocity : Engine.TensorMultiplyScalar(velocity, CurrentLearningRate));
 
                 continue;
             }
@@ -479,7 +500,8 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     protected override string GenerateGradientCacheKey(IFullModel<T, TInput, TOutput> model, TInput X, TOutput y)
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
-        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}_{_options.UsePyTorchFormula}";
+        return $"{baseKey}_RMSprop_{CurrentLearningRate}_{CurrentMomentum}_{_options.Decay}_{_options.Epsilon}_{_options.Centered}_{_options.UsePyTorchFormula}"
+            + $"_{_options.Momentum}_{_options.EpsilonInsideRoot}_{_options.VelocityIncludesLearningRate}_{_options.InitialMeanSquare}";
     }
 
     /// <summary>
@@ -507,7 +529,7 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
         base.Reset();
         _tapeSqGrad.Clear();
         _tapeMeanGrad.Clear();
-        _tapeVelocity.Clear();
+        _tapeMomentum.Clear();
         CurrentMomentum = NumOps.FromDouble(_options.InitialMomentum);
     }
 
