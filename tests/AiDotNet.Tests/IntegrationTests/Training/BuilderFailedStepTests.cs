@@ -10,6 +10,7 @@ using AiDotNet.Deployment.Optimization.Quantization;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
@@ -189,14 +190,15 @@ public partial class BuilderFailedStepTests
 
         public override CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
             IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> X, Vector<double> y,
-            IOptimizer<double, Matrix<double>, Vector<double>> optimizer)
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
         {
             int held = X.Rows / 3;
             return PerformCrossValidation(model, X, y, new[]
             {
                 (Enumerable.Range(held, X.Rows - held).ToArray(), Enumerable.Range(0, held).ToArray()),
                 (new[] { -1 }, Enumerable.Range(0, held).ToArray()),
-            }, optimizer);
+            }, optimizer, rowData);
         }
     }
 
