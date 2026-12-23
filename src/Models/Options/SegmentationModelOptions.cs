@@ -72,7 +72,6 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions, AiD
     [AiDotNet.Attributes.OptionBehaviourExempt("EdgeSAM's encoder applies no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("SlimSAM's ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("MedSAM's SAM ViT encoder has no dropout; its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Medical.MedSAM<>))]
-    [AiDotNet.Attributes.OptionBehaviourExempt("U2Seg's Panoptic FPN and cascade have no dropout layers. Its options require DropRate=0.", ModelType = typeof(AiDotNet.ComputerVision.Segmentation.Foundation.U2Seg<>))]
     public double DropRate { get; set; }
 
     /// <summary>

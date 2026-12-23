@@ -9,16 +9,16 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <para>
 /// <b>For Beginners:</b> U2Seg is a unified unsupervised segmentation framework that performs
 /// instance, semantic, and panoptic segmentation without requiring any human annotations.
-/// Options inherit from NeuralNetworkOptions.
+/// The ResNet-FPN and cascade heads have no dropout. Earlier releases inherited
+/// DropRate and IgnoreIndex from SegmentationModelOptions even though neither applied to U2Seg.
 /// </para>
 /// </remarks>
-public class U2SegOptions : SegmentationModelOptions
+public class U2SegOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public U2SegOptions()
     {
         NumClasses = 28;    // u2seg_R50_800.yaml SEM_SEG_HEAD.NUM_CLASSES (27 stuff clusters + things)
-        DropRate = 0.0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -34,11 +34,20 @@ public class U2SegOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         NumInstanceClasses = other.NumInstanceClasses;
-        DropRate = other.DropRate;
         CustomLayerRole = other.CustomLayerRole;
-        IgnoreIndex = other.IgnoreIndex;
         ArchitectureOverride = other.ArchitectureOverride;
     }
+
+    /// <summary>Number of semantic classes predicted at each pixel.</summary>
+    /// <value>28 by default, comprising 27 stuff clusters and one foreground class.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> This sets the number of labels the semantic head can assign to a pixel.
+    /// Use <see cref="NumInstanceClasses"/> to configure the separate cascade mask head.</para>
+    /// </remarks>
+    public int NumClasses { get; set; }
+
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => AiDotNet.Models.NonPublicConfigurationCopy.Copy(source, this);
     /// <summary>Number of instance clusters in the cascade mask head. Defaults to 800.</summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> The semantic head labels pixels. The instance branch separates individual
@@ -72,15 +81,12 @@ public class U2SegOptions : SegmentationModelOptions
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is nonzero.
+    /// Thrown when <see cref="NumClasses"/> is not positive or <see cref="NumInstanceClasses"/> is negative.
     /// </exception>
     public void Validate()
     {
-        ValidateSegmentationCore();
+        Require(NumClasses, nameof(NumClasses));
         if (NumInstanceClasses < 0)
             throw new ArgumentOutOfRangeException(nameof(NumInstanceClasses), "Instance class count cannot be negative.");
-        if (DropRate != 0)
-            throw new ArgumentOutOfRangeException(nameof(DropRate), "U2Seg has no dropout layers. Set DropRate to zero.");
     }
 }

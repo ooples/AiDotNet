@@ -32,13 +32,20 @@ public sealed class SegmentationObjectiveContractTests
     }
 
     [Fact]
-    public void U2Seg_RejectsUnsupportedDropout()
+    public void U2Seg_ExposesOnlySupportedHeadSettings()
     {
         var options = new U2SegOptions();
-        Assert.Equal(0.0, options.DropRate);
+        Assert.Null(typeof(U2SegOptions).GetProperty("DropRate"));
+        Assert.Null(typeof(U2SegOptions).GetProperty("IgnoreIndex"));
+        Assert.Equal(28, options.NumClasses);
+        Assert.Equal(800, options.NumInstanceClasses);
         options.Validate();
-        options.DropRate = 0.5;
-        Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
+        var copy = new U2SegOptions(new U2SegOptions { NumClasses = 5, NumInstanceClasses = 0 });
+        copy.Validate();
+        Assert.Equal(5, copy.NumClasses);
+        Assert.Equal(0, copy.NumInstanceClasses);
+        Assert.Throws<ArgumentException>(() => new U2SegOptions { NumClasses = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new U2SegOptions { NumInstanceClasses = -1 }.Validate());
     }
 
     [Fact]

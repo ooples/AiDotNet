@@ -953,6 +953,43 @@ public class Mask2FormerFamilyReferenceTests
     }
 
     [Fact]
+    public void U2Seg_OptimizePublishesSemanticStatisticsForPanopticTargets()
+    {
+        using var model = TinyPanopticU2Seg();
+        var optimizer = new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(
+            model, new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 1e-3, MaxIterations = 1, BatchSize = 1,
+            });
+        var target = PanopticTarget();
+        var result = optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
+        {
+            XTrain = FloatImage(3), YTrain = target,
+            XValidation = FloatImage(4), YValidation = target,
+        });
+        try
+        {
+            // The validation split collects full statistics. The training split only needs R².
+            double[] semantic = target.ToArray().Take(Classes * Size * Size).Select(v => (double)v).ToArray();
+            double mean = semantic.Average();
+            double total = semantic.Sum(y => (y - mean) * (y - mean));
+            Assert.Equal(mean, result.ValidationResult.ActualBasicStats.Mean, 1e-5);
+            foreach (var split in new[] { result.ValidationResult, result.TrainingResult })
+            {
+                var scores = split.Predictions.ToArray();
+                Assert.Equal(semantic.Length, scores.Length);
+                double residual = semantic.Zip(scores, (y, p) => (y - p) * (y - p)).Sum();
+                double expected = 1.0 - residual / total;
+                Assert.InRange(Math.Abs(expected - split.PredictionStats.R2), 0, 1e-4 * Math.Max(1.0, Math.Abs(expected)));
+            }
+        }
+        finally
+        {
+            if (!ReferenceEquals(model, result.BestSolution)) result.BestSolution?.Dispose();
+        }
+    }
+
+    [Fact]
     public void U2Seg_OptimizerScoresOnlySemanticPlanesForFullAndR2OnlyStatistics()
     {
         using var model = TinyPanopticU2Seg();
