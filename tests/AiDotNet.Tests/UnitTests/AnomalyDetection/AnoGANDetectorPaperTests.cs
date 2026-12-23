@@ -82,7 +82,7 @@ public class AnoGANDetectorPaperTests
         Assert.Equal(3, new AnoGANDetector<double>().FeatureLayer);
         Assert.Equal(new[] { 20, 10, 3, 10, 20 }, new AnoGANDetector<double>().GeneratorSizes);
 
-        var (train, query) = Data();
+        var (train, query) = NeuralDetectorReferenceTests.Data();
         var detector = new AnoGANDetector<double>(epochs: 1, inferenceSteps: 2);
         Assert.Throws<InvalidOperationException>(() => detector.ScoreAnomalies(query));
         // One row, whose columns are all constant
@@ -99,7 +99,7 @@ public class AnoGANDetectorPaperTests
     public async Task Detector_SurvivesSavingAndCopying()
     {
         await Task.Yield();
-        var (train, query) = Data();
+        var (train, query) = NeuralDetectorReferenceTests.Data();
         CheckCopies<double>(train, query);
         CheckCopies<float>(Single(train), Single(query));
     }
