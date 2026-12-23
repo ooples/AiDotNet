@@ -249,10 +249,13 @@ internal static class StateCheck
         return seen.Count;
     }
 
-    /// <summary>Checks that there is at least one row and that every row has the given length; returns the number of rows.</summary>
-    internal static int Rows(double[][]? rows, int columns, string name)
+    /// <summary>
+    /// Checks that every row has the given length and, unless <paramref name="mayBeEmpty"/>, that there is one; returns the
+    /// number of rows.
+    /// </summary>
+    internal static int Rows(double[][]? rows, int columns, string name, bool mayBeEmpty = false)
     {
-        That(rows is { Length: > 0 }, name);
+        That(rows is not null && (mayBeEmpty || rows.Length > 0), name);
         foreach (var row in rows ?? []) Finite(row, columns, name);
         return rows?.Length ?? 0;
     }
