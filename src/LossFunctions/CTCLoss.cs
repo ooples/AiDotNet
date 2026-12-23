@@ -175,7 +175,7 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
     /// Whether the first <paramref name="length"/> labels of <paramref name="target"/> have a CTC alignment with
     /// <paramref name="inputLength"/> frames: the labels plus one blank between each pair of equal neighbours must fit.
     /// </summary>
-    private static bool HasAlignment(int[] target, int length, int inputLength)
+    internal static bool HasAlignment(int[] target, int length, int inputLength)
     {
         int required = length;
         for (int i = 1; i < length; i++)

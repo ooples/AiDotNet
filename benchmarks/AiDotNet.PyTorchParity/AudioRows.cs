@@ -140,8 +140,8 @@ internal sealed class AiDotNetWav2Vec2BaseModel : IBenchmarkModel
             new NeuralNetworkArchitecture<float>(
                 inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.SequenceToSequence,
                 inputSize: Samples, outputSize: Vocabulary),
-            // The defaults are the BASE configuration and Wav2Vec2ForCTC's fine-tuning settings; the row spells out
-            // the ones it depends on.
+            // The defaults are the BASE configuration and fairseq's fine-tuning settings; the row trains with
+            // Wav2Vec2ForCTC's defaults, as its twin does.
             new Wav2Vec2ModelOptions
             {
                 HiddenDim = 768,
@@ -155,9 +155,12 @@ internal sealed class AiDotNetWav2Vec2BaseModel : IBenchmarkModel
                 ActivationDropout = 0.1,
                 FinalDropout = 0.1,
                 MaskTimeProbability = 0.05,
+                MaskFeatureProbability = 0.0,
                 LayerDrop = 0.0,
                 Seed = seed,
             },
+            // The twin's head has 34 outputs; the released model's has 32.
+            vocabulary: Enumerable.Range(0, Vocabulary).Select(i => i == 0 ? "<pad>" : $"<{i}>").ToArray(),
             optimizer: new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
                 new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
                 {

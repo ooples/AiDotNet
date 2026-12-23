@@ -11702,7 +11702,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     // Fine-tuning's regularizers (SpecAugment masking, LayerDrop, dropout) are switched off so the
                     // training invariants see a deterministic objective; the paper's values remain the defaults.
                     "options: new AiDotNet.Models.Options.Wav2Vec2ModelOptions { HiddenDim = 64, NumTransformerLayers = 2, NumHeads = 4, FfDim = 128, " +
-                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, FinalDropout = 0.0 }" + ")";
+                    "HiddenDropout = 0.0, AttentionDropout = 0.0, ActivationDropout = 0.0, LayerDrop = 0.0, MaskTimeProbability = 0.0, MaskFeatureProbability = 0.0, FinalDropout = 0.0 }" + ")";
             }
             else if (model.ClassName == "W2vBert" && model.TypeParameterCount == 1)
             {

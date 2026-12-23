@@ -183,7 +183,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Audio.SpeechRecognition.Conformer<T>",
             "global::AiDotNet.Audio.SpeechRecognition.FastConformer<T>",
             "global::AiDotNet.Audio.SpeechRecognition.RNNTransducer<T>",
-            "global::AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>",
             "global::AiDotNet.Audio.SpeechRecognition.Zipformer<T>",
             "global::AiDotNet.Audio.StableAudio.StableAudioModel<T>",
             "global::AiDotNet.Audio.VoiceActivity.MarbleNet<T>",

@@ -57,6 +57,11 @@ internal sealed record Wav2Vec2Configuration
     public double MaskTimeProbability { get; init; } = 0.05;
     public int MaskTimeLength { get; init; } = 10;
     public int MaskTimeMinMasks { get; init; } = 2;
+
+    /// <summary>The share of the encoder input's channels zeroed in training, in spans of <see cref="MaskFeatureLength"/>
+    /// (fairseq's <c>mask_channel_prob</c>); 0 masks none.</summary>
+    public double MaskFeatureProbability { get; init; }
+    public int MaskFeatureLength { get; init; } = 64;
 }
 
 /// <summary>How LayerDrop removes a layer from a training step.</summary>
@@ -245,6 +250,22 @@ internal sealed class Wav2Vec2Network<T>
             applied = drawn;
         }
         if (maskedFrames is not null) hidden = ApplyMask(hidden, maskedFrames);
+        if (training && c.MaskFeatureProbability > 0)
+        {
+            // fairseq's channel masks: per utterance, spans of channels set to zero over every frame.
+            int width = hidden.Shape[2];
+            var kept = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { batch, 1, width }, keep =>
+            {
+                var span = keep.AsWritableSpan();
+                for (int b = 0; b < batch; b++)
+                {
+                    int spans = (int)(c.MaskFeatureProbability * width / c.MaskFeatureLength + random.NextDouble());
+                    var row = DrawSpans(width, spans, c.MaskFeatureLength, random);
+                    for (int i = 0; i < width; i++) span[(b * width) + i] = row[i] ? NumOps.Zero : NumOps.One;
+                }
+            });
+            hidden = _engine.TensorMultiply(hidden, _engine.TensorTile(kept, new[] { 1, hidden.Shape[1], 1 }));
+        }
 
         var states = new List<Tensor<T>>();
         hidden = _engine.TensorAdd(hidden, PositionalEmbedding(hidden));

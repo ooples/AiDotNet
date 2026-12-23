@@ -43,39 +43,47 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public string? Language { get; set; }
 
     /// <summary>
-    /// Gets or sets the sample rate.
+    /// Gets or sets the recordings' sample rate in Hz. The network runs at 16 kHz; other rates are resampled to it.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(16000, Source = "Baevski et al. 2020, Sec. 4.2: 16 kHz waveforms.")]
     public int SampleRate { get; set; }
 
     /// <summary>
-    /// Gets or sets the max audio length seconds.
+    /// Gets or sets the longest stretch <c>Transcribe</c> reads at once, in seconds. Longer recordings are read in
+    /// overlapping windows of this length.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Transcribe reads recordings longer than this in windows; Predict reads its input whole. Covered by Wav2Vec2ModelPaperTests.Transcribe_ReadsLongRecordingsInWindows.")]
     public int MaxAudioLengthSeconds { get; set; }
 
     /// <summary>
     /// Gets or sets the hidden dim.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(768, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int HiddenDim { get; set; }
 
     /// <summary>
     /// Gets or sets the num transformer layers.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int NumTransformerLayers { get; set; }
 
     /// <summary>
     /// Gets or sets the num heads.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int NumHeads { get; set; }
 
     /// <summary>
     /// Gets or sets the ff dim.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(3072, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int FfDim { get; set; }
 
     /// <summary>
     /// Gets or sets the groups of the convolutional relative positional embedding (16, Baevski et al. 2020, §4.2).
     /// </summary>
     /// <remarks>The convolution splits <see cref="HiddenDim"/> into this many groups, so it must divide the width.</remarks>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "Baevski et al. 2020, Sec. 4.2: the BASE model.")]
     public int PositionalConvGroups { get; set; } = 16;
 
     /// <summary>
@@ -87,7 +95,11 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public void Validate()
     {
         ValidateCore();
-        if (FinalDropout < 0 || FinalDropout >= 1) throw new ArgumentException("FinalDropout must be in [0, 1).");
+        foreach (var (name, rate) in new[] { (nameof(FinalDropout), FinalDropout), (nameof(HiddenDropout), HiddenDropout), (nameof(AttentionDropout), AttentionDropout),
+            (nameof(ActivationDropout), ActivationDropout), (nameof(LayerDrop), LayerDrop) })
+            if (!(rate >= 0 && rate < 1)) throw new ArgumentException($"{name} must be in [0, 1).");
+        if (!(MaskTimeProbability >= 0 && MaskTimeProbability <= 1)) throw new ArgumentException("MaskTimeProbability must be in [0, 1].");
+        if (!(MaskFeatureProbability >= 0 && MaskFeatureProbability <= 1)) throw new ArgumentException("MaskFeatureProbability must be in [0, 1].");
     }
 
     /// <summary>
@@ -97,10 +109,9 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     /// </summary>
     public bool StableLayerNorm { get; set; }
 
-    /// <summary>
-    /// Gets or sets the dropout before the CTC head (transformers' <c>final_dropout</c>, 0.1).
-    /// </summary>
-    public double FinalDropout { get; set; } = 0.1;
+    /// <summary>Gets or sets the dropout before the CTC head (fairseq's <c>final_dropout</c>).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double FinalDropout { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets whether fine-tuning leaves the convolutional feature encoder frozen (the paper: "the feature
@@ -108,20 +119,34 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     /// </summary>
     public bool FreezeFeatureEncoder { get; set; } = true;
 
-    /// <summary>Gets or sets the encoder dropout (hidden_dropout, 0.1).</summary>
-    public double HiddenDropout { get; set; } = 0.1;
+    /// <summary>Gets or sets the encoder dropout (fairseq's <c>dropout</c>).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double HiddenDropout { get; set; } = 0.0;
 
-    /// <summary>Gets or sets the attention dropout (0.1).</summary>
-    public double AttentionDropout { get; set; } = 0.1;
+    /// <summary>Gets or sets the attention dropout.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double AttentionDropout { get; set; } = 0.0;
 
-    /// <summary>Gets or sets the feed-forward activation dropout (0.1).</summary>
+    /// <summary>Gets or sets the feed-forward activation dropout.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double ActivationDropout { get; set; } = 0.1;
 
-    /// <summary>Gets or sets the probability of skipping a Transformer layer in training (LayerDrop, 0.1).</summary>
+    /// <summary>Gets or sets the probability of skipping a Transformer layer in training (LayerDrop).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
     public double LayerDrop { get; set; } = 0.1;
 
-    /// <summary>Gets or sets the SpecAugment time-mask probability during fine-tuning (0.05).</summary>
-    public double MaskTimeProbability { get; set; } = 0.05;
+    /// <summary>Gets or sets the share of frames SpecAugment masks in training, before spans overlap (fairseq's <c>mask_prob</c>, in spans of 10 frames).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double MaskTimeProbability { get; set; } = 0.5;
+
+    /// <summary>Gets or sets the share of the encoder input's channels set to zero in training, in spans of 64 channels
+    /// (fairseq's <c>mask_channel_prob</c>).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.1, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double MaskFeatureProbability { get; set; } = 0.1;
+
+    /// <summary>Gets or sets Adam's peak learning rate.</summary>
+    [AiDotNet.Attributes.PaperDefault(0.0001, Source = "The authors' base_960h.yaml (fairseq, examples/wav2vec/config/finetuning).")]
+    public double LearningRate { get; set; } = 1e-4;
 
     /// <summary>The network these options describe.</summary>
     internal AiDotNet.Audio.Foundations.Wav2Vec2Configuration ToConfiguration() => new()
@@ -139,5 +164,6 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
         ActivationDropout = ActivationDropout,
         LayerDrop = LayerDrop,
         MaskTimeProbability = MaskTimeProbability,
+        MaskFeatureProbability = MaskFeatureProbability,
     };
 }

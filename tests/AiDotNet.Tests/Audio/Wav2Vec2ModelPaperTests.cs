@@ -1,0 +1,251 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using AiDotNet.Audio.SpeechRecognition;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.Audio;
+
+/// <summary>
+/// wav2vec 2.0 for speech recognition (Baevski et al. 2020) against transformers' Wav2Vec2ForCTC, its tokenizer and its
+/// long-audio windows (tools/reference-data/wav2vec2_ctc_reference.py), in the BASE and LARGE-LV60 forms.
+/// </summary>
+public class Wav2Vec2ModelPaperTests
+{
+    private static readonly JsonElement Reference = Load();
+
+    private static JsonElement Load()
+    {
+        string relative = Path.Combine("Audio", "ReferenceData", "wav2vec2_ctc_reference.json");
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", relative))) dir = dir.Parent;
+        string root = dir?.FullName ?? throw new FileNotFoundException(relative);
+        return JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tests", "AiDotNet.Tests", relative))).RootElement;
+    }
+
+    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+    // The generator's weight(name, count).
+    private static double[] Weight(string name, int count)
+    {
+        long h = 0;
+        foreach (char ch in name) h = ((h * 131) + ch) % 2147483647;
+        double phase = (h % 10007) * 0.001;
+        bool scale = name.EndsWith("original0", StringComparison.Ordinal) || name.EndsWith("norm.weight", StringComparison.Ordinal);
+        double size = name.Contains("conv_layers") ? 0.05 : 0.3;
+        var values = new double[count];
+        for (int k = 0; k < count; k++)
+        {
+            double v = Math.Sin(phase + (0.7548776662466927 * k) + (0.0137 * k * (k % 97)));
+            values[k] = scale ? 1 + (0.2 * v) : size * v;
+        }
+
+        return values;
+    }
+
+    private static double Sample(int row, int t)
+        => (0.2 * Math.Sin(0.05 * t * (row + 1))) + (0.1 * Math.Sin(1e-5 * t * t)) + (0.05 * Math.Cos(0.31 * t)) + 0.02;
+
+    private static Tensor<double> Recording(int rows, int samples)
+    {
+        var x = new Tensor<double>(rows == 1 ? new[] { samples } : new[] { rows, samples });
+        for (int r = 0; r < rows; r++)
+            for (int t = 0; t < samples; t++) x[(r * samples) + t] = Sample(r, t);
+        return x;
+    }
+
+    private static NeuralNetworkArchitecture<double> Architecture() => new(InputType.OneDimensional,
+        NeuralNetworkTaskType.SequenceToSequence, inputSize: 3200, outputSize: 32);
+
+    private static Wav2Vec2Model<double> Create(bool large = false, Action<Wav2Vec2ModelOptions>? change = null, bool load = true)
+    {
+        var options = new Wav2Vec2ModelOptions
+        {
+            HiddenDim = 16, NumTransformerLayers = 2, NumHeads = 2, FfDim = 32, PositionalConvGroups = 4, StableLayerNorm = large,
+            ActivationDropout = 0, LayerDrop = 0, MaskTimeProbability = 0, MaskFeatureProbability = 0,
+        };
+        change?.Invoke(options);
+        var model = new Wav2Vec2Model<double>(Architecture(), options);
+        if (load) model.LoadTorchWeights((name, shape) => Weight(name, shape.Aggregate(1, (a, b) => a * b)));
+        return model;
+    }
+
+    private static void AssertClose(double[] expected, double[] actual, double tolerance)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance, $"[{i}] {expected[i]} against {actual[i]}");
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Logits_MatchTransformers(int index)
+    {
+        await Task.Yield();
+        var expected = Reference.GetProperty("cases")[index];
+        using var model = Create(expected.GetProperty("large").GetBoolean());
+
+        var logits = model.Predict(Recording(2, 3200));
+
+        Assert.Equal(new[] { 2, expected.GetProperty("frames").GetInt32(), 32 }, logits.Shape.ToArray());
+        AssertClose(Values(expected.GetProperty("logits")), logits.ToArray(), 1e-9);
+    }
+
+    [Theory(Timeout = 240000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ThreeAdamSteps_MatchPyTorch(int index)
+    {
+        await Task.Yield();
+        var expected = Reference.GetProperty("cases")[index];
+        bool large = expected.GetProperty("large").GetBoolean();
+        using var model = Create(large);
+        using var trained = new Wav2Vec2Model<double>(Architecture(), (Wav2Vec2ModelOptions)model.GetOptions(),
+            optimizer: new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            { InitialLearningRate = 1e-3, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-8, UseAdaptiveLearningRate = false, UseAdaptiveBetas = false, EnableGradientClipping = false }));
+        trained.LoadTorchWeights((name, shape) => Weight(name, shape.Aggregate(1, (a, b) => a * b)));
+        var x = Recording(2, 3200);
+        var labels = new Tensor<double>(new double[] { 11, 5, 15, 15, 8, 7, 20, -100, -100, -100 }, new[] { 2, 5 });
+
+        var losses = new double[3];
+        for (int step = 0; step < 3; step++)
+        {
+            trained.Train(x, labels);
+            losses[step] = trained.GetLastLoss();
+        }
+
+        AssertClose(Values(expected.GetProperty("losses")), losses, 1e-7);
+        AssertClose(Values(expected.GetProperty("trained")), trained.Predict(x).ToArray(), 1e-6);
+    }
+
+    [Theory(Timeout = 240000)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task Transcribe_ReadsLongRecordingsInWindows(int index)
+    {
+        await Task.Yield();
+        var expected = Reference.GetProperty("cases")[index];
+        using var model = Create(expected.GetProperty("large").GetBoolean(), o => o.MaxAudioLengthSeconds = 1);
+
+        var logits = model.WindowedLogits(Recording(1, 56000));
+
+        Assert.Equal(new[] { expected.GetProperty("window_frames").GetInt32(), 32 }, logits.Shape.ToArray());
+        AssertClose(Values(expected.GetProperty("windows")), logits.ToArray().Where((_, i) => i % 7 == 0).ToArray(), 1e-9);
+        var result = model.Transcribe(Recording(1, 56000));
+        Assert.Equal(model.Decode(logits).Text, result.Text);
+        Assert.Equal(3.5, result.DurationSeconds, 9);
+    }
+
+    [Fact]
+    public void Decoding_MatchesTheTokenizer_WithWordTimesAndConfidences()
+    {
+        using var model = Create(load: false);
+        var expected = Reference.GetProperty("decoding");
+        int[] path = expected.GetProperty("path").EnumerateArray().Select(v => v.GetInt32()).ToArray();
+        // Every frame's symbol has the odds e^margin against each of the other 31.
+        double Margin(int frame) => 3 + (0.1 * frame);
+        double Probability(int frame) => 1 / (1 + (31 * Math.Exp(-Margin(frame))));
+        double Mean(int from, int to) => Math.Exp(Enumerable.Range(from, to - from).Average(f => Math.Log(Probability(f))));
+        var logits = new Tensor<double>(new[] { path.Length + 2, 32 });
+        for (int f = 0; f < path.Length; f++) logits[(f * 32) + path[f]] = Margin(f);
+        // A closing </s> is not text.
+        for (int f = path.Length; f < path.Length + 2; f++) logits[(f * 32) + 2] = Margin(f);
+
+        var (text, confidence, words) = model.Decode(logits);
+
+        Assert.Equal(expected.GetProperty("text").GetString(), text);
+        Assert.Equal(Mean(0, path.Length + 2), confidence, 12);
+        var spans = expected.GetProperty("words").EnumerateArray().ToArray();
+        Assert.Equal(spans.Length, words.Count);
+        for (int w = 0; w < spans.Length; w++)
+        {
+            int start = spans[w][1].GetInt32(), end = spans[w][2].GetInt32();
+            Assert.Equal(spans[w][0].GetString(), words[w].Text);
+            Assert.Equal(start * 0.02, words[w].StartTime, 12);
+            Assert.Equal(end * 0.02, words[w].EndTime, 12);
+            Assert.Equal(Mean(start, end), words[w].Confidence, 12);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Defaults_AreTheReleasedBaseModel()
+    {
+        await Task.Yield();
+        using var model = new Wav2Vec2Model<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional,
+            NeuralNetworkTaskType.SequenceToSequence, inputSize: 16000, outputSize: 32));
+        // The mask embedding is a parameter of wav2vec2-base-960h too.
+        Assert.Equal(Reference.GetProperty("parameters").GetInt64(),
+            AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(model.Layers).Sum(p => (long)p.Length));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SampleRate_IsTheRecordings()
+    {
+        await Task.Yield();
+        using var native = Create();
+        using var telephone = Create(change: o => o.SampleRate = 8000);
+        // The same slow tone at both rates.
+        static Tensor<double> Tone(int rate) => new(Enumerable.Range(0, rate).Select(t => 0.3 * Math.Sin(2 * Math.PI * 220 * t / rate)).ToArray(), new[] { rate });
+
+        var expected = native.Predict(Tone(16000)).ToArray();
+        var actual = telephone.Predict(Tone(8000)).ToArray();
+
+        Assert.Equal(expected.Length, actual.Length);
+        // The resampler's edges ring, so the frames in the middle are compared.
+        for (int i = 10 * 32; i < 39 * 32; i++) Assert.Equal(expected[i], actual[i], 1);
+        Assert.Equal(1.0, telephone.Transcribe(Tone(8000)).DurationSeconds, 9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ATranscriptLongerThanItsFrames_ChangesNothing()
+    {
+        await Task.Yield();
+        using var model = Create();
+        var x = Recording(1, 720);   // two frames
+        var before = model.Predict(x).ToArray();
+
+        model.Train(x, new Tensor<double>(new double[] { 5, 6, 7 }, new[] { 3 }));
+
+        Assert.Equal(0, model.GetLastLoss());
+        Assert.Equal(before, model.Predict(x).ToArray());
+        Assert.Throws<ArgumentException>(() => model.Train(x, new Tensor<double>(new double[] { 0 }, new[] { 1 })));
+        Assert.Throws<ArgumentException>(() => model.Train(x, new Tensor<double>(new double[] { 32 }, new[] { 1 })));
+    }
+
+    [Fact(Timeout = 240000)]
+    public async Task AiModelBuilder_TrainsAndPredicts()
+    {
+        await Task.Yield();
+        using var model = Create();
+        var before = model.Predict(Recording(1, 3200)).ToArray();
+        var x = Recording(12, 3200);
+        var y = new Tensor<double>(Enumerable.Range(0, 24).Select(i => 5.0 + (i % 9)).ToArray(), new[] { 12, 2 });
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { MaxIterations = 2, InitialLearningRate = 1e-3 }))
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
+            .BuildAsync();
+
+        var one = Recording(1, 3200);
+        var built = Assert.IsType<Wav2Vec2Model<double>>(result.Model);
+        var direct = built.Predict(one);
+        var predicted = result.Predict(one);
+        Assert.Equal(new[] { 9, 32 }, direct.Shape.ToArray());
+        AssertClose(direct.ToArray(), predicted.ToArray(), 1e-9);
+        Assert.NotEqual(before, direct.ToArray());
+
+        using var restored = Create(load: false);
+        restored.Deserialize(built.Serialize());
+        Assert.Equal(direct.ToArray(), restored.Predict(one).ToArray());
+        using var copy = Assert.IsType<Wav2Vec2Model<double>>(built.DeepCopy());
+        Assert.Equal(direct.ToArray(), copy.Predict(one).ToArray());
+    }
+}

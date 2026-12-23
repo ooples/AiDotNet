@@ -30280,3 +30280,8 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.LearningRate.set -> void
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.get -> double
+AiDotNet.Models.Options.Wav2Vec2ModelOptions.MaskFeatureProbability.set -> void
+override AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model<T>.MaxGradNormValue.get -> double

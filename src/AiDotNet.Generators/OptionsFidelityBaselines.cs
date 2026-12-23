@@ -1368,7 +1368,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ValueIterationOptions<T>",
             "AiDotNet.Models.Options.VisionTSOptions<T>",
             "AiDotNet.Models.Options.WatkinsQLambdaOptions<T>",
-            "AiDotNet.Models.Options.Wav2Vec2ModelOptions",
             "AiDotNet.Models.Options.WaveNetOptions<T>",
             "AiDotNet.Models.Options.WeightedRegressionOptions<T>",
             "AiDotNet.Models.Options.WorldModelsOptions<T>",
