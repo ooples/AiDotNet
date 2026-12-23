@@ -1,0 +1,193 @@
+name: Speed receipts
+
+# Measures models against compiled PyTorch on the RTX 3090 Ti and signs the results. A model record accepts only receipts
+# signed by this file on master (tools/ModelDone/Update-ModelRecords.ps1). Manual start only: the machine also runs other work.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Full class names from benchmarks/AiDotNet.PyTorchParity/speed_slot.py, separated by spaces
+        required: false
+        default: ''
+        type: string
+      minutes:
+        description: Length of the slot in minutes (at most 240)
+        required: true
+        default: 240
+        type: number
+      clock_test:
+        description: Measure nothing; prove that a cancelled job cannot leave the graphics clock locked (about 90 minutes)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CUDA_DEVICE_ORDER: PCI_BUS_ID
+  AIDOTNET_CLOCK_TASKS: AiDotNetGpuClock
+  HOLD_FILE: D:/gpu-slots/hold
+  SM_CLOCK_MHZ: 1800
+
+concurrency:
+  group: speed-receipts
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master' && !inputs.clock_test
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
+
+      - name: Measure while the machine is free
+        env:
+          MODELS: ${{ inputs.models }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          ./benchmarks/AiDotNet.PyTorchParity/run_speed_slot.ps1 -Models $env:MODELS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries) `
+            -Minutes ([Math]::Min(240, [int] $env:MINUTES)) -ClockMhz $env:SM_CLOCK_MHZ -HoldFile $env:HOLD_FILE `
+            -Output (Join-Path $env:RUNNER_TEMP 'speed')
+
+      - name: Release the graphics clock
+        # The benchmark releases its own lock. This covers a cancelled or killed run.
+        if: always()
+        run: schtasks.exe /run /tn "$($env:AIDOTNET_CLOCK_TASKS)Reset"
+
+      - name: Upload the receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-receipts
+          path: ${{ runner.temp }}/speed/receipts/
+          if-no-files-found: ignore
+
+  sign:
+    needs: measure
+    if: ${{ !cancelled() && !inputs.clock_test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the receipts
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v6
+        with:
+          name: unsigned-receipts
+          path: receipts
+
+      - name: Sign the receipts
+        id: sign
+        if: steps.download.outcome == 'success'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: receipts/*.json
+
+      - name: Put each signature next to its receipt
+        if: steps.download.outcome == 'success'
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: |
+          for receipt in receipts/*.json; do cp "$BUNDLE" "${receipt%.json}.sigstore.json"; done
+
+      - name: Upload the signed receipts
+        if: steps.download.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: speed-receipts
+          path: receipts/
+
+  clock-lock:
+    # Locks the clock and has itself cancelled, so nothing in this job releases it.
+    if: github.repository == 'ooples/AiDotNet' && github.ref == 'refs/heads/master' && inputs.clock_test
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 150
+    permissions:
+      actions: write
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
+
+      - name: Lock the clock and start the watchdog twice
+        run: |
+          & $env:MATRIX_PYTHON benchmarks/AiDotNet.PyTorchParity/clock_test.py lock --clock $env:SM_CLOCK_MHZ --hold-file $env:HOLD_FILE
+          exit $LASTEXITCODE
+
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-RestMethod -Method Post -Headers $headers -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/cancel"
+          Start-Sleep -Seconds 600
+          throw 'The run was not cancelled.'
+
+  clock-released:
+    # always(): this job has to run in the cancelled run.
+    if: ${{ always() && inputs.clock_test && needs.clock-lock.result != 'skipped' }}
+    needs: clock-lock
+    runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+
+      - name: Install benchmark dependencies
+        timeout-minutes: 45
+        run: ./benchmarks/AiDotNet.PyTorchParity/New-SpeedEnvironment.ps1
+
+      - name: Check that the watchdog released the clock
+        env:
+          LOCK_RESULT: ${{ needs.clock-lock.result }}
+        run: |
+          & $env:MATRIX_PYTHON benchmarks/AiDotNet.PyTorchParity/clock_test.py verify --clock $env:SM_CLOCK_MHZ --hold-file $env:HOLD_FILE --lock-result $env:LOCK_RESULT
+          exit $LASTEXITCODE
+
+      - name: Release the graphics clock
+        if: always()
+        run: schtasks.exe /run /tn "$($env:AIDOTNET_CLOCK_TASKS)Reset"

@@ -19,6 +19,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -34,6 +35,7 @@ sys.path.insert(0, str(HERE / "scale"))
 import scale_matrix  # noqa: E402
 sys.path.insert(0, str(HERE / "pytorch"))
 from compare import _index
+from slot_guard import SlotClosed, SlotGuard
 
 CUDA_ENGINE = "Direct GPU Engine (CUDA "
 CORE_MODELS = "mlp lstm transformer cnn resnet18 resnet50 vgg11 vit gru mobilenetv2 densenet121".split()
@@ -87,6 +89,14 @@ ARMS = {
                       cuda_graphs=True, compile_rnn=True),
         description="torch.compile reduce-overhead (CUDA graphs) with fused AdamW, tracing nn.LSTM/nn.GRU (allow_rnn)"),
 }
+# The rows trained with cross-entropy, whose loss the Triton arm fuses into one kernel. The others have their own objective.
+CROSS_ENTROPY_MODELS = (*CORE_MODELS, "decoder-lm", "gcn", "gat")
+ARMS["torch-cudagraphs-fused-triton"] = dict(
+    flags=["--compile", "--compile-mode", "reduce-overhead", "--optimizer-impl", "fused", "--loss-impl", "triton"],
+    devices=("cuda",), models=CROSS_ENTROPY_MODELS,
+    protocol=dict(compile=True, compile_mode="reduce-overhead", optimizer_impl="fused", loss_impl="triton",
+                  dynamic_shapes=False, cuda_graphs=True),
+    description="torch.compile reduce-overhead (CUDA graphs) with fused AdamW, foreach clipping and a Triton cross-entropy")
 # Models whose forward Dynamo skips unless allow_rnn is set, so a compiled arm without it legitimately compiles nothing.
 RNN_MODELS = ("lstm", "gru")
 
@@ -211,6 +221,21 @@ def sole_gpu_id():
     return uuids[0] if len(uuids) == 1 else None
 
 
+def sole_visible_gpu_id():
+    """The GPU that CUDA_VISIBLE_DEVICES names by UUID, or the machine's only GPU."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+    gpu_id = visible if re.fullmatch(r"GPU-[0-9a-fA-F-]+", visible) else sole_gpu_id()
+    if not gpu_id:
+        raise SystemExit("Name the benchmark GPU by UUID in CUDA_VISIBLE_DEVICES.")
+    return gpu_id
+
+
+# Set for a reserved slot: every process then starts only on a free machine and stops when anyone else needs it.
+GUARD = None
+# run_matrix.py's exit code when the slot closed before the run was complete.
+SLOT_CLOSED = 75
+
+
 def nvidia_smi(*args):
     if not shutil.which("nvidia-smi"):
         return None
@@ -233,8 +258,10 @@ def conditions(device):
     """The machine state around one launch: power source, CPU use, GitHub runner jobs and the GPU's state."""
     import psutil
     state = dict(time=now(), externalPower=on_external_power(), cpuPercent=psutil.cpu_percent(interval=0.5))
-    runners = sorted({p.info["name"] for p in psutil.process_iter(["name"])
-                      if (p.info["name"] or "").lower().startswith("runner.worker")})
+    # Not the job that runs this benchmark: its worker is one of this process's ancestors.
+    own = {p.pid for p in psutil.Process().parents()}
+    runners = sorted({p.info["name"] for p in psutil.process_iter(["name", "pid"])
+                      if (p.info["name"] or "").lower().startswith("runner.worker") and p.info["pid"] not in own})
     if runners:
         state["ciJobs"] = runners
     if device == "cuda":
@@ -388,13 +415,25 @@ def clock_flags(clocks, requested):
     return flags
 
 
+def set_clock(flag, *value):
+    """Run nvidia-smi FLAG on the benchmark GPU. The driver accepts it only from an administrator, so on the benchmark
+    machine two scheduled tasks do it (Install-ClockTasks.ps1), which any account that may start them can use."""
+    tasks = os.environ.get("AIDOTNET_CLOCK_TASKS")
+    if not tasks or flag not in ("-lgc", "-rgc"):
+        return subprocess.run(["nvidia-smi", *gpu_selector(required=True), flag, *value], text=True, capture_output=True)
+    gpu_selector(required=True)
+    script = Path(__file__).with_name("Invoke-ClockTask.ps1")
+    return subprocess.run(["pwsh", "-NoProfile", "-File", str(script), "-Name", tasks + ("Lock" if flag == "-lgc" else "Reset"),
+                           "-Expected", " ".join([*gpu_selector(required=True), flag, *value])], text=True, capture_output=True)
+
+
 def lock_clocks(sm, mem, result):
     """Lock the GPU's SM and memory clocks with nvidia-smi -lgc / -lmc (needs an elevated prompt). Record what each
     request printed in RESULT as it is made, so a failure later still leaves the taken locks for reset_clocks; a
     refused lock is recorded, not fatal, and every CUDA launch still records its clocks."""
     for key, flag, value in (("sm", "-lgc", sm), ("mem", "-lmc", mem)):
         if value:
-            done = subprocess.run(["nvidia-smi", *gpu_selector(required=True), flag, f"{value},{value}"], text=True, capture_output=True)
+            done = set_clock(flag, f"{value},{value}")
             result[key] = dict(mhz=value, exitCode=done.returncode, output=(done.stdout + done.stderr).strip())
             if done.returncode != 0:
                 print(f"nvidia-smi {flag} {value},{value} was refused: {result[key]['output']}", flush=True)
@@ -408,7 +447,7 @@ def reset_clocks(locked):
     for key, flag in (("sm", "-rgc"), ("mem", "-rmc")):
         if (locked.get(key) or {}).get("exitCode") != 0:
             continue
-        done = subprocess.run(["nvidia-smi", *gpu_selector(required=True), flag], text=True, capture_output=True)
+        done = set_clock(flag)
         results[key] = dict(exitCode=done.returncode, output=(done.stdout + done.stderr).strip())
         if done.returncode != 0:
             failures.append(f"nvidia-smi {flag} exited {done.returncode}; the GPU's clocks may still be locked: "
@@ -424,11 +463,14 @@ def run(cmd, stem, env, device=None, allow_battery=False):
     before = settled_conditions(device)
     if before["externalPower"] is False and not allow_battery:
         raise SystemExit(f"Running on battery before {stem.name}. Connect external power or pass --allow-battery.")
+    if GUARD:
+        GUARD.require_free()
     started = now()
     sampler = start_clock_sampler(stem, device)
     try:
         with stem.with_suffix(".log").open("w", encoding="utf-8") as log:
-            code = subprocess.run(cmd, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+            options = dict(cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT)
+            code = GUARD.run(cmd, **options) if GUARD else subprocess.run(cmd, **options).returncode
     finally:
         clocks = stop_clock_sampler(sampler, stem)
     finished = now()
@@ -529,8 +571,10 @@ def check_protocol(obj, side, model, device, train_batch=None):
         expected = dict(ARMS[side]["protocol"])
         expected.setdefault("cuda_graphs", False)
         expected.setdefault("compile_rnn", False)
-        # Reports written before compile_rnn existed never set allow_rnn.
-        recorded = {key: obj["protocol"].get(key, False if key == "compile_rnn" else None) for key in expected}
+        expected.setdefault("loss_impl", "default")
+        # Reports written before compile_rnn and loss_impl existed ran the defaults.
+        defaults = dict(compile_rnn=False, loss_impl="default")
+        recorded = {key: obj["protocol"].get(key, defaults.get(key)) for key in expected}
         if recorded != expected:
             raise ValueError(f"PyTorch ran {recorded}, expected {expected}")
         # A compiled configuration must have compiled something, except an RNN model it was not told to trace.
@@ -1023,6 +1067,10 @@ def parse_arguments(argv=None):
                         help="Declare that the GPU's SM clock is locked at MHZ (nvidia-smi -lgc MHZ,MHZ, run as administrator). "
                              "The run records it, refuses to start unless the GPU sustains it, and judges gpu-clock-low "
                              "against it. Use it on a GPU that computes wrong values at its top clocks.")
+    parser.add_argument("--hold-file", type=Path, help="With --slot-end: start nothing, and stop, while this file exists")
+    parser.add_argument("--slot-end", type=datetime.fromisoformat, metavar="TIME",
+                        help="Measure in a reserved slot that ends at TIME (ISO 8601 with offset): start only on a free machine, "
+                             f"and stop with exit code {SLOT_CLOSED} as soon as another program needs the GPU or the processor")
     parser.add_argument("--summarize", type=Path, metavar="RUN_DIR",
                         help="Only rebuild RUN_DIR's CSVs and table from its raw reports, into RUN_DIR/regenerated")
     parser.add_argument("--scale", type=Path, metavar="DATA_ROOT",
@@ -1052,6 +1100,8 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires distinct positive sizes.")
             if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
+    if (args.slot_end is None) != (args.hold_file is None) or (args.slot_end and args.slot_end.tzinfo is None):
+        parser.error("--slot-end needs an offset and --hold-file, and the other way round.")
     args.models = list(dict.fromkeys(m for name in args.models for m in GROUPS.get(name, [name])))
     return parser, args
 
@@ -1060,6 +1110,9 @@ def main():
     parser, args = parse_arguments()
     if args.summarize:
         sys.exit(regenerate(args.summarize.resolve()))
+    global GUARD
+    if args.slot_end:
+        GUARD = SlotGuard(sole_visible_gpu_id(), args.hold_file, args.slot_end)
     import torch
     import torchvision
     import torch._dynamo.config as dynamo
@@ -1171,6 +1224,8 @@ def main():
     if "cuda" in info["devices"] and shutil.which("nvidia-smi"):
         # Checked on every start, including a resume: the platform can cap a laptop GPU between sessions, and a clock
         # lock does not survive a reboot.
+        if GUARD:
+            GUARD.require_free()
         probe = gpu_clock_probe(env)
         info.setdefault("gpuClockProbes", []).append(probe)
         save(dest / "protocol.json", info)
@@ -1339,4 +1394,8 @@ def run_classical(dest, info, env, allow_battery):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SlotClosed as closed:
+        print(f"The slot closed: {closed}", flush=True)
+        sys.exit(SLOT_CLOSED)
