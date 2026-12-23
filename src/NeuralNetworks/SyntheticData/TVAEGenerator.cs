@@ -636,7 +636,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
             if (AiDotNet.Training.FusedTrainingStep<T>.TryStep(
                     trainableLayers, input, input,
                     forward: Fwd, computeLoss: Loss,
-                    optimizer: _optimizer,
+                    optimizer: ResolveCustomStepOptimizer(_optimizer),
                     out T _,
                     extraTensors: new[] { _sigma },
                     owner: this))
