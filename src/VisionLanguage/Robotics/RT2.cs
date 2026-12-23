@@ -185,51 +185,13 @@ public partial class RT2<T> : VisionLanguageModelBase<T>, IVisionLanguageAction<
         return L2Normalize(hidden);
     }
 
-    /// <summary>
-    /// Runs the full encoder + decoder pipeline once and returns vocabulary-sized logits at the final
-    /// position. The default <see cref="PredictAction"/> wraps this with an autoregressive loop and
-    /// greedy decoding over the action-bin token range.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var preprocessed = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-        {
-            // Fail fast for prompted ONNX generation rather than silently
-            // dropping the prompt and producing an image-only response.
-            // RT-2's ONNX export currently bundles the vision encoder only;
-            // language-conditioned decoding requires the full multimodal
-            // graph (PaLI-X / PaLM-E decoder) which isn't represented in
-            // the single-input ONNX path. Wiring it would require either
-            // (a) exporting the decoder as a separate ONNX model and
-            // running a two-stage pipeline, or (b) bundling both into one
-            // multimodal ONNX graph — either path is significant work
-            // tracked alongside the parallel ONNX-multimodal feature.
-            if (!string.IsNullOrWhiteSpace(prompt))
-            {
-                throw new NotSupportedException(
-                    "Prompted generation is not implemented for ONNX mode. "
-                        + "Use the native (non-ONNX) constructor for RT-2 if you need "
-                        + "language-conditioned action prediction, or call this method "
-                        + "without a prompt to run vision-only ONNX inference."
-                );
-            }
-            return OnnxModel.Run(preprocessed);
-        }
-
-        var encoderHidden = preprocessed;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderHidden = Layers[i].Forward(encoderHidden);
-
-        var fused = prompt is null
-            ? encoderHidden
-            : FuseVisualAndTextEmbeddings(encoderHidden, TokenizeText(prompt));
-
-        var output = fused;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <summary>
