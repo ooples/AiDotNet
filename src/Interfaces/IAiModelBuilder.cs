@@ -999,7 +999,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <code>
     /// var distillationOptions = new KnowledgeDistillationOptions&lt;double, Vector&lt;double&gt;, Vector&lt;double&gt;&gt;
     /// {
-    ///     TeacherModelType = TeacherModelType.NeuralNetwork,
+    ///     Teacher = teacher,
     ///     Temperature = 3.0,
     ///     Alpha = 0.3,
     ///     Epochs = 20,

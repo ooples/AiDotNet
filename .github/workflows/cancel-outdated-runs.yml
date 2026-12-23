@@ -1,0 +1,63 @@
+name: Cancel outdated runs
+
+# Ends every run whose commit has been replaced: see tools/TestImpact/Stop-OutdatedRuns.ps1 for the rules and for why
+# concurrency groups alone miss some. It acts on the live state of all pull requests and of master, so any one sweep is
+# enough, whichever event started it.
+#
+# Security: every trigger runs this file and the script from the default branch, never a pull request's code. A pull
+# request, from a fork or not, supplies only the time of the sweep; its own token gains nothing.
+on:
+  workflow_run:
+    # Requested, not completed: that event needs no runner, so a push or a close starts a sweep at once.
+    workflows: ['Build & SonarCloud', 'Cancel in-progress runs on PR close']
+    types: [requested]
+  schedule:
+    # Closing a pull request that conflicts with its base starts no workflow at all.
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only list the outdated runs.'
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  # The same sweep on two kinds of runner, because either can be unavailable: the hosted queue is longest exactly when
+  # outdated runs fill it, and the one control runner may be off. Whichever starts first does the work; the other finds
+  # nothing left. Each has a group that holds one waiting sweep, so neither can pile up.
+  sweep:
+    name: Cancel outdated runs (${{ matrix.lane }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: control
+            runner: [self-hosted, aidotnet-control]
+          - lane: hosted
+            runner: ubuntu-latest
+    concurrency:
+      group: cancel-outdated-runs-${{ matrix.lane }}
+      cancel-in-progress: false
+    permissions:
+      actions: write        # list and cancel runs
+      contents: read        # check out the script, read master's tip
+      pull-requests: read   # read each pull request's state and head
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .github/actions
+            tools/TestImpact
+          persist-credentials: false
+      - uses: ./.github/actions/ensure-ci-tools
+      - name: Cancel outdated runs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: ./tools/TestImpact/Stop-OutdatedRuns.ps1 -Repository $env:GITHUB_REPOSITORY -DryRun:($env:DRY_RUN -ceq 'true')
