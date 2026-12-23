@@ -967,7 +967,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         var drive = Engine.TensorMatMul(sequences, Tensor<T>.FromMatrix(_inputWeights));
         drive = Activate(drive, _reservoirInputScalarActivation, _reservoirInputVectorActivation);
-        return Engine.TensorBroadcastAdd(drive, new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
+        return Engine.TensorAdd(drive, new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
     }
 
     // x(t) = (1 - a) x(t-1) + a f(drive + x(t-1) W)
@@ -1008,7 +1008,7 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
 
     private Tensor<T> Readout(Tensor<T> states)
     {
-        var linear = Engine.TensorBroadcastAdd(
+        var linear = Engine.TensorAdd(
             Engine.TensorMatMul(ReservoirOutput(states), _outputWeights), new Tensor<T>(new[] { 1, _outputSize }, _outputBias));
         return Activate(linear, _outputScalarActivation, _outputVectorActivation);
     }
