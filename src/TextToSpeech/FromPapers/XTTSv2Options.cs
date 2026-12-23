@@ -46,6 +46,7 @@ public class XTTSv2Options : TtsModelOptions
         CommitmentWeight = other.CommitmentWeight;
         CodebookDecay = other.CodebookDecay;
         AutoencoderLearningRate = other.AutoencoderLearningRate;
+        AutoencoderWeightAveraging = other.AutoencoderWeightAveraging;
         ConditioningVectors = other.ConditioningVectors;
         ResamplerLayers = other.ResamplerLayers;
         ConditioningSeconds = other.ConditioningSeconds;
@@ -115,6 +116,15 @@ public class XTTSv2Options : TtsModelOptions
 
     /// <summary>The autoencoder's learning rate (Tortoise, Table 1: 3e-4).</summary>
     public double AutoencoderLearningRate { get; set; } = 3e-4;
+
+    /// <summary>How much of the autoencoder's averaged weights each step keeps, or 0 to turn the averaging off.</summary>
+    /// <remarks>
+    /// <para>The averaged weights are the ones used after training. XTTS (Sec. 2) trains its autoencoder as Tortoise does, and
+    /// Tortoise averages the weights at a rate of 0.999 instead of lowering the learning rate (arXiv:2305.07243, Table 1). For the first
+    /// steps the average is the plain mean of the weights so far; that is this library's choice.</para>
+    /// <para><b>For Beginners:</b> averaging over many steps smooths out the jumps of single steps.</para>
+    /// </remarks>
+    public double AutoencoderWeightAveraging { get; set; } = 0.999;
 
     // ---- the GPT-2 decoder
 
@@ -262,6 +272,8 @@ public class XTTSv2Options : TtsModelOptions
         if (!Enum.IsDefined(typeof(XTTSv2TrainingStage), TrainingStage)) throw new ArgumentException($"{nameof(TrainingStage)} {TrainingStage} doesn't exist.");
         if (AutoencoderResidualBlocks < 0) throw new ArgumentException($"{nameof(AutoencoderResidualBlocks)} can't be negative.");
         if (!(CodebookDecay >= 0 && CodebookDecay < 1)) throw new ArgumentException($"{nameof(CodebookDecay)} must be at least 0 and below 1.");
+        if (!(AutoencoderWeightAveraging >= 0 && AutoencoderWeightAveraging < 1))
+            throw new ArgumentException($"{nameof(AutoencoderWeightAveraging)} must be at least 0 and below 1.");
         if (!(TopP > 0 && TopP <= 1)) throw new ArgumentException($"{nameof(TopP)} must be above 0 and at most 1.");
         if (DropoutRate != 0.0) throw new ArgumentException($"{nameof(DropoutRate)} must be 0: the paper names no dropout.");
         if (KeptCodes > TrainedCodes) throw new ArgumentException($"{nameof(KeptCodes)} ({KeptCodes}) can't be larger than {nameof(TrainedCodes)} ({TrainedCodes}).");

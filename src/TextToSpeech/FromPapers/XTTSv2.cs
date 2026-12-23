@@ -39,8 +39,6 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// <para><b>Languages:</b> there is no language setting, because the paper doesn't say how the network is told the language. The
 /// model speaks the languages of its training texts. The paper romanizes Korean, Japanese and Chinese text; do the same before you
 /// pass such text.</para>
-/// <para><b>Weight averaging:</b> Tortoise averages its autoencoder's weights over the training steps. The XTTS paper doesn't mention
-/// it, and this class uses the last weights.</para>
 /// <para><b>For Beginners:</b> set <see cref="TtsModelBase{T}.Voice"/> to a few seconds of someone's speech and call
 /// <see cref="TtsModelBase{T}.Synthesize"/>. A new model has random weights and must be trained first.</para>
 /// </remarks>
@@ -151,6 +149,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
         {
             MelChannels = o.MelChannels, TopWidth = o.AutoencoderTopWidth, BottomWidth = o.AutoencoderBottomWidth,
             ResidualBlocks = o.AutoencoderResidualBlocks, CodeWidth = o.CodeWidth, Codes = o.TrainedCodes, KeptCodes = o.KeptCodes,
+            WeightAveraging = o.AutoencoderWeightAveraging,
         }, random);
         var conditioning = new SpeechConditioningEncoder<T>(Engine, _languageLayers, o.MelChannels, o.HiddenDim, o.NumEncoderLayers, o.NumHeads,
             o.ConditioningVectors, o.ResamplerLayers, random);
@@ -209,7 +208,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
             foreach (var recording in recordings)
             {
                 any = true;
-                foreach (int code in Parts.Autoencoder.Assign(AnalysisMel(Waveform(recording, nameof(recordings)))).Codes) uses[code]++;
+                foreach (int code in Parts.Autoencoder.Assign(AnalysisMel(Waveform(recording, nameof(recordings))), averaged: true).Codes) uses[code]++;
             }
         if (!any) throw new ArgumentException("At least one recording is needed to count the codes.", nameof(recordings));
         Parts.Autoencoder.Keep(uses);
@@ -378,7 +377,11 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
                     (codes, vectors) = Parts.Autoencoder.Assign(mel);
                 }
                 var loss = Step(Part.Autoencoder, sample.Tokens, () => Parts.Autoencoder.Loss(mel, codes, _options.CommitmentWeight));
-                using (new NoGradScope<T>()) Parts.Autoencoder.UpdateCodebook(codes, vectors, _options.CodebookDecay);
+                using (new NoGradScope<T>())
+                {
+                    Parts.Autoencoder.UpdateCodebook(codes, vectors, _options.CodebookDecay);
+                    Parts.Autoencoder.AverageWeights();
+                }
                 return loss;
             }
             case XTTSv2TrainingStage.LanguageModel:
@@ -412,7 +415,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
             {
                 case XTTSv2TrainingStage.AudioCodes:
                     var mel = AnalysisMel(audio);
-                    return Parts.Autoencoder.Loss(mel, Parts.Autoencoder.Assign(mel).Codes, _options.CommitmentWeight)[0];
+                    return Parts.Autoencoder.Loss(mel, Parts.Autoencoder.Assign(mel, averaged: true).Codes, _options.CommitmentWeight, averaged: true)[0];
                 case XTTSv2TrainingStage.LanguageModel:
                     var (recording, text, codes) = PrepareLanguage(sample, audio);
                     return LanguageLoss(recording, text, codes)[0];

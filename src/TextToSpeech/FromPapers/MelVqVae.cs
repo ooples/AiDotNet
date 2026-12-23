@@ -23,6 +23,9 @@ internal sealed record MelVqVaeConfiguration
 
     /// <summary>The codes that stay after training.</summary>
     public int KeptCodes { get; init; } = 1024;
+
+    /// <summary>How much of the averaged weights a step keeps, or 0 to use the trained weights themselves.</summary>
+    public double WeightAveraging { get; init; }
 }
 
 /// <summary>
@@ -41,17 +44,11 @@ internal sealed class MelVqVae<T>
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly MelVqVaeConfiguration _c;
-    private readonly List<LayerBase<T>> _trained = new();
-    private readonly Conv1DLayer<T> _downFirst;
-    private readonly Conv1DLayer<T> _downSecond;
-    private readonly Conv1DLayer<T> _toCode;
-    private readonly Conv1DLayer<T> _fromCode;
-    private readonly Conv1DTransposeLayer<T> _upFirst;
-    private readonly Conv1DTransposeLayer<T> _upSecond;
-    private readonly List<(Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow)> _encoderBlocks = new();
-    private readonly List<(Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow)> _decoderBlocks = new();
+    private readonly Convolutions _trained;
 
     // Saved with the model but not trained by gradients.
+    private readonly Convolutions? _averaged;
+    private readonly BiasFreeLinearLayer<T>? _averagedSteps;
     private readonly BiasFreeLinearLayer<T> _codebook;
     private readonly BiasFreeLinearLayer<T> _counts;
     private readonly BiasFreeLinearLayer<T> _sums;
@@ -65,15 +62,15 @@ internal sealed class MelVqVae<T>
     {
         _engine = engine;
         _c = configuration;
-        _downFirst = Train(new Conv1DLayer<T>(_c.MelChannels, _c.TopWidth, 4, 1, 2, 1));
-        _downSecond = Train(new Conv1DLayer<T>(_c.TopWidth, _c.BottomWidth, 4, 1, 2, 1));
-        AddBlocks(_encoderBlocks);
-        _toCode = Train(new Conv1DLayer<T>(_c.BottomWidth, _c.CodeWidth, 1, 1, 1, 0));
-        _fromCode = Train(new Conv1DLayer<T>(_c.CodeWidth, _c.BottomWidth, 1, 1, 1, 0));
-        AddBlocks(_decoderBlocks);
-        _upFirst = Train(new Conv1DTransposeLayer<T>(_c.BottomWidth, _c.TopWidth, 4, 2, 1));
-        _upSecond = Train(new Conv1DTransposeLayer<T>(_c.TopWidth, _c.MelChannels, 4, 2, 1));
-        layers.AddRange(_trained);
+        _trained = new Convolutions(engine, configuration);
+        layers.AddRange(_trained.Layers);
+        if (_c.WeightAveraging > 0)
+        {
+            _averaged = new Convolutions(engine, configuration);
+            layers.AddRange(_averaged.Layers);
+            for (int i = 0; i < _trained.Layers.Count; i++) _averaged.Layers[i].SetParameters(_trained.Layers[i].GetParameters());
+            _averagedSteps = SpeechParameters<T>.Constant(layers, 1, 0.0);
+        }
 
         _codebook = SpeechParameters<T>.Normal(layers, _c.Codes, _c.CodeWidth, 1.0 / Math.Sqrt(_c.CodeWidth), random);
         // One vector counted for every code, equal to the code itself.
@@ -84,7 +81,7 @@ internal sealed class MelVqVae<T>
     }
 
     /// <summary>The layers that gradients train.</summary>
-    public IReadOnlyList<LayerBase<T>> TrainedLayers => _trained;
+    public IReadOnlyList<LayerBase<T>> TrainedLayers => _trained.Layers;
 
     /// <summary>The trained codes that were kept, in the order of their new numbers; null before <see cref="Keep"/>.</summary>
     public int[]? KeptCodes
@@ -100,22 +97,26 @@ internal sealed class MelVqVae<T>
     /// <param name="mel">The spectrogram.</param>
     /// <param name="codes">Its codes from <see cref="Assign"/>.</param>
     /// <param name="commitmentWeight">The weight of the commitment loss.</param>
-    public Tensor<T> Loss(Tensor<T> mel, int[] codes, double commitmentWeight)
+    /// <param name="averaged">Whether to use the averaged weights, if there are any, as after training.</param>
+    public Tensor<T> Loss(Tensor<T> mel, int[] codes, double commitmentWeight, bool averaged = false)
     {
+        var network = averaged ? Final : _trained;
         var input = Channels(mel);
-        var vectors = Encode(input);
+        var vectors = network.Encode(input);
         var chosen = SpeechParameters<T>.Look(_engine, _codebook, codes);
         var difference = _engine.TensorSubtract(vectors, _engine.StopGradient(chosen));
         // The decoder reads the code; its gradient passes to the encoder unchanged.
         var passed = _engine.TensorAdd(vectors, _engine.StopGradient(_engine.TensorSubtract(chosen, vectors)));
-        var error = _engine.TensorSubtract(Decode(passed), input);
+        var error = _engine.TensorSubtract(network.Decode(passed), input);
         return _engine.TensorAdd(MeanSquare(error), _engine.TensorMultiplyScalar(MeanSquare(difference), NumOps.FromDouble(commitmentWeight)));
     }
 
     /// <summary>The nearest trained code of every group of four frames, and the vectors they stand for.</summary>
-    public (int[] Codes, Tensor<T> Vectors) Assign(Tensor<T> mel)
+    /// <param name="mel">The spectrogram.</param>
+    /// <param name="averaged">Whether to use the averaged weights, if there are any, as after training.</param>
+    public (int[] Codes, Tensor<T> Vectors) Assign(Tensor<T> mel, bool averaged = false)
     {
-        var vectors = Encode(Channels(mel));
+        var vectors = (averaged ? Final : _trained).Encode(Channels(mel));
         return (Nearest(vectors, SpeechParameters<T>.Read(_codebook)), vectors);
     }
 
@@ -123,7 +124,23 @@ internal sealed class MelVqVae<T>
     public int[] AssignKept(Tensor<T> mel)
     {
         var kept = KeptCodes ?? throw new InvalidOperationException("The codebook hasn't been reduced to its most used codes yet.");
-        return Nearest(Encode(Channels(mel)), SpeechParameters<T>.Look(_engine, _codebook, kept));
+        return Nearest(Final.Encode(Channels(mel)), SpeechParameters<T>.Look(_engine, _codebook, kept));
+    }
+
+    /// <summary>Moves the averaged weights towards the trained ones, after a step.</summary>
+    /// <remarks>Until the average covers as many steps as its decay stands for, it is their plain mean. Without that, the random
+    /// starting weights would weigh on it for thousands of steps.</remarks>
+    public void AverageWeights()
+    {
+        if (_averaged is null || _averagedSteps is null) return;
+        double steps = SpeechParameters<T>.Read(_averagedSteps).Cast<double>()[0], keep = Math.Min(_c.WeightAveraging, steps / (steps + 1.0));
+        for (int i = 0; i < _trained.Layers.Count; i++)
+        {
+            var average = _engine.Multiply(_averaged.Layers[i].GetParameters(), NumOps.FromDouble(keep));
+            _averaged.Layers[i].SetParameters(_engine.Add(average, _engine.Multiply(_trained.Layers[i].GetParameters(), NumOps.FromDouble(1.0 - keep))));
+        }
+        // The count is only needed until the plain mean ends.
+        if (keep < _c.WeightAveraging) _averagedSteps.ReplaceOutputs(new Tensor<T>(new[] { NumOps.FromDouble(steps + 1.0) }, new[] { 1, 1 }));
     }
 
     /// <summary>Makes every code the moving average of the vectors assigned to it.</summary>
@@ -169,27 +186,6 @@ internal sealed class MelVqVae<T>
     private Tensor<T> Rows(Tensor<T> perCode) =>
         _engine.TensorBroadcastTo(_engine.Reshape(perCode, new[] { _c.Codes, 1 }), new[] { _c.Codes, _c.CodeWidth });
 
-    // [1, melChannels, frames] to [codes, codeWidth].
-    private Tensor<T> Encode(Tensor<T> x)
-    {
-        x = _downSecond.Forward(_engine.ReLU(_downFirst.Forward(x)));
-        foreach (var block in _encoderBlocks) x = Residual(block, x);
-        var y = _toCode.Forward(_engine.ReLU(x));
-        return _engine.TensorPermute(_engine.Reshape(y, new[] { _c.CodeWidth, y.Shape[2] }), new[] { 1, 0 });
-    }
-
-    // [codes, codeWidth] to [1, melChannels, frames].
-    private Tensor<T> Decode(Tensor<T> vectors)
-    {
-        int count = vectors.Shape[0];
-        var x = _fromCode.Forward(_engine.Reshape(_engine.TensorPermute(vectors, new[] { 1, 0 }), new[] { 1, _c.CodeWidth, count }));
-        foreach (var block in _decoderBlocks) x = Residual(block, x);
-        return _upSecond.Forward(_engine.ReLU(_upFirst.Forward(_engine.ReLU(x))));
-    }
-
-    private Tensor<T> Residual((Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow) block, Tensor<T> x) =>
-        _engine.TensorAdd(x, block.Narrow.Forward(_engine.ReLU(block.Wide.Forward(_engine.ReLU(x)))));
-
     // [frames, melChannels] to [1, melChannels, frames], without the last frames that don't fill a code.
     private Tensor<T> Channels(Tensor<T> mel)
     {
@@ -215,15 +211,71 @@ internal sealed class MelVqVae<T>
     private Tensor<T> MeanSquare(Tensor<T> x) =>
         _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorMultiply(x, x), null), NumOps.FromDouble(1.0 / x.Length));
 
-    private void AddBlocks(List<(Conv1DLayer<T>, Conv1DLayer<T>)> blocks)
-    {
-        for (int i = 0; i < _c.ResidualBlocks; i++)
-            blocks.Add((Train(new Conv1DLayer<T>(_c.BottomWidth, _c.BottomWidth, 3, 1, 1, 1)), Train(new Conv1DLayer<T>(_c.BottomWidth, _c.BottomWidth, 1, 1, 1, 0))));
-    }
+    // The weights that are used after training.
+    private Convolutions Final => _averaged ?? _trained;
 
-    private TLayer Train<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+    // The encoder's and decoder's convolutions.
+    private sealed class Convolutions
     {
-        _trained.Add(layer);
-        return layer;
+        private readonly IEngine _engine;
+        private readonly MelVqVaeConfiguration _c;
+        private readonly List<LayerBase<T>> _layers = new();
+        private readonly Conv1DLayer<T> _downFirst;
+        private readonly Conv1DLayer<T> _downSecond;
+        private readonly Conv1DLayer<T> _toCode;
+        private readonly Conv1DLayer<T> _fromCode;
+        private readonly Conv1DTransposeLayer<T> _upFirst;
+        private readonly Conv1DTransposeLayer<T> _upSecond;
+        private readonly List<(Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow)> _encoderBlocks = new();
+        private readonly List<(Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow)> _decoderBlocks = new();
+
+        public Convolutions(IEngine engine, MelVqVaeConfiguration configuration)
+        {
+            _engine = engine;
+            _c = configuration;
+            _downFirst = Add(new Conv1DLayer<T>(_c.MelChannels, _c.TopWidth, 4, 1, 2, 1));
+            _downSecond = Add(new Conv1DLayer<T>(_c.TopWidth, _c.BottomWidth, 4, 1, 2, 1));
+            AddBlocks(_encoderBlocks);
+            _toCode = Add(new Conv1DLayer<T>(_c.BottomWidth, _c.CodeWidth, 1, 1, 1, 0));
+            _fromCode = Add(new Conv1DLayer<T>(_c.CodeWidth, _c.BottomWidth, 1, 1, 1, 0));
+            AddBlocks(_decoderBlocks);
+            _upFirst = Add(new Conv1DTransposeLayer<T>(_c.BottomWidth, _c.TopWidth, 4, 2, 1));
+            _upSecond = Add(new Conv1DTransposeLayer<T>(_c.TopWidth, _c.MelChannels, 4, 2, 1));
+        }
+
+        public IReadOnlyList<LayerBase<T>> Layers => _layers;
+
+        // [1, melChannels, frames] to [codes, codeWidth].
+        public Tensor<T> Encode(Tensor<T> x)
+        {
+            x = _downSecond.Forward(_engine.ReLU(_downFirst.Forward(x)));
+            foreach (var block in _encoderBlocks) x = Residual(block, x);
+            var y = _toCode.Forward(_engine.ReLU(x));
+            return _engine.TensorPermute(_engine.Reshape(y, new[] { _c.CodeWidth, y.Shape[2] }), new[] { 1, 0 });
+        }
+
+        // [codes, codeWidth] to [1, melChannels, frames].
+        public Tensor<T> Decode(Tensor<T> vectors)
+        {
+            int count = vectors.Shape[0];
+            var x = _fromCode.Forward(_engine.Reshape(_engine.TensorPermute(vectors, new[] { 1, 0 }), new[] { 1, _c.CodeWidth, count }));
+            foreach (var block in _decoderBlocks) x = Residual(block, x);
+            return _upSecond.Forward(_engine.ReLU(_upFirst.Forward(_engine.ReLU(x))));
+        }
+
+        private Tensor<T> Residual((Conv1DLayer<T> Wide, Conv1DLayer<T> Narrow) block, Tensor<T> x) =>
+            _engine.TensorAdd(x, block.Narrow.Forward(_engine.ReLU(block.Wide.Forward(_engine.ReLU(x)))));
+
+        private void AddBlocks(List<(Conv1DLayer<T>, Conv1DLayer<T>)> blocks)
+        {
+            for (int i = 0; i < _c.ResidualBlocks; i++)
+                blocks.Add((Add(new Conv1DLayer<T>(_c.BottomWidth, _c.BottomWidth, 3, 1, 1, 1)), Add(new Conv1DLayer<T>(_c.BottomWidth, _c.BottomWidth, 1, 1, 1, 0))));
+        }
+
+        private TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            _layers.Add(layer);
+            return layer;
+        }
     }
 }

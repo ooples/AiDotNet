@@ -53,6 +53,7 @@ public class XTTSv2PaperTests
         Assert.Equal(21.53, (double)o.AnalysisSampleRate / o.CodeSamples, 2);                         // Sec. 2: codes per second
         Assert.Equal((0.75, 50, 0.85, 10.0), (o.Temperature, o.TopK, o.TopP, o.RepetitionPenalty));   // Sec. 4
         Assert.Equal((5e-5, 0.01, 0.5), (o.LearningRate, o.WeightDecay, o.LearningRateFactor));       // Sec. 3.3
+        Assert.Equal(0.999, o.AutoencoderWeightAveraging);                                            // Tortoise, Table 1
         Assert.Equal((4, 16), (o.BatchSize, o.GradientAccumulationSteps));                            // Sec. 3.3
         Assert.Equal(new[] { 5000, 150000, 300000 }, o.LearningRateMilestones);                       // Sec. 3.3
         Assert.Equal((30, 402, 604), (o.NumDecoderLayers, o.MaxTextLength, o.MaxAudioCodes));         // Tortoise, App. B.2
@@ -123,11 +124,11 @@ public class XTTSv2PaperTests
         Assert.Equal(new[] { 4, 3, 5 }, decoder.WrapAudio(new[] { 3 }));
     }
 
-    private static MelVqVae<double> Autoencoder(out List<LayerBase<double>> layers)
+    private static MelVqVae<double> Autoencoder(out List<LayerBase<double>> layers, double averaging = 0)
     {
         layers = new List<LayerBase<double>>();
         return new MelVqVae<double>(AiDotNetEngine.Current, layers,
-            new MelVqVaeConfiguration { MelChannels = 4, TopWidth = 5, BottomWidth = 6, CodeWidth = 2, Codes = 3, KeptCodes = 2 }, new Random(2));
+            new MelVqVaeConfiguration { MelChannels = 4, TopWidth = 5, BottomWidth = 6, CodeWidth = 2, Codes = 3, KeptCodes = 2, WeightAveraging = averaging }, new Random(2));
     }
 
     [Fact]
@@ -163,6 +164,26 @@ public class XTTSv2PaperTests
         var after = table.Weights.ToArray();
         foreach (int i in new[] { 0, 1, 4, 5 }) Assert.Equal(before[i], after[i], 8);
         Assert.Equal(1.0, after[2], 8);
+    }
+
+    [Fact]
+    public void WeightAverage_IsAMeanFirstAndThenDecays()
+    {
+        var autoencoder = Autoencoder(out var layers, 0.5);
+        var trained = autoencoder.TrainedLayers;
+        var averaged = layers.Skip(trained.Count).Take(trained.Count).ToArray();
+        Assert.Equal(Values(trained), Values(averaged));
+        void Fill(double value)
+        {
+            foreach (var layer in trained)
+                layer.SetParameters(new Vector<double>(Enumerable.Repeat(value, layer.GetParameters().Length).ToArray()));
+            autoencoder.AverageWeights();
+        }
+        foreach (var (value, expected) in new[] { (4.0, 4.0), (8.0, 6.0), (2.0, 4.0), (0.0, 2.0) })   // first value, mean, then halves
+        {
+            Fill(value);
+            Assert.All(Values(averaged), v => Assert.Equal(expected, v, 10));
+        }
     }
 
     [Fact]
@@ -305,7 +326,7 @@ public class XTTSv2PaperTests
         {
             (o => o.KeptCodes = 9000, nameof(XTTSv2Options.KeptCodes)), (o => o.UpsampleRates = new[] { 8, 8, 2, 4 }, nameof(XTTSv2Options.UpsampleRates)),
             (o => o.NumHeads = 7, nameof(XTTSv2Options.NumHeads)), (o => o.DecoderSegmentSamples = 100, nameof(XTTSv2Options.DecoderSegmentSamples)),
-            (o => o.TopP = 0, nameof(XTTSv2Options.TopP)), (o => o.DropoutRate = 0.1, nameof(XTTSv2Options.DropoutRate)),
+            (o => o.TopP = 0, nameof(XTTSv2Options.TopP)), (o => o.AutoencoderWeightAveraging = 1, nameof(XTTSv2Options.AutoencoderWeightAveraging)), (o => o.DropoutRate = 0.1, nameof(XTTSv2Options.DropoutRate)),
         })
         {
             var options = new XTTSv2Options();

@@ -30396,3 +30396,5 @@ AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.BatchSize.set -> void
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.GradientAccumulationSteps.get -> int
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.GradientAccumulationSteps.set -> void
 AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.CompleteTrainingStep() -> T
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderWeightAveraging.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderWeightAveraging.set -> void
