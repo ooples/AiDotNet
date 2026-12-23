@@ -161,7 +161,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// If residuals look random (no pattern), the model is doing a good job.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -204,7 +204,7 @@ public partial class InterventionAnalysisModel<T> : TimeSeriesModelBase<T>
     /// This is the ground truth that the model compares its predictions against.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     /// <summary>

@@ -263,6 +263,7 @@ internal static class PaperOptimizerFactory
             where TOptions : GradientBasedOptimizerOptions<T, TInput, TOutput>
         {
             if (trainingStepsOverride > 0) options.MaxIterations = trainingStepsOverride;
+            else if (recipe.Epochs > 0) options.MaxIterations = recipe.Epochs;
             if (!double.IsNaN(recipe.LearningRate)) options.InitialLearningRate = recipe.LearningRate;
 
             // Adafactor normally derives its own step size. A paper that states a rate -- AudioPaLM
@@ -661,6 +662,9 @@ internal static class PaperOptimizerFactory
             StepSize = child.StepSize > 0 ? child.StepSize : parent.StepSize,
             ReferenceBatchSize = child.ReferenceBatchSize > 0
                 ? child.ReferenceBatchSize : parent.ReferenceBatchSize,
+            // A stage that states its own length in one unit does not inherit the other.
+            Epochs = child.Epochs > 0 || child.TrainingSteps > 0 ? child.Epochs : parent.Epochs,
+            TrainingSteps = child.Epochs > 0 || child.TrainingSteps > 0 ? child.TrainingSteps : parent.TrainingSteps,
             EarlyStoppingPatience = child.EarlyStoppingPatience > 0
                 ? child.EarlyStoppingPatience : parent.EarlyStoppingPatience,
             GradientAccumulationSteps = child.GradientAccumulationSteps > 0
@@ -888,7 +892,7 @@ internal static class PaperOptimizerFactory
     /// </remarks>
     private static int EffectiveWarmupSteps(object options, PaperOptimizerAttribute recipe)
     {
-        int iterations = GetInt(options, "MaxIterations");
+        int iterations = ScheduleLength(options, recipe);
 
         // A fraction is exact at any run length, so it is computed rather than adapted.
         if (!double.IsNaN(recipe.WarmupFraction) && recipe.WarmupFraction > 0)
@@ -1156,6 +1160,12 @@ internal static class PaperOptimizerFactory
         return 0;
     }
 
+    // The run length a schedule is fitted to: the paper's steps for one that steps per batch, else the configured run.
+    private static int ScheduleLength(object options, PaperOptimizerAttribute recipe)
+        => recipe.TrainingSteps > 0 && recipe.Epochs <= 0 && recipe.ScheduleStepMode == SchedulerStepMode.StepPerBatch
+            ? recipe.TrainingSteps
+            : GetInt(options, "MaxIterations");
+
     private static int GetInt(object options, string propertyName)
     {
         PropertyInfo? property = options.GetType().GetProperty(
@@ -1185,7 +1195,7 @@ internal static class PaperOptimizerFactory
         {
             ValidateSchedule(recipe);
             int warmupSteps = EffectiveWarmupSteps(options, recipe);
-            int totalSteps = GetInt(options, "MaxIterations");
+            int totalSteps = ScheduleLength(options, recipe);
             scheduler = BuildScheduler(recipe, baseRate, warmupSteps, totalSteps,
                 modelDimensionOverride > 0 ? modelDimensionOverride : ModelDimension(options));
             scheduler = ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, totalSteps);

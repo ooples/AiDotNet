@@ -61,29 +61,29 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The level component of the time series, representing the current base value.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _level;
 
     /// <summary>Stored training series for in-sample predictions.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>
     /// The trend component of the time series, representing the rate of change.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trend;
 
     /// <summary>
     /// The autoregressive (AR) coefficients for the ARMA error model.
     /// </summary>
-    [AiDotNet.Attributes.Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _arCoefficients;
 
     /// <summary>
     /// The moving average (MA) coefficients for the ARMA error model.
     /// </summary>
-    [AiDotNet.Attributes.Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _maCoefficients;
 
     /// <summary>
@@ -756,9 +756,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _arCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ar, order));
         _maCoefficients = ArimaEstimation.ToVector<T>(PadTo(fit.Ma, order));
 
-        // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
-        ModelParameters = Vector<T>.Concatenate(
-            new Vector<T>(new[] { _level[n - 1], _trend[n - 1] }), _arCoefficients, _maCoefficients);
+        ModelParameters = Vector<T>.Concatenate(_arCoefficients, _maCoefficients);
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
