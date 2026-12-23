@@ -210,18 +210,20 @@ public class ClassicNetworkOptionTests
     }
 
     // Files written by scripts/reference-fixtures/released_classic_networks.
-    private static void PredictsAsSaved(NeuralNetworkBase<double> network, string release, string name)
+    private static byte[] PredictsAsSaved(NeuralNetworkBase<double> network, string release, string name)
     {
         string relative = Path.Combine("UnitTests", "NeuralNetworks", "ReferenceData", $"released_classic_networks_{release}.json");
         using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, relative)));
         var saved = file.RootElement.GetProperty(name);
         double[] Values(string key) => saved.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
-        network.Deserialize(Convert.FromBase64String(saved.GetProperty("saved").GetString() ?? string.Empty));
+        var bytes = Convert.FromBase64String(saved.GetProperty("saved").GetString() ?? string.Empty);
+        network.Deserialize(bytes);
         var expected = Values("outputs");
         var actual = network.Predict(new Tensor<double>(new[] { 3, 2 }, new Vector<double>(Values("inputs")))).ToArray();
         Assert.Equal(expected.Length, actual.Length);
         for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 1e-9);
+        return bytes;
     }
 
     [Theory(Timeout = 60000)]
@@ -235,7 +237,17 @@ public class ClassicNetworkOptionTests
 
         // This file holds the layer of an auxiliary classifier, which the network no longer has.
         using var residual = new ResidualNeuralNetwork<double>(Vectors());
-        PredictsAsSaved(residual, release, "residualNeuralNetwork");
+        var old = PredictsAsSaved(residual, release, "residualNeuralNetwork");
+        static bool HoldsClassifier(byte[] file) => System.Text.Encoding.ASCII.GetString(file).Contains("_auxiliaryClassifiers");
+        Assert.True(HoldsClassifier(old));
+
+        // Saved again, it is gone, and the network still predicts the same.
+        var resaved = residual.Serialize();
+        Assert.False(HoldsClassifier(resaved));
+        using var again = new ResidualNeuralNetwork<double>(Vectors());
+        again.Deserialize(resaved);
+        var probe = new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 0.3, -0.7 }));
+        Assert.Equal(residual.Predict(probe).ToArray(), again.Predict(probe).ToArray());
 
         var options = new ExtremeLearningMachineOptions();
         using var machine = new ExtremeLearningMachine<double>(Vectors(), 5, options: options);
