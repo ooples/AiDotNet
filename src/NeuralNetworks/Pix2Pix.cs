@@ -94,15 +94,27 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
     /// </remarks>
     public NeuralNetworkBase<T> Discriminator { get; private set; }
 
+    /// <summary>Creates Pix2Pix with the published settings.</summary>
+    public Pix2Pix() : this(new Pix2PixOptions())
+    {
+    }
+
+    /// <summary>Creates Pix2Pix with the networks that <paramref name="options"/> describe, trained by Adam with the configured rates.</summary>
+    /// <param name="options">The settings; the published ones when null.</param>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
+    public Pix2Pix(Pix2PixOptions? options) : this(options, null, null)
+    {
+    }
+
     /// <summary>Creates pix2pix with the networks that <paramref name="options"/> describe.</summary>
     /// <param name="options">The settings; the published ones when null.</param>
     /// <param name="generatorOptimizer">The generator's optimizer; Adam with the configured rates when null.</param>
     /// <param name="discriminatorOptimizer">The discriminator's optimizer; Adam with the configured rates when null.</param>
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
     public Pix2Pix(
-        Pix2PixOptions? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null)
+        Pix2PixOptions? options,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer)
         : this(PublishedGenerator(options ??= new Pix2PixOptions()),
             ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels + options.OutputChannels),
             InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer)
