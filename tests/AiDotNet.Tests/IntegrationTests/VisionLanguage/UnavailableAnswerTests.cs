@@ -28,7 +28,6 @@ public class UnavailableAnswerTests
         "RemoteSensing.GeoChat", "RemoteSensing.RSGPT", "RemoteSensing.SkyEyeGPT",
         "Robotics.GR00TN1", "Robotics.Helix", "Robotics.Octo", "Robotics.PaLME", "Robotics.PiZero", "Robotics.RT2",
         "Robotics.ThreeDVLA",
-        "ThreeD.ThreeDLLM",
         "VideoLanguage.LLaVANeXTVideo", "VideoLanguage.LLaVAVideo", "VideoLanguage.LongVILA", "VideoLanguage.PLLaVA",
         "VideoLanguage.SlowFastLLaVA", "VideoLanguage.VideoChat2", "VideoLanguage.VideoLLaMA3", "VideoLanguage.VideoLLaVA",
     }.Select(name => new object[] { name });
@@ -59,8 +58,6 @@ public class UnavailableAnswerTests
             calls.Add((nameof(reasoning.ReasonWithChainOfThought), () => reasoning.ReasonWithChainOfThought(image, "What is 1 + 1?")));
             calls.Add((nameof(reasoning.Chat), () => reasoning.Chat(image, history, "What is this?")));
         }
-        if (model is IThreeDVisionLanguageModel<double> spatial)
-            calls.Add((nameof(spatial.GenerateFrom3D), () => spatial.GenerateFrom3D(new Tensor<double>(new[] { 8, 6 }), "What is this?")));
         if (model is IVideoLanguageModel<double> video) calls.Add((nameof(video.GenerateFromVideo), () => video.GenerateFromVideo(new[] { image, image }, "What happens?")));
         // RT-2, GR00T N1 and Helix compute their actions with learned heads.
         if (model is IVisionLanguageAction<double> action && type is not ("RT2" or "GR00TN1" or "Helix"))

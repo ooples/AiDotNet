@@ -201,13 +201,18 @@ internal sealed class VisualPrompt<T>
     }
 
     /// <summary>The whole prompt as embeddings <c>[1, length, hidden]</c>.</summary>
-    public Tensor<T> Embed(LlamaNetwork<T> decoder, IEngine engine)
+    public Tensor<T> Embed(LlamaNetwork<T> decoder, IEngine engine) => Embed(ids => decoder.Embed(Row(ids)), engine);
+
+    /// <summary>The whole prompt as embeddings <c>[1, length, hidden]</c>.</summary>
+    /// <param name="table">The embeddings <c>[1, count, hidden]</c> of token ids.</param>
+    /// <param name="engine">The engine to run on.</param>
+    public Tensor<T> Embed(Func<IReadOnlyList<int>, Tensor<T>> table, IEngine engine)
     {
         EndText();
         if (Length == 0) throw new ArgumentException("The prompt is empty.");
         var parts = _parts.Select(part => part.Rows is { } rows
             ? engine.Reshape(rows, new[] { 1, rows.Shape[0], _hidden })
-            : decoder.Embed(Row(part.Ids ?? Array.Empty<int>()))).ToArray();
+            : table(part.Ids ?? Array.Empty<int>())).ToArray();
         return parts.Length == 1 ? parts[0] : engine.TensorConcatenate(parts, 1);
     }
 

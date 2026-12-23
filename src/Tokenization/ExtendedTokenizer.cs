@@ -13,6 +13,10 @@ internal sealed class ExtendedTokenizer : ITokenizer
     private readonly Dictionary<string, int> _ids;
     private readonly int _firstId;
 
+    // The added tokens' first characters and their lengths, longest first: some models add tens of thousands of them.
+    private readonly HashSet<char> _firstCharacters;
+    private readonly int[] _lengths;
+
     /// <param name="inner">The tokenizer.</param>
     /// <param name="own">The added tokens, in the order of their ids.</param>
     /// <param name="firstId">The first added token's id; the tokenizer's own ids are below it.</param>
@@ -25,6 +29,8 @@ internal sealed class ExtendedTokenizer : ITokenizer
         Inner = inner;
         _own = own;
         _firstId = firstId;
+        _firstCharacters = new HashSet<char>(own.Select(token => token[0]));
+        _lengths = own.Select(token => token.Length).Distinct().OrderByDescending(length => length).ToArray();
         _ids = own.Select((token, i) => (token, i)).ToDictionary(e => e.token, e => firstId + e.i);
         var all = inner.Vocabulary.TokenToId.ToDictionary(e => e.Key, e => e.Value);
         foreach (var entry in _ids) all[entry.Key] = entry.Value;
@@ -61,19 +67,19 @@ internal sealed class ExtendedTokenizer : ITokenizer
     {
         var pieces = new List<string>();
         int start = 0;
-        while (start < text.Length)
+        for (int at = 0; at < text.Length;)
         {
-            int at = -1;
-            string? found = null;
-            foreach (var token in _own)
+            string? found = _firstCharacters.Contains(text[at])
+                ? _lengths.Where(length => at + length <= text.Length).Select(length => text.Substring(at, length)).FirstOrDefault(_ids.ContainsKey)
+                : null;
+            if (found is null)
             {
-                int i = text.IndexOf(token, start, StringComparison.Ordinal);
-                if (i >= 0 && (at < 0 || i < at || (i == at && token.Length > (found?.Length ?? 0)))) (at, found) = (i, token);
+                at++;
+                continue;
             }
-            if (found is null) break;
             if (at > start) pieces.Add(text.Substring(start, at - start));
             pieces.Add(found);
-            start = at + found.Length;
+            start = at += found.Length;
         }
         if (start < text.Length) pieces.Add(text.Substring(start));
         return pieces;

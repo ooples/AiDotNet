@@ -5845,15 +5845,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // over-VisionDim contract, so they consume post-patch-embedding token tensors
             // [batch, num_tokens, VisionDim] — never raw [3, spatial, spatial] pixels. (Helix/Octo
             // are token-consuming too but listed above with their own vision dims.)
-            or "PaLME" or "RT2" or "GR00TN1" or "PiZero" or "ThreeDVLA"
-            // Point-cloud 3D VLM family (AiDotNet.VisionLanguage.ThreeD.*) built from
-            // CreateDefaultPointCloudVLMLayers: a point/vision encoder whose first
-            // MultiHeadAttention is sized to VisionDim, then a projection to DecoderDim +
-            // autoregressive decoder. Like the encoders above, the stack consumes
-            // post-embedding token tensors [batch, num_tokens, VisionDim] — the generic
-            // [3, spatial, spatial] image branch makes the first attention throw
-            // "Input embedding dimension (128) does not match weight dimension (512)".
-            or "ThreeDLLM";
+            or "PaLME" or "RT2" or "GR00TN1" or "PiZero" or "ThreeDVLA";
 
     /// <summary>
     /// The post-patch-embedding vision_dim for a <see cref="IsTokenConsumingVisionLanguageModel"/>
@@ -5887,7 +5879,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // branch in EmitGeneratedTestClass); the [1,4,128] token InputShape matches the
             // reduced VisionDim. Paper default (1024) with DecoderDim=4096 / 24+32 layers
             // OOMs on construction.
-            "ThreeDLLM" => 128,
             _ => 768, // SigLIP2, ViLT
         };
 
@@ -13573,26 +13564,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 2, NumResamplerLayers = 1, NumDecoderLayers = 2, " +
                     "MaxVisualTokens = 4, NumHeads = 4, NumResamplerHeads = 4, DropoutRate = 0.0 })";
             }
-            else if ((model.ClassName == "ThreeDLLM")
-                     && model.TypeParameterCount == 1
-                     && typeName.StartsWith(
-                         "AiDotNet.VisionLanguage.ThreeD.", System.StringComparison.Ordinal))
+            else if (model.ClassName == "ThreeDLLM" && model.TypeParameterCount == 1)
             {
-                // Point-cloud 3D VLM family (LEO-VL, 3D-LLM) —
-                // all extend ThreeDVLMOptions and build CreateDefaultPointCloudVLMLayers at LLaMA-scale
-                // paper defaults (VisionDim 512-1024, DecoderDim=4096, 12+32 layers, ~7 B fp64 params)
-                // that OOM the runner on construction, before any assertion runs. Build the identical
-                // point-cloud VLM stack (VisionDim-wide encoder attention -> projection -> decoder) at
-                // CI-smoke width: all dims 128, 2 vision + 2 decoder layers, 4 heads. VisionDim=128
-                // keeps the encoder's first attention in lockstep with the [1,4,128] post-embedding
-                // token InputShape emitted for token-consuming VLMs (paper-faithful architecture, only
-                // the width/depth are reduced for CI).
+                // The querying transformer and Flan-T5 at fixture scale through the public options. Without a tokenizer the language
+                // model reads the queries and its end token.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputSize: 128, outputSize: 4), " +
-                    $"new AiDotNet.VisionLanguage.ThreeD.{model.ClassName}Options {{ VisionDim = 128, DecoderDim = 128, " +
-                    "NumVisionLayers = 2, NumDecoderLayers = 2, NumHeads = 4, DropoutRate = 0.0 })";
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 24, inputWidth: 23, outputSize: 40), " +
+                    "new AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions { MaxPoints = 24, FeatureDim = 20, NumQueries = 4, QueryDim = 24, " +
+                    "QueryLayers = 2, QueryHeads = 2, QueryFeedForwardDim = 32, LocationTokens = 4, VocabSize = 40, DecoderDim = 32, KeyValueDim = 8, " +
+                    "NumHeads = 4, FeedForwardDim = 64, NumEncoderLayers = 2, NumDecoderLayers = 2, MaxGenerationLength = 4 })";
             }
             else if (model.ClassName == "MedFlamingo"
                      && model.TypeParameterCount == 1
@@ -15691,6 +15673,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // VisionDim=32), matching the generated-only constructor above.
             sb.AppendLine("    protected override int[] InputShape => new[] { 4, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
+        }
+        else if (model.ClassName == "ThreeDLLM")
+        {
+            // 24 points at the grid's first place with their features in; the scores of the answer's first token out.
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 24, 23 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 40 };");
         }
         else if (model.ClassName == "GPT4Point")
         {

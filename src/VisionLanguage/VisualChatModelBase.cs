@@ -50,8 +50,43 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The decoder that reads the prompt and writes the text; an error where the model has none.</summary>
     private protected abstract LlamaNetwork<T> Decoder { get; }
 
-    /// <summary>Whether the model has its language model; false for one built for a training stage before it.</summary>
+    /// <summary>Whether <see cref="Decoder"/> is there: false for a model built for a training stage before it, and for one whose
+    /// language model is of another kind.</summary>
     private protected virtual bool HasDecoder => true;
+
+    /// <summary>The number of tokens the language model reads.</summary>
+    private protected virtual int Vocabulary => Decoder.Configuration.VocabSize;
+
+    /// <summary>The width of the language model's token embeddings.</summary>
+    private protected virtual int LanguageWidth => Decoder.Configuration.Hidden;
+
+    /// <summary>The language model after it has read a prompt, ready to write.</summary>
+    private protected virtual IDecodingState StartWriting(VisualPrompt<T> prompt, bool keepHidden)
+    {
+        var (axes, next) = prompt.Positions();
+        return new LlamaDecodingState<T>(Decoder, Engine, prompt.Embed(Decoder, Engine), nextPosition: next, keepHidden: keepHidden, axisPositions: axes);
+    }
+
+    /// <summary>What the repetition rules count as already written when an answer begins.</summary>
+    private protected virtual IReadOnlyList<int> WrittenBefore(VisualPrompt<T> prompt) => RepetitionCountsPrompt ? prompt.AllIds : Array.Empty<int>();
+
+    /// <summary>How many tokens can be written after a prompt.</summary>
+    private protected virtual int RoomAfter(VisualPrompt<T> prompt) => ContextLength - prompt.Length;
+
+    /// <summary>The scores <c>[tokens, Vocabulary]</c> an answer's tokens are chosen from after a prompt, each knowing the ones before
+    /// it.</summary>
+    private protected virtual Tensor<T> AnswerScores(VisualPrompt<T> prompt, IReadOnlyList<int> answer)
+    {
+        int count = answer.Count, start = prompt.Length;
+        if (start + count - 1 > ContextLength)
+            throw new ArgumentException($"The prompt and answer ({start + count - 1} tokens) exceed the context of {ContextLength}.", nameof(answer));
+        // The answer's last token is only predicted, never read.
+        var read = prompt.Embed(Decoder, Engine);
+        if (count > 1) read = Engine.TensorConcatenate(new[] { read, Decoder.Embed(VisualPrompt<T>.Row(answer.Take(count - 1).ToArray())) }, 1);
+        var logits = Decoder.Forward(read, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: count == 1,
+            axisPositions: prompt.Positions(count - 1).Axes).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
+        return Engine.Reshape(count == 1 ? logits : Engine.TensorNarrow(logits, 1, start - 1, count), new[] { count, Vocabulary });
+    }
 
     /// <summary>The tokenizer from the model's options, or null.</summary>
     private protected abstract ITokenizer? ConfiguredTokenizer { get; }
@@ -222,7 +257,8 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         var decoding = Resolve(options, prompt, 1, reportsTokens: true);
         var generator = Generator(prompt, decoding, default, out var state, keepHidden: true);
         var sequence = generator.Generate(1, _ => string.Empty)[0];
-        return (GeneratedTextBuilder.Build(sequence, Tokenizer, decoding.StopSequences, trim: true), state.HiddenStates(sequence));
+        return (GeneratedTextBuilder.Build(sequence, Tokenizer, decoding.StopSequences, trim: true),
+            state is LlamaDecodingState<T> llama ? llama.HiddenStates(sequence) : throw new NotSupportedException("This language model keeps no hidden states."));
     }
 
     private List<(GeneratedSequence Sequence, TextDecoding Decoding)> Run(
@@ -236,7 +272,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     }
 
     private TextDecoding Resolve(TextGenerationOptions? options, VisualPrompt<T> prompt, int count, bool reportsTokens) =>
-        TextDecoding.Resolve(options, PublishedGenerationFor(prompt.Images), EndTokenIds, count, ContextLength - prompt.Length, reportsTokens);
+        TextDecoding.Resolve(options, PublishedGenerationFor(prompt.Images), EndTokenIds, count, RoomAfter(prompt), reportsTokens);
 
     private VisualPrompt<T> Prompt(IReadOnlyList<VisualChatTurn<T>> turns)
     {
@@ -245,20 +281,18 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
         SetTrainingMode(false);
         using var _ = new NoGradScope<T>();
-        var prompt = new VisualPrompt<T>(Tokenizer, Decoder.Configuration.Hidden);
+        var prompt = new VisualPrompt<T>(Tokenizer, LanguageWidth);
         WritePrompt(prompt, turns);
         return prompt;
     }
 
     private TextGenerator Generator(VisualPrompt<T> prompt, TextDecoding decoding, CancellationToken cancellation,
-        out LlamaDecodingState<T> state, bool keepHidden = false)
+        out IDecodingState state, bool keepHidden = false)
     {
         using var _ = new NoGradScope<T>();
         cancellation.ThrowIfCancellationRequested();
-        var (axes, next) = prompt.Positions();
-        state = new LlamaDecodingState<T>(Decoder, Engine, prompt.Embed(Decoder, Engine), nextPosition: next, keepHidden: keepHidden,
-            axisPositions: axes);
-        return new TextGenerator(state, decoding, RepetitionCountsPrompt ? prompt.AllIds : Array.Empty<int>(), EndTokenIds,
+        state = StartWriting(prompt, keepHidden);
+        return new TextGenerator(state, decoding, WrittenBefore(prompt), EndTokenIds,
             ids => Tokenizer.Decode(ids.ToList(), skipSpecialTokens: true), TextGenerator.RandomFor(decoding.Seed), cancellation);
     }
 
@@ -376,10 +410,10 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             ?? (PretrainedSource is { } source ? PretrainedFiles.OpenTokenizer(source) : null)
             ?? throw new InvalidOperationException($"{ModelId} needs a tokenizer for text: set Pretrained or Tokenizer in its options.");
         if (OwnTokens is { Count: > 0 } own && tokenizer is not ExtendedTokenizer)
-            tokenizer = new ExtendedTokenizer(tokenizer, own, Decoder.Configuration.VocabSize - own.Count);
-        if (tokenizer.VocabularySize > Decoder.Configuration.VocabSize)
+            tokenizer = new ExtendedTokenizer(tokenizer, own, Vocabulary - own.Count);
+        if (tokenizer.VocabularySize > Vocabulary)
             throw new InvalidOperationException(
-                $"The tokenizer has {tokenizer.VocabularySize} tokens, but the model reads {Decoder.Configuration.VocabSize}.");
+                $"The tokenizer has {tokenizer.VocabularySize} tokens, but the model reads {Vocabulary}.");
         return tokenizer;
     }
 
@@ -445,9 +479,9 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     /// <summary>The mean cross-entropy of a conversation's answer tokens, and how many there are: minus their product is the
     /// answers' log-probability.</summary>
-    private protected (Tensor<T> Loss, int Tokens) AnswerLoss(IReadOnlyList<VisualChatTurn<T>> turns)
+    private protected virtual (Tensor<T> Loss, int Tokens) AnswerLoss(IReadOnlyList<VisualChatTurn<T>> turns)
     {
-        var prompt = new VisualPrompt<T>(Tokenizer, Decoder.Configuration.Hidden);
+        var prompt = new VisualPrompt<T>(Tokenizer, LanguageWidth);
         WriteTrainingPrompt(prompt, turns);
         var scored = prompt.Scored;
         // As the official code, a conversation longer than the context is cut there.
@@ -490,7 +524,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             if (ImageQuestion.Length > 0) parts.Add(new VisualChatPart<T>(ImageQuestion, null));
             // Training on token ids needs no tokenizer: the answer then follows the image alone.
             var prompt = new VisualPrompt<T>(
-                HasTokenizer ? Tokenizer : null, Decoder.Configuration.Hidden);
+                HasTokenizer ? Tokenizer : null, LanguageWidth);
             WritePrompt(prompt, new[] { new VisualChatTurn<T>(ChatRole.User, parts) });
             prompts.Add(prompt);
         }
@@ -500,13 +534,8 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     // The scores [batch, vocabulary] of the first token of each image's answer.
     private Tensor<T> FirstTokenLogits(Tensor<T> input)
     {
-        var rows = ImagePrompts(input).Select(prompt =>
-        {
-            var logits = Decoder.Forward(prompt.Embed(Decoder, Engine), attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: true,
-                    axisPositions: prompt.Positions().Axes).Logits
-                ?? throw new InvalidOperationException("The decoder has no language-model head.");
-            return Engine.Reshape(logits, new[] { 1, logits.Shape[2] });
-        }).ToArray();
+        // The one token of the answer is only predicted, so any id stands for it.
+        var rows = ImagePrompts(input).Select(prompt => AnswerScores(prompt, new[] { 0 })).ToArray();
         return rows.Length == 1 ? rows[0] : Engine.TensorConcatenate(rows, 0);
     }
 
@@ -539,7 +568,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     private Tensor<T> AnswerLoss(Tensor<T> images, Tensor<T> expected)
     {
-        int batch = images.Rank == InputRank + 1 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
+        int batch = images.Rank == InputRank + 1 ? images.Shape[0] : 1, vocabulary = Vocabulary;
         if (expected.Rank == 2 && expected.Shape[0] == batch && expected.Shape[1] == vocabulary)
             return SoftTargetCrossEntropy(FirstTokenLogits(images), expected, 1.0 / batch);
         if (expected.Rank > 2 || expected.Length == 0 || expected.Length % batch != 0 || (expected.Rank == 2 && expected.Shape[0] != batch))
@@ -559,18 +588,10 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             if (count == 0) continue;
             if (answer.Take(count).Contains(Ignored))
                 throw new ArgumentException("Padding (a negative id) may only follow an answer.", nameof(expected));
-            var prompt = prompts[i].Embed(Decoder, Engine);
-            int start = prompt.Shape[1];
-            if (start + count - 1 > ContextLength)
-                throw new ArgumentException($"The prompt and answer ({start + count - 1} tokens) exceed the context of {ContextLength}.", nameof(expected));
-            // The answer's last token is only predicted, never read.
-            var sequence = count == 1 ? prompt
-                : Engine.TensorConcatenate(new[] { prompt, Decoder.Embed(VisualPrompt<T>.Row(answer.Take(count - 1).ToArray())) }, 1);
-            var logits = Decoder.Forward(sequence, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: false,
-                axisPositions: prompts[i].Positions(count - 1).Axes).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
-            var rows = Engine.Reshape(Engine.TensorNarrow(logits, 1, start - 1, count), new[] { count, vocabulary });
+            var written = answer.Take(count).ToArray();
+            var rows = AnswerScores(prompts[i], written);
             // Each mean weighted by its share of the tokens gives the mean over all of them.
-            var loss = Engine.TensorMultiplyScalar(TokenCrossEntropy(rows, answer.Take(count).ToArray()), NumOps.FromDouble((double)count / scored));
+            var loss = Engine.TensorMultiplyScalar(TokenCrossEntropy(rows, written), NumOps.FromDouble((double)count / scored));
             total = total is null ? loss : Engine.TensorAdd(total, loss);
         }
         return total ?? throw new ArgumentException("The target holds only padding.", nameof(expected));
