@@ -49,9 +49,9 @@ public class TrainTestSplitter<T> : DataSplitterBase<T>
     /// Default is 0.2 (20% test, 80% train) - the industry standard.
     /// </param>
     /// <param name="shuffle">Whether to shuffle data before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <exception cref="ArgumentOutOfRangeException">If testSize is not between 0 and 1.</exception>
-    public TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42)
+    public TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)
