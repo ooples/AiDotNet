@@ -298,7 +298,7 @@ public class PaperOptimizerDefaultsTests
     /// <summary>
     /// The rate the optimizer uses after so many batches or epochs, for shipped recipes that state an interval. The
     /// expected values were printed by PyTorch 2.9.1: StepLR for the epoch recipes, a scheduler stepped every 15 updates
-    /// for Nougat (as its authors' code does), and TensorFlow's exponential_decay formula in a LambdaLR for TabNet.
+    /// for Nougat (as its authors' code does).
     /// </summary>
     [Theory]
     [InlineData(typeof(AiDotNet.Finance.Graph.STGNN<double>), new[] { 0, 4, 5, 14, 30 },
@@ -309,8 +309,6 @@ public class PaperOptimizerDefaultsTests
         new[] { 0.1, 0.1, 0.099, 0.09801, 0.09043820750088044 })]
     [InlineData(typeof(AiDotNet.Document.PixelToSequence.Nougat<double>), new[] { 0, 14, 15, 1500, 80000 },
         new[] { 5e-05, 5e-05, 4.9980000000000006e-05, 4.803908754086383e-05, 7.5e-06 })]
-    [InlineData(typeof(AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<double>), new[] { 0, 1, 250, 500, 1200 },
-        new[] { 0.02, 0.019997948373460982, 0.019493588689617928, 0.019, 0.017683435731305448 })]
     public void DecayInterval_GivesTheRatesOfTheOriginal(Type model, int[] steps, double[] expected)
     {
         var recipe = Assert.Single(

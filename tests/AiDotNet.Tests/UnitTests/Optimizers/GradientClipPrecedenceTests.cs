@@ -40,6 +40,8 @@ public class GradientClipPrecedenceTests
     [InlineData(5.0, "3", 3.0)]
     [InlineData(3.0, "5", 3.0)]
     [InlineData(0.0, "5", 5.0)]
+    [InlineData(5.0, "off", 5.0)]
+    [InlineData(0.0, "off", null)]
     public void Train_ClipsAtTheNormThatWasSet(double? network, string? optimizer, double? expected)
     {
         foreach (bool compiled in new[] { false, true })

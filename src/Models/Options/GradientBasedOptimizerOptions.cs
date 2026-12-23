@@ -431,6 +431,10 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// <para><b>For Beginners:</b> This is the "speed limit" for the total gradient magnitude.
     /// If the gradient vector is longer than this value, it gets scaled down proportionally.
     /// </para>
+    /// <para>The network has a clip norm of its own (<c>MaxGradNorm</c>). The setting that was made decides: a default on
+    /// either side never overrides a setting on the other. If both are set, the smaller norm applies. A side that is
+    /// switched off sets no limit, so the other side's norm still applies; to train without clipping, switch it off here
+    /// and set no norm on the network.</para>
     /// </remarks>
     public double MaxGradientNorm
     {

@@ -105,6 +105,92 @@ public class FacadeModelOwnStepTests
         }
     }
 
+    // The network's norm, the optimizer's ("off", a norm, or null when left alone) and the norm the step must have; a
+    // null result is the unclipped gradient. If both are set the smaller applies, and a side that is off sets no limit.
+    [Theory(Timeout = 300000)]
+    [InlineData(5.0, "3", 3.0)]
+    [InlineData(3.0, "5", 3.0)]
+    [InlineData(5.0, "off", 5.0)]
+    [InlineData(0.0, "5", 5.0)]
+    [InlineData(5.0, null, 5.0)]
+    [InlineData(null, "off", null)]
+    [InlineData(0.0, "off", null)]
+    public async Task Both_paths_clip_at_the_norm_that_was_set(double? network, string? optimizer, double? expected)
+    {
+        await Task.Yield();
+        foreach (bool modelStep in new[] { false, true })
+        {
+            double unclipped = await FirstStepNormAsync(0.0, "off", modelStep);
+            Assert.True(unclipped > 50.0, $"the raw gradient norm {unclipped} is too small for the clips to bind");
+
+            double actual = await FirstStepNormAsync(network, optimizer, modelStep);
+
+            double wanted = expected ?? unclipped;
+            Assert.True(Math.Abs(actual - wanted) <= 1e-5 * wanted,
+                $"model step {modelStep}: the step's gradient norm is {actual}, expected {wanted}");
+        }
+    }
+
+    /// <summary>The norm of the gradient that one SGD step through the builder applied: weight change / rate.</summary>
+    private static async Task<double> FirstStepNormAsync(double? networkClip, string? optimizerClip, bool modelStep)
+    {
+        const double Rate = 1e-6;
+        var previous = Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP");
+        Environment.SetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP", modelStep ? null : "0");
+        try
+        {
+            var x = new Tensor<double>(new[] { 20, 2 });
+            var y = new Tensor<double>(new[] { 20, 1 });
+            for (int i = 0; i < 20; i++)
+            {
+                x[i, 0] = 1.0 + i;
+                x[i, 1] = 0.5 * i - 3.0;
+                y[i, 0] = 1000.0;
+            }
+
+            var settings = new AiDotNet.NeuralNetworks.Options.FeedForwardNeuralNetworkOptions { Seed = 11 };
+            if (networkClip is { } norm) settings.MaxGradNorm = norm;
+            var network = new FeedForwardNeuralNetwork<double>(
+                new NeuralNetworkArchitecture<double>(
+                    inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1,
+                    layers: new List<ILayer<double>> { new DenseLayer<double>(1, (IActivationFunction<double>?)null) }),
+                lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>(), options: settings);
+            network.Predict(x);
+            var before = network.GetParameters();
+
+            var options = new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                MaxIterations = 1, BatchSize = 64, UseEarlyStopping = false, InitialLearningRate = Rate,
+                UseAdaptiveLearningRate = false, UseAdaptiveMomentum = false, InitialMomentum = 0.0, Seed = 20260927,
+                Regularization = new AiDotNet.Regularization.NoRegularization<double, Tensor<double>, Tensor<double>>(),
+            };
+            if (optimizerClip == "off") options.EnableGradientClipping = false;
+            else if (optimizerClip is not null)
+                options.MaxGradientNorm = double.Parse(optimizerClip, System.Globalization.CultureInfo.InvariantCulture);
+            var sgd = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(network, options);
+            await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(network)
+                .ConfigureOptimizer(sgd)
+                .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+                .BuildAsync();
+
+            Assert.True(sgd.ModelOwnStepCount == (modelStep ? 1 : 0), $"declined: {sgd.LastModelStepDeclineReason}");
+            var after = network.GetParameters();
+            double sum = 0.0;
+            for (int i = 0; i < before.Length; i++)
+            {
+                double change = (before[i] - after[i]) / Rate;
+                sum += change * change;
+            }
+
+            return Math.Sqrt(sum);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP", previous);
+        }
+    }
+
     [Fact(Timeout = 300000)]
     public async Task The_model_step_trains_to_the_same_parameters_as_the_flat_path()
     {

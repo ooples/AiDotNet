@@ -31498,3 +31498,5 @@ AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOu
 AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.MaxGradNorm.get -> T
 AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.MaxGradNorm.set -> void
 override AiDotNet.PointCloud.Models.PointNet<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+override AiDotNet.Optimizers.MomentumOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void
+override AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, TInput, TOutput>.ValidateRestoredOptions(AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>! options) -> void

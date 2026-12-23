@@ -509,6 +509,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private protected bool ClipsGradients =>
         GradientOptions.EnableGradientClipping && NetworkGradientClipNorm is not 0.0;
 
+    /// <summary>
+    /// The global norm the stepped network states next to clipping options that were set too, or 0. Both apply then: the
+    /// gradients meet the network's norm first and this optimizer's clip, if it has one, after it.
+    /// </summary>
+    private double NetworkClipNormBesideOptions =>
+        GradientOptions.GradientClippingStated
+        && SteppedNetwork() is { ClipsOneGlobalNorm: true, StatedMaxGradNorm: { } norm } && norm > 0.0
+            ? norm
+            : 0.0;
+
     /// <summary>The global norm this optimizer clips to when it clips by norm.</summary>
     private protected double GradientClipNorm => NetworkGradientClipNorm ?? GradientOptions.MaxGradientNorm;
 
@@ -2346,6 +2356,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected virtual Vector<T> ApplyGradientClipping(Vector<T> gradient)
     {
+        // No network step clips this gradient, so the norm the network states is applied here.
+        if (NetworkClipNormBesideOptions is > 0.0 and var networkNorm)
+            gradient = GradientClippingHelper.ClipByNormPyTorchCoefficient(gradient, networkNorm);
+
         if (!ClipsGradients)
         {
             return gradient;
@@ -2966,8 +2980,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP") == "0") return Decline("AIDOTNET_FACADE_MODEL_STEP=0");
 
         // The network's step runs with this clip alone (0 = no clipping): the optimizer's, or the network's own when
-        // only the network states one.
-        double effectiveClip = clipsByValue ? 0.0 : optimizerClip;
+        // only the network states one. When both state one, the network clips at its own and this optimizer, with its
+        // options as they are, in its Step.
+        double networkClip = GradientOptions.GradientClippingStated ? Math.Max(network.StatedMaxGradNorm ?? 0.0, 0.0) : 0.0;
+        bool bothClip = networkClip > 0.0;
+        double effectiveClip = bothClip ? networkClip : clipsByValue ? 0.0 : optimizerClip;
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
@@ -2978,9 +2995,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             // Clipping by value is applied by this optimizer's own Step, from its options as they are.
             // A per-element or per-group bound is the network's to apply; as a global norm it would clip again.
-            bool optimizerClipsToo = clipsByValue || (effectiveClip > 0.0 && (!networkDecides || network.ClipsOneGlobalNorm));
-            GradientOptions.EnableGradientClipping = optimizerClipsToo;
-            if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            if (!bothClip)
+            {
+                GradientOptions.EnableGradientClipping =
+                    clipsByValue || (effectiveClip > 0.0 && (!networkDecides || network.ClipsOneGlobalNorm));
+                if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
+            }
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
             _loopMomentumInStep = AppliesMomentumInLoop;
             network.TrainStepWithOptimizer(xTensor, yTensor, self);

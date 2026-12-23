@@ -66,13 +66,11 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     "https://arxiv.org/abs/1908.07442",
     Year = 2021,
     Authors = "Arik, S. O. & Pfister, T.")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.02, DecayRate = 0.95, StepSize = 500,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.02, DecayRate = 0.7, StepSize = 200,
                 Schedule = LearningRateSchedulerType.Exponential,
-                Source = "Arik and Pfister 2021, experiment hyperparameters, Forest Cover Type: Adam with "
-                        + "a learning rate of 0.02, decayed by 0.95 every 500 iterations, smoothly as the "
-                        + "authors' tf.train.exponential_decay does. The paper's "
-                        + "rates and decays differ per dataset; TabNetOptions documents these as its "
-                        + "defaults, and what is set there is used.")]
+                Source = "Arik and Pfister 2021, Sec. 4: all models use Adam with a learning rate of "
+                        + "0.02, decayed by 0.7 every 200 iterations with an exponential decay, over 4k "
+                        + "iterations.")]
 public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
 {
     private readonly TabNetOptions<T> _options;
@@ -120,10 +118,7 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
         base.Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
-                learningRateOverride: _options.LearningRate,
-                learningRateSchedulerOverride: new ExponentialLRScheduler(
-                    _options.LearningRate, Math.Pow(_options.LearningRateDecayRate, 1.0 / _options.LearningRateDecaySteps)))
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         InitializeLayers();

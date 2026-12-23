@@ -226,7 +226,7 @@ public class MomentumVelocityFormTests
 
     private static byte[] Replace(byte[] data, string from, string to)
     {
-        byte[] old = Encoding.UTF8.GetBytes(from), replacement = Encoding.UTF8.GetBytes(to);
+        byte[] old = System.Text.Encoding.UTF8.GetBytes(from), replacement = System.Text.Encoding.UTF8.GetBytes(to);
         Assert.Equal(old.Length, replacement.Length);
         var result = (byte[])data.Clone();
         int found = 0;

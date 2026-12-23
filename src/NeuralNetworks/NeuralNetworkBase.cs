@@ -731,7 +731,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <remarks>
     /// Assigning any value, the default 1 included, states the network's own clip. A network that never states one
-    /// leaves clipping to an optimizer that does; see <see cref="MaxGradNormValue"/>.
+    /// leaves clipping to an optimizer that does. If both state one, the smaller norm applies, and a side that is
+    /// switched off sets no limit; see <see cref="MaxGradNormValue"/>.
     /// </remarks>
     protected T MaxGradNorm
     {
@@ -852,8 +853,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <remarks>
     /// <para>The optimizer has a clip setting too. The one that was set decides: a default (norm 1) on either side
-    /// never overrides a setting on the other, switching clipping off included. When both are set, the smaller
-    /// positive norm applies.</para>
+    /// never overrides a setting on the other. If both are set, the smaller norm applies. A side that is switched off
+    /// sets no limit, so the other side's norm still applies.</para>
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
