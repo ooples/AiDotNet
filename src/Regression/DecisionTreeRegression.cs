@@ -67,7 +67,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator used for feature selection and other randomized operations.
     /// </summary>
-    private Random _random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+    private Random _random;
 
     /// <summary>
     /// When true, each node draws ONE threshold per candidate feature uniformly between that feature's minimum and
@@ -144,6 +144,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         _options = options ?? new DecisionTreeOptions();
         _regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         _featureImportances = Vector<T>.Empty();
+        // Every training path starts the stream again.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out _);
     }
 
     /// <summary>
@@ -943,6 +945,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
                 throw new ArgumentOutOfRangeException(nameof(rows), $"Row {row} is outside the {target.Length} training rows.");
         }
 
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         Root = rows.Length == 0
             ? new DecisionTreeNode<T> { IsLeaf = true, Prediction = NumOps.Zero }
             : BuildFromColumns(columns, target, (int[])rows.Clone());
