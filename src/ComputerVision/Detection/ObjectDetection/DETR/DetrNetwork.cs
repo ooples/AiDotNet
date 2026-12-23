@@ -45,6 +45,9 @@ internal sealed class DetrNetwork<T> : CvParameterModule<T>
             _rows = Create(LearnedPositions, width / 2, random.NextDouble);
             _columns = Create(LearnedPositions, width / 2, random.NextDouble);
         }
+
+        // A new detector predicts; layers start in training mode, where dropout is random.
+        SetTrainingMode(false);
     }
 
     private static Tensor<T> Create(int rows, int columns, Func<double> value)
