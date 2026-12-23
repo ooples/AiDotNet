@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -70,7 +68,6 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
     private readonly MiniGPTv2Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -99,7 +96,6 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -122,7 +118,6 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -169,6 +164,7 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
     ///     training with task identifiers, (c) instruction fine-tuning,
     /// (4) LLaMA-2 decoder backbone with multi-task instruction support.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -176,33 +172,7 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: Frozen ViT-G/14 vision encoder
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Step 2: Q-Former cross-attention layers
-        var qFormerOut = visionOut;
-        foreach (var l in _qFormerLayers)
-            qFormerOut = l.Forward(qFormerOut);
-
-        // Fuse features with prompt tokens via ConcatenateTensors
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(qFormerOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = qFormerOut;
-        }
-
-        var output = fusedInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -275,16 +245,6 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -329,10 +289,6 @@ public partial class MiniGPTv2<T> : VisionLanguageModelBase<T>, IInstructionTune
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

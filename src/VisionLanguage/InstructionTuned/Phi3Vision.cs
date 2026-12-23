@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -65,7 +63,6 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
     private readonly Phi3VisionOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -90,7 +87,6 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
         TryAutoEnableWeightStreaming();
     }
@@ -111,7 +107,6 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
         TryAutoEnableWeightStreaming();
     }
@@ -151,6 +146,7 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
     ///     models on vision-language benchmarks,
     /// (4) Phi-3-mini decoder backbone (3.8B parameters).
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -158,28 +154,7 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: CLIP-ViT-L/14 vision encoder
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -245,16 +220,6 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
             visionBlockLayerCount: TransformerBlockLayerCount(_options.DropoutRate),
             trailingLayerCount: 6
         );
-    }
-
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
     }
 
     /// <inheritdoc />
@@ -326,10 +291,6 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

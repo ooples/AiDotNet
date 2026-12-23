@@ -130,7 +130,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -153,6 +153,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// (3) low-level tokens for fine-grained details. The multi-granularity tokens
     /// are concatenated and fed to the LLM alongside text tokens.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -160,32 +161,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-
-        // Step 1: Visual encoding
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -200,6 +176,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
     /// and local details (fine-grained tokens) for high-quality generation.
     /// Output: image tensor of size OutputImageSize * OutputImageSize * 3.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -207,72 +184,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(tokens);
 
-        int outSize = _options.OutputImageSize;
-        int outPixels = outSize * outSize * 3;
-        int dim = _options.DecoderDim;
-
-        // Step 1: LLM generates visual generation tokens
-        var textHidden = tokens;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            textHidden = Layers[i].Forward(textHidden);
-        int hiddenDim = textHidden.Length;
-
-        // Step 2: SEED de-tokenization to multi-granularity conditioning
-        // 2a: Semantic conditioning (global composition)
-        var engine = Engine;
-        int numSemantic = 32;
-        // semanticCond[s] = sum_{h < min(hiddenDim, 64)} hidden[h] * cos((s + 1) * (h + 1) * 0.01) / 64
-        var semanticCond = WaveProjection(textHidden, numSemantic, Math.Min(hiddenDim, 64), 0.01, useCosine: true, divisor: 64.0);
-
-        // 2b: Detail conditioning (local texture/color)
-        int numDetail = 64;
-        // detailCond[d] = sum_{h < min(hiddenDim, 32)} hidden[h] * sin((d + 1) * (h + 1) * 0.015) / 32
-        var detailCond = WaveProjection(textHidden, numDetail, Math.Min(hiddenDim, 32), 0.015, useCosine: false, divisor: 32.0);
-
-        // Step 3: SDXL-style diffusion generation conditioned on SEED tokens
-        // Initialize from the deterministic pattern sin(0.37 i + 0.5) * 0.7
-        var latent = engine.TensorMultiplyScalar(
-            engine.TensorSin(engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(engine.TensorArange<T>(0, outPixels, 1), NumOps.FromDouble(0.37)),
-                NumOps.FromDouble(0.5))),
-            NumOps.FromDouble(0.7));
-
-        // Multi-granularity fusion: semantic for structure, detail for texture (step independent).
-        var fusedCond = engine.TensorAdd(
-            engine.TensorMultiplyScalar(CyclicTake(semanticCond, dim), NumOps.FromDouble(0.6)),
-            engine.TensorMultiplyScalar(CyclicTake(detailCond, dim), NumOps.FromDouble(0.4)));
-
-        int numDiffSteps = 30;
-        // Per-step schedule: t = 1 - step / numDiffSteps, alpha = cos(t pi / 2), sigma = sin(t pi / 2).
-        var halfPiT = engine.TensorMultiplyScalar(
-            engine.ScalarMinusTensor(NumOps.One, engine.TensorDivideScalar(
-                engine.TensorArange<T>(0, numDiffSteps, 1), NumOps.FromDouble(numDiffSteps))),
-            NumOps.FromDouble(Math.PI / 2.0));
-        var alphas = engine.TensorCos(halfPiT);
-        var sigmas = engine.TensorSin(halfPiT);
-        var condScales = engine.TensorMultiplyScalar(sigmas, NumOps.FromDouble(0.2));
-        var safeAlphas = engine.TensorMax(alphas, NumOps.FromDouble(1e-8));
-
-        for (int step = 0; step < numDiffSteps; step++)
-        {
-
-            // stepInput[d] = latent[d % outPixels] * alpha + cond[d] * sigma * 0.2
-            var stepInput = engine.TensorAdd(
-                engine.TensorMultiply(CyclicTake(latent, dim), Pick(alphas, step)),
-                engine.TensorMultiply(fusedCond, Pick(condScales, step)));
-
-            var noisePred = stepInput;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                noisePred = Layers[i].Forward(noisePred);
-
-            // latent = (latent - sigma * pred[i % predDim]) / max(alpha, 1e-8)
-            latent = engine.TensorDivide(
-                engine.TensorSubtract(latent, engine.TensorMultiply(CyclicTake(noisePred, outPixels), Pick(sigmas, step))),
-                engine.TensorBroadcastTo(Pick(safeAlphas, step), [outPixels]));
-        }
-
-        var result = engine.TensorSigmoid(latent);
-        return result;
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -357,7 +269,7 @@ public partial class SEEDX<T> : VisionLanguageModelBase<T>, IUnifiedVisionModel<
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "SEED-X";
-        m.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        m.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         m.AdditionalInfo["MultiGranularity"] = _options.EnableMultiGranularity.ToString();
         return m;
     }

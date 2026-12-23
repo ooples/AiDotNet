@@ -161,6 +161,7 @@ public partial class Transfusion<T>
     /// vectors within the sequence, processed by the shared transformer, and text
     /// tokens are generated autoregressively using causal attention.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -168,31 +169,7 @@ public partial class Transfusion<T>
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int dim = _options.DecoderDim;
-
-        // Step 1: Encode image to continuous patch representations
-        // Transfusion treats images as CONTINUOUS patches (not discrete tokens)
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>

@@ -30280,3 +30280,15 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void

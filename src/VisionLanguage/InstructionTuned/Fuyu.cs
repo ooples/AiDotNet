@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.InstructionTuned;
@@ -65,7 +63,6 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
     private readonly FuyuOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -90,7 +87,6 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -110,7 +106,6 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -150,6 +145,7 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
     /// (4) Interleaved sequence: [patch_row_1] [newline] [patch_row_2] ... [text_tokens],
     ///     processed by a single 36-layer Persimmon decoder.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -157,29 +153,7 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: Direct patch linear projection (no vision encoder)
-        var patchOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            patchOut = Layers[i].Forward(patchOut);
-
-        // Step 2: Fuse patch features with prompt tokens via ConcatenateTensors
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(patchOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = patchOut;
-        }
-
-        // Step 3: Persimmon 36-layer decoder
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <inheritdoc />
@@ -228,16 +202,6 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         _encoderLayerEnd = 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -278,10 +242,6 @@ public partial class Fuyu<T> : VisionLanguageModelBase<T>, IInstructionTunedVLM<
         m.AdditionalInfo["PatchSize"] = _options.PatchSize.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

@@ -23,8 +23,6 @@ public class ShowOOptions : UnifiedVisionOptions
             throw new ArgumentNullException(nameof(other));
 
         OnnxOptions = new AiDotNet.Onnx.OnnxModelOptions(other.OnnxOptions);
-        ImageTokenCount = other.ImageTokenCount;
-        DiffusionSteps = other.DiffusionSteps;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -45,10 +43,4 @@ public class ShowOOptions : UnifiedVisionOptions
         NumVisualTokens = 8192;
         OutputImageSize = 256;
     }
-
-    /// <summary>Gets or sets the number of MAGVIT-v2 image-token positions.</summary>
-    public int ImageTokenCount { get; set; } = 256;
-
-    /// <summary>Gets or sets the number of discrete mask-prediction diffusion steps.</summary>
-    public int DiffusionSteps { get; set; } = 16;
 }

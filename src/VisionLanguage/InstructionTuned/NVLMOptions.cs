@@ -37,7 +37,6 @@ public class NVLMOptions : InstructionTunedVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         EnableCrossAttention = other.EnableCrossAttention;
-        CrossAttentionDim = other.CrossAttentionDim;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -57,7 +56,4 @@ public class NVLMOptions : InstructionTunedVLMOptions
 
     /// <summary>Gets or sets whether cross-attention hybrid mode is enabled.</summary>
     public bool EnableCrossAttention { get; set; } = true;
-
-    /// <summary>Gets or sets the cross-attention dimension.</summary>
-    public int CrossAttentionDim { get; set; } = 3584;
 }

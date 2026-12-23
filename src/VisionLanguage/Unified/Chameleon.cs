@@ -132,7 +132,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <inheritdoc />
     public Tensor<T> EncodeImage(Tensor<T> image)
@@ -155,6 +155,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
     /// concatenated with text prompt tokens, and the transformer autoregressively
     /// generates text tokens. The unified token space enables seamless interleaving.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -162,31 +163,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        int numVisTokens = _options.NumVisualTokens;
-        int dim = _options.DecoderDim;
-
-        // Step 1: Encode image through all layers (Chameleon has no separate encoder)
-        var features = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            features = Layers[i].Forward(features);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(features, promptTokens);
-        }
-        else
-        {
-            fusedInput = features;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -201,6 +178,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
     /// separate encoders/decoders - everything is discrete tokens.
     /// Output: image tensor of size OutputImageSize * OutputImageSize * 3.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -208,87 +186,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(tokens);
 
-        int outSize = _options.OutputImageSize;
-        int numVisTokens = _options.NumVisualTokens;
-        int dim = _options.DecoderDim;
-        int textLen = tokens.Length;
-
-        // Step 1: Prepare text conditioning sequence
-        // Chameleon processes text tokens as prefix context for image generation
-        var textContext = tokens;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            textContext = Layers[i].Forward(textContext);
-
-        int contextDim = textContext.Length;
-
-        // Step 2: Autoregressive discrete visual token generation
-        // Generate 256 visual tokens (16x16 spatial grid) autoregressively
-        int numGenTokens = 256;
-        var visualTokenIds = new int[numGenTokens];
-
-        var engine = Engine;
-        int inputLen = Math.Min(contextDim, dim);
-        // Every step reads the first inputLen context values (inputLen <= contextDim, so d % contextDim = d).
-        var contextPart = inputLen > 0
-            ? engine.TensorMultiplyScalar(
-                engine.TensorSlice(textContext.Reshape([contextDim]), [0], [inputLen]), NumOps.FromDouble(0.7))
-            : new Tensor<T>([0]);
-        T visTokenScale = NumOps.FromDouble(0.3 / numVisTokens);
-        // Per-step phase scale t * 0.001 of the position-dependent token bias.
-        var biasPhaseScale = engine.TensorMultiplyScalar(engine.TensorArange<T>(0, numGenTokens, 1), NumOps.FromDouble(0.001));
-        T biasAmplitude = NumOps.FromDouble(0.1);
-
-        for (int t = 0; t < numGenTokens; t++)
-        {
-            // Create input: context + previously generated tokens
-            // stepInput[d] = 0.7 * context[d] + 0.3 * visualTokenIds[(t - 1 + d) % t] / numVisTokens.
-            var stepInput = contextPart;
-            if (t > 0 && inputLen > 0)
-            {
-                var prevIdx = engine.TensorRemainder(
-                    engine.TensorArange<int>(t - 1, t - 1 + inputLen, 1),
-                    Tensor<int>.CreateDefault([inputLen], t));
-                // Only positions < t are read, and those are final.
-                var generated = new Tensor<int>(new[] { numGenTokens }, Vector<int>.Wrap(visualTokenIds));
-                var prevTokens = engine.TensorTake(generated, prevIdx).Cast<T>();
-                stepInput = engine.TensorAdd(contextPart, engine.TensorMultiplyScalar(prevTokens, visTokenScale));
-            }
-
-            // Run through transformer to predict next visual token logits
-            var logits = stepInput;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                logits = Layers[i].Forward(logits);
-
-            // Sample token from logits via argmax over codebook, with a position-dependent
-            // bias sin(v * t * 0.001) * 0.1 (checkRange <= logitDim, so v % logitDim = v).
-            int logitDim = logits.Length;
-            int bestToken = 0;
-            int checkRange = Math.Min(numVisTokens, logitDim);
-            if (checkRange > 0)
-            {
-                var tokenBias = engine.TensorMultiplyScalar(
-                    engine.TensorSin(engine.TensorMultiply(
-                        engine.TensorArange<T>(0, checkRange, 1), Pick(biasPhaseScale, t))),
-                    biasAmplitude);
-                var scores = engine.TensorAdd(
-                    engine.TensorSlice(logits.Reshape([logitDim]), [0], [checkRange]), tokenBias);
-                bestToken = Math.Max(0, FirstArgMax(scores));
-            }
-            visualTokenIds[t] = bestToken;
-        }
-
-        // Step 3: VQ-VAE decode visual tokens to pixel space
-        // Each codebook entry maps to a patch of the output image (16x16 grid of patches).
-        int patchSize = outSize / 16;
-        if (patchSize < 1)
-            patchSize = 1;
-
-        // Decode codebook entry to RGB patch values; smooth interpolation within each patch.
-        var colors = HashTokenColors(visualTokenIds).Reshape([16, 16, 3]);
-        var smooth = SinePatchWeights(patchSize);
-
-        var result = PaintPatchGrid(colors, smooth, outSize);
-        return result;
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -391,7 +289,7 @@ public partial class Chameleon<T> : VisionLanguageModelBase<T>, IUnifiedVisionMo
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Chameleon";
-        m.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        m.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         return m;
     }
 

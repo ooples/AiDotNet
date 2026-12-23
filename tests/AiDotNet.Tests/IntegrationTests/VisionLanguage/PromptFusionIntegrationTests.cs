@@ -9,7 +9,6 @@ using AiDotNet.VisionLanguage.Document;
 using AiDotNet.VisionLanguage.Medical;
 using AiDotNet.VisionLanguage.Reasoning;
 using AiDotNet.VisionLanguage.Robotics;
-using AiDotNet.VisionLanguage.Unified;
 using AiDotNet.VisionLanguage.VideoLanguage;
 using Xunit;
 
@@ -152,25 +151,6 @@ public class PromptFusionIntegrationTests
         AssertFinite(answer);
         Assert.Equal(Width, answer.Shape[answer.Rank - 1]);
     }
-    [Fact(Timeout = 120000)]
-    public async Task SEEDX_GenerateFromImage_JoinsThePromptAtTheDecoderWidth()
-    {
-        await Task.Yield();
-        var model = new SEEDX<double>(Architecture(32), new SEEDXOptions
-        {
-            ImageSize = 32, VisionDim = VisionWidth, DecoderDim = Width, NumVisionLayers = 1, NumDecoderLayers = 2,
-            NumHeads = 2, VocabSize = 64, MaxSequenceLength = 16, DropoutRate = 0,
-        });
-        var image = Image(32, 7);
-
-        var answer = model.GenerateFromImage(image, "Describe this image.");
-        var other = model.GenerateFromImage(image, "What color is the sky?");
-
-        AssertFinite(answer);
-        Assert.Equal(Width, answer.Shape[answer.Rank - 1]);
-        Assert.True(Differ(answer, other));
-    }
-
     [Fact(Timeout = 120000)]
     public async Task DocPedia_AnswerDocumentQuestion_JoinsThePromptAtTheDecoderWidth()
     {

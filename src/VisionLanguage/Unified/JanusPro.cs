@@ -223,7 +223,7 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// <inheritdoc />
     public int DecoderEmbeddingDim => _options.DecoderDim;
     /// <inheritdoc />
-    public bool SupportsGeneration => _options.SupportsGeneration;
+    public bool SupportsGeneration => IsOnnxMode && _options.SupportsGeneration;
 
     /// <summary>
     /// Janus-Pro <b>understanding</b> path: image → SigLIP-style continuous features → LLM hidden state.
@@ -247,6 +247,7 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// to produce continuous visual features that are concatenated with the prompt embedding and fed to
     /// the unified LLM backbone.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -254,17 +255,7 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(preprocessed);
 
-        var visual = preprocessed;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visual = Layers[i].Forward(visual);
-
-        var fused = prompt is null
-            ? visual
-            : visual.ConcatenateTensors(EmbedPromptTokens(TokenizeText(prompt)));
-        var output = fused;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        throw TextUnavailable();
     }
 
     /// <summary>
@@ -272,6 +263,7 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
     /// VQ codebook tokens via classifier-free guidance (Ho &amp; Salimans 2022), looks up their continuous
     /// codebook embeddings, and decodes the resulting grid to pixels via the VQ-VAE deconvolutional decoder.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateImage(string textDescription)
     {
         ThrowIfDisposed();
@@ -281,203 +273,11 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
                     + "Janus-Pro generation requires a non-empty prompt to condition on.",
                 nameof(textDescription)
             );
-        // The codebook→decoder projection and the VQ-VAE pixel decoder are now
-        // genuine learnable modules (_codebookProjection / _pixelDecoderHidden /
-        // _pixelDecoderOut), but meaningful image generation still requires the VQ
-        // codebook entries to be loaded — VQCodebook.Lookup throws until then, and
-        // an untrained decoder produces noise. Fail fast in native mode until a real
-        // Janus-Pro checkpoint (codebook + trained generation weights) is loaded;
-        // ONNX mode below uses the bundled ONNX graph and is fine.
-        if (!IsOnnxMode && !_vqCodebook.IsLoaded)
-            throw new InvalidOperationException(
-                "Janus-Pro generation weights are not loaded. The native generation "
-                    + "modules (codebook projection + VQ-VAE pixel decoder) are learnable but "
-                    + "untrained, and the VQ codebook itself must be loaded before GenerateImage "
-                    + "produces paper-faithful output. Either load a published DeepSeek-AI/Janus-Pro "
-                    + "checkpoint, or use the ONNX-mode constructor to delegate to the bundled ONNX graph."
-            );
         var conditionalTokens = TokenizeText(textDescription);
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(conditionalTokens);
 
-        var conditionalEmbed = EmbedPromptTokens(conditionalTokens);
-
-        // Classifier-free guidance: paired conditional + unconditional contexts.
-        var unconditionalEmbed = EmbedPromptTokens(new Tensor<T>([0]));
-
-        int numGenTokens = _options.NumGenerationTokens;
-        var visualTokenIds = new int[numGenTokens];
-
-        var condCtx = conditionalEmbed;
-        var uncondCtx = unconditionalEmbed;
-
-        // 24×24 token grid for the default 384×384 output (paper §3.3 — patch size 16, output 384 → 24×24).
-        for (int t = 0; t < numGenTokens; t++)
-        {
-            var condHidden = condCtx;
-            var uncondHidden = uncondCtx;
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            {
-                condHidden = Layers[i].Forward(condHidden);
-                uncondHidden = Layers[i].Forward(uncondHidden);
-            }
-
-            int chosenCodebookToken = GreedyCodebookTokenWithCfg(condHidden, uncondHidden);
-            visualTokenIds[t] = chosenCodebookToken;
-
-            var tokenEmbed = _vqCodebook.Lookup(chosenCodebookToken);
-            var projected = ProjectCodebookEmbeddingToDecoderDim(tokenEmbed);
-            condCtx = condCtx.ConcatenateTensors(projected);
-            uncondCtx = uncondCtx.ConcatenateTensors(projected);
-        }
-
-        return DetokenizeVQTokens(visualTokenIds);
-    }
-
-    private int GreedyCodebookTokenWithCfg(
-        Tensor<T> conditionalLogits,
-        Tensor<T> unconditionalLogits
-    )
-    {
-        int codebookStart = _options.VocabSize;
-        int codebookSize = _vqCodebook.CodebookSize;
-        int codebookEnd = Math.Min(conditionalLogits.Length, codebookStart + codebookSize);
-
-        // If the layer stack does not extend to the codebook window (small VocabSize, e.g.
-        // in tests), fall back to the entire output vector as a codebook-proxy.
-        int searchStart = codebookEnd > codebookStart ? codebookStart : 0;
-        int searchEnd =
-            codebookEnd > codebookStart
-                ? codebookEnd
-                : Math.Min(conditionalLogits.Length, codebookSize);
-
-        double cfgScale = _options.CfgScale;
-        int bestId = 0;
-        int outOffset = searchStart - (codebookEnd > codebookStart ? codebookStart : 0);
-        int count = searchEnd - searchStart;
-
-        if (count > 0)
-        {
-            var engine = Engine;
-            var cond = engine.TensorSlice(conditionalLogits.Reshape([conditionalLogits.Length]), [searchStart], [count]);
-            // Unconditional logits past their length count as 0.
-            int uncondAvailable = Math.Max(0, Math.Min(count, unconditionalLogits.Length - searchStart));
-            Tensor<T> uncond;
-            if (uncondAvailable == 0)
-            {
-                uncond = new Tensor<T>([count]);
-            }
-            else
-            {
-                uncond = engine.TensorSlice(
-                    unconditionalLogits.Reshape([unconditionalLogits.Length]), [searchStart], [uncondAvailable]);
-                if (uncondAvailable < count)
-                    uncond = engine.TensorConcatenate([uncond, new Tensor<T>([count - uncondAvailable])], 0);
-            }
-
-            // guided = uncond + cfgScale * (cond - uncond); the first strictly greater score wins.
-            var guided = engine.TensorAdd(
-                uncond, engine.TensorMultiplyScalar(engine.TensorSubtract(cond, uncond), NumOps.FromDouble(cfgScale)));
-            int best = FirstArgMax(guided);
-            if (best >= 0)
-                bestId = best + outOffset;
-        }
-        return Math.Max(0, Math.Min(codebookSize - 1, bestId));
-    }
-
-    /// <summary>
-    /// Projects a VQ codebook embedding (dimension <see cref="JanusVQCodebook{T}.EmbeddingDim"/>) up to the
-    /// LLM decoder dimension through the learned <see cref="_codebookProjection"/> dense layer. Replaces the
-    /// previous fixed-cosine broadcasting placeholder with a genuine learnable projection (Chen et al.
-    /// DeepSeek 2025, §3 — generated codebook tokens are projected into the decoder stream by a learned map).
-    /// </summary>
-    private Tensor<T> ProjectCodebookEmbeddingToDecoderDim(Tensor<T> codebookEmbed)
-    {
-        return _codebookProjection.Forward(codebookEmbed);
-    }
-
-    /// <summary>
-    /// VQ-VAE detokenizer: token grid → codebook embeddings → deconv upsampling stack → pixels.
-    /// The deconv stack is initialised but un-trained; loading a public Janus-Pro checkpoint replaces
-    /// the projection weights so the output becomes photorealistic.
-    /// </summary>
-    private Tensor<T> DetokenizeVQTokens(int[] visualTokenIds)
-    {
-        int outSize = _options.OutputImageSize;
-        // Floor (not round) the side length so gridSize² ≤ token count — the
-        // token stream may carry trailing tokens that don't complete another
-        // full grid row, and rounding up would demand more tokens than exist.
-        int gridSize = (int)Math.Floor(Math.Sqrt(visualTokenIds.Length));
-        if (gridSize <= 0)
-            gridSize = 24;
-
-        // LookupGrid requires an exact gridSize×gridSize token count, so pass
-        // precisely the leading square block (explicit, not a silent truncation).
-        int gridTokenCount = gridSize * gridSize;
-        int[] gridTokenIds;
-        if (visualTokenIds.Length == gridTokenCount)
-        {
-            gridTokenIds = visualTokenIds;
-        }
-        else
-        {
-            gridTokenIds = new int[gridTokenCount];
-            Array.Copy(
-                visualTokenIds,
-                gridTokenIds,
-                Math.Min(gridTokenCount, visualTokenIds.Length)
-            );
-        }
-
-        // Look up each token's codebook embedding to form an [gridSize, gridSize, embedDim] feature map.
-        int embedDim = _vqCodebook.EmbeddingDim;
-        var embedGrid = _vqCodebook.LookupGrid(gridTokenIds, gridSize, gridSize);
-
-        // Learnable VQ-VAE pixel decoder (Chen et al. DeepSeek 2025; cf. Razavi et al. 2019 VQ-VAE-2):
-        // each grid cell's codebook embedding is decoded to an RGB value by a learned MLP
-        // (embedDim -> hidden(ReLU) -> 3), then nearest-neighbour upsampled across its output patch.
-        // Replaces the previous fixed sin/cos pixel fabrication with genuine learnable weights.
-        int patchSize = outSize / gridSize;
-        if (patchSize < 1)
-            patchSize = 1;
-
-        var engine = Engine;
-        int cells = gridSize * gridSize;
-        // Decode every cell's codebook embedding in one batch: [cells, embedDim] -> [cells, 3].
-        var rgb = _pixelDecoderOut.Forward(_pixelDecoderHidden.Forward(embedGrid.Reshape([cells, embedDim])));
-        // Bound each channel to [0, 1] (image pixel range); tanh keeps gradients well-behaved.
-        T half = NumOps.FromDouble(0.5);
-        var colors = engine.TensorAddScalar(engine.TensorMultiplyScalar(engine.TensorTanh(rgb), half), half);
-
-        // Bilinear-style smoothing per patch position: 1.0 at patch centre, slightly reduced at edges.
-        // c = (p + 0.5) / patchSize - 0.5; smooth[py, px] = 1 - 0.15 * (cx^2 + cy^2).
-        var offsets = engine.TensorSubtractScalar(
-            engine.TensorDivideScalar(
-                engine.TensorAddScalar(engine.TensorArange<T>(0, patchSize, 1), half), NumOps.FromDouble(patchSize)),
-            half);
-        var offsetSq = engine.TensorMultiply(offsets, offsets);
-        var radiusSq = engine.TensorAdd(
-            engine.TensorBroadcastTo(offsetSq.Reshape([patchSize, 1]), [patchSize, patchSize]),
-            engine.TensorBroadcastTo(offsetSq.Reshape([1, patchSize]), [patchSize, patchSize]));
-        var smooth = engine.ScalarMinusTensor(NumOps.One, engine.TensorMultiplyScalar(radiusSq, NumOps.FromDouble(0.15)));
-
-        // Nearest-neighbour upsample each cell's colour across its patch; out-of-image pixels are dropped.
-        return PaintPatchGrid(colors.Reshape([gridSize, gridSize, 3]), smooth, outSize);
-    }
-
-    /// <summary>
-    /// Looks up prompt-token embeddings through the learned <see cref="_tokenEmbedding"/>
-    /// table (Chen et al. DeepSeek 2025, §3). Replaces the previous deterministic
-    /// sinusoidal fabrication that derived sin/cos vectors from token IDs — those
-    /// weren't model-faithful and carried no training signal. Returns an empty-safe
-    /// <c>[DecoderDim]</c> tensor for a zero-length sequence so the conditional/
-    /// unconditional CFG contexts keep valid shapes.
-    /// </summary>
-    private Tensor<T> EmbedPromptTokens(Tensor<T> tokenIds)
-    {
-        if (tokenIds.Length == 0)
-            return new Tensor<T>([_options.DecoderDim]);
-        return _tokenEmbedding.Forward(tokenIds);
+        throw ImageUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -549,21 +349,6 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         return hidden;
     }
 
-    /// <summary>
-    /// The learned generation modules in their FIXED flat-parameter/serialization order.
-    /// They live outside <see cref="NeuralNetworkBase{T}.Layers"/> because they serve the
-    /// dedicated generation path (token-ID embedding, codebook projection, pixel decoding)
-    /// and cannot join the sequential Layers walk that Predict runs image tensors through.
-    /// </summary>
-    private ILayer<T>[] GenerationModules() =>
-        new ILayer<T>[]
-        {
-            _tokenEmbedding,
-            _codebookProjection,
-            _pixelDecoderHidden,
-            _pixelDecoderOut,
-        };
-
     // The layer streams this model holds outside Layers are discovered by ModelParameterGenerator and surfaced automatically; the hand-written hook that used to sit here was an override wearing a different name.
 
     // UpdateParameters folded one enumeration the base already folds. Removed under AIDN082.
@@ -587,7 +372,7 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         };
         meta.AdditionalInfo["Architecture"] = "Janus-Pro";
         meta.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
-        meta.AdditionalInfo["SupportsGeneration"] = _options.SupportsGeneration.ToString();
+        meta.AdditionalInfo["SupportsGeneration"] = SupportsGeneration.ToString();
         meta.AdditionalInfo["DecoupledEncoding"] = _options.EnableDecoupledEncoding.ToString();
         meta.AdditionalInfo["VQCodebookSize"] = _vqCodebook.CodebookSize.ToString();
         meta.AdditionalInfo["VQEmbeddingDim"] = _vqCodebook.EmbeddingDim.ToString();
@@ -595,10 +380,6 @@ public partial class JanusPro<T> : VisionLanguageModelBase<T>, IUnifiedVisionMod
         meta.AdditionalInfo["CfgScale"] = _options.CfgScale.ToString();
         return meta;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -69,7 +67,6 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
     private readonly EmuOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -97,7 +94,6 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -119,7 +115,6 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -163,6 +158,7 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
     ///     space, enabling image generation via downstream diffusion decoder,
     /// (5) Generative pretraining: predict next visual/text element autoregressively.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -170,32 +166,7 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: EVA-CLIP vision encoder + projection
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Step 2: Tokenize prompt for interleaved multimodal sequence
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 3: Concatenate visual features with prompt tokens for multimodal sequence
-        var decoderInput = visionOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(visionOut, promptTokens);
-
-        // Step 4: Causal Transformer decoder
-        var decoderOut = decoderInput;
-        foreach (var l in _decoderLayers)
-            decoderOut = l.Forward(decoderOut);
-
-        // Step 5: Visual regression head (maps to visual embedding space)
-        var output = decoderOut;
-        foreach (var l in _regressionLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -244,16 +215,6 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         RegisterAuxiliaryEncoderStream(_regressionLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -292,10 +253,6 @@ public partial class Emu<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {

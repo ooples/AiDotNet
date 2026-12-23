@@ -36,7 +36,6 @@ public class InternVL2Options : InstructionTunedVLMOptions
         LanguageModelName = other.LanguageModelName;
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
-        PixelShuffleFactor = other.PixelShuffleFactor;
         EnableDynamicResolution = other.EnableDynamicResolution;
     }
 
@@ -54,9 +53,6 @@ public class InternVL2Options : InstructionTunedVLMOptions
         LanguageModelName = "InternLM2";
         MaxVisualTokens = 256;
     }
-
-    /// <summary>Gets or sets the pixel shuffle downscale factor.</summary>
-    public int PixelShuffleFactor { get; set; } = 2;
 
     /// <summary>Gets or sets whether dynamic resolution is enabled.</summary>
     public bool EnableDynamicResolution { get; set; } = true;
