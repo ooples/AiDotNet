@@ -227,4 +227,62 @@ class Gandalf(TableModel):
         yield self.offset
 
 
-TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf}
+class TabTransformer(TableModel):
+    """TabTransformer (Huang et al. 2020) at the paper's settings: width 32, 6 blocks after which the norm comes, 8 heads, an
+    eighth of each category's vector shared by its column, one more category per column for missing values."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, width=32,
+                 blocks=6, head_count=8, multipliers: Sequence[int] = (4, 2), dropout=0.1) -> None:
+        super().__init__(columns, categorical, [count + 1 for count in cardinalities])
+        self.heads, self.dropout = head_count, dropout
+        shared = width // 8
+        self.vectors = nn.Parameter(torch.randn(sum(self.cardinalities), width - shared))
+        self.shared = nn.Parameter(torch.randn(len(self.cardinalities), shared) * 0.02)
+        self.blocks = nn.ModuleList(nn.ModuleDict(dict(
+            attention_norm=nn.LayerNorm(width), projection=nn.Linear(width, 3 * width), out=nn.Linear(width, width),
+            feed_forward_norm=nn.LayerNorm(width), widen=nn.Linear(width, 4 * width), narrow=nn.Linear(4 * width, width)))
+            for _ in range(blocks))
+        numbers = self.numeric.numel()
+        self.number_norm = nn.LayerNorm(numbers) if numbers > 1 else None
+        size = len(self.cardinalities) * width + numbers
+        self.hidden = nn.ModuleList()
+        inputs = size
+        for multiplier in multipliers:
+            self.hidden.append(nn.Sequential(nn.Linear(inputs, multiplier * size), nn.SELU(), nn.BatchNorm1d(multiplier * size)))
+            inputs = multiplier * size
+        self.head = nn.Linear(inputs, outputs)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        dropout = self.dropout if self.training else 0.0
+        x = torch.cat([F.embedding(codes + self.offsets, self.vectors), self.shared.expand(codes.shape[0], -1, -1)], dim=2)
+        for block in self.blocks:
+            query, key, value = (heads(part, self.heads) for part in block["projection"](x).chunk(3, dim=2))
+            attended = F.scaled_dot_product_attention(query, key, value, dropout_p=dropout).transpose(1, 2).flatten(2)
+            x = block["attention_norm"](x + F.dropout(block["out"](attended), dropout))
+            hidden = F.dropout(F.relu(block["widen"](x)), dropout)
+            x = block["feed_forward_norm"](x + F.dropout(block["narrow"](hidden), dropout))
+        x = torch.cat([x.flatten(1), numbers if self.number_norm is None else self.number_norm(numbers)], dim=1)
+        for layer in self.hidden:
+            x = layer(x)
+        return self.head(x)
+
+    def library_order(self):
+        yield from (self.vectors, self.shared)
+        for block in self.blocks:
+            yield from block["attention_norm"].parameters()
+            for weight, bias in zip(block["projection"].weight.chunk(3), block["projection"].bias.chunk(3)):
+                yield weight.T
+                yield bias
+            yield from linear_weights(block["out"])
+            yield from block["feed_forward_norm"].parameters()
+            yield from linear_weights(block["widen"], block["narrow"])
+        if self.number_norm is not None:
+            yield from self.number_norm.parameters()
+        for linear, _, norm in self.hidden:
+            yield from linear_weights(linear)
+            yield from norm.parameters()
+        yield from linear_weights(self.head)
+
+
+TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer}

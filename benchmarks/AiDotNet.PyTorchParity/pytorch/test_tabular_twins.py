@@ -44,14 +44,16 @@ class TabularTwinTests(unittest.TestCase):
         target = expected["target"].reshape(data["rows"], -1)
         activation, objective = {
             "multiclass": (lambda s: s.softmax(-1), F.cross_entropy),
+            "classes": (lambda s: s.softmax(-1), F.cross_entropy),
             "regression": (lambda s: s, F.mse_loss)}.get(
                 case.get("task", "multiclass"), (torch.sigmoid, F.binary_cross_entropy_with_logits))
 
         model.eval()
         torch.testing.assert_close(flat([activation(model.scores(x))]), expected["output"], rtol=0, atol=1e-10)
         model.train()
-        # FT-Transformer's authors decay the linear layers' weights and the last norm's; the other two networks decay nothing.
-        decayed = [m.weight for m in model.modules() if isinstance(m, torch.nn.Linear) or m is getattr(model, "norm", None)]
+        # FT-Transformer's authors decay the linear layers' weights and the last norm's, TabTransformer decays everything and
+        # the other two networks nothing.
+        decayed = list(model.parameters()) if isinstance(model, tabular.TabTransformer) else [m.weight for m in model.modules() if isinstance(m, torch.nn.Linear) or m is getattr(model, "norm", None)]
         rest = [p for p in model.parameters() if all(p is not weight for weight in decayed)]
         groups = [dict(params=decayed, weight_decay=data.get("decay", 0.0)), dict(params=rest, weight_decay=0.0)]
         optimizer = torch.optim.AdamW(groups, lr=data["rate"])
@@ -76,6 +78,10 @@ class TabularTwinTests(unittest.TestCase):
     def test_gandalf(self):
         self.check("gandalf_reference.json", lambda c: not c["virtualBatch"] and not c["regression"], lambda c, table:
                    tabular.Gandalf(**table, outputs=c["outputs"], stages=c["stages"], widths=c["widths"], norm=c["norm"]))
+
+    def test_tab_transformer(self):
+        self.check("tab_transformer_reference.json", lambda c: c["paper"] and c["columnEmbedding"] == "Concatenate", lambda c, table:
+                   tabular.TabTransformer(**table, outputs=c["outputs"], width=8, blocks=2, head_count=2, multipliers=(2, 1), dropout=0.0))
 
     def test_rows_train_and_return_probabilities(self):
         for name in tabular.TABULAR_MODELS:
