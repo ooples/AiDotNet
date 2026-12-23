@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
@@ -226,5 +227,28 @@ public class DomainAdaptiveClassifierTests
         });
 
         Assert.Throws<ArgumentException>(() => model.Train(x, y));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ARefusedRetraining_LeavesTheFittedModelAsItWas()
+    {
+        await Task.Yield();
+        var (x, y) = Moons(20, 0.0, 6);
+        var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double>
+        {
+            Epochs = 2,
+            Seed = 5,
+            ClassWeightMode = ClassWeightMode.Custom,
+            ClassWeights = new Dictionary<double, double> { [1.0] = 2.0 },
+        });
+        model.Train(x, y);
+        double[] before = Tensor<double>.FromMatrix(model.PredictProbabilities(x)).ToArray();
+
+        // None of these rows has the label that the weight is for.
+        var otherLabels = new Vector<double>(Enumerable.Range(0, y.Length).Select(i => 5.0 + (i % 3)).ToArray());
+        Assert.Throws<ArgumentException>(() => model.Train(x, otherLabels));
+
+        Assert.Equal(2, model.NumClasses);
+        Assert.Equal(before, Tensor<double>.FromMatrix(model.PredictProbabilities(x)).ToArray());
     }
 }
