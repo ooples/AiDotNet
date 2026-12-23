@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -41,7 +40,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         /// </summary>
         /// <param name="apiKey">The OpenAI API key.</param>
         /// <param name="modelName">The model name (default: "text-embedding-ada-002").</param>
-        /// <param name="dimension">The embedding dimension (default: 1536). The text-embedding-3 models shorten their embeddings to it.</param>
+        /// <param name="dimension">The embedding dimension (default: 1536).</param>
         /// <param name="maxTokens">The maximum tokens (default: 8191).</param>
         /// <param name="httpClient">Optional external HttpClient. If provided, the caller is responsible for configuring authentication and managing its lifecycle.</param>
         public OpenAIEmbeddingModel(string apiKey, string modelName = "text-embedding-ada-002", int dimension = 1536, int maxTokens = 8191, HttpClient? httpClient = null)
@@ -97,10 +96,11 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         /// <inheritdoc />
         protected override async Task<Matrix<T>> EmbedBatchCoreAsync(IList<string> texts)
         {
-            var requestBody = new Dictionary<string, object> { ["input"] = texts, ["model"] = _modelName };
-            // Only the third generation can shorten its embeddings; the others refuse the setting.
-            if (_modelName.StartsWith("text-embedding-3", StringComparison.Ordinal))
-                requestBody["dimensions"] = _dimension;
+            var requestBody = new
+            {
+                input = texts,
+                model = _modelName
+            };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
             using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content).ConfigureAwait(false);
@@ -130,7 +130,31 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         public override async Task<Vector<T>> EmbedAsync(string text)
         {
             ValidateText(text);
-            return (await EmbedBatchCoreAsync(new[] { text }).ConfigureAwait(false)).GetRow(0);
+
+            var requestBody = new
+            {
+                input = new[] { text },
+                model = _modelName
+            };
+
+            using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
+            using var response = await _httpClient.PostAsync("https://api.openai.com/v1/embeddings", content).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorContent = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                throw new HttpRequestException($"OpenAI API request failed with status code {response.StatusCode}: {errorContent}");
+            }
+
+            var responseJson = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var result = JsonConvert.DeserializeObject<OpenAIEmbeddingResponse>(responseJson);
+
+            if (result?.Data == null || result.Data.Count == 0)
+            {
+                throw new InvalidOperationException("OpenAI API returned an empty or invalid response.");
+            }
+
+            return FromApiValues(result.Data[0]?.Embedding, _dimension, "OpenAI");
         }
 
         private class OpenAIEmbeddingResponse

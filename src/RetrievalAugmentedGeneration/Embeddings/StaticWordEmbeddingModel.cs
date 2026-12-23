@@ -17,7 +17,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Embeddings;
 /// <remarks>
 /// <para>
 /// This model loads pre-trained word vectors from a file (standard text format where each line is "word val1 val2 ...")
-/// and computes sentence embeddings by averaging the vectors of the words in the sentence. Unknown words are skipped.
+/// and computes sentence embeddings by averaging the vectors of the words in the sentence.
 /// </para>
 /// <para><b>For Beginners:</b> Before Transformers (like BERT), we used "static" embeddings.
 /// - "Static" means a word always has the same vector, regardless of context.
@@ -35,10 +35,13 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Embeddings;
 [ModelTask(ModelTask.FeatureExtraction)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
+public partial class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
 {
     private readonly Dictionary<string, Vector<T>> _wordVectors;
     private readonly int _dimension;
+    [AiDotNet.Attributes.TrainableParameter]
+    private readonly Vector<T> _unknownVector;
+    private readonly bool _ignoreUnknown;
 
     /// <inheritdoc />
     public override int EmbeddingDimension => _dimension;
@@ -52,71 +55,82 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
     /// </summary>
     /// <param name="wordVectors">A dictionary mapping words to their vector representations.</param>
     /// <param name="dimension">The dimension of the embedding vectors.</param>
-    public StaticWordEmbeddingModel(Dictionary<string, Vector<T>> wordVectors, int dimension)
+    /// <param name="ignoreUnknown">If true, unknown words are skipped. If false, an unknown token vector is used.</param>
+    public StaticWordEmbeddingModel(
+        Dictionary<string, Vector<T>> wordVectors,
+        int dimension,
+        bool ignoreUnknown = true)
     {
         if (wordVectors == null || wordVectors.Count == 0)
             throw new ArgumentException("Word vector dictionary cannot be empty", nameof(wordVectors));
-        if (wordVectors.FirstOrDefault(pair => pair.Value is null || pair.Value.Length != dimension) is { Key: not null } wrong)
-            throw new ArgumentException($"The vector of \"{wrong.Key}\" does not have {dimension} values.", nameof(wordVectors));
 
         _wordVectors = wordVectors;
         _dimension = dimension;
+        _ignoreUnknown = ignoreUnknown;
+        _unknownVector = new Vector<T>(dimension); // Zero vector
     }
 
     /// <summary>
-    /// Loads word vectors from a text file in the format of word2vec, GloVe and fastText: a word and its numbers per line, after
-    /// an optional first line with the counts.
+    /// Loads embeddings from a standard text format file (GloVe/FastText format).
     /// </summary>
-    /// <param name="filePath">The file.</param>
-    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
-    public StaticWordEmbeddingModel(string filePath)
-        : this(ReadVectors(filePath, null, out int dimension), dimension)
-    {
-    }
-
-    /// <summary>
-    /// Loads the first word vectors of such a text file. Published files start with the most frequent words.
-    /// </summary>
-    /// <param name="filePath">The file.</param>
-    /// <param name="vocabLimit">How many words to read.</param>
-    /// <exception cref="FormatException">A line does not hold a word and as many numbers as the first word has.</exception>
-    public StaticWordEmbeddingModel(string filePath, int vocabLimit)
-        : this(ReadVectors(filePath, vocabLimit, out int dimension), dimension)
-    {
-    }
-
-    private static Dictionary<string, Vector<T>> ReadVectors(string filePath, int? vocabLimit, out int dimension)
+    /// <param name="filePath">Path to the embedding file.</param>
+    /// <param name="vocabLimit">Optional limit on vocabulary size to save memory.</param>
+    /// <returns>A new instance of StaticWordEmbeddingModel.</returns>
+    public static StaticWordEmbeddingModel<T> LoadFromTextFile(string filePath, int? vocabLimit = null)
     {
         if (!File.Exists(filePath))
-            throw new FileNotFoundException($"Embedding file not found: {filePath}", filePath);
-        if (vocabLimit is < 1)
-            throw new ArgumentOutOfRangeException(nameof(vocabLimit), vocabLimit, "The limit must be at least 1.");
+            throw new FileNotFoundException($"Embedding file not found: {filePath}");
 
         var wordVectors = new Dictionary<string, Vector<T>>();
-        dimension = 0;
-        using var reader = new StreamReader(filePath);
-        int number = 0;
-        while (reader.ReadLine() is { } line && !(wordVectors.Count >= vocabLimit))
-        {
-            number++;
-            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0) continue;
-            if (number == 1 && parts.Length == 2 && parts.All(part => long.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
-                continue;
-            if (dimension == 0) dimension = parts.Length - 1;
+        int dimension = 0;
 
-            // A few published words contain spaces, so the numbers are counted from the end.
-            int start = parts.Length - dimension;
-            var values = new double[dimension];
-            bool valid = dimension > 0 && start >= 1;
-            for (int i = 0; valid && i < dimension; i++)
-                valid = double.TryParse(parts[start + i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]);
-            if (!valid)
-                throw new FormatException($"Line {number} of {filePath} does not hold a word and {dimension} numbers.");
-            wordVectors[string.Join(" ", parts, 0, start)] = new Vector<T>(RagScoreConversion<T>.FromDouble(values));
+        using (var reader = new StreamReader(filePath))
+        {
+            string? line;
+            int count = 0;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (vocabLimit.HasValue && count >= vocabLimit.Value) break;
+
+                var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+
+                // Skip header lines if present (FastText sometimes has one)
+                if (parts.Length <= 2) continue;
+
+                var word = parts[0];
+
+                // Determine dimension from first valid line
+                if (dimension == 0)
+                {
+                    dimension = parts.Length - 1;
+                }
+                else if (parts.Length - 1 != dimension)
+                {
+                    // Skip malformed lines
+                    continue;
+                }
+
+                var parsed = new double[dimension];
+                bool validLine = true;
+                for (int i = 0; i < dimension; i++)
+                {
+                    if (!double.TryParse(parts[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out parsed[i]))
+                    {
+                        validLine = false;
+                        break;
+                    }
+                }
+
+                if (validLine)
+                {
+                    // The text format stores decimal numbers; convert the row in one pass.
+                    wordVectors[word] = new Vector<T>(RagScoreConversion<T>.FromDouble(parsed));
+                    count++;
+                }
+            }
         }
 
-        return wordVectors;
+        return new StaticWordEmbeddingModel<T>(wordVectors, dimension);
     }
 
     /// <inheritdoc />
@@ -139,6 +153,11 @@ public class StaticWordEmbeddingModel<T> : EmbeddingModelBase<T>
             {
                 sumVector = sumVector.Add(lowerVector);
                 validWords++;
+            }
+            else if (!_ignoreUnknown)
+            {
+                sumVector = sumVector.Add(_unknownVector);
+                // Don't increment validWords - unknown tokens don't contribute semantically
             }
         }
 

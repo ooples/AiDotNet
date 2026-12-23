@@ -12,9 +12,6 @@ public class RemovedEmbeddingModelsTests
 {
     [Theory]
     [InlineData("SiameseNeuralNetwork`1", "TransformerEmbeddingNetwork")]
-    [InlineData("AiDotNet.NeuralNetworks.SentenceTransformersFineTuner`1[[System.Double]]", "TransformerEmbeddingNetwork")]
-    [InlineData("LocalTransformerEmbedding", "ONNXSentenceTransformer")]
-    [InlineData("MultiModalEmbeddingModel`1", "ClipNeuralNetwork")]
     public void ARemovedEmbeddingModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);

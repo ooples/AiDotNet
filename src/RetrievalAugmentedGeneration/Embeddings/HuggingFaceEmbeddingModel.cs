@@ -76,7 +76,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         public override async Task<Vector<T>> EmbedAsync(string text)
         {
             ValidateText(text);
-            var endpoint = $"https://router.huggingface.co/hf-inference/models/{_modelName}/pipeline/feature-extraction";
+            var endpoint = $"https://api-inference.huggingface.co/pipeline/feature-extraction/{_modelName}";
             var requestBody = new { inputs = new[] { text } };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");
@@ -119,7 +119,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         /// <inheritdoc />
         protected override async Task<Matrix<T>> EmbedBatchCoreAsync(IList<string> texts)
         {
-            var endpoint = $"https://router.huggingface.co/hf-inference/models/{_modelName}/pipeline/feature-extraction";
+            var endpoint = $"https://api-inference.huggingface.co/pipeline/feature-extraction/{_modelName}";
             var requestBody = new { inputs = texts };
 
             using var content = new StringContent(JsonConvert.SerializeObject(requestBody), Encoding.UTF8, "application/json");

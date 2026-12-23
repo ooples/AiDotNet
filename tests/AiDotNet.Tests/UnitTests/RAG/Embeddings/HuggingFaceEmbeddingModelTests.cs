@@ -140,7 +140,7 @@ namespace AiDotNetTests.UnitTests.RAG.Embeddings
 
             Assert.Equal(3, embedding.Length);
             Assert.Equal(0.3, embedding[2], 6);
-            Assert.Contains("router.huggingface.co/hf-inference/models/sentence-transformers/all-MiniLM-L6-v2/pipeline/feature-extraction",
+            Assert.Contains("api-inference.huggingface.co/pipeline/feature-extraction/sentence-transformers/all-MiniLM-L6-v2",
                 handler.LastRequestUri.ToString());
         }
 
