@@ -14,7 +14,8 @@ namespace AiDotNet.VisionLanguage.Grounding;
 /// <para><b>For Beginners:</b> Use one of the models derived from this class, such as <see cref="GroundingDINO{T}"/>. They
 /// are all used the same way: describe objects in words, and get their boxes.</para>
 /// </remarks>
-public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase<T>, IVisualGroundingModel<T>, IGroundingTrainable<T>
+public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase<T>, IVisualGroundingModel<T>, IGroundingTrainable<T>,
+    ISampleObjectiveModel<T, GroundingSample<T>>
 {
     private readonly GroundingVLMOptions _detectorOptions;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -131,12 +132,29 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     /// <param name="image">One RGB image <c>[3, H, W]</c> with values in 0..1.</param>
     /// <param name="caption">Period-separated phrases, such as "cat . remote control .".</param>
     /// <param name="boxes">The boxes, each naming one of the caption's phrases.</param>
-    public void TrainGrounding(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes)
+    public void TrainGrounding(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes) => Step(image, caption, boxes);
+
+    private T Step(Tensor<T> image, string caption, IReadOnlyList<GroundingBox> boxes)
     {
         ThrowIfDisposed();
         var batch = GroundingDinoDetector<T>.Batched(Engine, image);
         var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        TrainWithCustomObjective(batch, batch, (x, _) => Detector.Loss(x, prompt, target), _optimizer);
+        return TrainWithCustomObjective(batch, batch, (x, _) => Detector.Loss(x, prompt, target), _optimizer);
+    }
+
+    /// <summary><see cref="TrainGrounding"/> on a sample, which is how <c>AiModelBuilder.Build(samples)</c> trains these models.</summary>
+    /// <returns>The loss of the step.</returns>
+    public T Train(GroundingSample<T> sample)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        return Step(sample.Image, sample.Caption, sample.Boxes);
+    }
+
+    /// <summary><see cref="EvaluateGroundingLoss"/> on a sample.</summary>
+    public T EvaluateTrainingObjective(GroundingSample<T> sample)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        return EvaluateGroundingLoss(sample.Image, sample.Caption, sample.Boxes);
     }
 
     /// <summary>The paper's loss on an image, its caption and boxes, without training (dropout off).</summary>
@@ -153,7 +171,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     /// <exception cref="NotSupportedException">Always: use <see cref="TrainGrounding"/>.</exception>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
         => throw new NotSupportedException(
-            $"{GetType().Name.Split('`')[0]} trains on an image, a caption and the boxes its phrases name: use TrainGrounding(image, caption, boxes).");
+            $"{GetType().Name.Split('`')[0]} trains on an image, a caption and the boxes its phrases name: use TrainGrounding(image, caption, boxes), or AiModelBuilder.Build(samples) with GroundingSample.");
 
     /// <inheritdoc />
     /// <remarks>Every layer is sized at construction and <see cref="NeuralNetworkBase{T}.Layers"/> is not a chain.</remarks>

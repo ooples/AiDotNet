@@ -30427,3 +30427,21 @@ AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.FusionDropPathRate.set 
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15<T>.GroundingDINO15(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options? options = null) -> void
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.get -> string!
 *REMOVED*AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneType.set -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.GroundingSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Image, string! Caption, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! Boxes) -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.<Clone>$() -> AiDotNet.VisionLanguage.Grounding.GroundingSample<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Deconstruct(out AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Image, out string! Caption, out System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>! Boxes) -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Equals(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>? other) -> bool
+override AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Equals(object? obj) -> bool
+override AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.GetHashCode() -> int
+override AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.ToString() -> string!
+static AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.operator ==(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>? left, AiDotNet.VisionLanguage.Grounding.GroundingSample<T>? right) -> bool
+static AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.operator !=(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>? left, AiDotNet.VisionLanguage.Grounding.GroundingSample<T>? right) -> bool
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Image.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Image.init -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Caption.get -> string!
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Caption.init -> void
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Boxes.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingBox!>!
+AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Boxes.init -> void
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Train(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T
+AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T

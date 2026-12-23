@@ -180,4 +180,30 @@ public class GroundingDino15ReferenceTests
         Assert.Equal(6, model.DetectObjects(image, new[] { "cat", "dog" }).Shape[1]);
         Assert.Throws<NotSupportedException>(() => model.Train(image, image));
     }
+
+    [Fact(Timeout = 600000)]
+    public async Task Builder_TrainsOnSamples_AndTheModelSurvivesSavingAndCloning()
+    {
+        await Task.Yield();
+        using var model = new GroundingDINO15<double>(Architecture(), Small());
+        var random = new Random(7);
+        var image = new Tensor<double>(new[] { 3, 64, 64 });
+        for (int i = 0; i < image.Length; i++) image[i] = random.NextDouble();
+        var sample = new GroundingSample<double>(image, "cat .", new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) });
+        double before = model.EvaluateTrainingObjective(sample);
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 10, ValidationFraction = 0, EarlyStoppingPatience = 0 })
+            .Build(new[] { sample });
+        Assert.Equal(10, result.GetTrainingMetricsHistory()?["train_loss"].Count);
+        double after = model.EvaluateTrainingObjective(sample);
+        Assert.True(after < before, $"{before} -> {after}");
+
+        using var loaded = new GroundingDINO15<double>(Architecture(), Small());
+        loaded.Deserialize(model.Serialize());
+        using var clone = (GroundingDINO15<double>)model.DeepCopy();
+        Assert.Equal(after, loaded.EvaluateTrainingObjective(sample), 10);
+        Assert.Equal(after, clone.EvaluateTrainingObjective(sample), 10);
+        Assert.Equal(model.Predict(image).ToArray(), loaded.Predict(image).ToArray());
+    }
 }
