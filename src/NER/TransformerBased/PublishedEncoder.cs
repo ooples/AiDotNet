@@ -33,6 +33,9 @@ internal sealed record PublishedEncoder(string Checkpoint, int VocabularySize)
 
     public double LayerNormEpsilon { get; init; } = 1e-12;
 
+    /// <summary>Gets the gradient norm the official fine-tuning clips to; 0 means it doesn't clip.</summary>
+    public double MaxGradNorm { get; init; } = 1.0;
+
     /// <summary>Hugging Face's name for the encoder inside a token classifier.</summary>
     public string Prefix { get; init; } = "bert.";
 
@@ -82,6 +85,7 @@ internal sealed record PublishedEncoder(string Checkpoint, int VocabularySize)
         PaddingId = 1,
         PositionsFollowPadding = true,
         LayerNormEpsilon = 1e-5,
+        MaxGradNorm = 0,
         Prefix = "roberta.",
     };
 

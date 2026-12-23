@@ -422,18 +422,19 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// </remarks>
     public string? PretrainedModelPath { get; set; }
 
-    private double _maxGradNorm = 1.0;
+    private double? _maxGradNorm;
 
     /// <summary>
-    /// Gets or sets the norm that gradients are clipped to in training (default 1, as in BERT's official code); 0 switches
-    /// clipping off. An optimizer you pass in also applies its own clipping options; the smaller norm wins.
+    /// Gets or sets the norm that gradients are clipped to in training; 0 switches clipping off. Unset, it is the published
+    /// model's: 1 as in BERT's, ELECTRA's and DeBERTa's official code, off for RoBERTa and XLM-R, whose official fine-tuning
+    /// doesn't clip. An optimizer you pass in also applies its own clipping options; the smaller norm wins.
     /// </summary>
     /// <remarks>
     /// <para><b>For Beginners:</b> Clipping stops one unusual batch from changing the model too much.</para>
     /// </remarks>
     public double MaxGradNorm
     {
-        get => _maxGradNorm;
+        get => _maxGradNorm ?? Published.MaxGradNorm;
         set => _maxGradNorm = value >= 0 && !double.IsInfinity(value) ? value
             : throw new ArgumentOutOfRangeException(nameof(MaxGradNorm), $"MaxGradNorm must be finite and not negative. Got: {value}");
     }

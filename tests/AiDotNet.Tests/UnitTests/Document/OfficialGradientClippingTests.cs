@@ -6,6 +6,7 @@ using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NER.Options;
 using AiDotNet.NER.SequenceLabeling;
+using AiDotNet.NER.TransformerBased;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -60,5 +61,37 @@ public sealed class OfficialGradientClippingTests
         Assert.Equal(5.0, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(model.TrainingOptimizer, model.EffectiveMaxGradNormValue));
         Assert.Equal(5.0, model.EffectiveMaxGradNormValue);
         Assert.Equal(5.0, Settings(model).MaxGradientNorm);
+    }
+
+    [Fact]
+    public void BertTaggers_ClipAsTheirOfficialCode()
+    {
+        // google-research/bert and electra optimization.py, microsoft/DeBERTa optims/args.py: 1.
+        // fairseq examples/roberta/config/finetuning: clip_norm 0.
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 8, outputSize: 3);
+        TransformerNEROptions Small(double? norm = null)
+        {
+            var options = new TransformerNEROptions
+            {
+                VocabularySize = 13, HiddenDimension = 8, NumAttentionHeads = 2, NumTransformerLayers = 1, IntermediateDimension = 12,
+                MaxPositionEmbeddings = 9, MaxSequenceLength = 7, NumLabels = 3, LabelNames = ["O", "B-X", "I-X"],
+            };
+            if (norm is { } value) options.MaxGradNorm = value;
+            return options;
+        }
+
+        using var bert = new BERTNER<double>(architecture, Small());
+        using var electra = new ELECTRANER<double>(architecture, Small());
+        using var deberta = new DeBERTaNER<double>(architecture, Small());
+        using var roberta = new RoBERTaNER<double>(architecture, Small());
+        using var xlmRoberta = new XLMRoBERTaNER<double>(architecture, Small());
+        using var chosen = new RoBERTaNER<double>(architecture, Small(2.5));
+        foreach (var (model, norm) in new (NeuralNetworkBase<double>, double)[]
+            { (bert, 1.0), (electra, 1.0), (deberta, 1.0), (roberta, 0.0), (xlmRoberta, 0.0), (chosen, 2.5) })
+        {
+            Assert.Equal(norm, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(model.TrainingOptimizer, model.EffectiveMaxGradNormValue));
+            Assert.Equal(norm > 0, Settings(model).EnableGradientClipping);
+        }
     }
 }
