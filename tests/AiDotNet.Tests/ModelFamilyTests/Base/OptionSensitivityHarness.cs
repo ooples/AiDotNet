@@ -549,11 +549,7 @@ public static class OptionSensitivityHarness
     }
 
     /// <summary>The runtime baseline key of a model type: its generic type definition's full name.</summary>
-    public static string ModelKey(Type modelType)
-    {
-        var definition = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
-        return definition.FullName ?? definition.Name;
-    }
+    public static string ModelKey(Type modelType) => PaperFidelityResultLog.ModelKey(modelType);
 
     /// <summary>
     /// The options type that configures a model: the first public constructor parameter, scanning
