@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -55,6 +59,101 @@ internal sealed class CompiledModelHost<T> : IDisposable
         return copy;
     }
 
+    // A plan has one set of input, intermediate and output buffers, so only one caller at a time may feed it, run it
+    // and copy its result out; two callers at once would read each other's data. One gate per plan, so callers of
+    // different plans (another shape, another model) never wait for each other. A semaphore rather than a monitor
+    // because the asynchronous path holds it across an await.
+    private readonly ConditionalWeakTable<ICompiledPlan<T>, SemaphoreSlim> _planGates = new();
+
+    // The multi-input cache call feeds a cached plan before returning it, so its gate has to be taken before the plan
+    // is known: one gate per combined input shape of a cache, which is what selects the plan.
+    private readonly ConditionalWeakTable<CompiledModelCache<T>, ConcurrentDictionary<long, SemaphoreSlim>> _shapeGates = new();
+
+    private SemaphoreSlim GateOf(ICompiledPlan<T> plan) =>
+        _planGates.GetValue(plan, static _ => new SemaphoreSlim(1, 1));
+
+    private SemaphoreSlim GateOf(CompiledModelCache<T> cache, long shapeKey) =>
+        _shapeGates.GetValue(cache, static _ => new ConcurrentDictionary<long, SemaphoreSlim>())
+            .GetOrAdd(shapeKey, static _ => new SemaphoreSlim(1, 1));
+
+    /// <summary>Feeds <paramref name="input"/> to the plan, runs it and returns a copy of its result, one caller at a time.</summary>
+    private Tensor<T> Replay(ICompiledPlan<T> plan, Tensor<T> input)
+    {
+        var gate = GateOf(plan);
+        gate.Wait();
+        try
+        {
+            plan.SetInputs(new[] { input });
+            return CopyPlanOutput(plan.Execute());
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>The asynchronous counterpart of <see cref="Replay"/>; the gate is held until the result is copied.</summary>
+    private async ValueTask<Tensor<T>> ReplayAsync(
+        ICompiledPlan<T> plan, Tensor<T> input, CancellationToken cancellationToken)
+    {
+        var gate = GateOf(plan);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            plan.SetInputs(new[] { input });
+            return CopyPlanOutput(await plan.ExecuteAsync(cancellationToken).ConfigureAwait(false));
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Counts this call as in flight if <paramref name="plan"/> is still the hot plan for this shape and version, so that
+    /// its buffers are not released while it runs. The caller must then call <see cref="DrainPendingDisposals"/>.
+    /// </summary>
+    private bool TryEnterHotPlan(ICompiledPlan<T> plan, long shapeKey, int structureVersion)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _disposeRequested || !ReferenceEquals(_hotPlan, plan)
+                || _hotShapeKey != shapeKey || _hotVersion != structureVersion)
+                return false;
+            _activeCalls++;
+            return true;
+        }
+    }
+
+    /// <summary>Makes <paramref name="plan"/> the hot plan; plan, shape and version change together.</summary>
+    private void SetHotPlan(ICompiledPlan<T> plan, long shapeKey, int structureVersion)
+    {
+        lock (_sync)
+        {
+            _hotShapeKey = shapeKey;
+            _hotVersion = structureVersion;
+            _hotPlan = plan;
+        }
+    }
+
+    /// <summary>
+    /// Drops the current cache after a failed compile or replay, so the next call compiles afresh. Its plans are released
+    /// by the last call in flight rather than here, because another caller may be running one of them.
+    /// </summary>
+    private void DetachCacheAfterFailure()
+    {
+        lock (_sync)
+        {
+            if (_cache is not null)
+            {
+                (_pendingDisposeCaches ??= new List<CompiledModelCache<T>>()).Add(_cache);
+                _cache = null;
+            }
+            _hotPlan = null;
+            _lastCompiledVersion = -1;
+        }
+    }
+
     /// <summary>
     /// Lazily-allocated Tensors-package compile cache. Keyed internally by input
     /// shape — recompiles automatically when shape changes. We wrap it with our
@@ -102,7 +201,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
     /// <see cref="Predict"/> call we capture the plan + shape-hash + version
     /// here. The next call, if it sees matching shape and version, takes a
     /// short-circuit straight to <c>SetInputs</c>+<c>Execute</c>, skipping
-    /// the full <see cref="Predict"/> path with its lock-acquire, shape
+    /// the full <see cref="Predict"/> path with its shape
     /// clone, disk-cache poll, symbolic-shape build, fallback-cache lookup,
     /// and fire-and-forget disk save. Those amortise once across the lifetime
     /// of the (shape, version) pair — re-paying them on every call doubles
@@ -110,9 +209,9 @@ internal sealed class CompiledModelHost<T> : IDisposable
     /// preserves all the correctness guarantees: still goes through
     /// <c>SetInputs</c> for value-stable replay, still type-checks via the
     /// <c>ICompiledPlan&lt;T&gt;</c> interface, still safely yields to the
-    /// slow path when shape or version changes. Volatile reads avoid the
-    /// <c>_sync</c> acquisition on every call; the slow path re-validates
-    /// under the lock.
+    /// slow path when shape or version changes. A volatile read filters the
+    /// calls that cannot match; <see cref="TryEnterHotPlan"/> confirms the
+    /// match under <c>_sync</c>.
     /// </summary>
     private volatile ICompiledPlan<T>? _hotPlan;
     private long _hotShapeKey;
@@ -289,11 +388,12 @@ internal sealed class CompiledModelHost<T> : IDisposable
         // ---------- HOT-PATH: steady-state replay short-circuit ----------
         // After the first successful Predict for a given (shape, version),
         // every subsequent call with the same (shape, version) skips
-        // everything below — no lock, no shape clone, no disk-cache poll,
+        // everything below — no shape clone, no disk-cache poll,
         // no symbolic-shape build, no fallback cache lookup, no disk save.
-        // Just SetInputs + Execute on the cached plan. Volatile read of
-        // _hotPlan ensures cross-thread visibility without lock; shape and
-        // version equality re-validate the cache identity. If any check
+        // Just SetInputs + Execute on the cached plan, one caller at a time
+        // per plan (Replay). The volatile read of _hotPlan is only a first
+        // look; TryEnterHotPlan checks plan, shape and version together and
+        // counts the call as in flight. If any check
         // fails we drop through to the slow path below which is correct
         // under all conditions (including version swaps, cache invalidation,
         // and Dispose races).
@@ -327,13 +427,12 @@ internal sealed class CompiledModelHost<T> : IDisposable
             && TensorCodecOptions.Current.EnableCompilation;
         bool notDisposed = !nullPlan && versionMatches && shapeMatches && compilationOn
             && !_disposed && !_disposeRequested;
-        if (notDisposed && hotPlan is not null)
+        if (notDisposed && hotPlan is not null && TryEnterHotPlan(hotPlan, shapeKey, structureVersion))
         {
             try
             {
                 System.Threading.Interlocked.Increment(ref _hotPathHits);
-                hotPlan.SetInputs(new[] { input });
-                return CopyPlanOutput(hotPlan.Execute());
+                return Replay(hotPlan, input);
             }
             catch (ObjectDisposedException)
             {
@@ -360,6 +459,10 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // OutOfMemoryException / StackOverflowException / other
                 // truly unrecoverable exceptions intentionally NOT caught
                 // here — they should propagate.
+            }
+            finally
+            {
+                DrainPendingDisposals();
             }
         }
         System.Threading.Interlocked.Increment(ref _slowPathCalls);
@@ -470,27 +573,15 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // narrow-fallback catch below invalidates the cache and
                 // re-routes the call through eager so correctness is
                 // preserved end-to-end.
-                if (plan is ICompiledPlan<T> rebindable)
-                {
-                    rebindable.SetInputs(new[] { input });
-                }
-                var result = CopyPlanOutput(plan.Execute());
+                var result = Replay(plan, input);
 
                 // Capture this (plan, shape, version) as the hot-path target
                 // so subsequent calls with matching shape and version skip
                 // the entire slow path above. TryComputeShapeKey returns
                 // false for shapes that cannot be packed exactly; those callers stay
-                // on the slow path (correct, just slower). The write order
-                // (ICompiledPlan? assignment last) makes the hot-path entry
-                // safe under volatile read: a concurrent reader either sees
-                // null or a fully-initialised (shape, version) pair.
-                if (plan is ICompiledPlan<T> hotCandidate
-                    && TryComputeShapeKey(concreteShape, out long hotKey))
-                {
-                    _hotShapeKey = hotKey;
-                    _hotVersion = structureVersion;
-                    _hotPlan = hotCandidate;
-                }
+                // on the slow path (correct, just slower).
+                if (TryComputeShapeKey(concreteShape, out long hotKey))
+                    SetHotPlan(plan, hotKey, structureVersion);
                 return result;
             }
             catch (Exception ex) when (
@@ -514,11 +605,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // Predict doesn't see a half-torn-down cache. If a broken plan was
                 // already cached (replay path failed mid-execute), this drops it so
                 // the next call recompiles instead of re-entering the same crash.
-                lock (_sync)
-                {
-                    _cache?.Invalidate();
-                    _lastCompiledVersion = -1;
-                }
+                DetachCacheAfterFailure();
                 // Trace the failure so the regression is observable in production
                 // telemetry — silent fallback would let perf surveys be the first
                 // signal that compiled inference stopped working. Include
@@ -671,11 +758,21 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // hit) — either way the plan reflects THIS call's input data, so Execute()
                 // replays the current step. A changing timestep embedding is re-bound, never
                 // baked, which is the whole point of the multi-input path.
-                var plan = cache.GetOrCompileInference(inputs, () => eagerForward());
-                _lastCompiledVersion = structureVersion;
-                var result = CopyPlanOutput(plan.Execute());
-                System.Threading.Interlocked.Increment(ref _multiInputReplays);
-                return result;
+                // Feeding, running and copying out are one step for the plan's gate.
+                var gate = GateOf(cache, keyOk ? shapeKey : -1);
+                gate.Wait();
+                try
+                {
+                    var plan = cache.GetOrCompileInference(inputs, () => eagerForward());
+                    _lastCompiledVersion = structureVersion;
+                    var result = CopyPlanOutput(plan.Execute());
+                    System.Threading.Interlocked.Increment(ref _multiInputReplays);
+                    return result;
+                }
+                finally
+                {
+                    gate.Release();
+                }
             }
             catch (Exception ex) when (
                 // Same narrow fallback as the single-input path: tolerate compile/replay bugs,
@@ -689,11 +786,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 ex is not AppDomainUnloadedException &&
                 ex is not CannotUnloadAppDomainException)
             {
-                lock (_sync)
-                {
-                    _cache?.Invalidate();
-                    _lastCompiledVersion = -1;
-                }
+                DetachCacheAfterFailure();
                 System.Diagnostics.Trace.TraceWarning(
                     "CompiledModelHost (multi-input) falling back to eager after compile/replay " +
                     $"failure: {ex}");
@@ -828,8 +921,9 @@ internal sealed class CompiledModelHost<T> : IDisposable
                     // VALUE-STABLE REPLAY: rebind the current call's data into
                     // the cached plan's input buffer. See the matching
                     // comment in the sync Predict path.
-                    (preloadedPlan ?? throw new InvalidOperationException("preloadedPlan is null where it is required.")).SetInputs(new[] { input });
-                    return CopyPlanOutput(await preloadedPlan.ExecuteAsync(cancellationToken).ConfigureAwait(false));
+                    return await ReplayAsync(
+                        preloadedPlan ?? throw new InvalidOperationException("preloadedPlan is null where it is required."),
+                        input, cancellationToken).ConfigureAwait(false);
                 }
 
                 var symbolicShape = BuildSymbolicShape(concreteShape, _shapeMode);
@@ -848,11 +942,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // wrap the CUDA stream / IGpuStream completion event as
                 // a polling Task that doesn't block a worker thread.
                 // VALUE-STABLE REPLAY: see comment in sync Predict path.
-                if (plan is ICompiledPlan<T> rebindable)
-                {
-                    rebindable.SetInputs(new[] { input });
-                }
-                return CopyPlanOutput(await plan.ExecuteAsync(cancellationToken).ConfigureAwait(false));
+                return await ReplayAsync(plan, input, cancellationToken).ConfigureAwait(false);
             }
             catch (System.OperationCanceledException)
             {
@@ -874,11 +964,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
                 // Invalidate the cache before falling back so a poisoned
                 // plan isn't reused on subsequent calls — mirrors the
                 // sync Predict path which invalidates under lock here.
-                lock (_sync)
-                {
-                    _cache?.Invalidate();
-                    _lastCompiledVersion = -1;
-                }
+                DetachCacheAfterFailure();
                 System.Diagnostics.Trace.TraceWarning(
                     $"CompiledModelHost.PredictAsync falling back to eager after compile/replay failure: " +
                     $"{ex.ToString()}");
@@ -1066,8 +1152,8 @@ internal sealed class CompiledModelHost<T> : IDisposable
         if (TryGetDiskCachedPlan(concreteShape, structureVersion, out var plan))
         {
             // VALUE-STABLE REPLAY: see comment in Predict above.
-            (plan ?? throw new InvalidOperationException("plan is null where it is required.")).SetInputs(new[] { currentInput });
-            result = CopyPlanOutput(plan.Execute());
+            var diskPlan = plan ?? throw new InvalidOperationException("plan is null where it is required.");
+            result = Replay(diskPlan, currentInput);
             // Capture this plan as the hot-path target too — the disk-cache
             // early-return path is also amortisable across calls. Without
             // this, every call falls through TryGetDiskCachedPlan's
@@ -1075,9 +1161,7 @@ internal sealed class CompiledModelHost<T> : IDisposable
             // hot-path's direct SetInputs + Execute on a captured pointer.
             if (TryComputeShapeKey(concreteShape, out long hotKey))
             {
-                _hotShapeKey = hotKey;
-                _hotVersion = structureVersion;
-                _hotPlan = plan;
+                SetHotPlan(diskPlan, hotKey, structureVersion);
             }
             return true;
         }
@@ -1107,18 +1191,15 @@ internal sealed class CompiledModelHost<T> : IDisposable
         var shapeKey = ComputeShapeKey(concreteShape, structureVersion);
 
         // Preloaded-in-memory hit: skip disk entirely.
-        Dictionary<string, ICompiledPlan<T>>? preloaded;
+        ICompiledPlan<T>? cachedPlan = null;
         lock (_sync)
         {
-            preloaded = _preloadedPlans;
+            _preloadedPlans?.TryGetValue(shapeKey, out cachedPlan);
         }
-        if (preloaded is not null && preloaded.TryGetValue(shapeKey, out var cachedPlan))
+        if (cachedPlan is not null && cachedPlan.IsValid(concreteShape))
         {
-            if (cachedPlan.IsValid(concreteShape))
-            {
-                plan = cachedPlan;
-                return true;
-            }
+            plan = cachedPlan;
+            return true;
         }
 
         // First-time-miss: check disk once per (shape, version).

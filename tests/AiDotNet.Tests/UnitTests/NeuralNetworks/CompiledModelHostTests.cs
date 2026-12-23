@@ -340,6 +340,140 @@ public class CompiledModelHostTests
         }
     }
 
+    private static Tensor<float> Filled(float value, int rows, int columns)
+    {
+        var data = new float[rows * columns];
+        for (int i = 0; i < data.Length; i++) data[i] = value;
+        return new Tensor<float>(data, new[] { rows, columns });
+    }
+
+    /// <summary>
+    /// Two threads that use one model at once must each get the result of their own input. A plan has one set of
+    /// buffers, so without a gate around feeding, running and copying out they receive each other's numbers.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("single")]
+    [InlineData("several")]
+    [InlineData("async")]
+    public async Task Two_threads_on_one_plan_each_get_their_own_result(string path)
+    {
+        const int rows = 64, width = 128, calls = 400;
+        using var host = new CompiledModelHost<float>(SymbolicShapeMode.Static);
+        var weight = Filled(1f, width, width);
+        int traces = 0;
+
+        Tensor<float> Forward(Tensor<float> x)
+        {
+            Interlocked.Increment(ref traces);
+            return AiDotNetEngine.Current.TensorMatMul(x, weight);
+        }
+
+        async Task<Tensor<float>> Run(Tensor<float> x) => path switch
+        {
+            "single" => host.Predict(x, 0, Forward),
+            "several" => host.Predict(new[] { x }, 0, own => Forward(own[0])),
+            _ => await host.PredictAsync(x, 0, Forward),
+        };
+
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+        try
+        {
+            await Run(Filled(1f, rows, width));
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(null);
+        }
+        int tracesOfFirstCall = Volatile.Read(ref traces);
+
+        using var start = new Barrier(2);
+        Task<int> Caller(float value) => Task.Factory.StartNew(() =>
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            try
+            {
+                var input = Filled(value, rows, width);
+                int wrong = 0;
+                start.SignalAndWait();
+                for (int i = 0; i < calls; i++)
+                {
+                    var result = Run(input).GetAwaiter().GetResult().ToArray();
+                    if (Array.Exists(result, v => v != value * width)) wrong++;
+                }
+                return wrong;
+            }
+            finally
+            {
+                TensorCodecOptions.SetCurrent(null);
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        int[] wrongResults = await Task.WhenAll(Caller(1f), Caller(2f));
+
+        Assert.Equal(new[] { 0, 0 }, wrongResults);
+        // Every call after the first ran the plan; an eager fallback would trace again and prove nothing.
+        Assert.Equal(1, tracesOfFirstCall);
+        Assert.Equal(tracesOfFirstCall, Volatile.Read(ref traces));
+    }
+
+    /// <summary>
+    /// The gate belongs to a plan: while one model is held inside its gate, another model, and another input shape of the
+    /// same model, keep predicting.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task A_busy_plan_does_not_hold_up_other_plans()
+    {
+        using var busy = new CompiledModelHost<float>(SymbolicShapeMode.Static);
+        using var other = new CompiledModelHost<float>(SymbolicShapeMode.Static);
+        using var inside = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var weight = Filled(1f, 4, 4);
+        var small = Filled(1f, 2, 4);
+        var large = Filled(1f, 3, 4);
+
+        Tensor<float> Forward(IReadOnlyList<Tensor<float>> x) => AiDotNetEngine.Current.TensorMatMul(x[0], weight);
+
+        // Runs on a thread of its own: the options are per thread and the first call blocks.
+        static Task OnThread(Action action) => Task.Factory.StartNew(() =>
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            try { action(); }
+            finally { TensorCodecOptions.SetCurrent(null); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        await OnThread(() =>
+        {
+            other.Predict(new[] { small }, 0, Forward);
+            busy.Predict(new[] { large }, 0, Forward);
+        });
+        long otherBefore = other.MultiInputReplays, busyBefore = busy.MultiInputReplays;
+
+        var held = OnThread(() => busy.Predict(new[] { small }, 0, x =>
+        {
+            inside.Set();
+            release.Wait();
+            return Forward(x);
+        }));
+        try
+        {
+            Assert.True(inside.Wait(TimeSpan.FromSeconds(30)), "the first call never started");
+            var others = OnThread(() =>
+            {
+                other.Predict(new[] { small }, 0, Forward);
+                busy.Predict(new[] { large }, 0, Forward);
+            });
+            Assert.Same(others, await Task.WhenAny(others, Task.Delay(TimeSpan.FromSeconds(30))));
+            await others;
+            Assert.Equal(otherBefore + 1, other.MultiInputReplays);
+            Assert.Equal(busyBefore + 1, busy.MultiInputReplays);
+        }
+        finally
+        {
+            release.Set();
+            await held;
+        }
+    }
+
     /// <summary>
     /// Null eagerForward must throw ArgumentNullException immediately — no silent
     /// deferral to the compile path where the error would be obscured.
