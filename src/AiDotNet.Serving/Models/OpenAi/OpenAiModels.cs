@@ -56,6 +56,9 @@ public sealed class ChatMessage
 {
     [JsonProperty("role")] public string Role { get; set; } = "user";
     [JsonProperty("content")] public JToken? Content { get; set; }
+    [JsonProperty("tool_calls", NullValueHandling = NullValueHandling.Ignore)] public List<ToolCall>? ToolCalls { get; set; }
+    [JsonProperty("tool_call_id", NullValueHandling = NullValueHandling.Ignore)] public string? ToolCallId { get; set; }
+    [JsonProperty("name", NullValueHandling = NullValueHandling.Ignore)] public string? Name { get; set; }
 
     /// <summary>Flattens content (string or content-part array) to text.</summary>
     internal string TextContent() => OpenAiJson.ContentText(Content);
@@ -121,6 +124,7 @@ public sealed class FunctionDefinition
 /// <summary>A tool call the model produced, echoed in the response message.</summary>
 public sealed class ToolCall
 {
+    [JsonProperty("index", NullValueHandling = NullValueHandling.Ignore)] public int? Index { get; set; }
     [JsonProperty("id")] public string Id { get; set; } = string.Empty;
     [JsonProperty("type")] public string Type { get; set; } = "function";
     [JsonProperty("function")] public FunctionCallOut? Function { get; set; }

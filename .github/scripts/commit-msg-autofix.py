@@ -16,7 +16,9 @@ Rules handled (all commitlint ERROR-level, i.e. the ones that actually fail CI):
   * subject-full-stop      — a single trailing '.' is stripped.
   * header-max-length (100)— an over-long header is trimmed at a word boundary and
                              the trimmed remainder is preserved as a body line, so
-                             no information is lost.
+                             no information is lost. The local hook does this;
+                             CI passes --keep-long-headers, because commitlint
+                             only warns about them and CI would rewrite history.
   * non-conventional header— a header with no valid type gets one inferred and
                              prefixed.
 
@@ -79,12 +81,14 @@ def _lower_first(s: str) -> str:
     return s
 
 
-def _shorten_header(prefix: str, subject: str):
+def _shorten_header(prefix: str, subject: str, keep_long: bool = False):
     """Trim `prefix+subject` to <= HEADER_MAX_LEN at a word boundary.
 
     Returns (header, overflow_or_None). Any trimmed words are returned as overflow
     so the caller can preserve them in the body.
     """
+    if keep_long:
+        return prefix + subject, None
     budget = HEADER_MAX_LEN - len(prefix)
     if budget <= 0:
         # Pathological: prefix alone already too long. Hard-truncate.
@@ -109,7 +113,7 @@ def _shorten_header(prefix: str, subject: str):
     return header, overflow
 
 
-def fix_message(msg: str) -> str:
+def fix_message(msg: str, keep_long_headers: bool = False) -> str:
     lines = msg.split("\n")
     if not lines:
         return msg
@@ -143,12 +147,12 @@ def fix_message(msg: str) -> str:
             subject = subject[:-1]
 
         prefix = f"{type_l}{scope}{bang}: "
-        header, overflow = _shorten_header(prefix, subject)
+        header, overflow = _shorten_header(prefix, subject, keep_long_headers)
     else:
         # Non-conventional header: infer a type and prefix it.
         subject = _lower_first(header.strip())
         prefix = f"{_infer_type(header)}: "
-        header, overflow = _shorten_header(prefix, subject)
+        header, overflow = _shorten_header(prefix, subject, keep_long_headers)
 
     if overflow:
         # Preserve trimmed words as a body line with a leading blank (also
@@ -165,7 +169,7 @@ def fix_message(msg: str) -> str:
 
 def main() -> int:
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    sys.stdout.buffer.write(fix_message(raw).encode("utf-8"))
+    sys.stdout.buffer.write(fix_message(raw, "--keep-long-headers" in sys.argv[1:]).encode("utf-8"))
     return 0
 
 

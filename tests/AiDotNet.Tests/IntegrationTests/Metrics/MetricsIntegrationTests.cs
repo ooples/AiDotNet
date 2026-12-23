@@ -474,13 +474,14 @@ public class MetricsIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task WER_CaseInsensitive_MatchesCorrectly()
+    public async Task WER_DifferentCase_CountsAsSubstitution()
     {
+        // Words compare case-sensitively, as in jiwer's default transform: one of the two words differs in case.
         var wer = new WordErrorRate();
 
-        var result = wer.Compute("HELLO WORLD", "hello world");
+        var result = wer.Compute("Hello world", "hello world");
 
-        Assert.Equal(0.0, result, 3);
+        Assert.Equal(0.5, result, 3);
     }
 
     #endregion
