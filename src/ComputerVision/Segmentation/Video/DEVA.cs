@@ -382,10 +382,10 @@ public partial class DEVA<T> : Common.VideoSegmentationBase<T>, ITrainingObjecti
 
         var configuration = Configuration();
         var layers = new List<LayerBase<T>>();
-        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image,
-            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
+        var trainingRandom = _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
+        _image = new Common.Mask2FormerNetwork<T>(Engine, layers, configuration.Image, trainingRandom, supplied);
         _encoderLayerEnd = Layers.Count + layers.Count;
-        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation);
+        _propagation = new DEVAPropagationNetwork<T>(Engine, layers, configuration.Propagation, trainingRandom);
         Layers.AddRange(layers);
     }
 
@@ -1080,7 +1080,8 @@ internal sealed class DEVAPropagationNetwork<T>
     private readonly ResBlock _up4;
     private readonly ConvolutionalLayer<T> _prediction;
 
-    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c)
+    /// <param name="random">The owner's seeded stream, which seeds the key and value encoders' initialization.</param>
+    public DEVAPropagationNetwork(IEngine engine, List<LayerBase<T>> layers, DEVAPropagationConfiguration c, Random random)
     {
         _engine = engine;
         Configuration = c;
@@ -1107,11 +1108,14 @@ internal sealed class DEVAPropagationNetwork<T>
             return new FusionBlock(block1, gate1, gate2, spatial, spatialNorm, Res(mid, output));
         }
 
+        // The encoders are nested models: left unseeded, their construction initialized the trunks (and reset the
+        // layer seed scope the convolutions after them draw from) from an unseeded generator, so two builds of a
+        // seeded DEVA differed. They draw their seeds from the owner's seeded stream, as the image model's backbone does.
         _keyEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.KeyEncoder, InChannels = c.ImageChannels, Seed = random.Next() });
         layers.AddRange(_keyEncoder.Trunk.LayersThrough(3));
         _valueEncoder = new AiDotNet.ComputerVision.Detection.Backbones.ResNet<T>(
-            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2 });
+            new AiDotNet.ComputerVision.Detection.Backbones.ResNetBackboneOptions { Variant = c.ValueEncoder, InChannels = c.ImageChannels + 2, Seed = random.Next() });
         layers.AddRange(_valueEncoder.Trunk.LayersThrough(3));
 
         int[] f = c.KeyChannels;

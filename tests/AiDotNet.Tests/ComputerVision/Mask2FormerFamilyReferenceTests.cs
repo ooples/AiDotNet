@@ -1049,6 +1049,20 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Throws<ArgumentException>(() => wrong.Train(Image(3), masks));
     }
 
+    // Two builds at the same seed start from the same weights, the propagation model's nested key and value encoders
+    // included, and take the same propagation step.
+    [Fact]
+    public void DEVA_SameSeed_BuildsAndTrainsThePropagationModelIdentically()
+    {
+        var (frames, masks) = FramePair();
+        var first = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        var second = TinyDeva(DEVATrainingStage.TemporalPropagation);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+        first.TrainPropagation(frames, masks);
+        second.TrainPropagation(frames, masks);
+        Assert.Equal(first.GetParameters().ToArray(), second.GetParameters().ToArray());
+    }
+
     // Through the facade: the builder trains DEVA's propagation model on batched frame pairs [N, 2, C, H, W].
     [Fact(Timeout = 600000)]
     public async System.Threading.Tasks.Task DEVA_TemporalPropagationStage_TrainsThroughTheBuilder()
