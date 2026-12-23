@@ -43,6 +43,40 @@ public class InferenceSessionIntegrationTests
         AssertTensorsEqual(y1, y2, Tolerance);
     }
 
+    /// <summary>
+    /// A plain Predict runs on the INT8 weights the caller asked for: it gives the output of the network the optimizer
+    /// builds from the same setting, which differs from the FP32 output. Two inputs, so a compiled program that kept
+    /// the first input's values would fail.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AiModelResult_Predict_UsesConfiguredWeightQuantization(bool compiled)
+    {
+        await Task.Yield();
+        var config = new InferenceOptimizationConfig
+        {
+            EnableFlashAttention = false,
+            EnableKVCache = false,
+            EnablePagedKVCache = false,
+            EnableBatching = false,
+            InferenceQuantization = InferenceQuantizationMode.WeightOnlyInt8
+        };
+        var model = CreateDeterministicAttentionOnlyModel();
+        var jit = compiled ? JitCompilationConfig.Default : JitCompilationConfig.Disabled;
+        var result = CreateDeterministicResultWithModel(config, model, jit);
+        var (int8Model, applied) = new AiDotNet.Inference.InferenceOptimizer<float>(config).OptimizeForInference(model);
+        Assert.True(applied);
+
+        foreach (float value in new[] { 1.0f, -0.4f })
+        {
+            var token = CreateTokenTensor(value);
+            var actual = result.Predict(token);
+            AssertTensorsEqual(int8Model.Predict(token), actual, 1e-5f);
+            AssertTensorsNotEqual(model.Predict(token), actual, 1e-4f);
+        }
+    }
+
     [Fact(Timeout = 120000)]
     public async Task AiModelResult_SerializeDeserialize_PreservesInferenceOptimizationConfig()
     {
@@ -451,7 +485,8 @@ public class InferenceSessionIntegrationTests
 
     private static AiModelResult<float, Tensor<float>, Tensor<float>> CreateDeterministicResultWithModel(
         InferenceOptimizationConfig config,
-        NeuralNetworkBase<float> model)
+        NeuralNetworkBase<float> model,
+        JitCompilationConfig? jitCompilation = null)
     {
         if (model == null) throw new ArgumentNullException(nameof(model));
 
@@ -464,7 +499,8 @@ public class InferenceSessionIntegrationTests
         {
             OptimizationResult = optimization,
             PreprocessingInfo = new PreprocessingInfo<float, Tensor<float>, Tensor<float>>(),
-            InferenceOptimizationConfig = config
+            InferenceOptimizationConfig = config,
+            JitCompilationConfig = jitCompilation
         };
 
         return new AiModelResult<float, Tensor<float>, Tensor<float>>(options);

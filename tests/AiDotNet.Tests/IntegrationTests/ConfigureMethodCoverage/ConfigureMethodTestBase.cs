@@ -474,8 +474,8 @@ public abstract class ConfigureMethodTestBase : IDisposable
         DataLoaders.FromTensors<float>(features, labels);
 
     /// <summary>
-    /// Median seconds per call of two actions, timed in turns after both have warmed up. Timing one after the other
-    /// charged the first with compiling the code they share, which made two equally fast models look 7x apart.
+    /// Median seconds per call of two actions, timed in turns after both have warmed up, so that start-up cost and
+    /// changes in the machine's load fall on both alike.
     /// </summary>
     protected static (double Baseline, double Feature) TimeInTurns(Action baseline, Action feature, int warmup = 100, int rounds = 101)
     {

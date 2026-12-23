@@ -3377,17 +3377,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     private static AiDotNet.Configuration.InferenceOptimizationConfig CreateStatelessInferenceConfig(
         AiDotNet.Configuration.InferenceOptimizationConfig config)
     {
-        return new AiDotNet.Configuration.InferenceOptimizationConfig
-        {
-            EnableFlashAttention = config.EnableFlashAttention,
-            AttentionMasking = config.AttentionMasking,
-
-            // Disable stateful/session-centric features for plain Predict().
-            EnableKVCache = false,
-            EnablePagedKVCache = false,
-            EnableBatching = false,
-            SpeculativeDecoding = new AiDotNet.Configuration.SpeculativeDecodingOptions { Enabled = false }
-        };
+        // Start from every setting the caller chose (weight quantization, layer fusion, attention, positional encoding)
+        // and switch off only what carries state from one call to the next, so an option is never silently ignored.
+        var stateless = config.Clone();
+        stateless.EnableKVCache = false;
+        stateless.EnablePagedKVCache = false;
+        stateless.EnableBatching = false;
+        stateless.SpeculativeDecoding = new AiDotNet.Configuration.SpeculativeDecodingOptions { Enabled = false };
+        return stateless;
     }
 
     /// <summary>
