@@ -96,14 +96,14 @@ public partial class PriorGrad<T> : DiffusionVocoderBase<T>
             throw new ArgumentException("PriorGrad's vocoder prior requires mel-spectrogram conditioning.", nameof(o.Conditioner));
         if (o.NumClasses != 0)
             throw new ArgumentException("PriorGrad's published vocoder has no discrete-label conditioner.", nameof(o.NumClasses));
-        if (o.DropoutRate != 0.0)
-            throw new ArgumentException("PriorGrad's published DiffWave denoiser has no dropout; DropoutRate must be zero.", nameof(o.DropoutRate));
         if (o.UpsampleStrides.Length < 1 || o.UpsampleStrides.Any(s => s < 2 || s % 2 != 0))
             throw new ArgumentException("PriorGrad's transposed-convolution strides must be positive and even.", nameof(o.UpsampleStrides));
         if (UpsampleFactor != o.HopSize)
             throw new ArgumentException($"The upsampler's strides ({string.Join("x", o.UpsampleStrides)}) must multiply to the hop ({o.HopSize}).");
-        _network = new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
-            o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides);
+        // Weights without the reference's Kaiming draw (biases, the step encoder, the upsampler) follow the same seeds.
+        _network = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13), () =>
+            new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
+                o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides));
         _features = new DifferentiableMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels,
             o.MelMinFrequency, o.MelMaxFrequency, singlePrecisionBasis: true);
         return _network.Layers;
@@ -125,26 +125,7 @@ public partial class PriorGrad<T> : DiffusionVocoderBase<T>
         => PrepareRecording(audio, random);
 
     internal (Tensor<T> Condition, Tensor<T> Audio) PrepareRecording(Tensor<T> audio, Random random)
-    {
-        var normalized = NormalizeRecording(audio);
-        int samples = checked(PaperOptions.CropFrames * UpsampleFactor);
-        if (samples < UpsampleFactor || normalized.Length < samples)
-            throw new ArgumentException("PriorGrad's training recording must contain a complete configured crop.", nameof(audio));
-        int start = random.Next(0, normalized.Length - samples + 1);
-        var segment = Engine.TensorSlice(normalized, new[] { start }, new[] { samples });
-        return (ComputeMel(segment), segment);
-    }
-
-    // Released NumpyDataset: peak-normalize before trimming the incomplete trailing hop.
-    private Tensor<T> NormalizeRecording(Tensor<T> audio)
-    {
-        var flat = Flat(audio);
-        double peak = flat.Length == 0 ? 0 : NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(flat)));
-        double scale = peak >= 2.2250738585072014e-308 ? .95 / peak : .95;
-        int samples = flat.Length - flat.Length % UpsampleFactor;
-        if (samples == 0) throw new ArgumentException("The recording must contain at least one complete hop.", nameof(audio));
-        return Engine.TensorMultiplyScalar(Engine.TensorSlice(flat, new[] { 0 }, new[] { samples }), NumOps.FromDouble(scale));
-    }
+        => NormalizedCrop(audio, checked(PaperOptions.CropFrames * UpsampleFactor), random);
 
     /// <summary>The prior's standard deviation per sample <c>[1, 1, samples]</c> for a mel spectrogram
     /// <c>[1, mel, frames]</c>: each frame's energy normalized to (0, 1], clipped below at the minimum standard deviation,
@@ -236,13 +217,24 @@ internal static class EnergyPrior
     /// <summary>The standard deviation <c>[1, 1, frames · repeat]</c> of the frame energies: (min(e, max) − min) /
     /// (max − min), at least the minimum standard deviation, each repeated <paramref name="repeat"/> times. Without a
     /// fitted minimum it is the energy of silence over every band, √(bands · 1e-5).</summary>
-    public static Tensor<T> Std<T>(double[] energy, PriorGradOptions o, int repeat)
+    /// <param name="energy">The frame energies.</param>
+    /// <param name="o">The options.</param>
+    /// <param name="repeat">Samples per frame.</param>
+    /// <param name="clipToMaximum">Whether energies above the maximum count as the maximum; otherwise the deviation can
+    /// exceed 1.</param>
+    /// <param name="filter">Applied to the clipped deviations, which are then clipped from below again.</param>
+    public static Tensor<T> Std<T>(double[] energy, PriorGradOptions o, int repeat, bool clipToMaximum = true, Action<double[]>? filter = null)
     {
         double min = o.EnergyMin ?? Math.Sqrt(o.MelChannels * 1e-5), max = o.EnergyMax;
         if (!(max > min))
             throw new InvalidOperationException($"The energy range is empty (min {min}, max {max}).");
         var levels = new double[energy.Length];
-        for (int f = 0; f < energy.Length; f++) levels[f] = Math.Max((Math.Min(energy[f], max) - min) / (max - min), o.MinStd);
+        for (int f = 0; f < energy.Length; f++) levels[f] = Math.Max(((clipToMaximum ? Math.Min(energy[f], max) : energy[f]) - min) / (max - min), o.MinStd);
+        if (filter is not null)
+        {
+            filter(levels);
+            for (int f = 0; f < levels.Length; f++) levels[f] = Math.Max(levels[f], o.MinStd);
+        }
         var converted = ConversionsHelper.FromDoubles<T>(levels);
         var std = new T[energy.Length * repeat];
         for (int f = 0; f < energy.Length; f++) std.AsSpan(f * repeat, repeat).Fill(converted[f]);
