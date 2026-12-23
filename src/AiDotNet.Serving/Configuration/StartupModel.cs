@@ -74,5 +74,19 @@ public class StartupModel
     /// blocks reduce internal fragmentation, larger blocks reduce block-table overhead.
     /// </summary>
     public int PagedKvCacheBlockSize { get; set; } = 16;
+
+    /// <summary>
+    /// Gets or sets an optional tokenizer source (a local directory/file such as <c>tokenizer.json</c>
+    /// under the model directory, or a HuggingFace model id). When set, a tokenizer is loaded and
+    /// registered for this model at startup so it can be served via the OpenAI- and Anthropic-compatible
+    /// endpoints (<c>/v1/chat/completions</c>, <c>/v1/completions</c>, <c>/v1/messages</c>).
+    /// </summary>
+    public string? TokenizerPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional chat template identifier or template string associated with this
+    /// startup model (e.g. <c>chatml</c>, <c>llama3</c>, or a custom template).
+    /// </summary>
+    public string? ChatTemplate { get; set; }
 }
 

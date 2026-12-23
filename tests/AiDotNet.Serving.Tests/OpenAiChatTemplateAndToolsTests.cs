@@ -404,5 +404,19 @@ public sealed class OpenAiChatTemplateAndToolsTests
             LastPrompt = _tokenizer.Decode((request.InputTokens ?? Array.Empty<int>()).ToList(), skipSpecialTokens: false);
             return _tokenizer.Encode(OutputText).TokenIds;
         }
+
+        public async IAsyncEnumerable<int> GenerateStreamAsync(
+            string modelName,
+            NumericType numericType,
+            SpeculativeDecodingRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            foreach (int tok in GenerateStream(modelName, numericType, request, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Yield();
+                yield return tok;
+            }
+        }
     }
 }
