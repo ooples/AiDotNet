@@ -59,18 +59,27 @@ public class DistilledT5TextConditioner<T> : TextConditioningBase<T>
         // first used, so a large variant costs nothing yet.
         InitializeLayers();
         using var checkpoint = TextEncoderCheckpoint.OpenWeights(options, name => name == SharedTable || name.StartsWith("encoder.", StringComparison.Ordinal));
-        if (checkpoint is not null) LoadTorchWeights(checkpoint.Weights);
+        if (checkpoint is not null)
+        {
+            int depth = T5TextConfiguration.FromJson(options.CheckpointConfig!).NumLayers;
+            var selected = TeacherBlocks(options, depth, _configuration.NumLayers);
+            LoadTorchWeights(checkpoint.Weights, selected);
+            TextEncoderCheckpoint.RequireT5WeightsUsed(checkpoint, depth, selected);
+        }
     }
 
     private const string SharedTable = "shared.weight";
 
     /// <summary>Loads the encoder of a Hugging Face T5 state dict (<c>T5EncoderModel</c> or a whole T5).</summary>
-    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source)
+    internal void LoadTorchWeights(ModelLoading.TorchTensorSource source) =>
+        LoadTorchWeights(source, (Options as DistilledT5TextConditionerOptions) is { CheckpointConfig: { } config } options
+            ? TeacherBlocks(options, T5TextConfiguration.FromJson(config).NumLayers, _configuration.NumLayers)
+            : null);
+
+    private void LoadTorchWeights(ModelLoading.TorchTensorSource source, int[]? selected)
     {
         Encoder("A published T5 checkpoint").LoadTorchWeights(
-            source, source.Contains(SharedTable) ? SharedTable : "encoder.embed_tokens.weight", (Options as DistilledT5TextConditionerOptions) is { CheckpointConfig: { } config } options
-                ? TeacherBlocks(options, T5TextConfiguration.FromJson(config).NumLayers, _configuration.NumLayers)
-                : null);
+            source, source.Contains(SharedTable) ? SharedTable : "encoder.embed_tokens.weight", selected);
         InvalidateConditionerCompiledPlans();
     }
 

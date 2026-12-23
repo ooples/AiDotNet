@@ -165,7 +165,7 @@ internal sealed class TextEncoderReference : IDisposable
             for (int p = 0; p < parameters.Count; p++)
             {
                 Assert.True(gradients.TryGetValue(parameters[p], out var gradient), $"parameter {p} has no gradient");
-                if (gradient is null) continue;
+                Assert.NotNull(gradient);
                 Same(expectedGradients[p].ToArray(), gradient, $"gradient {p}");
                 for (int i = 0; i < gradient.Length; i++) parameters[p][i] -= 0.05 * gradient[i];
                 engine.InvalidatePersistentTensor(parameters[p]);
