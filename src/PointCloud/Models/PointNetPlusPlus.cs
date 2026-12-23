@@ -131,7 +131,7 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         ILossFunction<T>? lossFunction = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
 #pragma warning restore RS0026
-        : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification))
+        : base(CreateArchitecture((options ?? throw new ArgumentNullException(nameof(options))).NumClasses, options.InputFeatureDim), lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification), maxGradNorm: 0.0)
     {
         if (options.NumClasses <= 0)
         {
@@ -171,7 +171,9 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = options.LearningRate,
-                UseAMSGrad = false
+                UseAMSGrad = false,
+                // The official training script doesn't clip gradients; the network's own clipping is off as well.
+                EnableGradientClipping = false
             }));
 
         _multiScaleRadii = options.MultiScaleRadii;
