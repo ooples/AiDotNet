@@ -29819,6 +29819,82 @@ override AiDotNet.Audio.MusicGen.MusicGenModel<T>.TryCountParametersBeforeBuild(
 virtual AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.TryCountParametersBeforeBuild(out long count) -> bool
 static AiDotNet.Models.AiDotNetLicenseKey.GetMachineIdHash() -> string!
 override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.OnMutableConstructorConfigurationRestored() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateSegFormerDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 128, int featureWidth = 128) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateInternImageDecoderLayers(int encoderOutputChannels, int decoderDim = 512, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViTAdapterDecoderLayers(int encoderOutputChannels, int decoderDim = 512, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViTCoMerLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int embedDim = 384, int[]? cnnChannels = null, int[]? depths = null, int decoderDim = 256, int numClasses = 150, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViTCoMerEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int embedDim = 768, int[]? cnnChannels = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateViTCoMerDecoderLayers(int encoderOutputChannels, int decoderDim = 512, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffCutDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffSegDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.InternImage<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.SegFormer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.SegFormer<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.SegFormer<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.SupportsTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.TrainingUnavailableReason.get -> string?
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.SupportsTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.TrainingUnavailableReason.get -> string?
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.VaeBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.VaeBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.BlockChannels.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.BlockChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.TransformerDepths.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.TransformerDepths.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.AttentionHeadDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.AttentionHeadDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.ContextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.ContextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.PooledTextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.PooledTextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.AddTimeDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.AddTimeDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Timestep.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Timestep.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Alpha.get -> double
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Alpha.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Tau.get -> double
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.Tau.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.MaskSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions.MaskSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.VaeBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.VaeBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.BaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.BaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ChannelMultipliers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AttentionHeadCount.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AttentionHeadCount.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ContextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.ContextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Timestep.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Timestep.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.KlThresholds.get -> double[]!
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.KlThresholds.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AnchorsPerSide.get -> int
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.AnchorsPerSide.set -> void
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Refine.get -> bool
+AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions.Refine.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffCutEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDiffSegEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateBiomedParseDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateBiomedParseEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOpenVocabSAMDecoderLayers(int encoderOutputChannels, int neckEmbeddingDim, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

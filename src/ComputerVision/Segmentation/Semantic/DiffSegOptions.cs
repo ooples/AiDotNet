@@ -1,4 +1,4 @@
-using AiDotNet.Models.Options;
+﻿using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 
@@ -9,7 +9,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Semantic;
 /// <para>
 /// <b>For Beginners:</b> DiffSeg options inherit from NeuralNetworkOptions, which provides
 /// a Seed property for reproducibility. DiffSeg produces unsupervised segmentation by merging
-/// self-attention maps from a diffusion model, requiring no training labels at all.
+/// self-attention maps from a diffusion model, requiring no training labels at all. The size defaults are the
+/// reference's: the Stable Diffusion v1.4 VAE and U-Net at 512x512, timestep 300, a 16x16 anchor grid, KL thresholds
+/// 0.9, 0.9, 0.9 and k-means refinement. <see cref="SegmentationModelOptions.NumClasses"/> is the most merged maps
+/// reported.
 /// </para>
 /// </remarks>
 public class DiffSegOptions : SegmentationModelOptions
@@ -35,14 +38,70 @@ public class DiffSegOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
+        ImageSize = other.ImageSize;
+        VaeBaseChannels = other.VaeBaseChannels;
+        BaseChannels = other.BaseChannels;
+        ChannelMultipliers = other.ChannelMultipliers.ToArray();
+        AttentionHeadCount = other.AttentionHeadCount;
+        ContextDimension = other.ContextDimension;
+        Timestep = other.Timestep;
+        KlThresholds = other.KlThresholds.ToArray();
+        AnchorsPerSide = other.AnchorsPerSide;
+        Refine = other.Refine;
     }
+
+    /// <summary>Gets or sets the side images are resized to before the VAE. Default: 512.</summary>
+    public int ImageSize { get; set; } = 512;
+
+    /// <summary>Gets or sets the VAE encoder's base width (multipliers 1, 2, 4, 4). Default: 128.</summary>
+    public int VaeBaseChannels { get; set; } = 128;
+
+    /// <summary>Gets or sets the U-Net's first-level width. Default: 320 (SD v1.4).</summary>
+    public int BaseChannels { get; set; } = 320;
+
+    /// <summary>
+    /// Gets or sets the U-Net levels' width multipliers; every level but the last holds transformers. Default:
+    /// [1, 2, 4, 4] (SD v1.4).
+    /// </summary>
+    public int[] ChannelMultipliers { get; set; } = [1, 2, 4, 4];
+
+    /// <summary>Gets or sets the attention heads of every transformer. Default: 8 (SD v1.4).</summary>
+    public int AttentionHeadCount { get; set; } = 8;
+
+    /// <summary>Gets or sets the cross-attention (text) width. Default: 768 (CLIP ViT-L/14).</summary>
+    public int ContextDimension { get; set; } = 768;
+
+    /// <summary>Gets or sets the timestep the U-Net is run at. Default: 300.</summary>
+    public int Timestep { get; set; } = 300;
+
+    /// <summary>
+    /// Gets or sets the symmetric-KL thresholds of the merging iterations, one per iteration. Default: [0.9, 0.9, 0.9].
+    /// </summary>
+    public double[] KlThresholds { get; set; } = [0.9, 0.9, 0.9];
+
+    /// <summary>Gets or sets the anchor points per side of the first merging iteration's grid. Default: 16.</summary>
+    public int AnchorsPerSide { get; set; } = 16;
+
+    /// <summary>Gets or sets whether the merged maps are refined by k-means. Default: true.</summary>
+    public bool Refine { get; set; } = true;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1), or when the network or merging
+    /// settings are not positive.
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (ChannelMultipliers is null || KlThresholds is null)
+            throw new ArgumentException("ChannelMultipliers and KlThresholds are required.");
+        if (ImageSize <= 0 || VaeBaseChannels <= 0 || BaseChannels <= 0 || AttentionHeadCount <= 0 || ContextDimension <= 0
+            || AnchorsPerSide <= 0 || KlThresholds.Length == 0 || KlThresholds.Any(t => !(t > 0)))
+            throw new ArgumentException("DiffSeg's sizes and merging settings must be positive.");
+        if (Timestep < 0 || Timestep > 999)
+            throw new ArgumentOutOfRangeException(nameof(Timestep), "The timestep must lie in [0, 999].");
+    }
 }
