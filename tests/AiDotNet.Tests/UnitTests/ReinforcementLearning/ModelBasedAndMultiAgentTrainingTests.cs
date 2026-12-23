@@ -87,7 +87,10 @@ public class ModelBasedAndMultiAgentTrainingTests
         const int obs = 4, actionDim = 2, batch = 8;
         var agent = new DreamerAgent<double>(new DreamerOptions<double>
         {
-            ObservationSize = obs,
+            StateSize = obs,
+            WarmupSteps = 0,
+            TrainFrequency = 1,
+            GradientSteps = 1,
             ActionSize = actionDim,
             DeterministicSize = 16,
             StochasticSize = 4,

@@ -517,7 +517,10 @@ public class RLAgentOptionsHonoredTests
         {
             var agent = new DreamerAgent<double>(new DreamerOptions<double>
             {
-                ObservationSize = StateSize,
+                StateSize = StateSize,
+                WarmupSteps = 0,
+                TrainFrequency = 1,
+                GradientSteps = 1,
                 ActionSize = 2,
                 DeterministicSize = 6,
                 StochasticSize = 3,
@@ -608,7 +611,10 @@ public class RLAgentOptionsHonoredTests
         {
             var agent = new DreamerAgent<double>(new DreamerOptions<double>
             {
-                ObservationSize = StateSize,
+                StateSize = StateSize,
+                WarmupSteps = 0,
+                TrainFrequency = 1,
+                GradientSteps = 1,
                 ActionSize = 2,
                 DeterministicSize = 6,
                 StochasticSize = 3,
@@ -732,7 +738,10 @@ public class RLAgentOptionsHonoredTests
         var factory = new CountingFactory();
         var agent = new DreamerAgent<double>(new DreamerOptions<double>
         {
-            ObservationSize = StateSize,
+            StateSize = StateSize,
+            WarmupSteps = 0,
+            TrainFrequency = 1,
+            GradientSteps = 1,
             ActionSize = 2,
             DeterministicSize = 6,
             StochasticSize = 3,
