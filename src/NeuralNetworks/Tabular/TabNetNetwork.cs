@@ -62,7 +62,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
                 Schedule = LearningRateSchedulerType.Exponential,
                 Source = "Arik and Pfister 2021, Appendix, Forest Cover Type: Adam with a learning rate of 0.02, decayed by 0.95 "
                         + "every 500 iterations with an exponential decay, and batches of 16384.")]
-public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
+public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>, IPretrainsOnRows<T>
 {
     private TabNetOptions<T> _options;
 
@@ -203,11 +203,23 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The network has custom layers.</exception>
-    public IReadOnlyList<double> Pretrain(Tensor<T> rows)
+    public IReadOnlyList<double> Pretrain(Tensor<T> rows) => Pretrain(rows, _options.PretrainingEpochs, _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    IReadOnlyList<double> IPretrainsOnRows<T>.Pretrain(Tensor<T> rows, int? epochs, int? batchSize)
+        => Pretrain(rows, epochs ?? _options.PretrainingEpochs, batchSize ?? _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    int IPretrainsOnRows<T>.PretrainingBatchSize => _options.PretrainingBatchSize;
+
+    /// <inheritdoc/>
+    Tensor<T> IPretrainsOnRows<T>.Encode(Tensor<T> rows) => EncodeRows(rows);
+
+    private IReadOnlyList<double> Pretrain(Tensor<T> rows, int epochs, int batchSize)
     {
         if (rows is null) throw new ArgumentNullException(nameof(rows));
         var task = new TabNetPretrainingTask<T>(Engine, Encoder("Pre-training"), _options, ModelRandom);
-        return PretrainOn(rows, _options.PretrainingEpochs, CreateAdam(), task.Batches, task.Loss, task.Parameters);
+        return PretrainOn(rows, epochs, CreateAdam(), table => task.Batches(table, batchSize), task.Loss, task.Parameters);
     }
 
     /// <inheritdoc/>

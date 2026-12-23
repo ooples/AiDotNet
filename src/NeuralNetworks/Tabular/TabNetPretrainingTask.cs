@@ -56,7 +56,7 @@ internal sealed class TabNetPretrainingTask<T>
     internal IReadOnlyList<Tensor<T>> Parameters { get; }
 
     /// <summary>One epoch in random order, as the data of <see cref="Loss"/>.</summary>
-    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows)
+    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows, int batchSize)
     {
         int count = rows.Shape[0], width = rows.Shape[1], groups = _encoder.GroupCount;
         var table = rows.Contiguous().Cast<double>().ToArray();
@@ -66,9 +66,9 @@ internal sealed class TabNetPretrainingTask<T>
             int other = _random.Next(i + 1);
             (order[i], order[other]) = (order[other], order[i]);
         }
-        for (int start = 0; start < count; start += _options.PretrainingBatchSize)
+        for (int start = 0; start < count; start += batchSize)
         {
-            int size = Math.Min(_options.PretrainingBatchSize, count - start);
+            int size = Math.Min(batchSize, count - start);
             var batch = new double[size * width];
             for (int row = 0; row < size; row++) Array.Copy(table, order[start + row] * width, batch, row * width, width);
             var hidden = new double[size * groups];

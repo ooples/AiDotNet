@@ -1564,6 +1564,41 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             method, data, targets, epochs, batchSize);
     }
 
+    /// <summary>Runs a network's own pre-training on the training rows and returns its report.</summary>
+    private SelfSupervisedLearning.SelfSupervisedLearningPretrainingResult<T> PretrainOnRows(
+        NeuralNetworks.Tabular.IPretrainsOnRows<T> network, SelfSupervisedLearning.SelfSupervisedLearningConfig<T> settings, TInput rows)
+    {
+        if (_federatedLearningOptions is not null)
+            throw new NotSupportedException("Pre-training would gather the rows of all clients, which federated learning keeps apart.");
+        if (rows is not Tensor<T> table)
+            throw new NotSupportedException($"Pre-training needs the table as a tensor, not as {typeof(TInput).Name}.");
+        var ignored = typeof(SelfSupervisedLearning.SelfSupervisedLearningConfig<T>).GetProperties()
+            .Where(property => property.Name is not (nameof(settings.PretrainingEpochs) or nameof(settings.BatchSize))
+                && property.GetValue(settings) is not null)
+            .Select(property => property.Name).ToList();
+        if (ignored.Count > 0)
+            throw new NotSupportedException($"{network.GetType().Name} pre-trains with its own method, which doesn't take "
+                + $"{string.Join(", ", ignored)}. Set the epochs and the batch size here and everything else in the network's options.");
+        if (settings.PretrainingEpochs is <= 0 || settings.BatchSize is <= 0)
+            throw new ArgumentOutOfRangeException(nameof(settings), "The epochs and the batch size of pre-training must be positive.");
+
+        var losses = network.Pretrain(table, settings.PretrainingEpochs, settings.BatchSize);
+        int count = table.Shape[0], batchSize = Math.Min(count, settings.BatchSize ?? network.PretrainingBatchSize);
+        // The first rows show whether the encoder still tells rows apart.
+        double spread = batchSize < 2 ? 0.0 : SelfSupervisedLearning.SelfSupervisedLearningPretrainer.FeatureStdDev(
+            network.Encode(AiDotNetEngine.Current.TensorSlice(table, new[] { 0, 0 }, new[] { batchSize, table.Shape[1] })));
+        return new SelfSupervisedLearning.SelfSupervisedLearningPretrainingResult<T>
+        {
+            MethodName = network.GetType().Name.Split('`')[0],
+            EpochsRun = losses.Count,
+            StepsRun = losses.Count * ((count + batchSize - 1) / batchSize),
+            CollapseDetected = batchSize > 1 && spread < 1e-3,
+            RepresentationStdDev = spread,
+            FinalLoss = losses.Count > 0 ? losses[losses.Count - 1] : 0.0,
+            EpochLosses = losses,
+        };
+    }
+
     /// <summary>
     /// Surfaces the configured model explainer on the result and auto-audits explanation faithfulness —
     /// whether the features the explanation highlights actually drive the model's output.
@@ -6470,6 +6505,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "must be 1:1 row-preserving on inputs (no row reorder / drop / N->M expansion). " +
                     "Non-1:1 augmenters will silently desynchronise X and y. (This message logs once per process.)");
             }
+        }
+
+        // A network with a pre-training of its own runs it on the rows it is about to train on, prepared the same way.
+        if (_selfSupervisedLearningPretrainAction is null && _selfSupervisedLearningConfig is { Method: null } pretraining
+            && _model is NeuralNetworks.Tabular.IPretrainsOnRows<T> pretrainable)
+        {
+            _selfSupervisedLearningPretrainingResult = PretrainOnRows(pretrainable, pretraining, XTrain);
         }
 
         // Cross-validation can be performed using the new evaluation framework via AiModelResult.

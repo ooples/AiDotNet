@@ -56,7 +56,7 @@ internal sealed class TabularPretrainingTask<T>
     /// is one 0 or 1 per column; for masked cells the original category as a one-hot row per column, empty for other cells and
     /// divided by the number of masked cells.
     /// </summary>
-    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows)
+    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows, int batchSize)
     {
         int count = rows.Shape[0], width = rows.Shape[1], columns = _cardinalities.Length;
         var table = rows.Contiguous().Cast<double>().ToArray();
@@ -64,9 +64,9 @@ internal sealed class TabularPretrainingTask<T>
         Shuffle(order, count);
         var cells = Enumerable.Range(0, columns).ToArray();
         int targetWidth = Masked ? _cardinalities.Sum() : columns;
-        for (int start = 0; start < count; start += _options.PretrainingBatchSize)
+        for (int start = 0; start < count; start += batchSize)
         {
-            int size = Math.Min(_options.PretrainingBatchSize, count - start);
+            int size = Math.Min(batchSize, count - start);
             var spoiled = new double[size * width];
             var targets = new double[size * targetWidth];
             var masked = new List<int>();

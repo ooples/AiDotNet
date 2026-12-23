@@ -59,7 +59,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     Authors = "Xin Huang, Ashish Khetan, Milan Cvitkovic, Zohar Karnin")]
 [PaperOptimizer(OptimizerKind.AdamW, Provenance = RecipeProvenance.PerDataset,
                 Source = "Huang et al. 2020, Experiments: AdamW with a constant learning rate throughout each training job. No rate is declared because the paper tunes it per dataset by hyperparameter search rather than stating one.")]
-public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
+public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>, IPretrainsOnRows<T>
 {
     private TabTransformerOptions<T> _options;
 
@@ -190,12 +190,24 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     /// <exception cref="InvalidOperationException">
     /// The network has custom layers or no categorical columns, or the chosen method doesn't fit the columns.
     /// </exception>
-    public IReadOnlyList<double> Pretrain(Tensor<T> rows)
+    public IReadOnlyList<double> Pretrain(Tensor<T> rows) => Pretrain(rows, _options.PretrainingEpochs, _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    IReadOnlyList<double> IPretrainsOnRows<T>.Pretrain(Tensor<T> rows, int? epochs, int? batchSize)
+        => Pretrain(rows, epochs ?? _options.PretrainingEpochs, batchSize ?? _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    int IPretrainsOnRows<T>.PretrainingBatchSize => _options.PretrainingBatchSize;
+
+    /// <inheritdoc/>
+    Tensor<T> IPretrainsOnRows<T>.Encode(Tensor<T> rows) => EncodeRows(rows);
+
+    private IReadOnlyList<double> Pretrain(Tensor<T> rows, int epochs, int batchSize)
     {
         if (rows is null) throw new ArgumentNullException(nameof(rows));
         var encoder = CategoricalEncoder("Pre-training");
         var task = new TabularPretrainingTask<T>(Engine, encoder, _options, ModelRandom);
-        return PretrainOn(rows, _options.PretrainingEpochs, CreateAdamW(), task.Batches, task.Loss, task.Parameters);
+        return PretrainOn(rows, epochs, CreateAdamW(), table => task.Batches(table, batchSize), task.Loss, task.Parameters);
     }
 
     /// <inheritdoc/>
