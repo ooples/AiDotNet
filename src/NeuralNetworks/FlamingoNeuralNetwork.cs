@@ -85,7 +85,11 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private readonly List<ILayer<T>> _gatedFeedForwardContract = [];
     private readonly List<ILayer<T>> _gatedFeedForwardGates = [];
     private readonly List<ILayer<T>> _languageModelLayers = [];
+
+    /// <summary>The learned latent queries of the Perceiver Resampler (Alayrac et al. 2022, Sec. 3.1.1).</summary>
+    [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T>? _perceiverQueries;
+
     private Tensor<T>? _visionPositionalEmbeddings;
     private ILayer<T>? _patchEmbedding;
     private ILayer<T>? _textTokenEmbedding;
@@ -292,6 +296,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private void RebindNativeLayerReferences()
     {
         int gatedCrossAttnCount = _numLmLayers / 4;
+        CompleteGatedBlocksOfRelease0236(gatedCrossAttnCount);
         int requiredLayers = 1 + _numVisionLayers + (3 * _numPerceiverLayers)
             + (5 * gatedCrossAttnCount) + 1 + _numLmLayers + 1;
         // EXACTLY requiredLayers, NOT "at least". The distribution loop below consumes exactly
@@ -353,6 +358,25 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
 
         // Output projection
         _outputProjection = Layers[idx++];
+    }
+
+    /// <summary>
+    /// Completes the layers of a file from release 0.236.1 or earlier, whose gated blocks were the cross-attention alone,
+    /// added in full: a gate that is open (tanh(20) is 1), and a feed-forward part whose gate is closed, so the model
+    /// computes what that release computed.
+    /// </summary>
+    private void CompleteGatedBlocksOfRelease0236(int blocks)
+    {
+        int first = 1 + _numVisionLayers + (3 * _numPerceiverLayers);
+        if (blocks == 0 || Architecture.Layers is { Count: > 0 } || Layers.Count != first + blocks + 1 + _numLmLayers + 1) return;
+        for (int block = blocks - 1; block >= 0; block--)
+        {
+            var expand = new DenseLayer<T>(_lmHiddenDim * 4, (IActivationFunction<T>)new GELUActivation<T>());
+            var contract = new DenseLayer<T>(_lmHiddenDim, (IActivationFunction<T>?)null);
+            expand.ResolveFromShape(new[] { _lmHiddenDim });
+            contract.ResolveFromShape(new[] { _lmHiddenDim * 4 });
+            Layers.InsertRange(first + block + 1, new ILayer<T>[] { new TanhGateLayer<T>(20.0), expand, contract, new TanhGateLayer<T>(0.0) });
+        }
     }
 
     private void InitializePositionalEmbeddings(Tensor<T> embeddings)
@@ -1178,6 +1202,18 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
             ["vision_features"] = visionFeatures.Clone(),
             ["perceiver_features"] = perceiverFeatures.Clone(),
         };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Releases before the latent queries were parameters gave vectors without them. The queries come last, so such a
+    /// vector is shorter by exactly their size, and this model's own are put in their place.</remarks>
+    private protected override Vector<T> UpgradeParameters(Vector<T> parameters)
+    {
+        if (_perceiverQueries is not { Length: > 0 } queries || parameters.Length != ParameterCount - queries.Length) return parameters;
+        System.Diagnostics.Trace.TraceWarning(
+            $"These Flamingo parameters come from a release that did not train the {_numPerceiverTokens} latent queries of the "
+            + "Perceiver Resampler. The model keeps its own queries; train it further to fit them.");
+        return Vector<T>.Concatenate(parameters, new Vector<T>(queries.ToArray()));
     }
 
     // The layer streams this model holds outside Layers are discovered by ModelParameterGenerator and surfaced automatically; the hand-written hook that used to sit here was an override wearing a different name.

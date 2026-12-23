@@ -27637,6 +27637,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <summary>
+    /// A parameter vector of an earlier release in this model's layout, or <paramref name="parameters"/> itself when there is
+    /// nothing to change. A model whose list of parameters has grown overrides it, so that vectors saved before still load.
+    /// </summary>
+    private protected virtual Vector<T> UpgradeParameters(Vector<T> parameters) => parameters;
+
+    /// <summary>
     /// Sets the parameters of the neural network.
     /// </summary>
     /// <param name="parameters">The parameters to set.</param>
@@ -27657,6 +27663,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         // Restore must see the same model the count and the vector saw.
         EnsureParametersReady();
+        parameters = UpgradeParameters(parameters);
 
         // Capture the restore manifest from the exact vectors GetParameters emits. ParameterCount
         // is metadata and may deliberately describe construction-sized weights that have not been
