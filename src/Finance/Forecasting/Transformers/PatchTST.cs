@@ -464,10 +464,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
                 AddNetworkLayers();
 
             // The official start values: positions uniform in [-0.02, 0.02], gain 1, offset 0.
-            var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
             var positions = new double[NetworkCount * CalculateNumPatches() * _modelDimension];
             for (int i = 0; i < positions.Length; i++)
-                positions[i] = 0.04 * random.NextDouble() - 0.02;
+                positions[i] = 0.04 * ModelRandom.NextDouble() - 0.02;
             _positionEncoding = new Tensor<double>(positions, new[] { NetworkCount, CalculateNumPatches(), _modelDimension }).Cast<T>();
             if (_useAffineScaling)
             {

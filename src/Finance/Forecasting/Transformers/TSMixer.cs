@@ -414,28 +414,38 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// and a two-layer feature-mixing network, each after a normalization over time and features, then one linear layer
     /// from the window's length to the horizon.
     /// </summary>
+    /// <remarks>
+    /// Every shape is known here, so the lazy layers are resolved at once: the weights exist, and are counted, before the
+    /// first forecast.
+    /// </remarks>
     private IEnumerable<ILayer<T>> CreateLayers()
     {
         // Keras defaults: epsilon 1e-3 for both normalizations, momentum 0.99 for the running statistics.
         ILayer<T> Norm() => _useBatchNorm
-            ? new BatchNormalizationLayer<T>(1e-3, 0.99)
-            : new LayerNormalizationLayer<T>(1e-3);
+            ? new BatchNormalizationLayer<T>(_sequenceLength * _numFeatures, 1e-3, 0.99)
+            : new LayerNormalizationLayer<T>(_sequenceLength * _numFeatures, 1e-3);
+
+        ILayer<T> Dense(int inputs, int outputs, IActivationFunction<T>? activation)
+        {
+            var layer = new DenseLayer<T>(outputs, activation);
+            layer.ResolveFromShape(new[] { 1, inputs });
+            return layer;
+        }
 
         for (int block = 0; block < _numBlocks; block++)
         {
             yield return Norm();
-            yield return new DenseLayer<T>(_sequenceLength, new ReLUActivation<T>() as IActivationFunction<T>);
+            yield return Dense(_sequenceLength, _sequenceLength, new ReLUActivation<T>());
             yield return new DropoutLayer<T>(_dropout);
             yield return Norm();
-            yield return new DenseLayer<T>(_feedForwardDimension, new ReLUActivation<T>() as IActivationFunction<T>);
+            yield return Dense(_numFeatures, _feedForwardDimension, new ReLUActivation<T>());
             yield return new DropoutLayer<T>(_dropout);
-            yield return new DenseLayer<T>(_numFeatures, (IActivationFunction<T>?)null);
+            yield return Dense(_feedForwardDimension, _numFeatures, null);
             yield return new DropoutLayer<T>(_dropout);
         }
 
         // A count distribution has two parameters per step.
-        yield return new DenseLayer<T>(
-            (_useNegativeBinomialOutput ? 2 : 1) * _predictionHorizon, (IActivationFunction<T>?)null);
+        yield return Dense(_sequenceLength, (_useNegativeBinomialOutput ? 2 : 1) * _predictionHorizon, null);
     }
 
     /// <summary>
@@ -447,9 +457,8 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
     /// last dim becomes the sequence length, and the following feature-mixing lazy
     /// <c>LayerNormalizationLayer</c> binds its gamma to that value instead of the hidden dimension the
     /// real forward feeds it — "Gamma shape (8) does not match the last 1 dimensions of input shape
-    /// (1, 8, 24)". Returning null skips the walk and lets every layer resolve on the first real Forward,
-    /// which models the transposes correctly (the Dense layers auto-adapt; the LayerNorms bind to the
-    /// hidden dim). TSMixer is small, so deferring per-layer ParameterCount to the first forward is fine.
+    /// (1, 8, 24)". Returning null skips the walk; <see cref="CreateLayers"/> already sized every layer it built, and
+    /// custom layers resolve on the first real Forward.
     /// </summary>
     protected override int[]? TryGetArchitectureInputShape() => null;
 

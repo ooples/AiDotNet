@@ -359,12 +359,20 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     /// </summary>
     private IEnumerable<ILayer<T>> CreateLayers()
     {
-        DenseLayer<T> Pointwise(int channels) => new(channels, (IActivationFunction<T>?)null);
+        // Every width is known here, so the lazy layers are resolved at once: the weights exist, and are counted, before
+        // the first forecast.
+        DenseLayer<T> Pointwise(int inputs, int channels, IActivationFunction<T>? activation = null)
+        {
+            var layer = new DenseLayer<T>(channels, activation);
+            layer.ResolveFromShape(new[] { 1, inputs });
+            return layer;
+        }
+
         Conv1DLayer<T> Dilated(int dilation, IActivationFunction<T> activation) => new(
             inputChannels: _residualChannels, outputChannels: _residualChannels, kernelSize: _kernelSize,
             dilation: dilation, padding: 0, activation: activation);
 
-        yield return Pointwise(_residualChannels);
+        yield return Pointwise(1 + _numKnown, _residualChannels);
         int blocks = _numStacks * _dilationDepth;
         for (int block = 0; block < blocks; block++)
         {
@@ -374,13 +382,13 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
                 yield return Dilated(dilation, new SigmoidActivation<T>());
             if (_dropout > 0)
                 yield return new DropoutLayer<T>(_dropout);
-            yield return Pointwise(_skipChannels);
+            yield return Pointwise(_residualChannels, _skipChannels);
             if (block < blocks - 1)
-                yield return Pointwise(_residualChannels);
+                yield return Pointwise(_residualChannels, _residualChannels);
         }
 
-        yield return new DenseLayer<T>(_skipChannels, new ReLUActivation<T>() as IActivationFunction<T>);
-        yield return Pointwise(_muLawLevels);
+        yield return Pointwise(_skipChannels, _skipChannels, new ReLUActivation<T>());
+        yield return Pointwise(_skipChannels, _muLawLevels);
     }
 
     /// <summary>Binds the input projection, the blocks and the output layers to the layer list.</summary>
@@ -596,7 +604,8 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     /// <para>
     /// The point forecast is the median of <c>NumSamples</c> sampled paths, [batch, horizon, features]; quantile levels
     /// return the quantiles of the same paths, [batch, horizon, features x levels], the levels of one feature next to
-    /// each other. A forecast is repeatable: the paths come from a generator seeded with the options' <c>Seed</c>.
+    /// each other. A forecast is repeatable: the paths come from a generator seeded with the architecture's explicit seed,
+    /// else the options' <c>Seed</c>.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> WaveNet plays out the future many times, one step after another. The middle of those
@@ -1001,9 +1010,11 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     private void SamplePaths(
         double[] values, int rows, double[] center, double[] scale, double[] known, int steps, Span<double> samples)
     {
+        // An explicit architecture seed wins over the options' seed, as it does for the weights.
+        int seed = (Architecture.HasExplicitRandomSeed ? Architecture.RandomSeed : _options.Seed) ?? DefaultForecastSeed;
         var generators = new Random[rows];
         for (int r = 0; r < rows; r++)
-            generators[r] = RandomHelper.CreateSeededRandom(_options.Seed ?? DefaultForecastSeed);
+            generators[r] = RandomHelper.CreateSeededRandom(seed);
 
         var (logits, history) = Encode(values, rows, center, scale, known);
         int window = values.Length / rows, columns = 1 + _numKnown;
