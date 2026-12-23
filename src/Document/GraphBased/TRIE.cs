@@ -244,21 +244,11 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network has no text recognition head.</exception>
     public FormFieldResult<T> ExtractFormFields(Tensor<T> documentImage, double confidenceThreshold)
     {
-        ValidateImageShape(documentImage);
-        var startTime = DateTime.UtcNow;
-
-        var preprocessed = PreprocessDocument(documentImage);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        var fields = ParseFormFields(output, confidenceThreshold);
-
-        return new FormFieldResult<T>
-        {
-            Fields = fields,
-            ProcessingTimeMs = (DateTime.UtcNow - startTime).TotalMilliseconds
-        };
+        throw new NotSupportedException(
+            "TRIE cannot read form fields yet: this network has no text recognition head, so it has no field names or values.");
     }
 
     /// <inheritdoc/>
@@ -269,25 +259,17 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// TRIE (Zhang et al. 2020) extracts entities from text reading; it has no checkbox head, so it detects no
-    /// checkboxes. It used to return one fabricated "Sample checkbox" with a constant 0.8 confidence.
-    /// </remarks>
+    /// <exception cref="NotSupportedException">Always: TRIE (Zhang et al. 2020) has no checkbox head.</exception>
     public IEnumerable<CheckboxResult<T>> DetectCheckboxes(Tensor<T> documentImage)
     {
-        ValidateImageShape(documentImage);
-        return Array.Empty<CheckboxResult<T>>();
+        throw new NotSupportedException("TRIE has no checkbox head, so it cannot tell whether a page has checkboxes.");
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// TRIE has no signature head, so it detects no signatures. It used to return one fabricated result with a
-    /// constant 0.7 confidence.
-    /// </remarks>
+    /// <exception cref="NotSupportedException">Always: TRIE (Zhang et al. 2020) has no signature head.</exception>
     public IEnumerable<SignatureResult<T>> DetectSignatures(Tensor<T> documentImage)
     {
-        ValidateImageShape(documentImage);
-        return Array.Empty<SignatureResult<T>>();
+        throw new NotSupportedException("TRIE has no signature head, so it cannot tell whether a page has signatures.");
     }
 
     /// <summary>
@@ -296,7 +278,7 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     /// </summary>
     private int ReadingRowWidth => 1 + _numEntityTypes + ((KeySteps + ValueSteps) * CharacterVocabulary) + 4;
 
-    /// <summary>The output viewed as <c>[rows, ReadingRowWidth]</c>, the layout the field and text-region readers decode.</summary>
+    /// <summary>The output viewed as <c>[rows, ReadingRowWidth]</c>, the layout the text-region reader decodes.</summary>
     /// <exception cref="NotSupportedException">
     /// The rows have another width. The native head (<c>CreateDefaultTRIELayers</c>) ends in the entity-type scores
     /// alone, so its rows hold no text reading and no box to decode.
@@ -306,112 +288,15 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
         int width = output.Length / output.Shape[0];
         if (width != ReadingRowWidth)
             throw new NotSupportedException(
-                $"TRIE reads fields and text regions from rows of {ReadingRowWidth} values (a confidence, {_numEntityTypes} entity-type scores, " +
+                $"TRIE reads text regions from rows of {ReadingRowWidth} values (a confidence, {_numEntityTypes} entity-type scores, " +
                 $"{KeySteps} + {ValueSteps} steps of {CharacterVocabulary} character logits and a box), but this output's rows hold {width}. " +
                 "The native head scores entity types only; load a model whose output carries the text reading and the boxes.");
         return Engine.Reshape(output, new[] { output.Shape[0], width });
     }
 
-    internal IList<FormField<T>> ParseFormFields(Tensor<T> output, double threshold)
-    {
-        if (output.Rank == 0 || output.Length == 0)
-            return new List<FormField<T>>();
-        var matrix = ReadingRows(output);
-        int numEntities = Math.Min(matrix.Shape[0], _maxEntities);
-        var (rows, scores) = DocumentTensorOps.RowsAtLeast(Engine, matrix, numEntities, 0, NumOps.FromDouble(threshold));
-        if (rows.Length == 0)
-            return new List<FormField<T>>();
-        double[] scoreValues = new Tensor<T>(scores, new[] { scores.Length }).Cast<double>().ToArray();
-
-        // Entity type: the first best of the type scores in columns 1 .. numEntityTypes.
-        int[] types = _numEntityTypes <= 0
-            ? new int[numEntities]
-            : DocumentTensorOps.RowArgMax(Engine, Engine.TensorSlice(matrix, new[] { 0, 1 }, new[] { numEntities, _numEntityTypes }));
-        var (boxes, _) = DocumentTensorOps.PageBoxes(Engine,
-            Engine.TensorSlice(matrix, new[] { 0, ReadingRowWidth - 4 }, new[] { numEntities, 4 }), ImageSize);
-
-        return rows.Select((i, k) =>
-        {
-            int entityType = types[i];
-
-            // Field name and value from the key and value text-reading logits.
-            int keyStart = _numEntityTypes + 1;
-            string fieldName = DecodeFieldText(matrix, i, keyStart, KeySteps);
-            string fieldValue = DecodeFieldText(matrix, i, keyStart + (KeySteps * CharacterVocabulary), ValueSteps);
-
-            // Map entity type to field type
-            string fieldType = entityType switch
-            {
-                0 => "text",
-                1 => "name",
-                2 => "date",
-                3 => "number",
-                4 => "address",
-                5 => "email",
-                6 => "phone",
-                7 => "checkbox",
-                8 => "signature",
-                _ => "other"
-            };
-
-            return new FormField<T>
-            {
-                FieldName = string.IsNullOrEmpty(fieldName) ? $"field_{entityType}_{i}" : fieldName,
-                FieldValue = fieldValue,
-                FieldType = fieldType,
-                Confidence = scores[k],
-                ConfidenceValue = scoreValues[k],
-                BoundingBox = new Vector<T>(boxes.Skip(4 * i).Take(4).ToArray())
-            };
-        }).ToList<FormField<T>>();
-    }
-
-    /// <summary>Character classes of the text-reading head: PAD, BOS, EOS and the 212 characters of <see cref="DecodeTokensToText"/>.</summary>
+    /// <summary>Character classes of the text-reading head: PAD, BOS, EOS and 212 characters.</summary>
     private const int CharacterVocabulary = 215;
-    private const int BosToken = 1, EosToken = 2;
     private const int KeySteps = 32, ValueSteps = 64;
-
-    /// <summary>
-    /// TRIE's text reading (Zhang et al. 2020, Sec. 3.2): the attention decoder emits, per step, logits over the
-    /// character vocabulary; each step's character is the argmax, PAD and BOS are skipped and EOS ends the text.
-    /// The <paramref name="steps"/> steps of <see cref="CharacterVocabulary"/> logits start at column
-    /// <paramref name="start"/> of row <paramref name="row"/>; steps beyond the row's width are absent.
-    /// </summary>
-    private string DecodeFieldText(Tensor<T> matrix, int row, int start, int steps)
-    {
-        int available = Math.Min(steps, Math.Max(0, (matrix.Shape[1] - start) / CharacterVocabulary));
-        if (available == 0)
-            return string.Empty;
-        var logits = Engine.Reshape(
-            Engine.TensorSlice(matrix, new[] { row, start }, new[] { 1, available * CharacterVocabulary }),
-            new[] { available, CharacterVocabulary });
-        return DecodeTokensToText(DocumentTensorOps.RowArgMax(Engine, logits)
-            .TakeWhile(t => t != EosToken).Where(t => t > BosToken).ToList());
-    }
-
-    /// <summary>
-    /// Decodes token IDs to text.
-    /// </summary>
-    private static string DecodeTokensToText(List<int> tokens)
-    {
-        if (tokens.Count == 0) return string.Empty;
-
-        var sb = new System.Text.StringBuilder();
-        foreach (int token in tokens)
-        {
-            char c = token switch
-            {
-                >= 3 and <= 34 => (char)(token - 3 + 32),    // Space, punctuation, digits
-                >= 35 and <= 60 => (char)(token - 35 + 65),  // A-Z
-                >= 61 and <= 86 => (char)(token - 61 + 97),  // a-z
-                >= 87 and <= 214 => (char)(token - 87 + 128), // Extended ASCII
-                _ => '?' // Unknown
-            };
-            sb.Append(c);
-        }
-
-        return sb.ToString();
-    }
 
     #endregion
 
@@ -449,19 +334,17 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network scores no pixels.</exception>
     public Tensor<T> GetHeatmap()
     {
-        return Tensor<T>.CreateDefault([ImageSize, ImageSize], NumOps.Zero);
+        throw new NotSupportedException("TRIE has no text map: this network does not score pixels.");
     }
 
     /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: this network scores no pixels.</exception>
     public Tensor<T> GetProbabilityMap(Tensor<T> image)
     {
-        ValidateImageShape(image);
-        var preprocessed = PreprocessDocument(image);
-        var output = _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-
-        return Tensor<T>.CreateDefault([ImageSize, ImageSize], NumOps.Zero);
+        throw new NotSupportedException("TRIE has no text map: this network does not score pixels.");
     }
 
     /// <summary>
