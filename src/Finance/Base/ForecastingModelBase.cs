@@ -1042,6 +1042,26 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, dense, inputs, outputs, Draw, Draw);
     }
 
+    /// <summary>
+    /// The version of this model's network, raised when saved weights no longer give the same forecast. Files with a lower
+    /// version are refused.
+    /// </summary>
+    private protected virtual int NetworkVersion => 0;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Also declares the version of the network. A file saved with an older one is refused before any of it is read, so the
+    /// model stays as it was.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (NetworkVersion > 0)
+            state.DeclareLayoutVersion($"{ModelDisplayName}.$network", NetworkVersion,
+                $"This {ModelDisplayName} model was saved by a version with a different network, so it cannot be loaded. Train the model "
+                + "again and save it with this version.");
+    }
+
     private string ModelDisplayName
     {
         get

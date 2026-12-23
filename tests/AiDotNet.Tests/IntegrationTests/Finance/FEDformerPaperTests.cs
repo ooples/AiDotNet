@@ -388,5 +388,6 @@ public class FEDformerPaperTests
         Rejects(o => o.BatchSize = 0);
         Rejects(o => o.Dropout = double.NaN);
         Rejects(o => o.GradientClipNorm = double.NaN);
+        Rejects(o => o.GradientClipNorm = -1);
     }
 }

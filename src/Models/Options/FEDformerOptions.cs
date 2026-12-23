@@ -291,7 +291,7 @@ public class FEDformerOptions<T> : ModelOptions
     public int BatchSize { get; set; } = 32;
 
     /// <summary>Gets or sets the largest norm of the gradients of a step; larger ones are scaled down to it.</summary>
-    /// <value>0 (the default) does not clip, as the reference trainer.</value>
+    /// <value>0 (the default) means no clipping, as in the reference trainer. Negative values and NaN are refused.</value>
     public double GradientClipNorm { get; set; }
 
     #endregion
@@ -391,7 +391,7 @@ public class FEDformerOptions<T> : ModelOptions
         if (Epochs < 1 || BatchSize < 1)
             errors.Add("Epochs and BatchSize must be at least 1.");
         if (!(GradientClipNorm >= 0))
-            errors.Add("GradientClipNorm must not be negative.");
+            errors.Add("GradientClipNorm must be 0 (no clipping) or a positive number.");
         if (!(LearningRate > 0))
             errors.Add("LearningRate must be positive.");
         if (SequenceLength < 1)

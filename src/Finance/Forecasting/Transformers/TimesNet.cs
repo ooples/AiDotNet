@@ -98,6 +98,9 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
 
     #region IForecastingModel Properties
 
+    // 1: computes as the published network. Files of 0.236.1 and before hold weights of another one.
+    private protected override int NetworkVersion => 1;
+
     /// <inheritdoc/>
     public override int SequenceLength => _sequenceLength;
 

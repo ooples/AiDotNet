@@ -31635,3 +31635,4 @@ AiDotNet.Models.Options.MultiwaveletBasis
 AiDotNet.Models.Options.MultiwaveletBasis.Legendre = 0 -> AiDotNet.Models.Options.MultiwaveletBasis
 AiDotNet.Models.Options.MultiwaveletBasis.Chebyshev = 1 -> AiDotNet.Models.Options.MultiwaveletBasis
 override AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Finance.Base.ForecastingModelBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

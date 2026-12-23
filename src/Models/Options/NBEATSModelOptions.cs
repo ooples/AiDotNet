@@ -234,7 +234,7 @@ public class NBEATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// <para><b>For Beginners:</b> Occasionally a training batch produces a huge gradient (from an outlier in the
     /// data) that would send the model flying off course. Gradient clipping caps how big any single update can be,
-    /// like a speed limit — it keeps learning stable. 1.0 is a standard, safe default.
+    /// like a speed limit — it keeps learning stable. 1.0 is a standard, safe default, and 0 means no clipping.
     /// </para>
     /// </remarks>
     public double GradientClipNorm { get; set; } = 1.0;

@@ -128,6 +128,9 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
 
     #region IForecastingModel Properties
 
+    // 1: computes as the published network. Files of 0.236.1 and before hold weights of another one.
+    private protected override int NetworkVersion => 1;
+
     /// <summary>
     /// The history <c>[batch, SequenceLength, variables]</c>, with the covariates after the variables when there are any.
     /// </summary>

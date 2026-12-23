@@ -355,6 +355,22 @@ public class TimesNetPaperTests
     }
 
     [Fact]
+    public void TheDefaultsOfOlderVersions_CanBeSet()
+    {
+        using var model = Create(new TimesNetOptions<double>
+        {
+            ConvKernelSize = 3, PredictionHorizon = 24, ModelDimension = 64, FeedForwardDimension = 128, Seed = 1,
+        });
+
+        Assert.Equal(new[] { 1, 24, 7 }, model.Predict(new Tensor<double>(new[] { 1, 96, 7 })).Shape.ToArray());
+        // The kernels 1 and 3 of two blocks, each block from 64 channels to 128 and back.
+        var kernels = Parameters(model).Where(p => p.Name.Contains("kernels") && p.Name.EndsWith("weight", StringComparison.Ordinal))
+            .Select(p => p.Get().Length).ToArray();
+        Assert.Equal(new[] { 64 * 128, 64 * 128 * 9 }, kernels.Distinct().OrderBy(n => n).ToArray());
+        Assert.Equal(8, kernels.Length);
+    }
+
+    [Fact]
     public void WrongOptions_AreRejected()
     {
         void Rejects(Action<TimesNetOptions<double>> change)
@@ -372,5 +388,6 @@ public class TimesNetPaperTests
         Rejects(o => o.BatchSize = 0);
         Rejects(o => o.Dropout = double.NaN);
         Rejects(o => o.GradientClipNorm = double.NaN);
+        Rejects(o => o.GradientClipNorm = -1);
     }
 }

@@ -183,6 +183,9 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
 
     #region IForecastingModel Properties
 
+    // 1: computes as the published network. Files of 0.236.1 and before hold weights of another one.
+    private protected override int NetworkVersion => 1;
+
     /// <inheritdoc/>
     public override int SequenceLength => _lookbackWindow;
 
@@ -630,6 +633,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             errors.Add("HiddenLayerSize must be at least 1.");
         if (options.NumHiddenLayers < 1)
             errors.Add("NumHiddenLayers must be at least 1.");
+        if (!(options.GradientClipNorm >= 0))
+            errors.Add("GradientClipNorm must be 0 (no clipping) or a positive number.");
         if (options.UseInterpretableBasis && options.PolynomialDegree < 0)
             errors.Add("PolynomialDegree must be at least 0 when UseInterpretableBasis is true.");
         if (options.UseInterpretableBasis && options.Harmonics < 1)
