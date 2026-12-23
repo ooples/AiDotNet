@@ -148,11 +148,13 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledTrainingStep(Tensor<T> input, Tensor<T> expected)
-        => Encoder?.StageTrainingStep(input, expected, LossFunction, _numClasses);
+        => _useNativeMode
+            ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageTrainingStep(input, expected, LossFunction, _numClasses)
+            : null;
 
     /// <inheritdoc />
     private protected override AiDotNet.Training.StagedTrainingStep<T>? StageCompiledForward(Tensor<T> input)
-        => Encoder?.StageForward(input);
+        => _useNativeMode ? PointTransformerV3Encoder<T>.StageableIn(Layers)?.StageForward(input) : null;
 
     /// <inheritdoc />
     /// <remarks>Without the mask token: no point is masked in supervised training, and a plan would decay it.</remarks>
@@ -260,6 +262,8 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
                     {
                         // The same objective with everything the host decides computed up front, on a compiled plan.
                         var staged = StageStudentObjective(batch, settings, objectives, out string? unmatched);
+                        // A scene with an absent loss is another graph; it stays on the tape instead of adding a plan.
+                        if (unmatched is null) staged = OnGradientPlanWhenDeclined(staged, opt, ReachedStudentParameters);
                         MarkTrainMutationStarted();
                         loss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
                             ReachedStudentParameters, staged, opt, modelGradientClip: _options.GradientClip,

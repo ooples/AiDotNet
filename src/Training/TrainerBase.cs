@@ -4,6 +4,7 @@ using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Factories;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Training.Configuration;
 using AiDotNet.Training.Factories;
@@ -185,8 +186,8 @@ public abstract class TrainerBase<T> : ITrainer<T>
                 LogAction($"  Epoch {epoch + 1}/{_epochs} - Loss: {loss}");
             }
 
-            // Check for early stopping via optimizer
-            if (_optimizer is not null && _optimizer.ShouldEarlyStop())
+            // The recipe has no validation data, so early stopping judges the training loss.
+            if (OptimizerBase<T, Matrix<T>, Vector<T>>.RecordLossAndCheckEarlyStopping(_optimizer, epoch, () => loss))
             {
                 if (_enableLogging)
                 {
