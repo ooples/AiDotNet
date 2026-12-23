@@ -111,6 +111,35 @@ public class BuilderCompilationScopeTests
     }
 
     [Fact]
+    public void CompilingBuild_ReportsNoEagerStep()
+    {
+        OnFreshThread(() =>
+        {
+            var (x, y) = Data(16, seed: 5);
+            var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(Model())
+                .ConfigureOptimizer(Optimizer())
+                .BuildAsync(x, y)
+                .GetAwaiter().GetResult();
+
+            Assert.Null(result.EagerTrainingReason);
+            Assert.Equal(0, result.EagerTrainingStepCount);
+        });
+    }
+
+    [Fact]
+    public void EagerBuild_ReportsItsEagerStepsAsTheCallersChoice()
+    {
+        OnFreshThread(() =>
+        {
+            var result = BuildEager(Model());
+
+            Assert.True(result.EagerTrainingStepCount > 0, "the Eager build reported no eager step");
+            Assert.Equal("eager training was chosen: compilation is turned off", result.EagerTrainingReason);
+        });
+    }
+
+    [Fact]
     public void EagerBuild_LeavesTheThreadCompiling_ForALaterModel()
     {
         OnFreshThread(() =>

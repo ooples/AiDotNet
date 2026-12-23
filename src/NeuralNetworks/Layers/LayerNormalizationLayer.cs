@@ -600,7 +600,7 @@ public partial class LayerNormalizationLayer<T> : LayerBase<T>, IShapeContract, 
         if (_gammaGradient == null || _betaGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        if (Engine is DirectGpuTensorEngine gpuEngine)
+        if (DeviceKernelEngine is { } gpuEngine)
         {
             float lr = (float)NumOps.ToDouble(learningRate);
 

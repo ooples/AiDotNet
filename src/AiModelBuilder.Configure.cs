@@ -1493,12 +1493,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return BuildReportingEagerStepsAsync(cancellationToken);
         }
         finally
         {
             callingThread.Dispose();
         }
+    }
+
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildReportingEagerStepsAsync(CancellationToken cancellationToken)
+    {
+        var eagerSteps = Training.EagerTrainingLog.Collect();
+        var result = await BuildCoreAsync(cancellationToken).ConfigureAwait(false);
+        result.EagerTrainingReason = eagerSteps.Reason;
+        result.EagerTrainingStepCount = eagerSteps.StepCount;
+        return result;
     }
 
     private async Task<AiModelResult<T, TInput, TOutput>> BuildCoreAsync(CancellationToken cancellationToken)

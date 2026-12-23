@@ -1,5 +1,21 @@
 using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Configuration;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Forecasting.StateSpace;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Optimization;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -116,5 +132,153 @@ public class FusedOptimizerPathCountersTests : IDisposable
         Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerHits);
         Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerMisses);
         Assert.Null(TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+    }
+
+    /// <summary>
+    /// An S4 model whose optimizer can run compiled still trains on the eager tape, counts every such step and says why.
+    /// A compiled plan kept the discretization solved during its trace, and the loss was NaN from the first step.
+    /// </summary>
+    [Fact]
+    public void AModelThatCannotCompile_TrainsEagerly_AndReportsEveryStep()
+    {
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            TrainingDiagnosticsConfig.Level = TrainingDiagnosticLevel.Silent;
+            using var model = new S4<float>(
+                new NeuralNetworkArchitecture<float>(
+                    inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 4),
+                new S4Options<float>
+                {
+                    ContextLength = 16, ForecastHorizon = 4, ModelDimension = 8, StateDimension = 4, NumLayers = 1,
+                    DropoutRate = 0, HippoMaxLearningRate = null,
+                },
+                new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null));
+            var input = new Tensor<float>(new[] { 1, 16, 1 });
+            for (int i = 0; i < input.Length; i++) input[i] = (float)Math.Sin(i);
+            var target = new Tensor<float>(new[] { 1, 4 });
+            for (int i = 0; i < target.Length; i++) target[i] = 0.1f * i;
+
+            for (int step = 0; step < 3; step++)
+            {
+                model.Train(input, target);
+                float loss = model.GetLastLoss();
+                Assert.False(float.IsNaN(loss) || float.IsInfinity(loss), $"loss {loss} at step {step}");
+            }
+
+            Assert.Equal(0, TrainingDiagnosticsConfig.FusedOptimizerHits);
+            Assert.Equal(3, TrainingDiagnosticsConfig.FusedOptimizerMisses);
+            Assert.Contains("bilinear", TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
+    }
+
+    // A network with an Adam optimizer. With an unsupported op, its last layer throws while a plan is traced.
+    private static FeedForwardNeuralNetwork<float> Network(bool unsupportedOp)
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(4),
+            new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
+            new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()),
+        };
+        if (unsupportedOp)
+        {
+            layers.Add(new LambdaLayer<float>(new[] { 1 }, new[] { 1 },
+                x => GradientRecording.IsTrainingTrace ? throw new NotSupportedException("this op has no compiled form") : x,
+                backwardFunction: null, activationFunction: (IActivationFunction<float>)new IdentityActivation<float>()));
+        }
+
+        return new FeedForwardNeuralNetwork<float>(
+            new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                inputSize: 4, outputSize: 1, layers: layers),
+            optimizer: new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null),
+            lossFunction: new MeanSquaredErrorLoss<float>(),
+            options: new FeedForwardNeuralNetworkOptions { Seed = 17 });
+    }
+
+    private static void Train(NeuralNetworkBase<float> network, int steps)
+    {
+        var input = new Tensor<float>(new[] { 3, 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = (float)Math.Sin(i + 1);
+        var target = new Tensor<float>(new[] { 3, 1 });
+        for (int i = 0; i < target.Length; i++) target[i] = 0.2f * i;
+        for (int step = 0; step < steps; step++) network.Train(input, target);
+    }
+
+    /// <summary>
+    /// One model's fallback stays with that model: another one with the same optimizer type, in the same process and on
+    /// the same thread, still trains compiled, before and after it.
+    /// </summary>
+    [Fact]
+    public void AFallbackInOneModel_LeavesTheOptimizerTypeCompilingInAnother()
+    {
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            using var declining = Network(unsupportedOp: true);
+            using var compiling = Network(unsupportedOp: false);
+
+            Train(declining, steps: 2);
+            Assert.Equal((0, 2), (TrainingDiagnosticsConfig.FusedOptimizerHits, TrainingDiagnosticsConfig.FusedOptimizerMisses));
+            Assert.Contains("this op has no compiled form", TrainingDiagnosticsConfig.LastFusedOptimizerMissReason);
+
+            Train(compiling, steps: 2);
+            Train(declining, steps: 1);
+            Train(compiling, steps: 1);
+            Assert.Equal((3, 3), (TrainingDiagnosticsConfig.FusedOptimizerHits, TrainingDiagnosticsConfig.FusedOptimizerMisses));
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
+    }
+
+    /// <summary>The build's log names each reason once, counts every eager step and stays empty for compiled ones.</summary>
+    [Fact]
+    public async Task TheBuildLog_CountsEagerSteps_AndNamesEachReasonOnce()
+    {
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            using var declining = Network(unsupportedOp: true);
+            using var compiling = Network(unsupportedOp: false);
+
+            var compiled = await Collected(() => Train(compiling, steps: 3));
+            Assert.Null(compiled.Reason);
+            Assert.Equal(0, compiled.StepCount);
+
+            var fallback = await Collected(() => Train(declining, steps: 3));
+            string reason = fallback.Reason ?? throw new InvalidOperationException("The fallback was not reported.");
+            Assert.Equal(3, fallback.StepCount);
+            Assert.Contains("this op has no compiled form", reason);
+            Assert.DoesNotContain("eager training was chosen", reason);
+            Assert.DoesNotContain("; ", reason);
+
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = false });
+            using var chosen = Network(unsupportedOp: false);
+            var turnedOff = await Collected(() => Train(chosen, steps: 2));
+            Assert.Equal("eager training was chosen: compilation is turned off", turnedOff.Reason);
+            Assert.Equal(2, turnedOff.StepCount);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
+
+        static async Task<EagerTrainingLog> Collected(Action train)
+        {
+            var log = EagerTrainingLog.Collect();
+            train();
+            await Task.CompletedTask;
+            return log;
+        }
     }
 }

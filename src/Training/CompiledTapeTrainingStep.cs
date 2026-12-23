@@ -538,8 +538,8 @@ public static partial class CompiledTapeTrainingStep<T>
     private static long _fusedStepCount { get => CurrentState.fusedStepCount; set => CurrentState.fusedStepCount = value; }
 
     /// <summary>
-    /// Set once on the calling thread when an AMSGrad fused step fails because the
-    /// linked Tensors build can't run the AMSGrad kernel. Subsequent AMSGrad steps
+    /// The optimizer types this model's layer set could not run compiled (<see cref="CurrentState"/>: one model's
+    /// verdict never reaches another model). Its later steps with such a type
     /// then skip the fused attempt outright (returning false straight to the eager
     /// tape) instead of reconfiguring → throwing → catching → warning every step,
     /// which would turn a one-time capability gap into per-step exception + log churn.
@@ -1522,7 +1522,7 @@ public static partial class CompiledTapeTrainingStep<T>
         _fusedStepCount = 0;
         // AiDotNet#1469 review: a fresh lifecycle must be able to re-enable fused execution. The
         // unavailable-type latch records capability gaps seen during the PREVIOUS lifecycle; clear
-        // it here so a re-traced plan (e.g. a different model on this thread) retries the fused path
+        // it here so a re-traced plan (e.g. the same model with new layers) retries the fused path
         // instead of inheriting a stale "disabled" verdict.
         _fusedUnavailableTypes?.Clear();
     }
@@ -2184,8 +2184,8 @@ public static partial class CompiledTapeTrainingStep<T>
             or AiDotNet.Tensors.Engines.Compilation.OptimizerType.LBFGS))
             { Fd($"optimizerType {optimizerType} not in allowlist"); return false; }
 
-        // If a prior fused step already proved this thread's Tensors build can't
-        // run THIS optimizer kernel, don't retry the fused path — go straight to
+        // If a prior fused step already proved that THIS MODEL's plan can't
+        // run with this optimizer kernel, don't retry the fused path — go straight to
         // the eager tape. Otherwise every step would reconfigure, throw, catch and
         // warn, turning a one-time capability gap into per-step exception/log churn.
         if (_fusedUnavailableTypes is not null && _fusedUnavailableTypes.Contains(optimizerType))
@@ -2682,12 +2682,12 @@ public static partial class CompiledTapeTrainingStep<T>
             System.Diagnostics.Trace.TraceWarning(
                 $"CompiledTapeTrainingStep.TryStepWithFusedOptimizer failed, falling back to eager: " +
                 $"{ex}");
-            // Latch THIS optimizer type as fused-unsupported on this thread ONLY for capability-gap
+            // Latch THIS optimizer type as fused-unsupported for this model's layer set (CurrentState) ONLY for capability-gap
             // exceptions — a missing kernel/method/type/native-entry won't change within this
             // process, so latching avoids reconfigure/throw/warn churn every step. Transient runtime
             // failures (shape mismatch, NaN guard, a one-off non-contiguous CPU layout) must fall
-            // back THIS step but NOT permanently disable fused for the type on this thread, since a
-            // later unrelated model could engage it fine (AiDotNet#1469 review). Generalized from the
+            // back THIS step but NOT permanently disable fused for the type. Other models keep their own latch:
+            // one model's unsupported op says nothing about theirs (AiDotNet#1469 review). Generalized from the
             // original AMSGrad-only latch.
             // Classify the real failure: a reflected plan call surfaces as TargetInvocationException, which would
             // otherwise never latch and turn a permanent capability gap into a reconfigure-from-zero every switch.

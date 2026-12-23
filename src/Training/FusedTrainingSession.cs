@@ -478,7 +478,7 @@ internal sealed class FusedTrainingSession<T>
             return Decline(prior is null || prior.StartsWith(sticky, StringComparison.Ordinal) ? prior ?? sticky : sticky + ": " + prior);
         }
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
-            return Decline("TensorCodecOptions.EnableCompilation = false");
+            return Decline(EagerTrainingLog.CompilationTurnedOff);
         if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
             return Decline($"numeric type {typeof(T).Name} not supported by fused kernel");
 

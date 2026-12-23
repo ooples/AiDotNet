@@ -114,35 +114,17 @@ public class ContrastiveLoss<T> : LossFunctionBase<T>
     public (T Loss, Tensor<T> Gradient1, Tensor<T> Gradient2) CalculateLossAndGradientGpu(
         Tensor<T> output1, Tensor<T> output2, Tensor<T> labels)
     {
-        var engine = AiDotNetEngine.Current as DirectGpuTensorEngine;
-        var backend = engine?.GetBackend();
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
 
-        if (backend == null)
+        // The tape loss runs on the current engine, so float stays on the GPU and double is computed in double. The
+        // backends' contrastive kernels are not used: they read label 0 as similar and halve the loss, the opposite
+        // of CalculateLoss.
+        var (loss, gradients) = DifferentiateTapeLoss(() =>
         {
-            // Fall back to CPU implementation
-            throw new NotSupportedException("GPU backend not available for ContrastiveLoss GPU computation.");
-        }
-
-        int batchSize = output1.Shape[0];
-        int embeddingSize = output1.Length / batchSize;
-        float margin = Convert.ToSingle(NumOps.ToDouble(_margin));
-
-        // Compute loss on GPU
-        float lossValue = backend.ContrastiveLoss(output1.Buffer, output2.Buffer, labels.Buffer, batchSize, embeddingSize, margin);
-
-        // Allocate gradient buffers
-        var grad1Buffer = backend.AllocateBuffer(output1.Length);
-        var grad2Buffer = backend.AllocateBuffer(output2.Length);
-
-        // Compute gradients on GPU
-        backend.ContrastiveBackward(output1.Buffer, output2.Buffer, labels.Buffer,
-            grad1Buffer, grad2Buffer, batchSize, embeddingSize, margin);
-
-        // Create gradient tensors
-        var grad1Tensor = GpuTensorHelper.UploadToGpu<T>(backend, grad1Buffer, output1._shape, GpuTensorRole.Gradient);
-        var grad2Tensor = GpuTensorHelper.UploadToGpu<T>(backend, grad2Buffer, output2._shape, GpuTensorRole.Gradient);
-
-        return (NumOps.FromDouble(lossValue), grad1Tensor, grad2Tensor);
+            var distance = PairDistance(output1, output2);
+            return ComputeTapeLoss(distance, Engine.Reshape(labels, distance.Shape.ToArray()));
+        }, output1, output2);
+        return (loss, gradients[0], gradients[1]);
     }
 
     /// <inheritdoc />
@@ -260,6 +242,16 @@ public class ContrastiveLoss<T> : LossFunctionBase<T>
     /// </remarks>
     public Tensor<T> ComputeTapeLoss(Tensor<T> output1, Tensor<T> output2, T similarityLabel)
     {
+        var distance = PairDistance(output1, output2);
+        var label = new Tensor<T>(distance._shape);
+        label.Fill(similarityLabel);
+
+        return ComputeTapeLoss(distance, label);
+    }
+
+    // The Euclidean distance of each pair, one per sample.
+    private Tensor<T> PairDistance(Tensor<T> output1, Tensor<T> output2)
+    {
         if (output1 is null) throw new ArgumentNullException(nameof(output1));
         if (output2 is null) throw new ArgumentNullException(nameof(output2));
 
@@ -288,11 +280,6 @@ public class ContrastiveLoss<T> : LossFunctionBase<T>
         // Offset under the root: d(sqrt(x))/dx is unbounded at x = 0, and a similar pair converges
         // to exactly zero distance, so without it the gradient becomes NaN precisely when training
         // is succeeding.
-        var distance = Engine.TensorSqrt(Engine.TensorAddScalar(summed, NumOps.FromDouble(1e-12)));
-
-        var label = new Tensor<T>(distance._shape);
-        label.Fill(similarityLabel);
-
-        return ComputeTapeLoss(distance, label);
+        return Engine.TensorSqrt(Engine.TensorAddScalar(summed, NumOps.FromDouble(1e-12)));
     }
 }
