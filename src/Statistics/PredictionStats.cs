@@ -607,6 +607,57 @@ public class PredictionStats<T>
     }
 
     /// <summary>
+    /// Gets whether these scores mean anything for the model. They do not for survival models.
+    /// </summary>
+    /// <value>When false, every score is NaN and HasMetric returns false; see <see cref="SurvivalStats"/> instead.</value>
+    public bool IsApplicable { get; private set; } = true;
+
+    /// <summary>
+    /// The scores of a model they do not apply to: every one is NaN, so that none reads as a real value.
+    /// </summary>
+    internal static PredictionStats<T> NotApplicable()
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T none;
+        try
+        {
+            none = numOps.FromDouble(double.NaN);
+        }
+        catch (OverflowException)
+        {
+            // Types such as decimal have no NaN.
+            none = numOps.Zero;
+        }
+
+        var stats = Empty();
+        stats.IsApplicable = false;
+        stats.PredictionIntervalCoverage = none;
+        stats.MeanPredictionError = none;
+        stats.MedianPredictionError = none;
+        stats.R2 = none;
+        stats.AdjustedR2 = none;
+        stats.ExplainedVarianceScore = none;
+        stats.Accuracy = none;
+        stats.Precision = none;
+        stats.Recall = none;
+        stats.F1Score = none;
+        stats.PearsonCorrelation = none;
+        stats.SpearmanCorrelation = none;
+        stats.KendallTau = none;
+        stats.DynamicTimeWarping = none;
+        stats.PredictionInterval = (none, none);
+        stats.ConfidenceInterval = (none, none);
+        stats.CredibleInterval = (none, none);
+        stats.ToleranceInterval = (none, none);
+        stats.ForecastInterval = (none, none);
+        stats.BootstrapInterval = (none, none);
+        stats.SimultaneousPredictionInterval = (none, none);
+        stats.JackknifeInterval = (none, none);
+        stats.PercentileInterval = (none, none);
+        return stats;
+    }
+
+    /// <summary>
     /// Creates a lightweight PredictionStats with only the R² coefficient populated.
     /// All other metrics (AdjustedR², MAE, RMSE, learning curves, confidence intervals,
     /// etc.) remain at their default zero values.
@@ -769,6 +820,11 @@ public class PredictionStats<T>
     /// </remarks>
     public T GetMetric(MetricType metricType)
     {
+        if (!IsApplicable)
+        {
+            throw new ArgumentException($"Metric {metricType} does not apply to this model. See SurvivalStats.", nameof(metricType));
+        }
+
         return metricType switch
         {
             MetricType.R2 => R2,
@@ -810,7 +866,7 @@ public class PredictionStats<T>
     /// </remarks>
     public bool HasMetric(MetricType metricType)
     {
-        return metricType switch
+        return IsApplicable && metricType switch
         {
             MetricType.R2 => true,
             MetricType.AdjustedR2 => true,

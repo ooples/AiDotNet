@@ -525,7 +525,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// This score is used by the optimization algorithm to determine which model parameters are better than others,
     /// guiding the learning process toward better solutions.</para>
     /// </remarks>
-    public IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; } = new RSquaredFitnessCalculator<T, TInput, TOutput>();
+    public IFitnessCalculator<T, TInput, TOutput> FitnessCalculator { get; set; } = new RSquaredFitnessCalculator<T, TInput, TOutput> { IsDefault = true };
 
     /// <summary>
     /// Gets or sets the model cache to store and retrieve previously evaluated models.
@@ -580,7 +580,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
             ModelStatsOptions = new ModelStatsOptions(),
             // Set up common components that exist in our codebase
             FitDetector = new CalibratedProbabilityFitDetector<T, TInput, TOutput>(),
-            FitnessCalculator = new RSquaredFitnessCalculator<T, TInput, TOutput>()
+            FitnessCalculator = new RSquaredFitnessCalculator<T, TInput, TOutput> { IsDefault = true }
         };
 
         // Apply optimizer-specific settings

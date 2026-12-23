@@ -30357,3 +30357,36 @@ AiDotNet.SurvivalAnalysis.LogNormalAFT<T>.LogNormalAFT(AiDotNet.Models.Options.L
 AiDotNet.SurvivalAnalysis.NelsonAalenEstimator<T>.NelsonAalenEstimator(AiDotNet.Models.Options.NelsonAalenEstimatorOptions? options = null) -> void
 AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RandomSurvivalForest(AiDotNet.Models.Options.RandomSurvivalForestOptions? options = null) -> void
 AiDotNet.SurvivalAnalysis.WeibullAFT<T>.WeibullAFT(AiDotNet.Models.Options.WeibullAFTOptions? options = null) -> void
+AiDotNet.Enums.MetricType.ConcordanceIndex = 99 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.MetricType.IntegratedBrierScore = 100 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.FitnessCalculatorType.ConcordanceIndex = 16 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.Enums.FitnessCalculatorType.IntegratedBrierScore = 17 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.ConcordanceIndexFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.ConcordanceIndexFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>.IntegratedBrierScoreFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.IntegratedBrierScoreFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.Statistics.SurvivalStats
+AiDotNet.Statistics.SurvivalStats.ConcordanceIndex.get -> double?
+AiDotNet.Statistics.SurvivalStats.IntegratedBrierScore.get -> double?
+AiDotNet.Models.DataSetStats<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.SurvivalStats.get -> AiDotNet.Statistics.SurvivalStats?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.ConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.IntegratedBrierScoreStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Statistics.ErrorStats<T>.IsApplicable.get -> bool
+AiDotNet.Statistics.PredictionStats<T>.IsApplicable.get -> bool
+AiDotNet.Enums.MetricType.UnoConcordanceIndex = 101 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.MetricType.TimeDependentAUC = 102 -> AiDotNet.Enums.MetricType
+AiDotNet.Enums.FitnessCalculatorType.UnoConcordanceIndex = 18 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.Enums.FitnessCalculatorType.TimeDependentAUC = 19 -> AiDotNet.Enums.FitnessCalculatorType
+AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>.UnoConcordanceIndexFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.UnoConcordanceIndexFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>
+AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>.TimeDependentAUCFitnessCalculator(AiDotNet.Enums.DataSetType dataSetType = AiDotNet.Enums.DataSetType.Validation) -> void
+override AiDotNet.FitnessCalculators.TimeDependentAUCFitnessCalculator<T, TInput, TOutput>.GetFitnessScore(AiDotNet.Models.DataSetStats<T, TInput, TOutput>! dataSet) -> T
+AiDotNet.Statistics.SurvivalStats.UnoConcordanceIndex.get -> double?
+AiDotNet.Statistics.SurvivalStats.TimeDependentAUC.get -> double?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.UnoConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
+AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.TimeDependentAUCStats.get -> AiDotNet.Statistics.BasicStats<T>?

@@ -291,6 +291,16 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     private const int ImportanceRows = 1000;
     private const int ImportanceShuffles = 5;
 
+    // The rows trained with separately supplied events. Readonly, so that saved files leave them out.
+    private readonly SuppliedRows _suppliedRows = new();
+
+    /// <summary>The last training's times and events when the events were not a column of x.</summary>
+    private sealed class SuppliedRows
+    {
+        public Vector<T>? Times;
+        public Vector<int>? Events;
+    }
+
     /// <summary>The training rows kept in memory to measure the feature importance on.</summary>
     private sealed class ImportanceSample
     {
@@ -818,6 +828,12 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
     {
         EnsureFitted();
 
+        var (comparable, concordant) = CountConcordantPairs(x, times, events);
+        return NumOps.FromDouble(comparable == 0 ? 0.5 : concordant / comparable);
+    }
+
+    private (double Comparable, double Concordant) CountConcordantPairs(Matrix<T> x, Vector<T> times, Vector<int> events)
+    {
         var riskScores = RiskScores(x);
         var engine = AiDotNetEngine.Current;
         int n = x.Rows;
@@ -826,9 +842,73 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         var hadEvent = engine.TensorGreaterThan(
             engine.TensorAbs(engine.TensorSlice(events.AsTensor().Cast<double>(), new[] { 0 }, new[] { n })), 0.0);
         var timesTensor = engine.TensorSlice(times.AsTensor().Cast<double>(), new[] { 0 }, new[] { n });
-        var (comparable, concordant) = CountPairs(
+        return CountPairs(
             hadEvent, hadEvent, timesTensor, riskScores.AsTensor().Cast<double>());
-        return NumOps.FromDouble(comparable == 0 ? 0.5 : concordant / comparable);
+    }
+
+    /// <summary>
+    /// Scores rows as they are passed to <see cref="Train"/>: with the event column, if the model was trained with one.
+    /// </summary>
+    internal SurvivalStats Score(Matrix<T> x, Vector<T> times)
+    {
+        if (!IsFitted)
+        {
+            return new SurvivalStats("The model has not been trained.");
+        }
+
+        if (x.Rows == 0 || x.Rows != times.Length || EventsOf(x, times) is not Vector<int> events)
+        {
+            return new SurvivalStats(
+                "It is not known which of these rows had the event: they have no event column with 0 and 1 in it, and they are " +
+                "not the rows the model was trained on.");
+        }
+
+        var covariates = ExtractCovariates(x);
+        return new SurvivalStats(metric => metric switch
+        {
+            MetricType.ConcordanceIndex => ConcordanceOf(covariates, times, events),
+            MetricType.IntegratedBrierScore => NumOps.ToDouble(CalculateIntegratedBrierScore(covariates, times, events)),
+            MetricType.UnoConcordanceIndex => NumOps.ToDouble(CalculateUnoConcordanceIndex(covariates, times, events)),
+            _ => NumOps.ToDouble(CalculateTimeDependentAUC(covariates, times, events)),
+        });
+    }
+
+    private double ConcordanceOf(Matrix<T> x, Vector<T> times, Vector<int> events)
+    {
+        var (comparable, concordant) = CountConcordantPairs(x, times, events);
+        return comparable > 0.0
+            ? concordant / comparable
+            : throw new InvalidOperationException(
+                "No two rows can be compared: that needs a row with the event, and another one followed for longer.");
+    }
+
+    /// <summary>
+    /// The events of rows as they are passed to <see cref="Train"/>, or null when they are not known.
+    /// </summary>
+    private Vector<int>? EventsOf(Matrix<T> x, Vector<T> times)
+    {
+        if (x.Columns == NumFeatures + 1 && _trainedEventColumn >= 0)
+        {
+            double[] column = AiDotNetEngine.Current
+                .TensorSlice(Tensor<T>.FromMatrix(x), new[] { 0, _trainedEventColumn }, new[] { x.Rows, 1 })
+                .Cast<double>().ToArray();
+            return column.All(value => value is 0.0 or 1.0) ? new Vector<int>(column.Select(value => (int)value).ToArray()) : null;
+        }
+
+        if (x.Columns != NumFeatures)
+        {
+            return null;
+        }
+
+        if (_trainedEventColumn < 0)
+        {
+            return new Vector<int>(Enumerable.Repeat(1, x.Rows).ToArray());
+        }
+
+        return _suppliedRows.Times is Vector<T> trained && _suppliedRows.Events is Vector<int> events
+            && trained.Length == times.Length && trained.ToArray().SequenceEqual(times.ToArray())
+            ? events
+            : null;
     }
 
     /// <summary>
@@ -1339,9 +1419,13 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IConfigu
         // covariates, and whether the event occurred is the thing being predicted, so a design matrix
         // is not something a caller can produce at predict time.
         var supplied = System.Threading.Interlocked.Exchange(ref _suppliedEvents, null);
+        _suppliedRows.Times = null;
+        _suppliedRows.Events = null;
         if (supplied is not null && supplied.Length == y.Length && x.Rows == y.Length)
         {
             FitSurvival(x, y, supplied);
+            _suppliedRows.Times = y;
+            _suppliedRows.Events = supplied;
             return;
         }
 

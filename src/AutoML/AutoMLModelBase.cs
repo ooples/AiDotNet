@@ -459,6 +459,15 @@ namespace AiDotNet.AutoML
             TOutput targets,
             TOutput predictions)
         {
+            if (SurvivalStats.TryScore(model, inputs, targets, predictions) is { } survivalSet)
+            {
+                return new ModelEvaluationData<T, TInput, TOutput>
+                {
+                    ValidationSet = survivalSet,
+                    ModelStats = ModelStats<T, TInput, TOutput>.Empty()
+                };
+            }
+
             var inputSize = InputHelper<T, TInput>.GetInputSize(inputs);
             var predictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
 
@@ -1091,6 +1100,14 @@ namespace AiDotNet.AutoML
             var validationStats = evaluationData.ValidationSet;
 
             var numOps = MathHelper.GetNumericOperations<T>();
+
+            if (validationStats.SurvivalStats is { } survival)
+            {
+                // The ordinary metrics do not apply to survival models, so the concordance index stands in for them.
+                return SurvivalStats.Has(_optimizationMetric)
+                    ? survival.Get(_optimizationMetric) ?? (_maximize ? double.NegativeInfinity : double.PositiveInfinity)
+                    : _maximize ? survival.ConcordanceIndex ?? double.NegativeInfinity : survival.Loss;
+            }
 
             if (evaluationData.ModelStats.HasMetric(_optimizationMetric))
             {

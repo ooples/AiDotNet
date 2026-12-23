@@ -71,6 +71,12 @@ public class DataSetStats<T, TInput, TOutput>
     public PredictionStats<T> PredictionStats { get; set; } = PredictionStats<T>.Empty();
 
     /// <summary>
+    /// Gets the scores of a survival model on these rows.
+    /// </summary>
+    /// <value>Null for other models.</value>
+    public SurvivalStats? SurvivalStats { get; internal set; }
+
+    /// <summary>
     /// Gets or sets uncertainty quantification diagnostics for the dataset.
     /// </summary>
     /// <remarks>

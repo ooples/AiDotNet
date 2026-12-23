@@ -139,7 +139,7 @@ public abstract class FitnessCalculatorBase<T, TInput, TOutput> : IPreferredData
 
         return dataSet == null
             ? throw new InvalidOperationException($"The {_dataSetType} dataset is not available in the provided ModelEvaluationData.")
-            : GetFitnessScore(dataSet);
+            : Score(dataSet);
     }
 
     /// <summary>
@@ -167,7 +167,35 @@ public abstract class FitnessCalculatorBase<T, TInput, TOutput> : IPreferredData
         if (dataSet == null)
             throw new ArgumentNullException(nameof(dataSet));
 
-        return GetFitnessScore(dataSet);
+        return Score(dataSet);
+    }
+
+    /// <summary>
+    /// Whether nobody chose this calculator. Survival models are then scored by the concordance index instead.
+    /// </summary>
+    internal bool IsDefault { get; set; }
+
+    /// <summary>
+    /// Whether the calculator works on survival models: its own scores, one that wraps another calculator, or a user's class.
+    /// </summary>
+    private protected virtual bool AppliesToSurvival => GetType().Assembly != typeof(SurvivalStats).Assembly;
+
+    private T Score(DataSetStats<T, TInput, TOutput> dataSet)
+    {
+        if (dataSet.SurvivalStats is not SurvivalStats survival || AppliesToSurvival)
+        {
+            return GetFitnessScore(dataSet);
+        }
+
+        if (!IsDefault)
+        {
+            throw new InvalidOperationException(
+                $"{GetType().Name.Split('`')[0]} does not apply to survival models: a predicted time can be infinite, and the " +
+                "true time of a censored row is unknown. Use ConcordanceIndexFitnessCalculator (the default), " +
+                "UnoConcordanceIndexFitnessCalculator, TimeDependentAUCFitnessCalculator or IntegratedBrierScoreFitnessCalculator.");
+        }
+
+        return _numOps.FromDouble(_isHigherScoreBetter ? survival.ConcordanceIndex ?? 0.0 : survival.Loss);
     }
 
     /// <summary>
