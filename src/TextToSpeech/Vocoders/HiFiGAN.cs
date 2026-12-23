@@ -142,20 +142,7 @@ public partial class HiFiGAN<T> : GanVocoderBase<T>
     /// <inheritdoc />
     protected override (Tensor<T> Mel, Tensor<T> Audio) RecordingPair(Tensor<T> audio, Random random)
     {
-        // Released MelDataset normalizes the complete recording before its sample crop and padding.
-        var flat = Flat(audio);
-        var samples = ConversionsHelper.ToDoubles<T>(flat.ToArray());
-        double peak = 0;
-        for (int i = 0; i < samples.Length; i++)
-        {
-            double value = samples[i];
-            if (double.IsNaN(value) || double.IsInfinity(value))
-                throw new ArgumentException("HiFi-GAN recording samples must be finite.", nameof(audio));
-            peak = Math.Max(peak, Math.Abs(value));
-        }
-        for (int i = 0; i < samples.Length; i++) samples[i] = peak > 0 ? samples[i] / peak * .95 : 0;
-        var normalized = new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
-        return base.RecordingPair(normalized, random);
+        return base.RecordingPair(PeakNormalized(audio), random);
     }
 
     /// <inheritdoc />
@@ -172,9 +159,10 @@ public partial class HiFiGAN<T> : GanVocoderBase<T>
     protected override Tensor<T> GeneratorLoss(Tensor<T> mel, Tensor<T> real, bool adversarial)
     {
         var generated = Flat(Generate(mel));
-        var fake = _discriminators!.Forward(generated);
+        // The real audio first, as the reference: spectral normalization advances its state on every pass.
         List<(Tensor<T> Score, List<Tensor<T>> Features)> realOut;
-        using (new NoGradScope<T>()) realOut = _discriminators.Forward(real);
+        using (new NoGradScope<T>()) realOut = _discriminators!.Forward(real);
+        var fake = _discriminators.Forward(generated);
         var adversarialTerm = Sum(fake.Select(f => LeastSquaresGenerator(f.Score)));
         var featureMatching = Sum(Enumerable.Range(0, fake.Count).Select(k => FeatureMatching(realOut[k].Features, fake[k].Features)));
         var lossMel = _lossMel ?? throw new InvalidOperationException("The mel loss transform has not been built.");
