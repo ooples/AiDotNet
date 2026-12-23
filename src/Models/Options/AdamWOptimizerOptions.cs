@@ -145,6 +145,20 @@ public class AdamWOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerO
     public double WeightDecay { get; set; } = 0.01;
 
     /// <summary>
+    /// Gets or sets whether biases and normalization scales and shifts are left out of the weight decay.
+    /// </summary>
+    /// <value>False to decay every parameter (default, as PyTorch's AdamW does), true to leave them out.</value>
+    /// <remarks>
+    /// <para>
+    /// Most published transformer recipes leave them out. In neural-network (tape) training they are the parameters of rank 1 or
+    /// less. A flat parameter vector (the non-network <c>Optimize</c> path) has no tensors to tell them apart, so all of it is
+    /// decayed there. True opts the optimizer out of fused compilation, for the same reason as <see cref="WeightDecayMask"/>.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when a recipe says "no weight decay on biases and normalization layers".</para>
+    /// </remarks>
+    public bool ExcludeBiasFromWeightDecay { get; set; }
+
+    /// <summary>
     /// Gets or sets a per-parameter multiplier applied to the decay term, or <c>null</c> to decay
     /// every parameter equally.
     /// </summary>

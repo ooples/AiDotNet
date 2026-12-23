@@ -157,6 +157,7 @@
     <Content Include="Audio\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\*.safetensors" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="VisionLanguage\ReferenceData\*.pth" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\metavoice_public_*.pt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\metavoice_invariant_*.pt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\xtts_wrapped_gpt_reference.pth" CopyToOutputDirectory="PreserveNewest" />

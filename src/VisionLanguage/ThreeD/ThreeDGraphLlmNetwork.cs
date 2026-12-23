@@ -55,6 +55,16 @@ internal sealed class ThreeDGraphLlmNetwork<T>
 
     public LlamaNetwork<T> Llm { get; }
 
+    /// <summary>Whether dropout is active.</summary>
+    public bool Training
+    {
+        set
+        {
+            Llm.Training = value;
+            _dropout?.SetTrainingMode(value);
+        }
+    }
+
     public List<LayerBase<T>> Projections { get; } = new();
 
     /// <summary>What training changes: the projections, the LoRA branches, the output head and the objects' tokens.</summary>
@@ -66,16 +76,16 @@ internal sealed class ThreeDGraphLlmNetwork<T>
     /// </summary>
     /// <param name="points">Point-cloud features <c>[objects, PointFeatureDim]</c>.</param>
     /// <param name="images">Image features <c>[objects, ImageFeatureDim]</c>.</param>
-    /// <param name="relations">Relation features <c>[objects, NumNeighbors, RelationFeatureDim]</c>.</param>
+    /// <param name="relations">Relation features <c>[objects, NumNeighbors, RelationFeatureDim]</c>; null without neighbors.</param>
     /// <param name="neighbors">Each object's neighbors, equally many for all.</param>
-    public Tensor<T> Tokens(Tensor<T> points, Tensor<T> images, Tensor<T> relations, int[][] neighbors)
+    public Tensor<T> Tokens(Tensor<T> points, Tensor<T> images, Tensor<T>? relations, int[][] neighbors)
     {
         int n = points.Shape[0], width = _options.DecoderDim, count = neighbors.Length == 0 ? 0 : neighbors[0].Length;
         Tensor<T> Column(Tensor<T> rows) => _engine.Reshape(rows, new[] { n, 1, width });
         var ids = new int[1, n];
         for (int i = 0; i < n; i++) ids[0, i] = _options.VocabSize + i;
         var parts = new List<Tensor<T>> { Column(Llm.Embed(ids)), Column(Project(_images, images)) };
-        if (count == 0) return Interleaved(parts, n, width);   // one object alone has no relations
+        if (count == 0 || relations is null) return Interleaved(parts, n, width);   // one object alone has no relations
 
         var self = Project(_points, points);
         for (int k = 0; k < count; k++)
@@ -122,15 +132,15 @@ internal sealed class ThreeDGraphLlmNetwork<T>
         Pair(_images, "object_img_proj", _options.ImageFeatureDim, 2);
         Pair(_relations, "edge_proj", _options.RelationFeatureDim, 4);
         _norm.Forward(new Tensor<T>(new[] { 1, _options.DecoderDim }));   // gives the layer its width
-        TorchParameters.LayerNorm(_engine, _norm, source, "edge_proj.3", _options.DecoderDim);
+        TorchParameters.LayerNorm(_engine, _norm, source, "edge_proj.3.weight", "edge_proj.3.bias");
     }
 
     /// <summary>PyTorch's defaults for the projections (uniform in ±1/√inputs, a unit LayerNorm) and Hugging Face's for the
     /// decoder, whose LoRA branches start without effect.</summary>
-    public void Initialize(Random random)
+    private static TorchTensorSource InitialProjections(Random random)
     {
         double bound = 0;
-        LoadProjections(TorchTensorSource.From((name, shape) =>
+        return TorchTensorSource.From((name, shape) =>
         {
             var values = new double[shape.Aggregate(1, (a, s) => a * s)];
             bool bias = name.EndsWith(".bias", StringComparison.Ordinal);
@@ -138,8 +148,29 @@ internal sealed class ThreeDGraphLlmNetwork<T>
             if (!bias) bound = 1.0 / Math.Sqrt(shape[1]);   // a bias follows its weight and shares its inputs
             for (int i = 0; i < values.Length; i++) values[i] = (2 * random.NextDouble() - 1) * bound;
             return values;
-        }));
-        Llm.InitializeLikeReference(random);
+        });
+    }
+
+    /// <summary>
+    /// Fills the network: the published language model where one is given, whose table and head get new rows for the objects'
+    /// tokens; over it a published 3DGraphLLM checkpoint; and the reference initialization for what neither holds.
+    /// </summary>
+    public void Load(TorchTensorSource? language, TorchTensorSource? checkpoint, Random random)
+    {
+        var initial = LlamaNetwork<T>.InitialWeights(random);
+        TorchTensorSource decoder = language is null ? initial
+            : new ResizedTokenSource(language, initial, _options.VocabSize, "model.embed_tokens.weight", "lm_head.weight");
+        if (checkpoint is null)
+        {
+            LoadProjections(InitialProjections(random));
+            Llm.LoadTorchWeights(decoder);
+            return;
+        }
+        // peft's names under the checkpoint's "model" entry.
+        var trained = checkpoint.WithNames(name => "model.llama_model.base_model.model."
+            + name.Replace(".lora_A.weight", ".lora_A.default.weight").Replace(".lora_B.weight", ".lora_B.default.weight"));
+        Llm.LoadTorchWeights(trained.Or(decoder));
+        LoadProjections(checkpoint.WithPrefix("model."));
     }
 
     /// <summary>

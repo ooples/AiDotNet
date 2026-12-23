@@ -24,7 +24,8 @@ namespace AiDotNet.VisionLanguage;
 /// <remarks><b>For Beginners:</b> Ask one question with <see cref="Answer"/>, or hold a conversation with
 /// <see cref="GetResponseAsync"/>, where messages can contain images.</remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T>, IVisualQuestionAnswerer<T>, IChatClient<T>
+public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T>, IVisualQuestionAnswerer<T>, IChatClient<T>,
+    ISampleObjectiveModel<T, VisualConversation<T>>
 {
     // The scored-out label of Hugging Face's losses.
     private const int Ignored = -100;
@@ -60,6 +61,23 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// images itself and adds the features with <c>prompt.Features</c>.
     /// </summary>
     private protected abstract void WritePrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns);
+
+    /// <summary>Writes a conversation to train on, its answers with <c>prompt.Answer</c>; as <see cref="WritePrompt"/> unless the
+    /// official training code writes it otherwise.</summary>
+    private protected virtual void WriteTrainingPrompt(VisualPrompt<T> prompt, IReadOnlyList<VisualChatTurn<T>> turns) => WritePrompt(prompt, turns);
+
+    /// <summary>What a training step reads of a sample, where the official code changes samples at random; the sample unless
+    /// overridden. Called once per step.</summary>
+    private protected virtual VisualConversation<T> DrawTrainingSample(VisualConversation<T> sample) => sample;
+
+    /// <summary>Called when the step that read <see cref="DrawTrainingSample"/>'s sample is over.</summary>
+    private protected virtual void EndTrainingSample()
+    {
+    }
+
+    /// <summary>Tokens the model adds after its tokenizer's vocabulary, in the order of their ids, which are the last ones the
+    /// decoder reads; none unless overridden.</summary>
+    private protected virtual IReadOnlyList<string> OwnTokens => Array.Empty<string>();
 
     /// <summary>The published generation settings.</summary>
     private protected abstract TextGenerationOptions PublishedGeneration { get; }
@@ -301,7 +319,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
     /// <summary>The tokenizer: the one from the options, or the published checkpoint's.</summary>
     private protected ITokenizer Tokenizer => _tokenizer ??= OpenTokenizer();
 
-    private bool HasTokenizer => ConfiguredTokenizer is not null || _savedTokenizer is not null || PretrainedSource is not null;
+    private protected bool HasTokenizer => ConfiguredTokenizer is not null || _savedTokenizer is not null || PretrainedSource is not null;
 
     /// <summary>Stores the tokenizer with the weights, so that the loaded model reads and writes text.</summary>
     protected override void SerializeNetworkSpecificData(BinaryWriter writer)
@@ -314,11 +332,12 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     private TokenizerState? TokenizerToSave()
     {
-        if ((_tokenizer ?? ConfiguredTokenizer) is { } tokenizer) return TokenizerState.Record(tokenizer);
+        // The model adds its own tokens again when it opens the stored tokenizer.
+        if ((_tokenizer ?? ConfiguredTokenizer) is { } tokenizer) return TokenizerState.Record(tokenizer is ExtendedTokenizer own ? own.Inner : tokenizer);
         if (_savedTokenizer is not null || PretrainedSource is null) return _savedTokenizer;
         try
         {
-            return TokenizerState.Record(Tokenizer);
+            return TokenizerState.Record(Tokenizer is ExtendedTokenizer extended ? extended.Inner : Tokenizer);
         }
         catch (FileNotFoundException)
         {
@@ -353,6 +372,8 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
             ?? _savedTokenizer?.ToTokenizer()
             ?? (PretrainedSource is { } source ? PretrainedFiles.OpenTokenizer(source) : null)
             ?? throw new InvalidOperationException($"{ModelId} needs a tokenizer for text: set Pretrained or Tokenizer in its options.");
+        if (OwnTokens is { Count: > 0 } own && tokenizer is not ExtendedTokenizer)
+            tokenizer = new ExtendedTokenizer(tokenizer, own, Decoder.Configuration.VocabSize - own.Count);
         if (tokenizer.VocabularySize > Decoder.Configuration.VocabSize)
             throw new InvalidOperationException(
                 $"The tokenizer has {tokenizer.VocabularySize} tokens, but the model reads {Decoder.Configuration.VocabSize}.");
@@ -364,6 +385,86 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
         !string.IsNullOrEmpty(token) && Tokenizer.Vocabulary.ContainsToken(token)
             ? Tokenizer.Vocabulary.GetTokenId(token)
             : throw new InvalidOperationException($"The tokenizer has no token '{token}', which {ModelId} needs.");
+
+    // ---- Training on conversations ----
+
+    /// <summary>One training step on a conversation: the cross-entropy of its answers' tokens, each with what ends it.</summary>
+    /// <param name="sample">Questions with their answers, and what is shown with them.</param>
+    /// <returns>The loss of the step.</returns>
+    public T Train(VisualConversation<T> sample)
+    {
+        ThrowIfDisposed();
+        var turns = TrainingTurns(sample ?? throw new ArgumentNullException(nameof(sample)));
+        try
+        {
+            turns = TrainingTurns(DrawTrainingSample(sample));
+            var input = turns.SelectMany(turn => turn.Images).FirstOrDefault() ?? new Tensor<T>(new[] { 1 });
+            return TrainWithCustomObjective(input, input, (_, _) => ConversationLoss(turns), TrainingOptimizer);
+        }
+        finally
+        {
+            EndTrainingSample();
+        }
+    }
+
+    /// <summary>The training loss of a conversation, without training.</summary>
+    /// <param name="sample">Questions with their answers, and what is shown with them.</param>
+    public T EvaluateTrainingObjective(VisualConversation<T> sample)
+    {
+        ThrowIfDisposed();
+        var turns = TrainingTurns(sample ?? throw new ArgumentNullException(nameof(sample)));
+        SetTrainingMode(false);
+        using var _ = new NoGradScope<T>();
+        return ConversationLoss(turns)[0];
+    }
+
+    private List<VisualChatTurn<T>> TrainingTurns(VisualConversation<T> sample)
+    {
+        if (IsOnnxMode) throw new NotSupportedException($"{ModelId} trains only in native mode.");
+        if (TextUnavailableReason is { } reason) throw new NotSupportedException(reason);
+        if (sample.Turns is null || sample.Turns.Count == 0)
+            throw new ArgumentException("A sample needs at least one question and answer.", nameof(sample));
+        return sample.Turns.SelectMany(turn =>
+        {
+            if (string.IsNullOrEmpty(turn.Answer)) throw new ArgumentException("Every question of a sample needs its answer.", nameof(sample));
+            var inputs = turn.Inputs ?? Array.Empty<Tensor<T>>();
+            foreach (var input in inputs) RequireInput(input, nameof(sample));
+            return new[]
+            {
+                new VisualChatTurn<T>(ChatRole.User, inputs.Select(input => new VisualChatPart<T>(null, input))
+                    .Append(new VisualChatPart<T>(turn.Question ?? string.Empty, null)).ToList()),
+                new VisualChatTurn<T>(ChatRole.Assistant, new[] { new VisualChatPart<T>(turn.Answer, null) }),
+            };
+        }).ToList();
+    }
+
+    private Tensor<T> ConversationLoss(IReadOnlyList<VisualChatTurn<T>> turns)
+    {
+        var prompt = new VisualPrompt<T>(Tokenizer, Decoder.Configuration.Hidden);
+        WriteTrainingPrompt(prompt, turns);
+        var scored = prompt.Scored;
+        // As the official code, a conversation longer than the context is cut there.
+        int length = Math.Min(scored.Length, ContextLength + 1);
+        while (length > 0 && !scored[length - 1]) length--;
+        if (length < 2 || scored[0])
+            throw new ArgumentException($"Nothing of the answers is left within the context of {ContextLength} tokens.");
+        var embeddings = Engine.TensorNarrow(prompt.Embed(Decoder, Engine), 1, 0, length - 1);
+        var logits = Decoder.Forward(embeddings, attentionMask: null, positionIds: null, cache: null, lastLogitsOnly: false,
+            axisPositions: CutAxes(prompt.Positions().Axes, length - 1)).Logits ?? throw new InvalidOperationException("The decoder has no language-model head.");
+        var targets = Enumerable.Range(1, length - 1).Where(i => scored[i]).ToArray();
+        var rows = Engine.TensorIndexSelect(Engine.Reshape(logits, new[] { length - 1, logits.Shape[2] }),
+            new Tensor<int>(targets.Select(i => i - 1).ToArray(), new[] { targets.Length }), 0);
+        return TokenCrossEntropy(rows, targets.Select(i => prompt.AllIds[i]).ToArray());
+    }
+
+    private static int[,,]? CutAxes(int[,,]? axes, int length)
+    {
+        if (axes is null) return null;
+        var cut = new int[3, 1, length];
+        for (int axis = 0; axis < 3; axis++)
+            for (int i = 0; i < length; i++) cut[axis, 0, i] = axes[axis, 0, i];
+        return cut;
+    }
 
     // ---- Running and training on images ----
 
@@ -431,7 +532,7 @@ public abstract partial class VisualChatModelBase<T> : VisionLanguageModelBase<T
 
     private Tensor<T> AnswerLoss(Tensor<T> images, Tensor<T> expected)
     {
-        int batch = images.Rank == 4 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
+        int batch = images.Rank == InputRank + 1 ? images.Shape[0] : 1, vocabulary = Decoder.Configuration.VocabSize;
         if (expected.Rank == 2 && expected.Shape[0] == batch && expected.Shape[1] == vocabulary)
             return SoftTargetCrossEntropy(FirstTokenLogits(images), expected, 1.0 / batch);
         if (expected.Rank > 2 || expected.Length == 0 || expected.Length % batch != 0 || (expected.Rank == 2 && expected.Shape[0] != batch))

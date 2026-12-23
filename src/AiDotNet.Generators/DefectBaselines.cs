@@ -1616,7 +1616,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.ThreeD.GPT4Point<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.LEOVL<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>",
-            "global::AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>",
             "global::AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>",
             "global::AiDotNet.VisionLanguage.Unified.Chameleon<T>",
             "global::AiDotNet.VisionLanguage.Unified.Janus<T>",

@@ -59,6 +59,10 @@ internal sealed record LlamaConfiguration
     /// states another head reads (CosyVoice 2's Qwen2 reads text through the table and speaks through its own head).</summary>
     public bool IncludeHead { get; init; } = true;
 
+    /// <summary>The first token embeddings that training leaves out of the gradient, for a model that trains only the tokens it
+    /// added after them; 0 for none.</summary>
+    public int FrozenEmbeddings { get; init; }
+
     /// <summary>LoRA rank on the <see cref="LoraTargets"/> projections (Hu et al. 2022); 0 for none.</summary>
     public int LoraRank { get; init; }
 
@@ -417,7 +421,20 @@ internal sealed class LlamaNetwork<T>
             }
         var embeddings = Embeddings ?? throw new InvalidOperationException("This decoder has no token table; pass input embeddings to Forward.");
         var table = _engine.Reshape(Value(embeddings), new[] { c.VocabSize, c.Hidden });
-        return _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { b, l, c.Hidden });
+        var rows = _engine.TensorIndexSelect(table, index, 0);
+        if (c.FrozenEmbeddings > 0) rows = WithoutFrozen(rows, ids);
+        return _engine.Reshape(rows, new[] { b, l, c.Hidden });
+    }
+
+    // The rows of frozen tokens cut from the tape.
+    private Tensor<T> WithoutFrozen(Tensor<T> rows, int[,] ids)
+    {
+        var trained = ids.Cast<int>().Select(id => id >= Configuration.FrozenEmbeddings ? 1 : 0).ToArray();
+        if (Array.IndexOf(trained, 0) < 0) return rows;
+        var fixedRows = _engine.StopGradient(rows);
+        if (Array.IndexOf(trained, 1) < 0) return fixedRows;
+        var mask = new Tensor<int>(trained, new[] { trained.Length, 1 }).Cast<T>();
+        return _engine.TensorAdd(fixedRows, _engine.TensorMultiply(_engine.TensorSubtract(rows, fixedRows), _engine.TensorBroadcastTo(mask, rows.Shape.ToArray())));
     }
 
     /// <summary>RMSNorm: <c>w · x / sqrt(mean(x²) + ε)</c> over the last axis.</summary>
@@ -755,11 +772,14 @@ internal sealed class LlamaNetwork<T>
     /// <summary>The reference initialization (Hugging Face <c>LlamaPreTrainedModel._init_weights</c>): linear weights and
     /// embeddings N(0, 0.02²), RMSNorm weights 1; and peft's for LoRA: A uniform in ±1/√Hidden (Kaiming with a = √5), B
     /// zero, so a new adapter leaves the model unchanged.</summary>
-    public void InitializeLikeReference(Random random)
+    public void InitializeLikeReference(Random random) => LoadTorchWeights(InitialWeights(random));
+
+    /// <summary>The weights <see cref="InitializeLikeReference"/> loads.</summary>
+    internal static AiDotNet.ModelLoading.TorchTensorSource InitialWeights(Random random)
     {
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         // Generated run by run straight into the layers, in the order the reference draws them.
-        LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.Generated((name, shape, offset, values) =>
+        return AiDotNet.ModelLoading.TorchTensorSource.Generated((name, shape, offset, values) =>
         {
             // lora_B and the projections' biases start at zero.
             if (name.EndsWith("lora_B.weight", StringComparison.Ordinal) || name.EndsWith(".bias", StringComparison.Ordinal))
@@ -775,6 +795,6 @@ internal sealed class LlamaNetwork<T>
             }
             bool norm = name.EndsWith("layernorm.weight", StringComparison.Ordinal) || name.EndsWith("norm.weight", StringComparison.Ordinal);
             for (int i = 0; i < values.Length; i++) values[i] = norm ? 1.0 : 0.02 * Normal();
-        }));
+        });
     }
 }

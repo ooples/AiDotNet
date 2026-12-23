@@ -184,7 +184,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.InstructionTuned.SmolVLM`1"] = 29,
         ["AiDotNet.VisionLanguage.Document.Surya`1"] = 30,
         ["AiDotNet.VisionLanguage.Document.TextMonkey`1"] = 30,
-        ["AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM`1"] = 30,
         ["AiDotNet.VisionLanguage.ThreeD.ThreeDLLM`1"] = 30,
         ["AiDotNet.VisionLanguage.Robotics.ThreeDVLA`1"] = 30,
         ["AiDotNet.VisionLanguage.Unified.Transfusion`1"] = 31,
