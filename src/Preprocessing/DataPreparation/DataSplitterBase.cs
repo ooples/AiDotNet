@@ -22,8 +22,16 @@ namespace AiDotNet.Preprocessing.DataPreparation;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type for calculations (e.g., float, double).</typeparam>
-public abstract class DataSplitterBase<T> : IDataSplitter<T>
+public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Numeric operations for generic type T.
     /// </summary>
@@ -48,12 +56,12 @@ public abstract class DataSplitterBase<T> : IDataSplitter<T>
     /// Initializes a new instance of the DataSplitterBase class.
     /// </summary>
     /// <param name="shuffle">Whether to shuffle data before splitting. Default is true for random splits.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42 (a common convention).</param>
-    protected DataSplitterBase(bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, kept in <see cref="UsedSeed"/>.</param>
+    protected DataSplitterBase(bool shuffle = true, int? randomSeed = null)
     {
         _shuffle = shuffle;
-        _randomSeed = randomSeed;
-        _random = RandomHelper.CreateSeededRandom(randomSeed);
+        _random = AiDotNet.Helpers.FitSeed.Start(randomSeed, out _randomSeed);
+        UsedSeed = shuffle ? _randomSeed : null;
     }
 
     /// <inheritdoc/>

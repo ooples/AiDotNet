@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -76,6 +82,16 @@ public class FoldChangeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         int n = data.Rows;
         int p = data.Columns;
 
+        if (n > 0 && p > 0 &&
+            Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            FitDirectCpu(data, target, n, p);
+            return;
+        }
+
         var engine = Engine;
         var X = Tensor<T>.FromMatrix(data);
 
@@ -127,6 +143,165 @@ public class FoldChangeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         IsFitted = true;
     }
 
+    private void FitDirectCpu(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        ref double dData = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+        ref float fData = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+        ref double dTarget = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+        ref float fTarget = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+
+        double[] sum0 = ArrayPool<double>.Shared.Rent(p);
+        double[] sum1 = ArrayPool<double>.Shared.Rent(p);
+        double[] fc = ArrayPool<double>.Shared.Rent(p);
+        double[] log2Fc = ArrayPool<double>.Shared.Rent(p);
+        double[] rankKey = ArrayPool<double>.Shared.Rent(p);
+        int[] order = ArrayPool<int>.Shared.Rent(p);
+
+        try
+        {
+            Array.Clear(sum0, 0, p);
+            Array.Clear(sum1, 0, p);
+            int count0 = 0;
+            int count1 = 0;
+
+            for (int i = 0; i < n; i++)
+            {
+                double tv = isDouble ? Unsafe.Add(ref dTarget, i) : Unsafe.Add(ref fTarget, i);
+                bool isClass1 = !(tv < 0.5);
+                int rowOff = i * p;
+                if (isClass1)
+                {
+                    count1++;
+                    if (isDouble)
+                    {
+                        for (int j = 0; j < p; j++)
+                            sum1[j] += Unsafe.Add(ref dData, rowOff + j);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                            sum1[j] += Unsafe.Add(ref fData, rowOff + j);
+                    }
+                }
+                else
+                {
+                    count0++;
+                    if (isDouble)
+                    {
+                        for (int j = 0; j < p; j++)
+                            sum0[j] += Unsafe.Add(ref dData, rowOff + j);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                            sum0[j] += Unsafe.Add(ref fData, rowOff + j);
+                    }
+                }
+            }
+
+            if (count0 == 0 || count1 == 0)
+                throw new ArgumentException("Both classes must have at least one sample.");
+
+            double inv0 = 1.0 / count0;
+            double inv1 = 1.0 / count1;
+            double invLn2 = 1.0 / Math.Log(2.0);
+            int candidateCount = 0;
+
+            for (int j = 0; j < p; j++)
+            {
+                double m0 = sum0[j] * inv0;
+                double m1 = sum1[j] * inv1;
+                if (m0 < 1e-10) m0 = 1e-10;
+                if (m1 < 1e-10) m1 = 1e-10;
+
+                if (!(m1 < m0))
+                {
+                    double ratio = m1 / m0;
+                    fc[j] = ratio;
+                    log2Fc[j] = Math.Log(ratio) * invLn2;
+                }
+                else
+                {
+                    double ratio = m0 / m1;
+                    fc[j] = ratio;
+                    log2Fc[j] = -(Math.Log(ratio) * invLn2);
+                }
+
+                if (fc[j] >= _minFoldChange)
+                    candidateCount++;
+            }
+
+            var fcVec = new Vector<T>(p);
+            var log2Vec = new Vector<T>(p);
+            var fcSpan = fcVec.AsWritableSpan();
+            var log2Span = log2Vec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double dFc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(fcSpan));
+                ref double dLog = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(log2Span));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref dFc, j) = fc[j];
+                    Unsafe.Add(ref dLog, j) = log2Fc[j];
+                }
+            }
+            else
+            {
+                ref float fFc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(fcSpan));
+                ref float fLog = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(log2Span));
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref fFc, j) = (float)fc[j];
+                    Unsafe.Add(ref fLog, j) = (float)log2Fc[j];
+                }
+            }
+            _foldChanges = fcVec;
+            _log2FoldChanges = log2Vec;
+
+            int numToSelect = Math.Min(_nFeaturesToSelect, p);
+            if (candidateCount >= _nFeaturesToSelect)
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    rankKey[j] = fc[j] >= _minFoldChange ? Math.Abs(log2Fc[j]) : -1.0;
+                }
+            }
+            else
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    order[j] = j;
+                    rankKey[j] = fc[j];
+                }
+            }
+
+            Array.Sort(order, 0, p, Comparer<int>.Create((aIdx, bIdx) =>
+            {
+                int cmp = rankKey[bIdx].CompareTo(rankKey[aIdx]);
+                return cmp != 0 ? cmp : aIdx.CompareTo(bIdx);
+            }));
+
+            var selected = new int[numToSelect];
+            Array.Copy(order, 0, selected, 0, numToSelect);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(sum0);
+            ArrayPool<double>.Shared.Return(sum1);
+            ArrayPool<double>.Shared.Return(fc);
+            ArrayPool<double>.Shared.Return(log2Fc);
+            ArrayPool<double>.Shared.Return(rankKey);
+            ArrayPool<int>.Shared.Return(order);
+        }
+    }
+
     /// <summary>The column means ([p]) of the rows of <paramref name="x"/> ([n, p]) in a 0/1 class mask ([n]).</summary>
     private static Tensor<TC> ClassMean<TC>(Tensor<TC> x, Tensor<TC> classMask, int classCount)
     {
@@ -150,6 +325,50 @@ public class FoldChangeSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("FoldChangeSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive &&
+            GradientTape<T>.Current is null &&
+            (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    int sRow = i * p;
+                    int dRow = i * k;
+                    for (int c = 0; c < k; c++)
+                        Unsafe.Add(ref dst, dRow + c) = Unsafe.Add(ref src, sRow + _selectedIndices[c]);
+                }
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }

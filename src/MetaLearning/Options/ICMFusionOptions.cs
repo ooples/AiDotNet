@@ -42,7 +42,13 @@ public class ICMFusionOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOp
     public int CheckpointFrequency { get; set; } = 500;
     /// <summary>Whether to use the first-order approximation of the meta-gradient. Default: true.</summary>
     public bool UseFirstOrder { get; set; } = true;
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the support-set gradient steps (the outer objective is the adapter's reconstruction loss plus
+    /// the weighted KL term, not this loss); null picks it from what the meta-model outputs: categorical cross-entropy
+    /// for class probabilities (a softmax output layer, or categorical cross-entropy as the model's default loss),
+    /// binary cross-entropy for a single probability or score, and softmax cross-entropy on raw scores otherwise. Set
+    /// it when the model outputs probabilities without a softmax layer or a probability default loss.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
     /// Must stay null: this algorithm's meta-update is part of the method rather than a plain gradient step, so a

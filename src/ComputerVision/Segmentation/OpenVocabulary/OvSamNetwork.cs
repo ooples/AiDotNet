@@ -158,7 +158,12 @@ internal sealed class OvSamImageEncoder<T> : SamImageEncoder<T>
     /// weights. Nothing trainable lies upstream of it.</remarks>
     public List<Tensor<T>> ClipFeatures(Tensor<T> x)
     {
-        foreach (var unit in ClipConvUnits()) unit.Norm.SetTrainingMode(false);
+        foreach (var unit in ClipConvUnits())
+        {
+            unit.Norm.SetTrainingMode(false);
+            unit.Norm.KeepsRunningStatistics = true;
+        }
+
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             foreach (var conv in Stem) x = Engine.ReLU(conv.Forward(x));

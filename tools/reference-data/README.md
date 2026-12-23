@@ -42,6 +42,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `vocos_encodec_reference.py` | `TextToSpeech/ReferenceData/vocos_encodec_reference.json` | the vocos package's `VocosBackbone` and `ISTFTHead` (VALL-E 2's decoder) |
 | `t5_tokenizer_reference.py` | `Tokenization/ReferenceData/t5_tokenizer_reference.json` | sentencepiece with google-t5/t5-base's `spiece.model` (MusicGen's T5 tokenizer) |
 | `dadapt_adam_reference.py` | `UnitTests/Optimizers/ReferenceData/dadapt_adam_reference.json` | audiocraft's `DAdaptAdam` (needs `--audiocraft`, a checkout of facebookresearch/audiocraft) |
+| `meter_reference.py` | `UnitTests/VisionLanguage/ReferenceData/meter_reference.json` | the authors' METER modules at f4f0934 (`clip_model.py`, `bert_model.py`, `heads.py`; needs `--meter`, a checkout of zdou0830/METER) |
 | `musicgen_reference.py` | `Audio/ReferenceData/musicgen_reference.json` | audiocraft's `LMModel` with the delay pattern, and a tiny Hugging Face T5 encoder (needs `--audiocraft`) |
 | `xvector_reference.py` | `TextToSpeech/ReferenceData/pyannote_xvector_reference.json` | pyannote.audio `XVectorSincNet` |
 | `espeak_g2p_reference.py` | `TextToSpeech/ReferenceData/espeak_arctic_phonemes.json` | espeak-ng through `phonemizer` (the front end Pheme was trained with) |
@@ -157,6 +158,7 @@ class-embedding table.
 | `pidnet_vmamba_reference.py` | `ComputerVision/ReferenceData/pidnet_vmamba_reference.json` | XuJiacong/PIDNet@4c158cf2 `models/pidnet.py`; MzeroMiko/VMamba@2ed52ead `Backbone_VSSM` with its pure-PyTorch cross and selective scans; mmsegmentation@b040e147 `UPerHead` / `FCNHead` on a re-implemented `BaseDecodeHead` and `ConvModule` |
 | `open_vocab_reference.py` | `ComputerVision/ReferenceData/open_vocab_reference.json` | MendelXu/SAN@e19262d1, KU-CVLAB/CAT-Seg@6d3a188a, xb534/SED@db20d93c, hustvl/MaskAdapter@c0516d8a, open_clip v2.16.0@37b729bc |
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
+| `davit_reference.py` | `ComputerVision/ReferenceData/davit_reference.json` | microsoft/X-Decoder@165f8a63 (v2.0) `davit.py` with `davitd3_unicl_lang.yaml`; detectron2 shimmed |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
 
 ```
