@@ -31623,8 +31623,6 @@ AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.get -> int
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.get -> double?
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.set -> void
-AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.get -> int?
-AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.set -> void
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
 AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.set -> void
 *REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.HodrickPrescottDecomposition<T>.HodrickPrescottDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, double lambda = 1600, AiDotNet.Interfaces.IMatrixDecomposition<T>? decomposition = null, AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.HodrickPrescottAlgorithmType.MatrixMethod) -> void

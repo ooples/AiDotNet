@@ -60,7 +60,13 @@ public class EMDDecomposition<T> : TimeSeriesDecompositionBase<T>
 
     // The other series of the multivariate variant belong to the times of the configured series.
     internal override ITimeSeriesDecomposition<T>? OnSeries(Vector<T> series)
-        => _options.MultivariateSeries is null || _options.MultivariateSeries.Rows == series.Length ? new EMDDecomposition<T>(series, _options) : null;
+    {
+        if (_options.MultivariateSeries is { } channels && channels.Rows != series.Length)
+        {
+            throw new ArgumentException("Multivariate EMD needs one row of channels for every observation.", nameof(series));
+        }
+        return new EMDDecomposition<T>(series, _options);
+    }
 
     /// <summary>
     /// Gets the oscillations found in the series, the fastest first.

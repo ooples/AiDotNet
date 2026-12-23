@@ -8,6 +8,7 @@ using AiDotNet.Enums;
 using AiDotNet.Enums.AlgorithmTypes;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
@@ -17,6 +18,57 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class ClassicalDecompositionReferenceTests
 {
+    [Fact]
+    public void Extreme_moving_average_settings_are_bounded_before_arithmetic()
+    {
+        var values = Enumerable.Range(1, 24).Select(i => (double)i).ToArray();
+        var y = new Vector<double>(values);
+        var fit = new AdditiveDecomposition<double>(y, new AdditiveDecompositionOptions<double> { ExtrapolateTrend = int.MaxValue });
+        var trend = fit.GetComponentAsVector(DecompositionComponentType.Trend);
+        for (int i = 0; i < values.Length; i++) Assert.Equal(values[i], trend[i], 11);
+        const int largePeriod = 1 << 30;
+        Assert.Throws<ArgumentException>(() => new AdditiveDecomposition<double>(y,
+            new AdditiveDecompositionOptions<double> { SeasonalPeriod = largePeriod }));
+        Assert.Throws<ArgumentException>(() => new MultiplicativeDecomposition<double>(y,
+            new MultiplicativeDecompositionOptions<double> { SeasonalPeriod = largePeriod }));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Nonfinite_filter_weights_are_rejected(double weight)
+    {
+        var y = new Vector<double>(Enumerable.Repeat(1.0, 24).ToArray());
+        var filter = new Vector<double>(new[] { weight });
+        Assert.Throws<ArgumentException>(() => new AdditiveDecomposition<double>(y, new AdditiveDecompositionOptions<double> { Filter = filter }));
+        Assert.Throws<ArgumentException>(() => new MultiplicativeDecomposition<double>(y, new MultiplicativeDecompositionOptions<double> { Filter = filter }));
+    }
+
+    [Fact]
+    public void Calendar_conversion_does_not_round_the_last_tick_up_to_tomorrow()
+    {
+        var date = new DateTime(2020, 1, 2).AddTicks(-1);
+        Assert.Equal(date.Date, CalendarAdjustment.FromMilliseconds(CalendarAdjustment.ToMilliseconds(date)).Date);
+    }
+
+    [Theory]
+    [InlineData(STLAlgorithmType.Standard)]
+    [InlineData(STLAlgorithmType.Robust)]
+    public void Nonseasonal_STL_reports_one_inner_pass_and_rejects_prediction_after_a_failed_refit(STLAlgorithmType algorithm)
+    {
+        var model = new STLDecomposition<double>(new STLDecompositionOptions<double>
+            { SeasonalPeriod = 0, InnerLoopPasses = 4, AlgorithmType = algorithm });
+        var x = new Matrix<double>(24, 1);
+        var y = new Vector<double>(Enumerable.Range(1, 24).Select(i => (double)i).ToArray());
+        model.Train(x, y);
+        Assert.Equal(1, model.GetModelMetadata().AdditionalInfo["InnerLoopPasses"]);
+        y[4] = double.NaN;
+        Assert.Throws<ArgumentException>(() => model.Train(x, y));
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+        Assert.Throws<InvalidOperationException>(() => model.PredictSingle(new Vector<double>(1)));
+    }
+
     private static readonly Lazy<JsonElement> Cases = new(() => JsonDocument.Parse(File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "IntegrationTests", "DecompositionMethods", "ReferenceData", "timeseries_decompositions.json")))
         .RootElement.GetProperty("cases"));

@@ -95,6 +95,9 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     // statsmodels: 2 inner and 15 outer passes for a robust fit, 5 and 0 otherwise.
     // ---------------------------------------------------------------------------------------------------------
 
+    private int ResolvedInnerPasses(bool robust)
+        => _stlOptions.SeasonalPeriod < 2 ? 1 : _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5);
+
     private void RunCleveland(Vector<T> series, bool robust)
     {
         int robustPasses = _stlOptions.RobustIterations ?? (robust ? 15 : 0);
@@ -108,7 +111,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         int isdeg = _stlOptions.SeasonalDegree, itdeg = _stlOptions.TrendDegree;
         int nsjump = _stlOptions.SeasonalJump, ntjump = _stlOptions.TrendJump;
         // Without a seasonal component every further inner pass would refit the same trend to the same values.
-        int inner = !hasSeason ? 1 : _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5);
+        int inner = ResolvedInnerPasses(robust);
         var cancellation = TrainingCancellationToken;
 
         var trend = new double[n];
@@ -516,7 +519,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (_trend == null || _seasonal == null || _trend.Length == 0)
+        if (!IsTrained || _trend == null || _seasonal == null || _trend.Length == 0)
             throw new InvalidOperationException("Model has not been trained.");
 
         if (input is null)
@@ -613,7 +616,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     private int _outliersReplaced;
 
     // What the series is divided by at a position counted from the start of training: one without a calendar adjustment.
-    private double CalendarFactorAt(int position)
+    internal double CalendarFactorAt(int position)
     {
         if (_rowDates.Length == 0) return 1.0;
         DateTime date = position < _rowDates.Length
@@ -1024,7 +1027,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
                 { "SeasonalLoessWindow", seasonalWindow },
                 { "TrendLoessWindow", trendWindow },
                 { "LowPassFilterWindowSize", lowPassWindow },
-                { "InnerLoopPasses", _stlOptions.InnerLoopPasses ?? (robust ? 2 : 5) },
+                { "InnerLoopPasses", ResolvedInnerPasses(robust) },
                 { "RobustIterations", _stlOptions.RobustIterations ?? (robust ? 15 : 0) },
                 { "DayOfWeekFactors", (double[])_dayOfWeekFactors.Clone() },
                 { "MonthOfYearFactors", (double[])_monthOfYearFactors.Clone() },
@@ -1163,12 +1166,13 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// </remarks>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        IsTrained = false;
         CheckOptions();
 
         // Validate that we have enough data for the seasonal period
-        if (y.Length < _stlOptions.SeasonalPeriod * 2)
+        if (_stlOptions.SeasonalPeriod > y.Length / 2)
         {
-            throw new ArgumentException($"Time series is too short for the specified seasonal period. Need at least {_stlOptions.SeasonalPeriod * 2} observations for seasonal period {_stlOptions.SeasonalPeriod}, but got {y.Length}.", nameof(y));
+            throw new ArgumentException($"Time series is too short for the specified seasonal period. Need at least {2L * _stlOptions.SeasonalPeriod} observations for seasonal period {_stlOptions.SeasonalPeriod}, but got {y.Length}.", nameof(y));
         }
 
         int n = y.Length;

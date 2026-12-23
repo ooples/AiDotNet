@@ -34,7 +34,6 @@ public class EMDDecompositionOptions<T> : ModelOptions
         TotalPowerThreshold = other.TotalPowerThreshold;
         EnsembleSize = other.EnsembleSize;
         NoiseWidth = other.NoiseWidth;
-        Seed = other.Seed;
         MultivariateSeries = other.MultivariateSeries?.Clone();
     }
 
@@ -145,15 +144,6 @@ public class EMDDecompositionOptions<T> : ModelOptions
     /// <para><b>For Beginners:</b> The noise helps to keep fast and slow oscillations apart. Too much of it hides weak ones.</para>
     /// </remarks>
     public double? NoiseWidth { get; set; }
-
-    /// <summary>
-    /// Gets or sets the seed of the noise.
-    /// </summary>
-    /// <value>The default, null, gives different noise each time.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Set any number to get the same result again.</para>
-    /// </remarks>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets the other series for the multivariate variant.

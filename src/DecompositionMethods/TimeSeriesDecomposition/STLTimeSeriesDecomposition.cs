@@ -30,6 +30,10 @@ namespace AiDotNet.DecompositionMethods.TimeSeriesDecomposition;
 public class STLTimeSeriesDecomposition<T> : TimeSeriesDecompositionBase<T>
 {
     private readonly STLDecompositionOptions<T> _options;
+    private STLDecomposition<T>? _calendarFit;
+
+    internal override double ToObservedScale(int position, double value)
+        => value * (_calendarFit?.CalendarFactorAt(position) ?? 1.0);
 
     /// <summary>
     /// Initializes a new instance of the STL time series decomposition algorithm.
@@ -59,6 +63,8 @@ public class STLTimeSeriesDecomposition<T> : TimeSeriesDecompositionBase<T>
         var stlDecomposition = new STLDecomposition<T>(_options);
         stlDecomposition.Train(new Matrix<T>(TimeSeries.Length, 1), TimeSeries);
 
+        if (_options.AdjustForDayOfWeek || _options.AdjustForMonthOfYear || _options.AdjustForHolidays)
+            _calendarFit = stlDecomposition;
         Vector<T> trend = stlDecomposition.GetTrend();
         Vector<T> seasonal = stlDecomposition.GetSeasonal();
         Vector<T> residual = stlDecomposition.GetResidual();

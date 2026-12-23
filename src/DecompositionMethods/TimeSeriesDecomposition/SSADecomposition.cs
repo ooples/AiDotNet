@@ -137,7 +137,8 @@ public class SSADecomposition<T> : TimeSeriesDecompositionBase<T>
 
     private Spectrum Analyse(double[] series, int window)
     {
-        int columns = series.Length - window + 1, all = Math.Min(window, columns);
+        int columns = series.Length - window + 1;
+        int all = _options.Algorithm == SSAAlgorithmType.Toeplitz ? window : Math.Min(window, columns);
         int kept = _options.NumberOfComponents ?? Math.Min(50, all);
         if (kept > all)
         {
@@ -166,10 +167,14 @@ public class SSADecomposition<T> : TimeSeriesDecompositionBase<T>
 
         // For white noise the squared strengths behave like independent exponential values. Their median gives the scale, and
         // the largest of m exceeds scale * ln(m / 0.01) in 1 of 100 series. Rounding sets the floor for a series without noise.
-        double[] squares = values.Take(all).Select(s => s * s).OrderBy(s => s).ToArray();
-        double median = 0.5 * (squares[(all - 1) / 2] + squares[all / 2]);
-        double noise = Math.Sqrt(median / Math.Log(2.0) * Math.Log(100.0 * all));
-        noise = Math.Max(noise, values[0] * 1e-12 * Math.Max(window, columns));
+        // With just two strengths the median includes the leading signal, so only use the rounding floor.
+        double noise = values[0] * 1e-12 * Math.Max(window, columns);
+        if (all > 2)
+        {
+            double[] squares = values.Take(all).Select(s => s * s).OrderBy(s => s).ToArray();
+            double median = 0.5 * (squares[(all - 1) / 2] + squares[all / 2]);
+            noise = Math.Max(noise, Math.Sqrt(median / Math.Log(2.0) * Math.Log(100.0 * all)));
+        }
         return new Spectrum(values.Take(kept).ToArray(), patterns.Take(kept).ToArray(), courses.Take(kept).ToArray(), noise);
     }
 

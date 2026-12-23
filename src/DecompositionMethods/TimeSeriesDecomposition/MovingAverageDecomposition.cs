@@ -16,7 +16,7 @@ internal static class MovingAverageDecomposition
         double[] trend = Filter(y, filter ?? SeasonalAverage(period), twoSided);
         if (extrapolateTrend > 0)
         {
-            Extrapolate(trend, extrapolateTrend + 1);
+            Extrapolate(trend, Math.Min(extrapolateTrend, n - 1) + 1);
         }
 
         var sums = new double[period];
@@ -70,6 +70,8 @@ internal static class MovingAverageDecomposition
     private static double[] Filter(double[] y, double[] weights, bool twoSided)
     {
         int n = y.Length, length = weights.Length;
+        if (Array.Exists(weights, weight => double.IsNaN(weight) || double.IsInfinity(weight)))
+            throw new ArgumentException("The trend filter must contain only finite weights.", nameof(weights));
         if (length > n)
         {
             throw new ArgumentException($"The trend filter has {length} weights, but the series only {n} values.");
@@ -100,7 +102,7 @@ internal static class MovingAverageDecomposition
     {
         int front = Array.FindIndex(trend, value => !double.IsNaN(value));
         int back = Array.FindLastIndex(trend, value => !double.IsNaN(value));
-        (double slope, double level) = Line(trend, front, Math.Min(front + points, back));
+        (double slope, double level) = Line(trend, front, front + Math.Min(points, back - front));
         for (int t = 0; t < front; t++) trend[t] = level + slope * (t - front);
         int start = Math.Max(front, back - points);
         (slope, level) = Line(trend, start, back);

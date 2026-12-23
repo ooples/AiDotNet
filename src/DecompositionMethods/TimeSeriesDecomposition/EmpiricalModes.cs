@@ -46,7 +46,8 @@ internal sealed class EmpiricalModes
     public (List<double[]> Modes, double[] Remainder) Ensemble(double[] series, double[][] noise, int most)
     {
         var trials = new List<double[]>[noise.Length];
-        Parallel.For(0, noise.Length, trial => trials[trial] = Rows(Plus(series, noise[trial], 1.0), most));
+        // The remainder is a trend, even when another trial has an IMF at the same row.
+        Parallel.For(0, noise.Length, trial => trials[trial] = Standard(Plus(series, noise[trial], 1.0), most).Modes);
         var modes = Mean(trials, divideByAll: false);
         double[] rest = (double[])series.Clone();
         foreach (double[] mode in modes) rest = Less(rest, mode);
@@ -245,7 +246,16 @@ internal sealed class EmpiricalModes
     /// <summary>The standard deviation, dividing by the number of values.</summary>
     internal static double Deviation(double[] values)
     {
-        double mean = values.Average();
-        return Math.Sqrt(values.Sum(v => (v - mean) * (v - mean)) / values.Length);
+        double largest = values.Max(Math.Abs);
+        if (largest == 0.0) return 0.0;
+        // Scale by a power of two so the normalization does not perturb ties between extrema.
+        double scale = Math.Pow(2.0, Math.Min(1023.0, Math.Floor(Math.Log(largest, 2.0))));
+        double mean = values.Average(value => value / scale);
+        double variance = values.Average(value =>
+        {
+            double centered = value / scale - mean;
+            return centered * centered;
+        });
+        return Math.Min(largest, scale * Math.Sqrt(variance));
     }
 }

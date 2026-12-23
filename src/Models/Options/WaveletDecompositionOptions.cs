@@ -73,6 +73,9 @@ public class WaveletDecompositionOptions<T> : ModelOptions
     /// <exception cref="ArgumentOutOfRangeException">A setting is out of range.</exception>
     public virtual void Validate()
     {
+        if (!Enum.IsDefined(typeof(WaveletAlgorithmType), Algorithm))
+            throw new ArgumentOutOfRangeException(nameof(Algorithm), Algorithm, "Unknown Wavelet algorithm.");
+
         if (Levels < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(Levels), Levels, "At least 1 level is needed.");

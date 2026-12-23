@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet;
 using AiDotNet.Data.Loaders;
@@ -149,6 +150,37 @@ public class TimeSeriesDecompositionTests
         var y = new Vector<double>(rows);
         for (int i = 0; i < rows; i++) y[i] = (50 + 0.4 * i) * shape[i % 5] * (1 + 0.02 * Math.Sin(i * i));
         return y;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task STLAudit_GradesCalendarAdjustedComponentsOnTheObservedScale()
+    {
+        var start = new DateTime(2020, 1, 1);
+        var factors = new Vector<double>(new[] { 0.5, 2.0, 1.0, 1.5, 0.75, 1.0, 1.25 });
+        var y = new Vector<double>(70);
+        for (int i = 0; i < y.Length; i++) y[i] = (10 + 0.5 * i) * factors[(int)start.AddDays(i).DayOfWeek];
+        var fit = new STLTimeSeriesDecomposition<double>(y, new STLDecompositionOptions<double>
+            { SeasonalPeriod = 0, StartDate = start, AdjustForDayOfWeek = true, DayOfWeekFactors = factors });
+        var report = await Report(fit, y);
+        Assert.True(report.ReconstructionAvailable);
+        Assert.True(report.ReconstructionError < 1e-9);
+        Assert.True(report.ForecastEvaluated);
+        Assert.True(report.DecompositionForecastRmse < 1e-6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MultivariateEMD_DoesNotFallBackToStandardEMDForAShorterPrefix()
+    {
+        var y = FiveDayWeeks(60);
+        var fit = new EMDDecomposition<double>(y, new EMDDecompositionOptions<double>
+        {
+            Algorithm = EMDAlgorithmType.Multivariate,
+            MultivariateSeries = Matrix<double>.FromColumns(y.ToArray())
+        });
+        var report = await Report(fit, y);
+        Assert.Equal(DecompositionAnalysisSource.TargetSeries, report.AnalyzedSeries);
+        Assert.True(report.ReconstructionAvailable);
+        Assert.False(report.ForecastEvaluated);
     }
 
     [Fact(Timeout = 120000)]

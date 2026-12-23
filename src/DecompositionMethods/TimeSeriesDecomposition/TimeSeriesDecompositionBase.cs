@@ -66,6 +66,9 @@ public abstract class TimeSeriesDecompositionBase<T> : ITimeSeriesDecomposition<
     /// <summary>Whether the components multiply to the series instead of adding up to it.</summary>
     internal virtual bool IsMultiplicative => false;
 
+    // Diagnostics compare on the observed scale, including held-out positions after a prefix fit.
+    internal virtual double ToObservedScale(int position, double value) => value;
+
     /// <summary>The series in double precision, after checking that it has no missing or infinite value and covers two cycles (0 = no cycle).</summary>
     private protected double[] CompleteSeries(int period)
     {
@@ -76,9 +79,9 @@ public abstract class TimeSeriesDecompositionBase<T> : ITimeSeriesDecomposition<
             throw new ArgumentException($"The decomposition needs a complete series, but the value at index {bad} is missing or infinite.");
         }
 
-        if (series.Length < 2 * period)
+        if (period > series.Length / 2)
         {
-            throw new ArgumentException($"The series must cover two seasonal cycles, {2 * period} observations, but has {series.Length}.");
+            throw new ArgumentException($"The series must cover two seasonal cycles, {2L * period} observations, but has {series.Length}.");
         }
 
         return series;

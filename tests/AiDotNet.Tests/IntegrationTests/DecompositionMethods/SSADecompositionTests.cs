@@ -16,6 +16,30 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class SSADecompositionTests
 {
+    [Fact]
+    public void Toeplitz_can_reconstruct_with_more_basis_vectors_than_columns()
+    {
+        double[] series = { 1, 2, 3, 4 };
+        var fit = new SSADecomposition<double>(new Vector<double>(series), new SSADecompositionOptions<double>
+            { Algorithm = SSAAlgorithmType.Toeplitz, WindowSize = 3, NumberOfComponents = 3 });
+        Assert.True(Gap(series, fit.Reconstruct(0, 1, 2).ToArray()) < 1e-11);
+    }
+
+    [Fact]
+    public void Two_strengths_do_not_hide_a_constant_level()
+    {
+        double[] series = { 1, 1, 1, 1, 1 };
+        var fit = new SSADecomposition<double>(new Vector<double>(series));
+        Assert.True(Gap(series, Part(fit, DecompositionComponentType.Trend)) < 1e-12);
+    }
+
+    [Fact]
+    public void Unknown_algorithms_are_rejected_before_decomposition()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SSADecompositionOptions<double> { Algorithm = (SSAAlgorithmType)999 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new WaveletDecompositionOptions<double> { Algorithm = (WaveletAlgorithmType)999 }.Validate());
+    }
+
     private static readonly Lazy<JsonElement> Cases = new(() => JsonDocument.Parse(File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "IntegrationTests", "DecompositionMethods", "ReferenceData", "ssa.json"))).RootElement.GetProperty("cases"));
 
@@ -24,7 +48,9 @@ public class SSADecompositionTests
     private static double Gap(double[] a, double[] b)
     {
         Assert.Equal(a.Length, b.Length);
-        return a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+        double[] errors = a.Zip(b, (x, y) => Math.Abs(x - y)).ToArray();
+        Assert.All(errors, error => Assert.True(!double.IsNaN(error) && !double.IsInfinity(error)));
+        return errors.Max();
     }
 
     private static double[] Part<T>(TimeSeriesDecompositionBase<T> decomposition, DecompositionComponentType type)

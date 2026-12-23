@@ -28,7 +28,8 @@ internal static class CalendarAdjustment
         internal bool WorkingDays { get; }
     }
 
-    internal static double ToMilliseconds(DateTime date) => date.Ticks / (double)TimeSpan.TicksPerMillisecond;
+    // Truncate sub-millisecond ticks before converting to double so late times stay on the same date.
+    internal static double ToMilliseconds(DateTime date) => date.Ticks / TimeSpan.TicksPerMillisecond;
 
     internal static DateTime FromMilliseconds(double milliseconds) => new DateTime((long)milliseconds * TimeSpan.TicksPerMillisecond);
 

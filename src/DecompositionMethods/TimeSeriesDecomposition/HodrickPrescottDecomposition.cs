@@ -136,22 +136,26 @@ public class HodrickPrescottDecomposition<T> : TimeSeriesDecompositionBase<T>
     {
         var cycle = new double[y.Length];
         double now = y[1], before = y[0];
-        double varianceNow = 1.0, covariance = 0.0, varianceBefore = 1.0;
+        // Scale both noise variances together. This keeps the process variance
+        // finite even for the smallest positive smoothing parameter.
+        double measurement = Math.Min(lambda, 1.0);
+        double process = measurement / lambda;
+        double varianceNow = measurement, covariance = 0.0, varianceBefore = measurement;
         for (int t = 2; t < y.Length; t++)
         {
             // Predict: the trend goes on with its slope.
             double predicted = 2.0 * now - before;
-            double variance = 4.0 * varianceNow - 4.0 * covariance + varianceBefore + 1.0 / lambda;
+            double variance = 4.0 * varianceNow - 4.0 * covariance + varianceBefore + process;
             double shared = 2.0 * varianceNow - covariance;
 
             // Correct by the part of the error that the trend takes on.
-            double error = y[t] - predicted, total = variance + 1.0;
-            cycle[t] = error / total;
+            double error = y[t] - predicted, total = variance + measurement;
+            cycle[t] = error * (measurement / total);
             before = now + shared / total * error;
             now = y[t] - cycle[t];
             varianceBefore = varianceNow - shared * shared / total;
-            varianceNow = variance / total;
-            covariance = shared / total;
+            varianceNow = measurement * (variance / total);
+            covariance = measurement * (shared / total);
         }
 
         return cycle;

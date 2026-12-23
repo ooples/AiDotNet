@@ -2413,6 +2413,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Reconstruction fidelity only means something when the method exposed a real residual (else it is
             // tautologically exact because we derived the residual from the series).
+            static double Observed(ITimeSeriesDecomposition<T> fit, int position, double value)
+                => fit is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known
+                    ? known.ToObservedScale(position, value) : value;
+
             double reconstructionError = 0;
             bool reconstructionAvailable = exposed is not null && trend is not null;
             if (reconstructionAvailable && trend is not null)
@@ -2421,7 +2425,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 foreach (int i in graded)
                 {
                     double sum = trend[i] + (seasonal?[i] ?? 0) + residual[i];
-                    double d = series[i] - (multiplicative ? Math.Exp(sum) : sum);
+                    double d = series[i] - Observed(decomposition, i, multiplicative ? Math.Exp(sum) : sum);
                     sq += d * d;
                 }
                 reconstructionError = Math.Sqrt(sq / graded.Count);
@@ -2454,7 +2458,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         double sum = slope * (trainEnd + i - first) + intercept;
                         if (headSeasonal is not null) sum += headSeasonal[trainEnd - period + (i % period)];
-                        double predicted = headMultiplicative ? Math.Exp(sum) : sum;
+                        double predicted = Observed(head, trainEnd + i, headMultiplicative ? Math.Exp(sum) : sum);
                         double actual = series[trainEnd + i];
                         sqD += (actual - predicted) * (actual - predicted);
                         sqN += (actual - lastTrain) * (actual - lastTrain);

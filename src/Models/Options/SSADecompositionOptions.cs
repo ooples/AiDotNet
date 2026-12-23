@@ -88,6 +88,9 @@ public class SSADecompositionOptions<T> : ModelOptions
     /// <exception cref="ArgumentException">A setting is out of range, or the two lists contradict each other.</exception>
     public virtual void Validate()
     {
+        if (!Enum.IsDefined(typeof(SSAAlgorithmType), Algorithm))
+            throw new ArgumentOutOfRangeException(nameof(Algorithm), Algorithm, "Unknown SSA algorithm.");
+
         if (WindowSize < 2)
         {
             throw new ArgumentOutOfRangeException(nameof(WindowSize), WindowSize, "The window needs at least 2 observations.");

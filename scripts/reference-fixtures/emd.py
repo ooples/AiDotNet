@@ -13,7 +13,7 @@ import os
 import sys
 
 import numpy as np
-from PyEMD import CEEMDAN, EEMD, EMD
+from PyEMD import CEEMDAN, EMD
 
 PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "EMD-signal": "1.10.16"}
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -29,12 +29,13 @@ def standard(x, max_imf=-1, **settings):
 
 
 def ensemble(x, noise, **settings):
-    method = EEMD(trials=len(noise), parallel=False, **settings)
-    rows = iter(noise)
-    method.generate_noise = lambda scale, size: scale * next(rows)
-    method.eemd(x)
-    modes, rest = method.get_imfs_and_residue()
-    return {"modes": modes.tolist(), "trend": rest.tolist()}
+    # EEMD normally mixes the remainder of shorter trials into an IMF row.
+    # Average the actual IMFs returned by each PyEMD run, then recover the trend.
+    width = 0.05 * np.ptp(x)
+    trials = [standard(x + width * row, **settings)["modes"] for row in noise]
+    modes = [np.mean([trial[i] for trial in trials if i < len(trial)], axis=0)
+             for i in range(max(map(len, trials)))]
+    return {"modes": [mode.tolist() for mode in modes], "trend": (x - sum(modes)).tolist()}
 
 
 def complete(x, noise, **settings):

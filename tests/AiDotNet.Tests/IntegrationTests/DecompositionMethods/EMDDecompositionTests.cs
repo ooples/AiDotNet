@@ -17,6 +17,30 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class EMDDecompositionTests
 {
+    [Fact]
+    public void Ensemble_keeps_the_remainder_out_of_the_modes_and_uses_the_inherited_seed()
+    {
+        var options = new EMDDecompositionOptions<double>
+            { Algorithm = EMDAlgorithmType.Ensemble, EnsembleSize = 3, NoiseWidth = 0, MaxImf = 1 };
+        ((ModelOptions)options).Seed = 3;
+        Assert.Equal(3, new EMDDecompositionOptions<double>(options).Seed);
+        var y = new Vector<double>(new[] { 5.0, 7, 5, 7, 5, 7, 5 });
+        var decomposition = new EMDDecomposition<double>(y, options);
+        Assert.Single(decomposition.IntrinsicModeFunctions);
+        Assert.All(Part(decomposition, DecompositionComponentType.Trend), value => Assert.Equal(6.0, value, 12));
+    }
+
+    [Theory]
+    [InlineData(1e200)]
+    [InlineData(1e-200)]
+    public void Normalization_preserves_extreme_finite_scales(double scale)
+    {
+        var y = new Vector<double>(new[] { 0.0, 2, 0, 2, 0, 2, 0 }.Select(x => x * scale).ToArray());
+        var decomposition = new EMDDecomposition<double>(y);
+        Assert.Single(decomposition.IntrinsicModeFunctions);
+        Assert.All(Part(decomposition, DecompositionComponentType.Trend), value => Assert.Equal(1.0, value / scale, 12));
+    }
+
     private static readonly Lazy<JsonElement> Cases = new(() => JsonDocument.Parse(File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "IntegrationTests", "DecompositionMethods", "ReferenceData", "emd.json"))).RootElement.GetProperty("cases"));
 

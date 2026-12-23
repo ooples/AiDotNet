@@ -16,6 +16,16 @@ namespace AiDotNet.Tests.IntegrationTests.DecompositionMethods;
 /// </summary>
 public class HodrickPrescottDecompositionTests
 {
+    [Fact]
+    public void Smallest_lambda_yields_a_finite_one_sided_trend()
+    {
+        var series = new[] { 1.0, 2, 4, 3 };
+        var fit = new HodrickPrescottDecomposition<double>(new Vector<double>(series),
+            new HodrickPrescottDecompositionOptions<double> { Lambda = double.Epsilon, Algorithm = HodrickPrescottAlgorithmType.OneSided });
+        Assert.Equal(series, Part(fit, DecompositionComponentType.Trend));
+        Assert.True(Gap(new double[4], Part(fit, DecompositionComponentType.Cycle)) < 1e-300);
+    }
+
     private static readonly Lazy<JsonElement> Cases = new(() => JsonDocument.Parse(File.ReadAllText(Path.Combine(
         AppContext.BaseDirectory, "IntegrationTests", "DecompositionMethods", "ReferenceData", "hodrick_prescott.json"))).RootElement.GetProperty("cases"));
 
@@ -24,7 +34,9 @@ public class HodrickPrescottDecompositionTests
     private static double Gap(double[] a, double[] b)
     {
         Assert.Equal(a.Length, b.Length);
-        return a.Zip(b, (x, y) => Math.Abs(x - y)).Max();
+        double[] errors = a.Zip(b, (x, y) => Math.Abs(x - y)).ToArray();
+        Assert.All(errors, error => Assert.True(!double.IsNaN(error) && !double.IsInfinity(error)));
+        return errors.Max();
     }
 
     private static double[] Part<T>(HodrickPrescottDecomposition<T> decomposition, DecompositionComponentType type)
