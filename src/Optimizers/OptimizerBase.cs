@@ -1773,6 +1773,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     // Whether the best solution changed since the last recorded iteration.
     private bool _bestChanged;
 
+    /// <summary>
+    /// For a loop whose best solution is always the model as it is now: the current epoch is the one returned.
+    /// </summary>
+    private protected void ReturnCurrentEpoch() => _bestChanged = true;
+
     /// <summary>The epoch, counted from 1, of the solution the last run returns; null when none was recorded.</summary>
     internal int? ReturnedEpoch { get; private set; }
 
