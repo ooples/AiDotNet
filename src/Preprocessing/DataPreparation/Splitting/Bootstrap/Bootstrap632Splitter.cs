@@ -36,8 +36,8 @@ public class Bootstrap632Splitter<T> : BootstrapSplitter<T>
     /// Creates a new .632 bootstrap splitter.
     /// </summary>
     /// <param name="nIterations">Number of bootstrap iterations. Default is 100.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public Bootstrap632Splitter(int nIterations = 100, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public Bootstrap632Splitter(int nIterations = 100, int? randomSeed = null)
         : base(nIterations, randomSeed)
     {
     }

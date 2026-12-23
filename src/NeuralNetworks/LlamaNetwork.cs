@@ -142,6 +142,11 @@ internal sealed record LlamaConfiguration
     /// each.</summary>
     public bool FusedLora { get; init; }
 
+    /// <summary>With <see cref="FusedLora"/>, whether the gate and up projections share one adapter too (Phi-3's
+    /// <c>gate_up_proj</c>); false keeps one adapter each, as InternLM2's separate <c>w1</c> and <c>w3</c> under a fused
+    /// <c>wqkv</c>.</summary>
+    public bool FusedGateUpLora { get; init; } = true;
+
     /// <summary>The rotary dimensions of each head.</summary>
     internal int RotaryDim => (int)(ResolvedHeadDim * PartialRotaryFactor);
 
@@ -254,7 +259,7 @@ internal sealed class LlamaNetwork<T>
         if (c.FusedLora && (c.LoraTargets & (LlamaLoraTargets.Query | LlamaLoraTargets.Key | LlamaLoraTargets.Value)) is not
                 (LlamaLoraTargets.None or (LlamaLoraTargets.Query | LlamaLoraTargets.Key | LlamaLoraTargets.Value)))
             throw new ArgumentException("A fused qkv adapter covers the query, key and value together.", nameof(configuration));
-        if (c.FusedLora && (c.LoraTargets & (LlamaLoraTargets.Gate | LlamaLoraTargets.Up)) is not
+        if (c.FusedLora && c.FusedGateUpLora && (c.LoraTargets & (LlamaLoraTargets.Gate | LlamaLoraTargets.Up)) is not
                 (LlamaLoraTargets.None or (LlamaLoraTargets.Gate | LlamaLoraTargets.Up)))
             throw new ArgumentException("A fused gate_up adapter covers the gate and up projections together.", nameof(configuration));
         for (int i = 0; i < c.Layers; i++)
@@ -279,9 +284,10 @@ internal sealed class LlamaNetwork<T>
             var postBias = c.LayerNorm ? Values(c.Hidden) : null;
             var gate = Linear(c.Hidden, c.Intermediate);
             var up = Linear(c.Hidden, c.Intermediate);
-            var gateUpLora = c.FusedLora ? Adapter(LlamaLoraTargets.Gate, 2 * c.Intermediate) : null;
-            var gateLora = c.FusedLora ? null : Adapter(LlamaLoraTargets.Gate, c.Intermediate);
-            var upLora = c.FusedLora ? null : Adapter(LlamaLoraTargets.Up, c.Intermediate);
+            bool fusedGateUp = c.FusedLora && c.FusedGateUpLora;
+            var gateUpLora = fusedGateUp ? Adapter(LlamaLoraTargets.Gate, 2 * c.Intermediate) : null;
+            var gateLora = fusedGateUp ? null : Adapter(LlamaLoraTargets.Gate, c.Intermediate);
+            var upLora = fusedGateUp ? null : Adapter(LlamaLoraTargets.Up, c.Intermediate);
             var down = Linear(c.Intermediate, c.Hidden);
             var downLora = Adapter(LlamaLoraTargets.Down, c.Hidden, c.Intermediate);
             Layers.Add(new Layer(input, query, key, value, output, postNorm, gate, up, down, queryLora, valueLora)
@@ -449,8 +455,10 @@ internal sealed class LlamaNetwork<T>
     /// (<c>[B, 1, VocabSize]</c>), as generation reads them.
     /// </summary>
     /// <param name="attentionMask">False for padding keys over every position read so far and these, <c>[B, past + L]</c>.</param>
+    /// <param name="computeLogits">False to skip the language-model head and return null logits, for callers that read
+    /// only the hidden states (a segmentation token's embedding, for example).</param>
     public (Tensor<T> Hidden, Tensor<T>? Logits) Forward(Tensor<T> embeddings, bool[,]? attentionMask, int[,]? positionIds, LlamaCache<T>? cache,
-        bool lastLogitsOnly)
+        bool lastLogitsOnly, bool computeLogits = true)
     {
         var c = Configuration;
         int b = embeddings.Shape[0], l = embeddings.Shape[1], rd = c.RotaryDim, half = rd / 2;
@@ -496,6 +504,7 @@ internal sealed class LlamaNetwork<T>
         for (int i = 0; i < Layers.Count; i++) x = Run(Layers[i], x, cos, sin, bias, cache, i);
         if (cache is not null) cache.Length = total;
         var hidden = FinalNorm is null ? x : Norm(FinalNorm, FinalNormBias, x);
+        if (!computeLogits) return (hidden, null);
         var read = lastLogitsOnly ? _engine.TensorSlice(hidden, new[] { 0, l - 1, 0 }, new[] { b, 1, c.Hidden }) : hidden;
         return (hidden, Head(read));
     }
