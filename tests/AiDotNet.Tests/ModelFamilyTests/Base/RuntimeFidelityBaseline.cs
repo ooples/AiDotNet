@@ -1785,7 +1785,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Forecasting.Transformers.Autoformer`1::UseEarlyStopping", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.Autoformer`1::UseIntercept", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.ETSformer`1::K", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Forecasting.Transformers.FEDformer`1::AttentionType", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::AutocorrelationCorrection", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::EarlyStoppingMinDelta", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Forecasting.Transformers.Informer`1::EarlyStoppingPatience", OptionSensitivityOutcome.Insensitive },

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -55,15 +57,27 @@ public class FEDformerOptions<T> : ModelOptions
         NumModes = other.NumModes;
         ModeSelection = other.ModeSelection;
         ModeSelectionSeed = other.ModeSelectionSeed;
-        MovingAverageKernel = other.MovingAverageKernel;
+        CrossActivation = other.CrossActivation;
+        WaveletBasis = other.WaveletBasis;
+        WaveletOrder = other.WaveletOrder;
+        WaveletChannels = other.WaveletChannels;
+        WaveletCrossChannels = other.WaveletCrossChannels;
+        WaveletModes = other.WaveletModes;
+        WaveletSkippedLevels = other.WaveletSkippedLevels;
+        MovingAverageKernels = (int[])other.MovingAverageKernels.Clone();
+        FeedForwardActivation = other.FeedForwardActivation;
         Dropout = other.Dropout;
         UseInstanceNormalization = other.UseInstanceNormalization;
         LossFunction = other.LossFunction;
         LearningRate = other.LearningRate;
+        Epochs = other.Epochs;
+        BatchSize = other.BatchSize;
+        GradientClipNorm = other.GradientClipNorm;
         SequenceLength = other.SequenceLength;
         LabelLength = other.LabelLength;
         PredictionHorizon = other.PredictionHorizon;
         NumFeatures = other.NumFeatures;
+        NumCovariates = other.NumCovariates;
     }
 
     #region Model Architecture
@@ -78,6 +92,7 @@ public class FEDformerOptions<T> : ModelOptions
     /// More layers = more capacity to learn complex patterns, but slower training.
     /// </para>
     /// </remarks>
+    [PaperDefault(2, Source = "MAZiqing/FEDformer run.py, --e_layers")]
     public int NumEncoderLayers { get; set; } = 2;
 
     /// <summary>
@@ -90,24 +105,28 @@ public class FEDformerOptions<T> : ModelOptions
     /// decoder layers than encoder layers because the decomposition already simplifies the task.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "MAZiqing/FEDformer run.py, --d_layers")]
     public int NumDecoderLayers { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the model dimension.
     /// Default: 512.
     /// </summary>
+    [PaperDefault(512, Source = "MAZiqing/FEDformer run.py, --d_model")]
     public int ModelDimension { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// Default: 8.
     /// </summary>
+    [PaperDefault(8, Source = "MAZiqing/FEDformer run.py, --n_heads")]
     public int NumHeads { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the feedforward dimension.
     /// Default: 2048.
     /// </summary>
+    [PaperDefault(2048, Source = "MAZiqing/FEDformer run.py, --d_ff")]
     public int FeedForwardDimension { get; set; } = 2048;
 
     #endregion
@@ -125,6 +144,7 @@ public class FEDformerOptions<T> : ModelOptions
     /// - <b>Wavelet:</b> Better for patterns that change over time (localized frequency)
     /// </para>
     /// </remarks>
+    [PaperDefault(FrequencyAttentionType.Fourier, Source = "MAZiqing/FEDformer run.py, --version Fourier")]
     public FrequencyAttentionType AttentionType { get; set; } = FrequencyAttentionType.Fourier;
 
     /// <summary>
@@ -138,6 +158,7 @@ public class FEDformerOptions<T> : ModelOptions
     /// Think of it like compressing music - you keep the frequencies humans can hear best.
     /// </para>
     /// </remarks>
+    [PaperDefault(64, Source = "MAZiqing/FEDformer run.py, --modes")]
     public int NumModes { get; set; } = 64;
 
     /// <summary>
@@ -172,18 +193,56 @@ public class FEDformerOptions<T> : ModelOptions
     /// </remarks>
     public int ModeSelectionSeed { get; set; } = 0;
 
-    /// <summary>
-    /// Gets or sets the moving average kernel size for trend extraction.
-    /// Default: 24, the official FEDformer configuration's.
-    /// </summary>
+    /// <summary>Gets or sets the window sizes, in steps, of the moving averages that split the trend from the season.</summary>
+    /// <value>One window of 24 steps by default, as the reference code's run.py.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The decomposition separates trend from seasonal patterns using
-    /// a moving average. This kernel size determines how smooth the trend is - larger values
-    /// give smoother trends.
+    /// With several sizes, every decomposition averages their trends with weights it learns from the data (the paper's
+    /// mixture-of-experts decomposition, section 3.4).
     /// </para>
+    /// <para><b>For Beginners:</b> A larger window gives a smoother trend and leaves more to the seasonal part.</para>
     /// </remarks>
-    public int MovingAverageKernel { get; set; } = 24;
+    public int[] MovingAverageKernels { get; set; } = { 24 };
+
+    /// <summary>Gets or sets how the frequency-enhanced attention of the decoder turns similarities into weights.</summary>
+    /// <value><see cref="FrequencyCrossActivation.Tanh"/> by default.</value>
+    [PaperDefault(FrequencyCrossActivation.Tanh, Source = "MAZiqing/FEDformer run.py, --cross_activation")]
+    public FrequencyCrossActivation CrossActivation { get; set; } = FrequencyCrossActivation.Tanh;
+
+    /// <summary>Gets or sets the polynomials of the wavelet version.</summary>
+    /// <value><see cref="MultiwaveletBasis.Legendre"/> by default.</value>
+    [PaperDefault(MultiwaveletBasis.Legendre, Source = "MAZiqing/FEDformer run.py, --base")]
+    public MultiwaveletBasis WaveletBasis { get; set; } = MultiwaveletBasis.Legendre;
+
+    /// <summary>Gets or sets how many polynomials describe the signal in each interval of the wavelet version.</summary>
+    /// <value>8 by default.</value>
+    [PaperDefault(8, Source = "MAZiqing/FEDformer MultiWaveletCorrelation.py, k=8")]
+    public int WaveletOrder { get; set; } = 8;
+
+    /// <summary>Gets or sets the channels of the wavelet version's encoder and decoder blocks.</summary>
+    /// <value>128 by default. Each block has six matrices of (channels · order)² values for every mode, so this sets its size.</value>
+    [PaperDefault(128, Source = "MAZiqing/FEDformer MultiWaveletCorrelation.py, MultiWaveletTransform c=128")]
+    public int WaveletChannels { get; set; } = 128;
+
+    /// <summary>Gets or sets the channels of the wavelet version's attention between decoder and encoder.</summary>
+    /// <value>64 by default.</value>
+    [PaperDefault(64, Source = "MAZiqing/FEDformer MultiWaveletCorrelation.py, MultiWaveletCross c=64")]
+    public int WaveletCrossChannels { get; set; } = 64;
+
+    /// <summary>Gets or sets how many of the lowest frequencies the wavelet version's blocks learn a matrix for.</summary>
+    /// <value>16 by default. The attention between decoder and encoder uses <see cref="NumModes"/>.</value>
+    [PaperDefault(16, Source = "MAZiqing/FEDformer MultiWaveletCorrelation.py, alpha=16")]
+    public int WaveletModes { get; set; } = 16;
+
+    /// <summary>Gets or sets how many of the coarsest levels the wavelet version's blocks do not decompose into.</summary>
+    /// <value>3 by default. 0 decomposes all the way down.</value>
+    [PaperDefault(3, Source = "MAZiqing/FEDformer run.py, --L 3")]
+    public int WaveletSkippedLevels { get; set; } = 3;
+
+    /// <summary>Gets or sets the activation of the feed-forward network in each layer: GELU or ReLU.</summary>
+    /// <value>GELU by default, in its exact form.</value>
+    [PaperDefault(ActivationFunction.GELU, Source = "MAZiqing/FEDformer run.py, --activation gelu")]
+    public ActivationFunction FeedForwardActivation { get; set; } = ActivationFunction.GELU;
 
     #endregion
 
@@ -193,6 +252,7 @@ public class FEDformerOptions<T> : ModelOptions
     /// Gets or sets the dropout rate.
     /// Default: 0.05.
     /// </summary>
+    [PaperDefault(0.05, Source = "MAZiqing/FEDformer run.py, --dropout")]
     public double Dropout { get; set; } = 0.05;
 
     #endregion
@@ -215,11 +275,24 @@ public class FEDformerOptions<T> : ModelOptions
     /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
 
-    /// <summary>
-    /// Gets or sets the learning rate.
-    /// Default: 0.0001.
-    /// </summary>
+    /// <summary>Gets or sets the learning rate of the first epoch. It is halved after every epoch.</summary>
+    /// <value>0.0001 by default.</value>
+    [PaperDefault(0.0001, Source = "MAZiqing/FEDformer run.py, --learning_rate")]
     public double LearningRate { get; set; } = 0.0001;
+
+    /// <summary>Gets or sets how many times training goes over the data.</summary>
+    /// <value>10 by default.</value>
+    [PaperDefault(10, Source = "MAZiqing/FEDformer run.py, --train_epochs")]
+    public int Epochs { get; set; } = 10;
+
+    /// <summary>Gets or sets the number of windows per training step.</summary>
+    /// <value>32 by default.</value>
+    [PaperDefault(32, Source = "MAZiqing/FEDformer run.py, --batch_size")]
+    public int BatchSize { get; set; } = 32;
+
+    /// <summary>Gets or sets the largest norm of the gradients of a step; larger ones are scaled down to it.</summary>
+    /// <value>0 (the default) does not clip, as the reference trainer.</value>
+    public double GradientClipNorm { get; set; }
 
     #endregion
 
@@ -229,6 +302,7 @@ public class FEDformerOptions<T> : ModelOptions
     /// Gets or sets the input sequence length (lookback window).
     /// Default: 96.
     /// </summary>
+    [PaperDefault(96, Source = "MAZiqing/FEDformer run.py, --seq_len")]
     public int SequenceLength { get; set; } = 96;
 
     /// <summary>
@@ -242,12 +316,14 @@ public class FEDformerOptions<T> : ModelOptions
     /// This helps the decoder have context for generating predictions.
     /// </para>
     /// </remarks>
+    [PaperDefault(48, Source = "MAZiqing/FEDformer run.py, --label_len")]
     public int LabelLength { get; set; } = 48;
 
     /// <summary>
     /// Gets or sets the prediction horizon.
     /// Default: 96.
     /// </summary>
+    [PaperDefault(96, Source = "MAZiqing/FEDformer run.py, --pred_len")]
     public int PredictionHorizon { get; set; } = 96;
 
     /// <summary>
@@ -255,6 +331,18 @@ public class FEDformerOptions<T> : ModelOptions
     /// Default: 7.
     /// </summary>
     public int NumFeatures { get; set; } = 7;
+
+    /// <summary>
+    /// Gets or sets how many covariates the input holds after the variables, such as the hour or the day of the week.
+    /// </summary>
+    /// <value>0 by default: the variables alone.</value>
+    /// <remarks>
+    /// The covariates must be known ahead: the input is then
+    /// <c>[batch, SequenceLength + PredictionHorizon, NumFeatures + NumCovariates]</c>, the history followed by the steps to
+    /// forecast. The variables' values in the steps to forecast are not read. A linear map adds the covariates to the
+    /// embedding of encoder and decoder, as the reference does with its calendar features.
+    /// </remarks>
+    public int NumCovariates { get; set; }
 
     #endregion
 
@@ -282,17 +370,29 @@ public class FEDformerOptions<T> : ModelOptions
             errors.Add("ModelDimension must be at least 1.");
         if (NumHeads < 1)
             errors.Add("NumHeads must be at least 1.");
-        if (ModelDimension % NumHeads != 0)
+        if (NumHeads >= 1 && ModelDimension % NumHeads != 0)
             errors.Add("ModelDimension must be divisible by NumHeads.");
         if (FeedForwardDimension < 1)
             errors.Add("FeedForwardDimension must be at least 1.");
         if (NumModes < 1)
             errors.Add("NumModes must be at least 1.");
-        if (MovingAverageKernel < 1)
-            errors.Add("MovingAverageKernel must be at least 1.");
-        if (Dropout < 0.0 || Dropout >= 1.0)
+        if (MovingAverageKernels is not { Length: > 0 } || MovingAverageKernels.Any(kernel => kernel < 1))
+            errors.Add("MovingAverageKernels must hold at least one window size, each at least 1.");
+        if (WaveletOrder < 1 || WaveletChannels < 1 || WaveletCrossChannels < 1 || WaveletModes < 1)
+            errors.Add("WaveletOrder, WaveletChannels, WaveletCrossChannels and WaveletModes must be at least 1.");
+        if (WaveletSkippedLevels < 0)
+            errors.Add("WaveletSkippedLevels must not be negative.");
+        if (FeedForwardActivation is not (ActivationFunction.GELU or ActivationFunction.ReLU))
+            errors.Add("FeedForwardActivation must be GELU or ReLU.");
+        if (NumCovariates < 0)
+            errors.Add("NumCovariates must not be negative.");
+        if (!(Dropout >= 0.0 && Dropout < 1.0))
             errors.Add("Dropout must be in [0, 1).");
-        if (LearningRate <= 0)
+        if (Epochs < 1 || BatchSize < 1)
+            errors.Add("Epochs and BatchSize must be at least 1.");
+        if (!(GradientClipNorm >= 0))
+            errors.Add("GradientClipNorm must not be negative.");
+        if (!(LearningRate > 0))
             errors.Add("LearningRate must be positive.");
         if (SequenceLength < 1)
             errors.Add("SequenceLength must be at least 1.");
@@ -344,4 +444,24 @@ public enum FourierModeSelection
 
     /// <summary>The lowest frequencies.</summary>
     Lowest
+}
+
+/// <summary>How FEDformer's frequency-enhanced attention turns the similarity of two frequencies into a weight.</summary>
+public enum FrequencyCrossActivation
+{
+    /// <summary>The complex hyperbolic tangent (the reference's default).</summary>
+    Tanh,
+
+    /// <summary>A softmax of the magnitudes over the encoder's frequencies.</summary>
+    Softmax
+}
+
+/// <summary>The orthogonal polynomials a multiwavelet transform is built from.</summary>
+public enum MultiwaveletBasis
+{
+    /// <summary>Legendre polynomials, orthogonal under a constant weight.</summary>
+    Legendre,
+
+    /// <summary>Chebyshev polynomials, orthogonal under a weight that favours the ends of an interval.</summary>
+    Chebyshev
 }

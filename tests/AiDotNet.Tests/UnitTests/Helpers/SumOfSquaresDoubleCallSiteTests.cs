@@ -1248,22 +1248,7 @@ public class SumOfSquaresDoubleCallSiteTests
         AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(stds), HalfTolerance);
     }
 
-    // FEDformer takes its RevIN statistics per feature from a flat input.
-    private static void AssertFeatureStatistics<TModel>(string featureCountField) where TModel : NeuralNetworkBase<Half>
-    {
-        var series = WideSeries(Count, seed: 39);
-        var model = UninitializedHalfNetwork<TModel>();
-        SetPrivate(model, featureCountField, 1);
-        var input = new Tensor<Half>(ToHalf(series), new[] { 1, Count, 1 });
-
-        var mean = Assert.IsAssignableFrom<Tensor<Half>>(InvokePrivate(model, "CalculateInstanceMean", input));
-        var std = Assert.IsAssignableFrom<Tensor<Half>>(InvokeDeclared(typeof(TModel), model, "CalculateInstanceStd", input, mean));
-
-        AssertClose(Mean(series), (double)Assert.Single(mean.ToArray()), HalfTolerance);
-        AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(std.ToArray()), HalfTolerance);
-    }
-
-    // ITransformer and PatchTST take their RevIN statistics per (instance, feature) through the shared base helper (#2915).
+    // FEDformer, ITransformer and PatchTST take their RevIN statistics per (instance, feature) through the shared base helper (#2915).
     private static void AssertInstanceFeatureStatistics<TModel>(string featureCountField) where TModel : NeuralNetworkBase<Half>
     {
         var series = WideSeries(Count, seed: 39);
@@ -1281,7 +1266,7 @@ public class SumOfSquaresDoubleCallSiteTests
     }
 
     [Fact]
-    public void FEDformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertFeatureStatistics<FEDformer<Half>>("_numFeatures");
+    public void FEDformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertInstanceFeatureStatistics<FEDformer<Half>>("_numFeatures");
 
     [Fact]
     public void ITransformer_InstanceStatistics_Half_HaveAFiniteStd() => AssertInstanceFeatureStatistics<ITransformer<Half>>("_numFeatures");

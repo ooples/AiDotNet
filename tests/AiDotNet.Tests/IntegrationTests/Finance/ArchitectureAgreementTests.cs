@@ -136,7 +136,7 @@ public class ArchitectureAgreementTests
         NumEncoderLayers = 1,
         NumDecoderLayers = 1,
         NumModes = 2,
-        MovingAverageKernel = 3,
+        MovingAverageKernels = new[] { 3 },
     };
 
     private static void AssertFinite(Tensor<double> tensor)

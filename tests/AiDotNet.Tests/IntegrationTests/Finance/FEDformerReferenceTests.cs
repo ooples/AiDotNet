@@ -49,6 +49,8 @@ public class FEDformerReferenceTests
 
     private static double[] Doubles(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
+    private static int[] Kernels(JsonElement e) => e.ValueKind == JsonValueKind.Array ? Ints(e) : new[] { e.GetInt32() };
+
     private static FEDformerOptions<double> Options(JsonElement config) => new()
     {
         SequenceLength = config.GetProperty("seq_len").GetInt32(),
@@ -62,7 +64,7 @@ public class FEDformerReferenceTests
         NumDecoderLayers = config.GetProperty("d_layers").GetInt32(),
         NumModes = config.GetProperty("modes").GetInt32(),
         ModeSelection = FourierModeSelection.Lowest,
-        MovingAverageKernel = config.GetProperty("moving_avg").GetInt32(),
+        MovingAverageKernels = Kernels(config.GetProperty("moving_avg")),
         Dropout = 0.0,
         UseInstanceNormalization = false,
     };
@@ -202,9 +204,12 @@ public class FEDformerReferenceTests
     {
         await Task.Yield();
         const int sequence = 16, label = 8, horizon = 4, features = 3, batch = 2;
-        FedformerNetwork<double> Build() => new(sequence, label, horizon, features, modelDimension: 8, heads: 2,
-            feedForward: 16, encoderLayers: 1, decoderLayers: 1, modes: 4, FourierModeSelection.Lowest,
-            modeSelectionSeed: 1, movingAverage: 5, dropout: 0.3) { RandomSeed = 11 };
+        FedformerNetwork<double> Build() => new(new FEDformerOptions<double>
+        {
+            SequenceLength = sequence, LabelLength = label, PredictionHorizon = horizon, NumFeatures = features,
+            ModelDimension = 8, NumHeads = 2, FeedForwardDimension = 16, NumEncoderLayers = 1, NumDecoderLayers = 1,
+            NumModes = 4, ModeSelection = FourierModeSelection.Lowest, MovingAverageKernels = new[] { 5 }, Dropout = 0.3,
+        }) { RandomSeed = 11 };
         var fusedNetwork = Build();
         var eagerNetwork = Build();
         var warm = new Tensor<double>(new[] { batch, sequence, features });

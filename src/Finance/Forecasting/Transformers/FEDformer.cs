@@ -1,3 +1,4 @@
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -65,6 +66,11 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("FEDformer: Frequency Enhanced Decomposed Transformer for Long-term Series Forecasting", "https://arxiv.org/abs/2201.12740", Year = 2022, Authors = "Tian Zhou, Ziqing Ma, Qingsong Wen, Xue Wang, Liang Sun, Rong Jin")]
+[PaperOptimizer(OptimizerKind.Adam, ReferenceBatchSize = 32, LearningRate = 1e-4,
+                Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.5,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
+                Provenance = RecipeProvenance.Stated,
+                Source = "Zhou et al. 2022, App. on implementation: Adam, learning rate 1e-4, batch size 32, 10 epochs. The official run.py halves the rate after every epoch (lradj type1).")]
 public partial class FEDformer<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -120,59 +126,12 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     private int _predictionHorizon;
 
     /// <summary>
-    /// The decoder's start token: how many of the last input steps it receives ahead of the horizon.
-    /// </summary>
-    private readonly int _labelLength;
-
-    /// <summary>
     /// The number of input features.
     /// </summary>
     private int _numFeatures;
 
-    /// <summary>
-    /// The number of encoder layers.
-    /// </summary>
-    private int _numEncoderLayers;
-
-    /// <summary>
-    /// The number of decoder layers.
-    /// </summary>
-    private int _numDecoderLayers;
-
-    /// <summary>
-    /// The number of attention heads.
-    /// </summary>
-    private int _numHeads;
-
-    /// <summary>
-    /// The model dimension.
-    /// </summary>
-    private int _modelDimension;
-
-    /// <summary>
-    /// The feedforward dimension.
-    /// </summary>
-    private int _feedForwardDimension;
-
-    /// <summary>
-    /// Whether to use instance normalization (RevIN).
-    /// </summary>
-    private bool _useInstanceNormalization;
-
-    /// <summary>
-    /// Dropout rate.
-    /// </summary>
-    private double _dropout;
-
-    /// <summary>
-    /// Number of frequency modes to use in attention.
-    /// </summary>
-    private int _numModes;
-
-    /// <summary>
-    /// Moving average kernel size for decomposition.
-    /// </summary>
-    private int _movingAverageKernel;
+    // True when the layers are the architecture's own.
+    private bool _customLayers;
 
     #endregion
 
@@ -211,6 +170,19 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The history <c>[batch, SequenceLength, variables]</c>, or with covariates the history and the steps to forecast,
+    /// <c>[batch, SequenceLength + PredictionHorizon, variables + covariates]</c>.
+    /// </remarks>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => _options is { NumCovariates: > 0 }
+            ? base.GetInputShapeConstraint() with
+            {
+                ExactAxisSizes = new[] { 0, SequenceLength + PredictionHorizon, NumFeatures + _options.NumCovariates },
+            }
+            : base.GetInputShapeConstraint();
+
     #endregion
 
     #region Constructors
@@ -220,9 +192,6 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
     /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="sequenceLength">Input sequence length (default: 96).</param>
-    /// <param name="predictionHorizon">Prediction horizon (default: 96).</param>
-    /// <param name="numFeatures">Number of input features (default: 7).</param>
     /// <param name="optimizer">Optional optimizer for fine-tuning.</param>
     /// <param name="lossFunction">Optional loss function.</param>
     /// <remarks>
@@ -239,36 +208,20 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         FEDformerOptions<T>? options = null)
         : base(architecture,
                lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
-               0.0)
+               options?.GradientClipNorm ?? 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
-        options ??= new FEDformerOptions<T>();
-        _options = options;
+        _options = Checked(options);
         Options = _options;
-
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
-
-        // Every field below was previously a LITERAL here while the native constructor read the
-        // same value from a parameter, so the two constructors described different models even
-        // when handed the same options object. Both now read the options.
-        _sequenceLength = options.SequenceLength;
-        _predictionHorizon = options.PredictionHorizon;
-        _labelLength = options.LabelLength;
-        _numFeatures = options.NumFeatures;
-        _numEncoderLayers = options.NumEncoderLayers;
-        _numDecoderLayers = options.NumDecoderLayers;
-        _numHeads = options.NumHeads;
-        _modelDimension = options.ModelDimension;
-        _feedForwardDimension = options.FeedForwardDimension;
-        _useInstanceNormalization = options.UseInstanceNormalization;
-        _dropout = options.Dropout;
-        _numModes = options.NumModes;
-        _movingAverageKernel = options.MovingAverageKernel;
+        _sequenceLength = _options.SequenceLength;
+        _predictionHorizon = _options.PredictionHorizon;
+        _numFeatures = _options.NumFeatures;
 
         InferenceSession? session = null;
         try
@@ -276,7 +229,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             session = new InferenceSession(onnxModelPath);
             OnnxSession = session;
             _optimizer = optimizer ?? CreatePaperOptimizer();
-            _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
+            _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
         catch
@@ -287,30 +240,19 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Creates a FEDformer network using native library layers.
+    /// Creates a FEDformer that can be trained.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="sequenceLength">Input sequence length (default: 96).</param>
-    /// <param name="predictionHorizon">Prediction horizon (default: 96).</param>
-    /// <param name="numFeatures">Number of input features (default: 7).</param>
-    /// <param name="numEncoderLayers">Number of encoder layers (default: 2).</param>
-    /// <param name="numDecoderLayers">Number of decoder layers (default: 1).</param>
-    /// <param name="numHeads">Number of attention heads (default: 8).</param>
-    /// <param name="modelDimension">Model dimension (default: 512).</param>
-    /// <param name="feedForwardDimension">Feedforward dimension (default: 2048).</param>
-    /// <param name="numModes">Number of frequency modes (default: 64).</param>
-    /// <param name="movingAverageKernel">Moving average kernel for decomposition (default: 25).</param>
-    /// <param name="useInstanceNormalization">Whether to use RevIN (default: true).</param>
-    /// <param name="dropout">Dropout rate (default: 0.05).</param>
-    /// <param name="optimizer">Optional optimizer for training.</param>
-    /// <param name="lossFunction">Optional loss function.</param>
+    /// <param name="architecture">The neural network architecture configuration. Its own layers, when it has any, replace the
+    /// paper's network: they receive the input as it is described at <see cref="GetInputShapeConstraint"/> and must return
+    /// <c>[batch, steps, variables]</c> with at least <see cref="PredictionHorizon"/> steps, of which the last are used.</param>
+    /// <param name="optimizer">The optimizer; null trains as the reference code does, with the values of the options.</param>
+    /// <param name="lossFunction">The loss; null uses the options' loss, or the mean squared error.</param>
+    /// <param name="options">The options; null uses the defaults of the reference code.</param>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Use this constructor to train FEDformer from scratch.
-    ///
-    /// Key parameters:
-    /// - <b>numModes:</b> How many frequency components to keep. More = more accurate but slower.
-    /// - <b>movingAverageKernel:</b> Window size for separating trend from seasonal. Larger = smoother trend.
+    /// <b>For Beginners:</b> The two settings that matter most are the number of frequencies to keep
+    /// (<see cref="FEDformerOptions{T}.NumModes"/>: more is more exact but slower) and the window sizes of the trend
+    /// (<see cref="FEDformerOptions{T}.MovingAverageKernels"/>: larger is smoother).
     /// </para>
     /// </remarks>
     public FEDformer(
@@ -320,79 +262,26 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         FEDformerOptions<T>? options = null)
         : base(architecture,
                lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(),
-               0.0)
+               options?.GradientClipNorm ?? 0.0)
     {
-        options ??= new FEDformerOptions<T>();
-
-        // Same checks as before, reading the options rather than shadowing parameters. Kept as a
-        // call rather than moved onto the options because FEDformerOptions derives from
-        // ModelOptions, which has no Require helper, and these throw ArgumentOutOfRangeException
-        // for the positivity rules and ArgumentException for modelDimension % numHeads -- types
-        // that xUnit's Assert.Throws matches exactly.
-        ValidateParameters(options.SequenceLength, options.PredictionHorizon, options.NumFeatures,
-            options.NumEncoderLayers, options.NumDecoderLayers, options.NumHeads, options.ModelDimension);
-        if (options.LabelLength < 0 || options.LabelLength > options.SequenceLength)
-            throw new ArgumentOutOfRangeException(nameof(options), options.LabelLength,
-                "LabelLength must lie between 0 and SequenceLength: the decoder starts from the last LabelLength inputs.");
-        if (options.NumModes < 1)
-            throw new ArgumentOutOfRangeException(nameof(options), options.NumModes, "NumModes must be at least 1, as FEDformerOptions.Validate requires.");
-        if (options.MovingAverageKernel < 1)
-            throw new ArgumentOutOfRangeException(nameof(options), options.MovingAverageKernel, "MovingAverageKernel must be at least 1.");
-        if ((Architecture.Layers is null || Architecture.Layers.Count == 0)
-            && options.AttentionType != FrequencyAttentionType.Fourier)
-            throw new NotSupportedException(
-                "FEDformer's wavelet variant (FEDformer-w) is not implemented; use FrequencyAttentionType.Fourier (FEDformer-f).");
-
-        _options = options;
+        _options = Checked(options);
         Options = _options;
-
         _useNativeMode = true;
-        _sequenceLength = options.SequenceLength;
-        _predictionHorizon = options.PredictionHorizon;
-        _labelLength = options.LabelLength;
-        _numFeatures = options.NumFeatures;
-        _numEncoderLayers = options.NumEncoderLayers;
-        _numDecoderLayers = options.NumDecoderLayers;
-        _numHeads = options.NumHeads;
-        _modelDimension = options.ModelDimension;
-        _feedForwardDimension = options.FeedForwardDimension;
-        _numModes = options.NumModes;
-        _movingAverageKernel = options.MovingAverageKernel;
-        _useInstanceNormalization = options.UseInstanceNormalization;
-        _dropout = options.Dropout;
-
+        _sequenceLength = _options.SequenceLength;
+        _predictionHorizon = _options.PredictionHorizon;
+        _numFeatures = _options.NumFeatures;
         _optimizer = optimizer ?? CreatePaperOptimizer();
-        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Validates constructor parameters.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This ensures all configuration values are valid before building
-    /// the model, catching mistakes early.
-    /// </para>
-    /// </remarks>
-    private static void ValidateParameters(int sequenceLength, int predictionHorizon, int numFeatures,
-        int numEncoderLayers, int numDecoderLayers, int numHeads, int modelDimension)
+    private static FEDformerOptions<T> Checked(FEDformerOptions<T>? options)
     {
-        if (sequenceLength < 1)
-            throw new ArgumentOutOfRangeException(nameof(sequenceLength), "Sequence length must be at least 1.");
-        if (predictionHorizon < 1)
-            throw new ArgumentOutOfRangeException(nameof(predictionHorizon), "Prediction horizon must be at least 1.");
-        if (numFeatures < 1)
-            throw new ArgumentOutOfRangeException(nameof(numFeatures), "Number of features must be at least 1.");
-        if (numEncoderLayers < 1)
-            throw new ArgumentOutOfRangeException(nameof(numEncoderLayers), "Number of encoder layers must be at least 1.");
-        if (numDecoderLayers < 1)
-            throw new ArgumentOutOfRangeException(nameof(numDecoderLayers), "Number of decoder layers must be at least 1.");
-        if (numHeads < 1)
-            throw new ArgumentOutOfRangeException(nameof(numHeads), "Number of heads must be at least 1.");
-        if (modelDimension % numHeads != 0)
-            throw new ArgumentException("Model dimension must be divisible by number of heads.", nameof(modelDimension));
+        options ??= new FEDformerOptions<T>();
+        var errors = options.Validate();
+        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors), nameof(options));
+        return options;
     }
 
     #endregion
@@ -423,6 +312,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     {
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
+            _customLayers = true;
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
         }
@@ -434,24 +324,32 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
 
 
     /// <summary>
-    /// Builds FEDformer-f as the official code does (Zhou et al. 2022; MAZiqing/FEDformer); see
-    /// <see cref="FedformerNetwork{T}"/>.
+    /// Builds FEDformer as the official code does (Zhou et al. 2022; MAZiqing/FEDformer); see
+    /// <see cref="FedformerNetwork{T}"/>. Its first weights come from the model's seed.
     /// </summary>
     private void BuildPaperNetwork()
     {
-        _network = new FedformerNetwork<T>(_sequenceLength, _labelLength, _predictionHorizon, _numFeatures, _modelDimension,
-            _numHeads, _feedForwardDimension, _numEncoderLayers, _numDecoderLayers, _numModes, _options.ModeSelection,
-            _options.ModeSelectionSeed, _movingAverageKernel, _dropout);
+        var outer = LayerInitializationSeedScope.CaptureScope();
+        try
+        {
+            LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(InitializationSeed));
+            _network = new FedformerNetwork<T>(_options);
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(outer);
+        }
+
         Layers.Add(_network);
     }
 
     /// <summary>
-    /// Loads a state dict of the official FEDformer (MAZiqing/FEDformer, version 'Fourier') of this configuration.
+    /// Loads a state dict of the official FEDformer (MAZiqing/FEDformer, either version) of this configuration.
     /// </summary>
     /// <param name="read">Returns the values of the named tensor, row-major, given its reference name and this model's
     /// shape for it. Complex weights are read as '&lt;name&gt;.real' and '&lt;name&gt;.imag'.</param>
-    /// <returns>The names read. The reference's calendar ('timeF') embeddings and positional buffers have no
-    /// counterpart: this FEDformer reads the values alone.</returns>
+    /// <returns>The names read. The calendar ('timeF') embeddings are read when the model has covariates; weights the
+    /// reference creates but never uses have no counterpart.</returns>
     public IReadOnlyCollection<string> LoadReferenceWeights(Func<string, int[], double[]> read)
     {
         if (read is null) throw new ArgumentNullException(nameof(read));
@@ -473,24 +371,6 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         return names;
     }
 
-    /// <summary>
-    /// Validates that custom layers meet FEDformer's requirements.
-    /// </summary>
-    /// <param name="layers">The list of custom layers to validate.</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> FEDformer needs at minimum an embedding layer, at least one
-    /// encoder, at least one decoder, and an output layer.
-    /// </para>
-    /// </remarks>
-    protected override void ValidateCustomLayers(List<ILayer<T>> layers)
-    {
-        base.ValidateCustomLayers(layers);
-
-        if (layers.Count < 4)
-            throw new ArgumentException("FEDformer requires at least 4 layers: embedding, encoder(s), decoder(s), and output projection.");
-    }
-
     #endregion
 
     #region NeuralNetworkBase Overrides
@@ -501,7 +381,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// <summary>
     /// Makes a prediction using the input tensor.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batch_size, sequence_length, num_features].</param>
+    /// <param name="input">Input tensor of shape [batch_size, sequence_length, num_features]; see
+    /// <see cref="FEDformerOptions{T}.NumCovariates"/> for its shape with covariates.</param>
     /// <returns>Output tensor of shape [batch_size, prediction_horizon, num_features].</returns>
     /// <remarks>
     /// <para>
@@ -514,15 +395,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         return Forecast(input);
     }
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer()
-        => new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                UseAMSGrad = false,
-                EnableGradientClipping = false,
-            });
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer() => CreateForecastOptimizer(
+        _options.LearningRate, _options.GradientClipNorm, _options.Epochs, _options.BatchSize);
 
     /// <summary>
     /// Training-mode forward: calls <see cref="Forward"/> directly so
@@ -553,9 +427,9 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
                 { "SequenceLength", _sequenceLength },
                 { "PredictionHorizon", _predictionHorizon },
                 { "NumFeatures", _numFeatures },
-                { "NumEncoderLayers", _numEncoderLayers },
-                { "NumDecoderLayers", _numDecoderLayers },
-                { "NumModes", _numModes },
+                { "NumEncoderLayers", _options.NumEncoderLayers },
+                { "NumDecoderLayers", _options.NumDecoderLayers },
+                { "NumModes", _options.NumModes },
                 { "UseNativeMode", _useNativeMode },
                 { "ParameterCount", GetParameterCount() }
             },
@@ -606,7 +480,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
     {
-        if (!_useInstanceNormalization)
+        if (!_options.UseInstanceNormalization)
             return input;
 
         return ApplyRevIN(input, normalize: true);
@@ -625,7 +499,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             ["SequenceLength"] = NumOps.FromDouble(_sequenceLength),
             ["PredictionHorizon"] = NumOps.FromDouble(_predictionHorizon),
             ["NumFeatures"] = NumOps.FromDouble(_numFeatures),
-            ["NumModes"] = NumOps.FromDouble(_numModes),
+            ["NumModes"] = NumOps.FromDouble(_options.NumModes),
             ["ParameterCount"] = NumOps.FromDouble(GetParameterCount())
         };
     }
@@ -659,44 +533,61 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
-        var processed = _useInstanceNormalization ? ApplyRevIN(input, normalize: true) : input;
-
-        Tensor<T> output;
-        if (_network is null)
+        int covariates = _options.NumCovariates, columns = _numFeatures + covariates, last = input.Rank - 1;
+        int steps = _sequenceLength + (covariates > 0 ? _predictionHorizon : 0);
+        if (input.Rank == 2 && columns == 1 && input.Shape[1] == _sequenceLength)
         {
-            // A network built from the architecture's own layers runs them in order.
-            output = processed;
-            foreach (var layer in Layers)
-            {
-                output = layer.Forward(output);
-            }
+            // One series in each row.
+            var rows = Forward(Engine.Reshape(input, new[] { input.Shape[0], _sequenceLength, 1 }));
+            return Engine.Reshape(rows, new[] { input.Shape[0], _predictionHorizon });
+        }
+
+        if (input.Rank is not (2 or 3) || input.Shape[last] != columns || input.Shape[last - 1] != steps)
+            throw new ArgumentException(
+                $"FEDformer takes [batch, {steps}, {columns}]: {_numFeatures} variables, then {covariates} covariates" +
+                (covariates > 0 ? $", over {_sequenceLength} past steps and the {_predictionHorizon} steps to forecast" : "") +
+                $". It got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        var current = input.Rank == 2 ? Engine.Reshape(input, new[] { 1, steps, columns }) : input;
+        if (_options.UseInstanceNormalization) current = Standardize(current, covariates);
+        if (_customLayers)
+        {
+            foreach (var layer in Layers) current = layer.Forward(current);
+            current = LastSteps(current);
         }
         else
         {
-            output = PaperForward(processed);
+            current = (_network ?? throw new InvalidOperationException("FEDformer's network is not built.")).Forward(current);
         }
 
-        if (_useInstanceNormalization)
-        {
-            output = ApplyRevIN(output, normalize: false);
-        }
-
-        return output;
+        if (_options.UseInstanceNormalization) current = ApplyRevIN(current, normalize: false);
+        return input.Rank == 2 ? Engine.Reshape(current, new[] { _predictionHorizon, _numFeatures }) : current;
     }
 
-    /// <summary>
-    /// FEDformer's forward (the reference's Model.forward): the input is decomposed; the decoder starts from the last
-    /// LabelLength seasonal steps followed by zeros, and the trend from the last LabelLength trend steps followed by the
-    /// input's mean; the decoder's seasonal output, projected, is added to the accumulated trend, and the last
-    /// PredictionHorizon steps are the forecast.
-    /// </summary>
-    private Tensor<T> PaperForward(Tensor<T> input)
+    // Only the history of the variables is standardized; the covariates enter as they are, and the variables' values in the
+    // steps to forecast are not read.
+    private Tensor<T> Standardize(Tensor<T> x, int covariates)
     {
-        var network = _network ?? throw new InvalidOperationException("FEDformer's network is not built.");
-        bool unbatched = input.Rank == 2;
-        var x = unbatched ? Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }) : input;
-        var forecast = network.Forward(x);
-        return unbatched ? Engine.Reshape(forecast, new[] { _predictionHorizon, _numFeatures }) : forecast;
+        if (covariates == 0) return ApplyRevIN(x, normalize: true);
+        int batch = x.Shape[0];
+        var history = ApplyRevIN(
+            Engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { batch, _sequenceLength, _numFeatures }), normalize: true);
+        var padded = Engine.TensorConcatenate(
+            new[] { history, new Tensor<T>(new[] { batch, _predictionHorizon, _numFeatures }) }, 1);
+        return Engine.TensorConcatenate(
+            new[] { padded, Engine.TensorSlice(x, new[] { 0, 0, _numFeatures }, new[] { batch, x.Shape[1], covariates }) }, 2);
+    }
+
+    // The architecture's own layers may return more steps than the horizon, such as a decoder's start token.
+    private Tensor<T> LastSteps(Tensor<T> output)
+    {
+        if (output.Rank != 3 || output.Shape[1] < _predictionHorizon || output.Shape[2] != _numFeatures)
+            throw new InvalidOperationException(
+                $"FEDformer's layers must return [batch, at least {_predictionHorizon} steps, {_numFeatures}]; they returned " +
+                $"[{string.Join(", ", output.Shape.ToArray())}].");
+        int extra = output.Shape[1] - _predictionHorizon;
+        return extra == 0
+            ? output
+            : Engine.TensorSlice(output, new[] { 0, extra, 0 }, new[] { output.Shape[0], _predictionHorizon, _numFeatures });
     }
 
     /// <summary>
@@ -754,179 +645,28 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
     #region Helper Methods
 
     /// <summary>
-    /// Applies RevIN (Reversible Instance Normalization).
+    /// Standardizes each variable of each window over time (RevIN), or scales a forecast back with the statistics of the last
+    /// standardized windows.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, ApplyRevIN performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
     private Tensor<T> ApplyRevIN(Tensor<T> input, bool normalize)
     {
-        var result = new Tensor<T>(input._shape);
-
         if (normalize)
         {
-            _instanceMean = CalculateInstanceMean(input);
-            _instanceStd = CalculateInstanceStd(input, _instanceMean);
-
-            // (x - mean[i % F]) / stdev[i % F] over the full feature rows and the partial tail row, where
-            // stdev = sqrt(var + eps) as in the RevIN reference, so denormalizing by stdev is its exact inverse.
+            // The statistics are constants for the way back, as in the RevIN reference (detach).
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var (rows, tail) = FeatureRows(input);
-            var denominator = _instanceStd;
-            var rowShape = rows._shape;
-            var normalizedRows = Engine.TensorDivide(
-                Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(_instanceMean, new[] { 1, _numFeatures }), rowShape)),
-                Engine.TensorBroadcastTo(Engine.Reshape(denominator, new[] { 1, _numFeatures }), rowShape));
-            var flatResult = Engine.Reshape(normalizedRows, new[] { normalizedRows.Length });
-            if (tail is not null)
-            {
-                int tailLength = tail.Length;
-                var normalizedTail = Engine.TensorDivide(
-                    Engine.TensorSubtract(tail, Engine.TensorNarrow(_instanceMean, 0, 0, tailLength).Contiguous()),
-                    Engine.TensorNarrow(denominator, 0, 0, tailLength).Contiguous());
-                flatResult = Engine.TensorConcatenate(new[] { flatResult, normalizedTail }, 0);
-            }
-
-            result = Engine.Reshape(flatResult, input._shape);
-        }
-        else
-        {
-            if (_instanceMean is null || _instanceStd is null)
-                return input;
-
-            // Tape-connected denormalization (output * std + mean, per-feature
-            // stats broadcast over the trailing feature axis). The manual copy
-            // detached the graph before the loss, zeroing gradients. Stats are
-            // constants (paper-faithful reversible affine).
-            var scaled = Engine.TensorMultiply(input, _instanceStd);
-            return Engine.TensorAdd(scaled, _instanceMean);
+            var normalized = NormalizePerInstanceFeatureOnTape(input, input.Shape[input.Rank - 1], RevINEpsilon, out var mean, out var std);
+            _instanceMean = mean;
+            _instanceStd = std;
+            return normalized;
         }
 
-        return result;
+        return _instanceMean is null || _instanceStd is null
+            ? input
+            : DenormalizePerInstanceFeature(input, _instanceMean, _instanceStd);
     }
 
-    /// <summary>
-    /// Calculates the mean for each feature.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, CalculateInstanceMean performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceMean(Tensor<T> input)
-    {
-        // Element i belongs to feature i % F: sum the full rows and the partial tail row, then divide by
-        // the number of values each feature actually has (one more for the features the tail reaches).
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var sum = AddFeatureTail(Engine.ReduceSum(rows, new[] { 0 }, false), tail);
-        var mean = Engine.TensorDivide(sum, counts);
-        if (TensorReductionHelper.AllFinite(Engine, mean) || !TensorReductionHelper.AllFinite(Engine, input))
-            return mean;
-
-        // In Half a feature's sum passes 65504 long before its mean does: sum in units of c = max |x| + 1 instead,
-        // where a sum of n values is at most n.
-        T scale = InstanceScale(input);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitSum = AddFeatureTail(Engine.ReduceSum(unitRows, new[] { 0 }, false), unitTail);
-        return Engine.TensorMultiplyScalar(Engine.TensorDivide(unitSum, counts), scale);
-    }
-
-    /// <summary>The unit, max |x| + 1, the instance statistics fall back to when their direct sums overflow.</summary>
-    private T InstanceScale(Tensor<T> input)
-        => NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(input)), NumOps.One);
-
-    /// <summary>
-    /// Calculates the standard deviation for each feature.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the FEDformer model, CalculateInstanceStd performs a supporting step in the workflow. It keeps the FEDformer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateInstanceStd(Tensor<T> input, Tensor<T> mean)
-    {
-        // RevIN (Kim et al. 2022): stdev = sqrt(population variance + eps) per feature, where element i
-        // belongs to feature i % F and each feature divides by its own count.
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var counts = FeatureSampleCounts(input.Length);
-        var (rows, tail) = FeatureRows(input);
-        var centered = Engine.TensorSubtract(rows, Engine.TensorBroadcastTo(Engine.Reshape(mean, new[] { 1, _numFeatures }), rows._shape));
-        Tensor<T>? centeredTail = tail is null
-            ? null
-            : Engine.TensorSubtract(tail, Engine.TensorNarrow(mean, 0, 0, tail.Length).Contiguous());
-        var sumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, false),
-            centeredTail is null ? null : Engine.TensorMultiply(centeredTail, centeredTail));
-        var std = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(sumSq, counts), NumOps.FromDouble(RevINEpsilon)));
-        if (TensorReductionHelper.AllFinite(Engine, std)
-            || !TensorReductionHelper.AllFinite(Engine, input) || !TensorReductionHelper.AllFinite(Engine, mean))
-            return std;
-
-        // In Half the sum of squared deviations passes 65504 long before the std does (40 values near 200 give 9e5),
-        // so the std was infinite and every normalized value 0. In units of c = max |x| + 1 every squared deviation
-        // is at most 4, and std = c * sqrt(sum (u - mean(u))^2 / n + eps / c^2).
-        T scale = InstanceScale(input);
-        var unitMean = Engine.TensorDivideScalar(mean, scale);
-        var (unitRows, unitTail) = FeatureRows(Engine.TensorDivideScalar(input, scale));
-        var unitCentered = Engine.TensorSubtract(
-            unitRows, Engine.TensorBroadcastTo(Engine.Reshape(unitMean, new[] { 1, _numFeatures }), unitRows._shape));
-        Tensor<T>? unitCenteredTail = unitTail is null
-            ? null
-            : Engine.TensorSubtract(unitTail, Engine.TensorNarrow(unitMean, 0, 0, unitTail.Length).Contiguous());
-        var unitSumSq = AddFeatureTail(
-            Engine.ReduceSum(Engine.TensorMultiply(unitCentered, unitCentered), new[] { 0 }, false),
-            unitCenteredTail is null ? null : Engine.TensorMultiply(unitCenteredTail, unitCenteredTail));
-        T unitEpsilon = NumOps.Divide(NumOps.FromDouble(RevINEpsilon), NumOps.Multiply(scale, scale));
-        return Engine.TensorMultiplyScalar(
-            Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorDivide(unitSumSq, counts), unitEpsilon)), scale);
-    }
-
-    /// <summary>Added to each feature's variance before the square root (the RevIN reference's eps).</summary>
+    /// <summary>Added to each variance before the square root (the RevIN reference's eps).</summary>
     private const double RevINEpsilon = 1e-5;
-
-    /// <summary>
-    /// How many values each feature has in a flat input of the given length: the full rows, plus one for
-    /// the features 0..tail-1 that the trailing partial row reaches.
-    /// </summary>
-    private Tensor<T> FeatureSampleCounts(int length)
-    {
-        int rowCount = length / _numFeatures;
-        if (rowCount == 0)
-            throw new ArgumentException(
-                $"RevIN needs at least one time step for every feature: the input has {length} values for {_numFeatures} features.");
-        var counts = Engine.TensorFullLike(new Tensor<T>(new[] { _numFeatures }), NumOps.FromDouble(rowCount));
-        int tailLength = length - rowCount * _numFeatures;
-        if (tailLength == 0)
-            return counts;
-        var ones = Engine.TensorFullLike(new Tensor<T>(new[] { tailLength }), NumOps.One);
-        return AddFeatureTail(counts, ones);
-    }
-
-    /// <summary>The flat input as full [rows, F] feature rows plus the trailing partial row, if any.</summary>
-    private (Tensor<T> Rows, Tensor<T>? Tail) FeatureRows(Tensor<T> input)
-    {
-        int rowCount = input.Length / _numFeatures;
-        int tailLength = input.Length - rowCount * _numFeatures;
-        var flat = Engine.Reshape(input.Contiguous(), new[] { input.Length });
-        var rows = rowCount > 0
-            ? Engine.Reshape(Engine.TensorNarrow(flat, 0, 0, rowCount * _numFeatures), new[] { rowCount, _numFeatures })
-            : new Tensor<T>(new[] { 0, _numFeatures });
-        return (rows, tailLength > 0 ? Engine.TensorNarrow(flat, 0, rowCount * _numFeatures, tailLength).Contiguous() : null);
-    }
-
-    /// <summary>Adds a partial tail row (features 0..tail-1) to per-feature totals.</summary>
-    private Tensor<T> AddFeatureTail(Tensor<T> totals, Tensor<T>? tail)
-    {
-        if (tail is null) return totals;
-        var padded = tail.Length == _numFeatures
-            ? tail
-            : Engine.TensorConcatenate(new[] { tail, new Tensor<T>(new[] { _numFeatures - tail.Length }) }, 0);
-        return Engine.TensorAdd(totals, padded);
-    }
 
     #endregion
 

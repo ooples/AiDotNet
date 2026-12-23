@@ -737,7 +737,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Finance.Forecasting.Transformers.Autoformer<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>",
-            "global::AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.Informer<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.NonStationaryTransformer<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>",

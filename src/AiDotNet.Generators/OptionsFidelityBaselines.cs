@@ -1141,7 +1141,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ExponentialSmoothingOptions<T>",
             "AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>",
             "AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions",
-            "AiDotNet.Models.Options.FEDformerOptions<T>",
             "AiDotNet.Models.Options.FTTransformerOptions<T>",
             "AiDotNet.Models.Options.FactorVAEOptions<T>",
             "AiDotNet.Models.Options.FinBERTOptions<T>",

@@ -30486,3 +30486,40 @@ AiDotNet.Models.Options.TimesNetOptions<T>.NumCovariates.get -> int
 AiDotNet.Models.Options.TimesNetOptions<T>.NumCovariates.set -> void
 override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.SupportsFusedCompiledTraining.get -> bool
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFEDformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 96, int numFeatures = 7, int numEncoderLayers = 2, int numDecoderLayers = 1, int numHeads = 8, int modelDimension = 512, int feedForwardDimension = 2048) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.FEDformerOptions<T>.Epochs.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.Epochs.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.GradientClipNorm.get -> double
+AiDotNet.Models.Options.FEDformerOptions<T>.GradientClipNorm.set -> void
+*REMOVED*AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernel.get -> int
+*REMOVED*AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernel.set -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.CrossActivation.get -> AiDotNet.Models.Options.FrequencyCrossActivation
+AiDotNet.Models.Options.FEDformerOptions<T>.CrossActivation.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletBasis.get -> AiDotNet.Models.Options.MultiwaveletBasis
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletBasis.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletOrder.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletOrder.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletChannels.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletChannels.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletCrossChannels.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletCrossChannels.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletModes.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletModes.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletSkippedLevels.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.WaveletSkippedLevels.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernels.get -> int[]!
+AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernels.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.NumCovariates.get -> int
+AiDotNet.Models.Options.FEDformerOptions<T>.NumCovariates.set -> void
+AiDotNet.Models.Options.FEDformerOptions<T>.FeedForwardActivation.get -> AiDotNet.Enums.ActivationFunction
+AiDotNet.Models.Options.FEDformerOptions<T>.FeedForwardActivation.set -> void
+AiDotNet.Models.Options.FrequencyCrossActivation
+AiDotNet.Models.Options.FrequencyCrossActivation.Tanh = 0 -> AiDotNet.Models.Options.FrequencyCrossActivation
+AiDotNet.Models.Options.FrequencyCrossActivation.Softmax = 1 -> AiDotNet.Models.Options.FrequencyCrossActivation
+AiDotNet.Models.Options.MultiwaveletBasis
+AiDotNet.Models.Options.MultiwaveletBasis.Legendre = 0 -> AiDotNet.Models.Options.MultiwaveletBasis
+AiDotNet.Models.Options.MultiwaveletBasis.Chebyshev = 1 -> AiDotNet.Models.Options.MultiwaveletBasis
+override AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
