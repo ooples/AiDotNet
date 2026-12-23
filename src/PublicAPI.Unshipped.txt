@@ -31718,3 +31718,7 @@ AiDotNet.VisionLanguage.Document.GOTOCR2Options.Tokenizer.set -> void
 *REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*virtual AiDotNet.NeuralNetworks.Layers.QwenDecoderLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.SupportsFusedCompiledTraining.get -> bool

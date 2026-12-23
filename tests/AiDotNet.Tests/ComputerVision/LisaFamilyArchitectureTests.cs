@@ -156,5 +156,11 @@ public class LisaFamilyArchitectureTests
         Assert.Equal(clip, network.Clip.PatchEmbedding.GetParameters().ToArray());
         Assert.Equal(samEncoder, network.SamLayers[0].GetParameters().ToArray());
         Assert.NotEqual(decoder, network.Sam.IouToken.GetParameters().ToArray());
+
+        // These images are resized for CLIP outside the recorded operations. A compiled step would keep the first image.
+        Assert.True(network.ResizesForClip(32, 32));
+        Assert.False(network.ResizesForClip(28, 28));
+        Assert.Contains("opts out", model.LastFusedGateMissReason);
+        model.Train(new Tensor<double>(image.ToArray().Select(v => 1 - v).ToArray(), image.Shape.ToArray()), target);
     }
 }
