@@ -414,6 +414,25 @@ public sealed class ModelStateRegistryTests
     }
 
     [Fact]
+    public void MalformedSeed_IsRejectedBeforeEarlierValuesAreInstalled()
+    {
+        var writer = new ModelStateRegistry<double>();
+        writer.DeclareInt32("earlier", () => 10, _ => { });
+        writer.DeclareString("seed", () => "bad-seed", _ => { });
+        using var payload = Write(writer);
+
+        int earlier = 3;
+        int? seed = 7;
+        var registry = new ModelStateRegistry<double>();
+        registry.DeclareInt32("earlier", () => earlier, value => earlier = value);
+        AiDotNet.Helpers.FitSeed.Declare(registry, "seed", () => seed, value => seed = value);
+        using var binary = new BinaryReader(payload);
+        Assert.Throws<FormatException>(() => registry.ReadAll(binary));
+        Assert.Equal(3, earlier);
+        Assert.Equal(7, seed);
+    }
+
+    [Fact]
     public void RequiredEntry_MissingFromThePayload_IsRejectedBeforeAnythingIsInstalled()
     {
         // A payload with the optional entry but not the required one.
