@@ -92,7 +92,7 @@ namespace AiDotNet.Finance.Graph;
 [ResearchPaper("Spatio-Temporal Graph Convolutional Networks: A Deep Learning Framework for Traffic Forecasting", "https://arxiv.org/abs/1709.04875", Year = 2018, Authors = "Bing Yu, Haoteng Yin, Zhanxing Zhu")]
 [PaperOptimizer(OptimizerKind.RmsProp, LearningRate = 1e-3, ReferenceBatchSize = 50,
                 DecayRate = 0.7, StepSize = 5,
-                Schedule = LearningRateSchedulerType.Exponential,
+                Schedule = LearningRateSchedulerType.Step,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Yu et al. 2018, Sec. 4: models are trained by minimizing the mean square "
                         + "error using RMSprop for 50 epochs at a batch size of 50, with an initial "

@@ -311,17 +311,16 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// <summary>Multiplicative decay factor, for exponential and step schedules. Unset means unstated.</summary>
     public double DecayRate { get; set; } = double.NaN;
 
-    /// <summary>Interval, in steps or epochs, between decay events. Unset means unstated.</summary>
     /// <summary>
     /// Whether the schedule's intervals are counted in optimizer steps or in epochs.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Papers overwhelmingly state decay in EPOCHS -- "decay by 0.01 every 3 epochs", "halved every
+    /// Papers overwhelmingly state decay in EPOCHS -- "decay by 0.99 every 3 epochs", "halved every
     /// two epochs", "a 0.999 factor in every epoch" -- while the schedule attached from a recipe is
     /// stepped per batch. Declaring the interval without its unit silently reinterprets epochs as
-    /// steps, which is not a small error: MobileNetV3's 0.01 every 3 epochs becomes a 100x cut every
-    /// 3 steps, and the model stops training within a few updates.
+    /// steps, which is not a small error: MobileNetV3's 0.99 every 3 epochs becomes a cut every
+    /// 3 steps, and the rate is down by a factor of 20 after 900 updates.
     /// </para>
     /// <para>
     /// Defaults to <c>StepPerBatch</c>, which is the cadence every schedule these recipes express is
@@ -339,6 +338,12 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// </remarks>
     public SchedulerStepMode ScheduleStepMode { get; set; } = SchedulerStepMode.StepPerBatch;
 
+    /// <summary>Interval between decays, counted in steps or epochs as <see cref="ScheduleStepMode"/> says. Unset means unstated.</summary>
+    /// <remarks>
+    /// <see cref="LearningRateSchedulerType.Step"/> multiplies the rate by <see cref="DecayRate"/> once per interval;
+    /// <see cref="LearningRateSchedulerType.Exponential"/> spreads the same factor smoothly over it. It is the half-cycle
+    /// of a cyclic schedule and the patience of a plateau schedule.
+    /// </remarks>
     public int StepSize { get; set; }
 
     /// <summary>
