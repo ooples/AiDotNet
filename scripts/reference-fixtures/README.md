@@ -49,6 +49,12 @@ exact results option by option (given centers for k-means, every metric for DBSC
 PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
 numpy at the versions above.
 
+## Clustering evaluation
+
+`clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
+the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
+
 ## Clustering options
 
 `clustering_options.py` writes `clustering_options_reference.json` to the same folder: the merge trees and labels of

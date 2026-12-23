@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Clustering.AutoML;
-using AiDotNet.Clustering.Ensemble;
 using AiDotNet.Clustering.Evaluation;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
 using Xunit;
-using static AiDotNet.Tests.IntegrationTests.Clustering.ClassicalUnsupervisedReference;
 
 namespace AiDotNet.Tests.IntegrationTests.Clustering;
 
@@ -20,9 +19,9 @@ namespace AiDotNet.Tests.IntegrationTests.Clustering;
 /// </summary>
 public class ClusteringEvaluationReferenceTests
 {
-    public static IEnumerable<object[]> AgreementCases => ClassicalUnsupervisedReference.Names("agreement");
+    public static IEnumerable<object[]> AgreementCases => Names("agreement");
 
-    public static IEnumerable<object[]> GapCases => ClassicalUnsupervisedReference.Names("gap");
+    public static IEnumerable<object[]> GapCases => Names("gap");
 
     [Theory(Timeout = 120000)]
     [MemberData(nameof(AgreementCases))]
@@ -86,8 +85,8 @@ public class ClusteringEvaluationReferenceTests
         var gaps = Row(Field(reference, "gaps"));
         var errors = Row(Field(reference, "errors"));
         const int references = 60;
-        var result = new GapStatistic<double>(references, randomState: 5).Compute(Matrix<double>(reference, "data"), 1, gaps.Length);
-        Assert.Equal(Integer(reference, "chosen"), result.OptimalK);
+        var result = new GapStatistic<double>(references, randomState: 5).Compute(Points(reference), 1, gaps.Length);
+        Assert.Equal(Field(reference, "chosen").Value<int>(), result.OptimalK);
         for (int i = 0; i < gaps.Length; i++)
         {
             // Both are means over random data: 200 sets there, 60 here. Five standard errors of their difference.
@@ -176,30 +175,6 @@ public class ClusteringEvaluationReferenceTests
         var limited = search.Search(data, parameters => KMeans((int)parameters["K"]), grid);
         Assert.Equal(2, search.TrialsEvaluated);
         Assert.Contains(limited.Warnings, warning => warning.Contains("MaxTrials"));
-
-        var automl = new ClusteringAutoML<double>(new() { KRange = new[] { 2, 3, 1000 }, RandomSeed = 3 }) { MaxTrials = 20 };
-        var fitted = automl.Fit(data);
-        Assert.Equal(20, fitted.TotalTrials);
-        Assert.Contains(fitted.Warnings, warning => warning.StartsWith("KMeans (K=1000): ", StringComparison.Ordinal));
-        Assert.Equal(3, fitted.BestResult?.Evaluation.NumClusters);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task AutoML_DoesNotPreferAClusteringThatIsMostlyNoise()
-    {
-        await Task.Yield();
-        // Three groups, and two pairs of equal rows: a small radius finds only the pairs, which then score perfectly.
-        var groups = Groups();
-        var data = new Matrix<double>(groups.Rows + 20, 2);
-        for (int i = 0; i < data.Rows; i++)
-        {
-            data[i, 0] = i < groups.Rows ? groups[i, 0] : i % 2 * 40;
-            data[i, 1] = i < groups.Rows ? groups[i, 1] : 40;
-        }
-
-        var result = new ClusteringAutoML<double>(new() { TryGaussianMixture = false, TryFuzzyCMeans = false, RandomSeed = 3 }).Fit(data);
-        var best = result.BestResult ?? throw new InvalidOperationException("no result");
-        Assert.True(Labels(best.Labels).Count(label => label < 0) < data.Rows / 4, best.AlgorithmName);
     }
 
     [Fact(Timeout = 120000)]
@@ -208,32 +183,6 @@ public class ClusteringEvaluationReferenceTests
         await Task.Yield();
         var confidence = new BootstrapValidation<double>(30, randomState: 5).ComputeAssignmentConfidence(Groups(), 3);
         Assert.All(confidence, value => Assert.Equal(1, value, 12));
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task Consensus_FindsTheGroups_AndRepeatsWithItsSeed()
-    {
-        await Task.Yield();
-        var data = Groups();
-        foreach (var method in new[] { ConsensusMethod.CoAssociation, ConsensusMethod.EvidenceAccumulation })
-        {
-            foreach (var final in new[] { FinalClusteringAlgorithm.Hierarchical, FinalClusteringAlgorithm.Spectral })
-            {
-                var model = new ConsensusClustering<double>(new() { Method = method, FinalAlgorithm = final, NumBaseClusterings = 100 });
-                model.Train(data);
-                Assert.Equal(3, model.NumClusters);
-                Assert.Equal(1, new AdjustedRandIndex<double>().Compute(Truth(data.Rows), model.Labels ?? new Vector<double>(0)), 12);
-                var again = new ConsensusClustering<double>(new()
-                {
-                    Method = method, FinalAlgorithm = final, NumBaseClusterings = 100, Seed = model.UsedSeed
-                });
-                again.Train(data);
-                Assert.Equal(model.CoAssociationMatrix?.ToArray(), again.CoAssociationMatrix?.ToArray());
-            }
-        }
-
-        Assert.Throws<ArgumentException>(() => new ConsensusClustering<double>(new() { NumBaseClusterings = 0 }).Train(data));
-        Assert.Throws<ArgumentException>(() => new ConsensusClustering<double>(new() { NumClusters = 1000 }).Train(data));
     }
 
     private sealed class ClusterCount : IClusterMetric<double>
@@ -245,9 +194,34 @@ public class ClusteringEvaluationReferenceTests
         public double Compute(Matrix<double> data, Vector<double> labels) => labels.ToArray().Distinct().Count();
     }
 
-    private static Vector<double> Row(JToken values) => new(values.Select(value => value.Value<double>()).ToArray());
+    // Written by scripts/reference-fixtures/clustering_evaluation.py.
+    private static readonly Lazy<JObject> Reference = new(() => JObject.Parse(File.ReadAllText(Path.Combine(
+        AppContext.BaseDirectory, "IntegrationTests", "Clustering", "ReferenceData", "clustering_evaluation_reference.json"))));
 
-    private static Vector<double> Truth(int rows) => new(Enumerable.Range(0, rows).Select(i => (double)(i % 3)).ToArray());
+    private static IEnumerable<object[]> Names(string section)
+        => Field(Reference.Value, section).Select(entry => new object[] { Field(entry, "name").Value<string>() ?? string.Empty }).ToArray();
+
+    private static JToken Case(string section, string name)
+        => Field(Reference.Value, section).Single(entry => Field(entry, "name").Value<string>() == name);
+
+    private static JToken Field(JToken entry, string field)
+        => entry[field] ?? throw new InvalidOperationException($"The reference has no {field}.");
+
+    private static double Number(JToken entry, string field) => Field(entry, field).Value<double>();
+
+    private static Matrix<double> Points(JToken entry)
+    {
+        var rows = Field(entry, "data").Select(row => row.Select(value => value.Value<double>()).ToArray()).ToArray();
+        var matrix = new Matrix<double>(rows.Length, rows[0].Length);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            for (int c = 0; c < rows[i].Length; c++) matrix[i, c] = rows[i][c];
+        }
+
+        return matrix;
+    }
+
+    private static Vector<double> Row(JToken values) => new(values.Select(value => value.Value<double>()).ToArray());
 
     private static KMeans<double> KMeans(int k) => new(new KMeansOptions<double> { NumClusters = k, NumInitializations = 5, Seed = 1 });
 
@@ -263,7 +237,7 @@ public class ClusteringEvaluationReferenceTests
     }
 
     // Three groups of 30 rows, row i in group i % 3.
-    private static Matrix<double> Groups()
+    internal static Matrix<double> Groups()
     {
         var random = new Random(11);
         var centers = new[] { (0.0, 0.0), (20, 0), (10, 17) };

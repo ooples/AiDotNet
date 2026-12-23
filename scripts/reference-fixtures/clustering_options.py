@@ -798,54 +798,6 @@ def subclu_cases(rng):
     return cases
 
 
-def agreement_cases(rng):
-    """scikit-learn's comparisons of labels with true classes."""
-    truth = rng.integers(0, 4, size=120)
-    noisy = np.where(rng.uniform(size=120) < 0.7, truth, rng.integers(-1, 6, size=120))
-    pairs = {"noisy": (truth, noisy), "independent": (truth, rng.integers(0, 3, size=120)),
-             "renamed": (truth, (truth + 1) % 4 * 7), "split": (truth, truth * 2 + rng.integers(0, 2, size=120)),
-             "one-cluster": (truth, np.zeros(120, dtype=int)), "one-class": (np.zeros(120, dtype=int), truth),
-             "both-one": (np.zeros(9, dtype=int), np.full(9, 5)), "singletons": (np.arange(9), np.arange(9)[::-1]),
-             "one-row": (np.array([3]), np.array([1]))}
-    cases = []
-    for name, (true, predicted) in pairs.items():
-        joint = np.unique(np.stack([true, predicted]), axis=1, return_counts=True)[1] / len(true)
-        cases.append({
-            "name": name, "true": plain(true), "predicted": plain(predicted),
-            "adjustedRand": metrics.adjusted_rand_score(true, predicted), "rand": metrics.rand_score(true, predicted),
-            "pairs": plain(metrics.pair_confusion_matrix(true, predicted) // 2),
-            "fowlkesMallows": metrics.fowlkes_mallows_score(true, predicted),
-            "homogeneity": metrics.homogeneity_score(true, predicted), "completeness": metrics.completeness_score(true, predicted),
-            "vMeasure": metrics.v_measure_score(true, predicted), "vMeasureBeta": metrics.v_measure_score(true, predicted, beta=0.3),
-            "normalized": [metrics.normalized_mutual_info_score(true, predicted, average_method=method)
-                           for method in ("arithmetic", "geometric", "min", "max")],
-            "adjusted": metrics.adjusted_mutual_info_score(true, predicted),
-            "information": metrics.mutual_info_score(true, predicted), "jointEntropy": float(-(joint * np.log(joint)).sum())})
-    return cases
-
-
-def gap_case(rng):
-    """The gap statistic by its definition (Tibshirani, Walther and Hastie 2001), for unclustered rows and three groups."""
-    cases = []
-    for name, x, k_max in [("unclustered", rng.uniform(0, 1, size=(120, 2)), 5),
-                           ("three-groups", blobs(rng, [(0, 0), (8, 0), (4, 7)], 40, 0.8), 6)]:
-        x = np.round(x, 4)
-
-        def dispersion(rows, k):
-            return np.log(KMeans(k, n_init=10, random_state=0).fit(rows).inertia_)
-
-        real, mean, error = [], [], []
-        for k in range(1, k_max + 1):
-            logs = [dispersion(rng.uniform(x.min(axis=0), x.max(axis=0), size=x.shape), k) for _ in range(200)]
-            real.append(dispersion(x, k))
-            mean.append(float(np.mean(logs)))
-            error.append(float(np.std(logs) * np.sqrt(1 + 1 / 200)))
-        gap = np.array(mean) - np.array(real)
-        chosen = next((k for k in range(1, k_max) if gap[k - 1] >= gap[k] - error[k]), k_max)
-        cases.append({"name": name, "data": plain(x), "gaps": plain(gap), "errors": error, "chosen": chosen})
-    return cases
-
-
 def main():
     document = {"clusteringVersions": check_versions(), "agglomerative": agglomerative_cases(np.random.default_rng(21)),
                 "hdbscan": hdbscan_cases(np.random.default_rng(22)),
@@ -862,9 +814,7 @@ def main():
                 "gMeans": g_means_cases(np.random.default_rng(33)),
                 "seeded": seeded_cases(np.random.default_rng(34)),
                 "clique": clique_cases(np.random.default_rng(35)),
-                "subclu": subclu_cases(np.random.default_rng(36)),
-                "agreement": agreement_cases(np.random.default_rng(37)),
-                "gap": gap_case(np.random.default_rng(38))}
+                "subclu": subclu_cases(np.random.default_rng(36))}
     with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(document, handle, separators=(",", ":"))
         handle.write("\n")
@@ -885,8 +835,6 @@ def main():
     for case in document["medoids"]["cases"]:
         print(case["name"], np.bincount(case["labels"]), round(case["loss"], 3), case["iterations"])
     print("clarans", np.quantile(document["medoids"]["clarans"], [0, 0.5, 1]).round(2))
-    for case in document["gap"]:
-        print(case["name"], case["chosen"], np.round(case["gaps"], 3), np.round(case["errors"], 3))
     for case in document["clique"] + document["subclu"]:
         print(case["name"], np.bincount(np.array(case["labels"]) + 1), len(case.get("clusters", [])))
     for case in document["gMeans"] + document["seeded"]:
