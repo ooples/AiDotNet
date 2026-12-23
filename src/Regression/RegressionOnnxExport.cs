@@ -133,7 +133,8 @@ public partial class SupportVectorRegression<T> : IOnnxExportableModel
         {
             // Without support vectors the prediction is constant; a precomputed kernel is weighted column by column.
             var weights = new float[SupportVectors.Columns];
-            for (int s = 0; s < _supportRows.Length; s++) weights[_supportRows[s]] = (float)NumOps.ToDouble(Alphas[s]);
+            float[] alphas = OnnxClassicalModelWriter.ToFloats(Alphas);
+            for (int s = 0; s < _supportRows.Length; s++) weights[_supportRows[s]] = alphas[s];
             return new OnnxLayerOutputs(OnnxClassicalModelWriter.Affine(builder, inputs.Primary, weights, bias));
         }
 
