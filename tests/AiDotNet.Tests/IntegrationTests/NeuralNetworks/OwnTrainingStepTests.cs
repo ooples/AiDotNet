@@ -86,9 +86,9 @@ public class OwnTrainingStepTests
                     model.SetBaseTrainOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
                         new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-14 }));
                 model.Train(x, y);
-                var before = model.GetParameters();
+                var before = Weights(model);
                 model.Train(x, y);
-                var after = model.GetParameters();
+                var after = Weights(model);
                 return Enumerable.Range(0, before.Length).Max(i => Math.Abs(after[i] - before[i]));
             }
 
@@ -98,6 +98,10 @@ public class OwnTrainingStepTests
             return Task.CompletedTask;
         });
     }
+
+    // GetParameters also holds batch norm running statistics, which move with the data and not with the optimizer.
+    private static double[] Weights(NeuralNetworkBase<double> model)
+        => model.CollectTrainableParameters().SelectMany(tensor => tensor.ToVector().ToArray()).ToArray();
 
     private static Tensor<double> Repeated(int rows, int[] example, double shift)
     {
