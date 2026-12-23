@@ -1432,9 +1432,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         if (epoch <= 0) return false;
-        return NumOps.LessThan(
-            NumOps.Abs(NumOps.Subtract(previous.FitnessScore, current.FitnessScore)),
-            NumOps.FromDouble(tolerance));
+        return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 
     /// <summary>The L2 norm of a whole tensor as a scalar, one engine reduction (zero for an empty tensor).</summary>
@@ -1607,15 +1605,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // leaving this one to the epoch cadence would silently stop every other optimizer from
             // adapting at all.
             _adaptiveSchedulerStepsOnFitness = true;
-            _learningRateScheduler = new LearningRateSchedulers.AdaptiveFitnessScheduler(
-                baseLearningRate: options.InitialLearningRate,
-                decay: options.LearningRateDecay,
-                minLearningRate: options.MinLearningRate,
-                maxLearningRate: options.MaxLearningRate,
-                // The metric fed to the scheduler is this optimizer's fitness score, whose direction
-                // depends on the calculator (a loss vs R²/accuracy). Passing the direction keeps the
-                // rule identical to the inline one it replaces, which compared via IsBetterFitness.
-                higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+            _learningRateScheduler = CreateAdaptiveScheduler(options);
         }
 
         _schedulerStepMode = options.SchedulerStepMode;
@@ -1625,6 +1615,39 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         SetLearningRate(_learningRateScheduler?.CurrentLearningRate
             ?? GradientOptions.InitialLearningRate);
     }
+
+    // The metric fed to the scheduler is this optimizer's fitness score, whose direction depends on the calculator (a
+    // loss vs R²/accuracy). Passing the direction keeps the rule identical to the inline one it replaces, which compared
+    // via IsBetterFitness.
+    private LearningRateSchedulers.AdaptiveFitnessScheduler CreateAdaptiveScheduler(
+        GradientBasedOptimizerOptions<T, TInput, TOutput> options)
+        => new(
+            baseLearningRate: options.InitialLearningRate,
+            decay: options.LearningRateDecay,
+            minLearningRate: options.MinLearningRate,
+            maxLearningRate: options.MaxLearningRate,
+            higherIsBetter: FitnessCalculator.IsHigherScoreBetter);
+
+    /// <inheritdoc/>
+    internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
+    {
+        bool turns = calculator.IsHigherScoreBetter != FitnessCalculator.IsHigherScoreBetter;
+        var restore = base.UseFitnessCalculator(calculator);
+        if (!turns || !_adaptiveSchedulerStepsOnFitness) return restore;
+
+        // The schedule was made for scores of the other direction and would read every improvement as a setback.
+        var previous = _learningRateScheduler;
+        _learningRateScheduler = CreateAdaptiveScheduler(GradientOptions);
+        return () =>
+        {
+            restore();
+            _learningRateScheduler = previous;
+        };
+    }
+
+    /// <inheritdoc/>
+    private protected override ILossFunction<T> TrainingLossOf(NeuralNetworkBase<T> network)
+        => GradientOptions.LossFunctionExplicitlySet ? LossFunction : base.TrainingLossOf(network);
 
     /// <summary>
     /// When the optimizer's model is (re-)set and the caller did NOT explicitly configure

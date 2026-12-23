@@ -90,7 +90,9 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
             _geneticAlgorithm = new StandardGeneticAlgorithm<T, TInput, TOutput>(
                 modelFactory,
-                fitnessCalculator ?? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>());
+                fitnessCalculator ?? (FitnessCalculator is DefaultFitnessCalculator<T, TInput, TOutput>
+                    ? new MeanSquaredErrorFitnessCalculator<T, TInput, TOutput>()
+                    : FitnessCalculator));
         }
         else
         {
@@ -98,6 +100,19 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         }
 
         InitializeAdaptiveParameters();
+    }
+
+    /// <inheritdoc/>
+    internal override Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
+    {
+        var previous = _geneticAlgorithm.GetFitnessCalculator();
+        var restore = base.UseFitnessCalculator(calculator);
+        _geneticAlgorithm.SetFitnessCalculator(calculator);
+        return () =>
+        {
+            restore();
+            _geneticAlgorithm.SetFitnessCalculator(previous);
+        };
     }
 
     /// <summary>
@@ -182,6 +197,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
         // SelectedFeatures, evaluation data, and data subsets
         var bestStepData = EvaluateSolution(model, inputData);
         bestStepData.FitnessScore = bestIndividual.GetFitness();
+        TakeScoresAsTheyAre();
 
         // Transfer fitness history and iteration count from the genetic algorithm
         FitnessList.Clear();

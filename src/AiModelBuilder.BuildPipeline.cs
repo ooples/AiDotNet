@@ -872,6 +872,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
+        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows");
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
@@ -3508,6 +3509,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 streamingOptions.MaxSteps = recipeSteps;
             }
 
+            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader");
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
@@ -5075,6 +5077,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void ReleaseModelOptimizer()
     {
         ReleaseTrainingLength();
+        _restoreFitnessCalculator?.Invoke();
+        _restoreFitnessCalculator = null;
         if (!_trainsWithModelOptimizer) return;
         _restoreModelOptimizer?.Invoke();
         _restoreModelOptimizer = null;
@@ -5974,6 +5978,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             StepsPerEpoch((long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32)),
             lengthSetElsewhere: _federatedLearningOptions is not null);
 
+        ApplyConfiguredFitnessCalculator(optimizer);
+
         // Wire ConfigureCaching through to the optimizer's in-training caches (gradient + model-eval).
         // ConfigureCaching stored a CacheConfig on the builder but nothing consumed it, so the bounded
         // gradient/model caches always ran at their built-in defaults. Apply the user's capacity /
@@ -6670,7 +6676,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 #pragma warning restore CS8604
 
-                    // Return validation MSE as objective (minimizing)
+                    // The trial is judged by what chose its best epoch: the configured fitness calculator, else a
+                    // network's validation loss. A lower error is better; one that is not finite is the worst.
+                    if (UnwrapOptimizer(finalOptimizer) is { } scoring && scoring.TryGetRunError(trialResult, out var trialError))
+                    {
+                        double judged = Convert.ToDouble(trialError);
+                        return double.IsNaN(judged) || double.IsInfinity(judged) ? numOps.MaxValue : trialError;
+                    }
+
+                    // Any other model: validation MSE as objective (minimizing)
                     if (trialResult.ValidationResult.ErrorStats is not null)
                     {
                         return trialResult.ValidationResult.ErrorStats.MSE;

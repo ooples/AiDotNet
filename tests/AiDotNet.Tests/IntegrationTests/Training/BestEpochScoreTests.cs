@@ -1,0 +1,232 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.FitnessCalculators;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+using Adam = AiDotNet.Optimizers.AdamOptimizer<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
+using AdamOptions = AiDotNet.Models.Options.AdamOptimizerOptions<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
+using Builder = AiDotNet.AiModelBuilder<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
+using InputData = AiDotNet.Models.Inputs.OptimizationInputData<float, AiDotNet.Tensors.LinearAlgebra.Tensor<float>, AiDotNet.Tensors.LinearAlgebra.Tensor<float>>;
+
+namespace AiDotNetTests.IntegrationTests.Training;
+
+/// <summary>
+/// The best epoch of a network, early stopping and hyperparameter trials follow the validation loss it trains on, unless
+/// the user chose a fitness calculator. They used to follow R-squared, for classifiers too: that is 0 for every epoch
+/// when the targets are class indices, and lower for confident correct class scores than for untrained ones.
+/// </summary>
+public sealed class BestEpochScoreTests
+{
+    private const int Classes = 3;
+    private const int Rows = 30;
+
+    /// <summary>One linear layer that gives a score per class.</summary>
+    private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
+        => new(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, task, inputSize: Classes, outputSize: outputs,
+                layers: new List<ILayer<float>> { new DenseLayer<float>(outputs, activationFunction: new IdentityActivation<float>()) }),
+            optimizer: own, lossFunction: loss);
+
+    private static NeuralNetwork<float> Classifier(Adam? own = null)
+        => Linear(Classes, NeuralNetworkTaskType.MultiClassClassification, new CrossEntropyWithLogitsLoss<float>(), own);
+
+    /// <summary>Row r has a one in column r % 3, plus a little noise, and belongs to that class.</summary>
+    private static (Tensor<float> X, Tensor<float> Y) Labelled(bool indices, double noise = 0.0)
+    {
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
+        var x = new Tensor<float>(new[] { Rows, Classes });
+        var y = indices ? new Tensor<float>(new[] { Rows }) : new Tensor<float>(new[] { Rows, Classes });
+        for (int r = 0; r < Rows; r++)
+        {
+            for (int c = 0; c < Classes; c++) x[r, c] = (float)(noise * (random.NextDouble() - 0.5));
+            x[r, r % Classes] += 1f;
+            if (indices) y[r] = r % Classes;
+            else y[r, r % Classes] = 1f;
+        }
+
+        return (x, y);
+    }
+
+    private static InputData Splits(Tensor<float> x, Tensor<float> y) => new()
+    {
+        XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+    };
+
+    /// <summary>Makes the class scores of <see cref="Labelled"/> <paramref name="scale"/> for the right class, else 0.</summary>
+    private static void SetScale(NeuralNetwork<float> network, float scale)
+    {
+        var parameters = new float[Classes * Classes + Classes];
+        for (int c = 0; c < Classes; c++) parameters[c * Classes + c] = scale;
+        network.SetParameters(new Vector<float>(parameters));
+    }
+
+    /// <summary>Scores one epoch per scale and returns the best one, and after how many the rule stops (0: never).</summary>
+    private static (int Best, int Stopped) Score(NeuralNetwork<float> network, Adam optimizer, InputData data, params float[] scales)
+    {
+        network.Predict(data.XTrain);
+        int best = -1, stopped = 0;
+        for (int epoch = 0; epoch < scales.Length && stopped == 0; epoch++)
+        {
+            SetScale(network, scales[epoch]);
+            int current = epoch;
+            if (optimizer.RecordEpochAndCheckEarlyStopping(epoch, network, data, () => best = current)) stopped = epoch + 1;
+        }
+
+        return (best, stopped);
+    }
+
+    private static Adam Optimizer(IFitnessCalculator<float, Tensor<float>, Tensor<float>>? calculator = null, int patience = 10)
+    {
+        var options = new AdamOptions { UseEarlyStopping = true, EarlyStoppingPatience = patience, UseAdaptiveLearningRate = false };
+        if (calculator is not null) options.FitnessCalculator = calculator;
+        return new Adam(null, options);
+    }
+
+    /// <summary>Untrained, then confident and right, then confident and wrong.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Classifier_TheEpochWithTheLowestLossIsBest(bool indices)
+    {
+        var (x, y) = Labelled(indices);
+        Assert.Equal(1, Score(Classifier(), Optimizer(), Splits(x, y), 0.01f, 8f, -8f).Best);
+    }
+
+    /// <summary>With R-squared nothing improved after the first epoch, so a patience of 2 ended the run at the third.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Classifier_EarlyStoppingWaitsWhileTheLossFalls(bool indices)
+    {
+        var (x, y) = Labelled(indices);
+        Assert.Equal((4, 0), Score(Classifier(), Optimizer(patience: 2), Splits(x, y), 0.01f, 2f, 4f, 6f, 8f));
+        Assert.Equal((1, 4), Score(Classifier(), Optimizer(patience: 2), Splits(x, y), 0.01f, 8f, 4f, 2f, 1f));
+    }
+
+    [Fact]
+    public void AChosenCalculatorWins_WithItsOwnDirection()
+    {
+        var (x, y) = Labelled(indices: false);
+        // Chosen R-squared prefers the scores nearest to the one-hot targets, although the loss of the last is lower.
+        Assert.Equal(1, Score(Classifier(), Optimizer(new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>()),
+            Splits(x, y), 0.01f, 1f, 8f).Best);
+        // Mean squared error is better when lower.
+        Assert.Equal(1, Score(Classifier(), Optimizer(new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>()),
+            Splits(x, y), 0.01f, 1f, 8f).Best);
+    }
+
+    [Fact]
+    public void CopiedOptions_KeepWhetherACalculatorWasChosen()
+    {
+        Assert.IsType<DefaultFitnessCalculator<float, Tensor<float>, Tensor<float>>>(new AdamOptions(new AdamOptions()).FitnessCalculator);
+        var chosen = new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>();
+        Assert.Same(chosen, new AdamOptions(new AdamOptions { FitnessCalculator = chosen }).FitnessCalculator);
+    }
+
+    /// <summary>A regression is scored by its mean squared error; the sign says that higher scores are better.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Regression_IsScoredByItsLossOnTheValidationData_OrTheTrainingDataWithoutAny(bool validates)
+    {
+        await Task.Yield();
+        var (x, _) = Labelled(indices: true, noise: 0.5);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) y[r, 0] = 0.5f * x[r, 0] - 0.3f * x[r, 1] + 0.1f;
+        var (heldOutX, _) = Labelled(indices: true, noise: 1.5);
+        var heldOutY = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) heldOutY[r, 0] = 0.4f * heldOutX[r, 0];
+
+        var network = Linear(1, NeuralNetworkTaskType.Regression, new MeanSquaredErrorLoss<float>());
+        var optimizer = new Adam(network, new AdamOptions { InitialLearningRate = 0.02, MaxIterations = 5, BatchSize = 10 });
+        var data = Splits(x, y);
+        data.XValidation = validates ? heldOutX : new Tensor<float>(new[] { 0, Classes });
+        data.YValidation = validates ? heldOutY : new Tensor<float>(new[] { 0, 1 });
+        var reported = new List<float>();
+        optimizer.SetEpochProgressCallback((_, loss) => { reported.Add(loss); return true; });
+
+        var result = optimizer.Optimize(data);
+
+        var best = result.BestSolution ?? throw new InvalidOperationException("No model was returned.");
+        float[] predicted = best.Predict(validates ? heldOutX : x).ToArray();
+        float[] expected = (validates ? heldOutY : y).ToArray();
+        double loss = predicted.Zip(expected, (p, e) => (double)(p - e) * (p - e)).Average();
+        Assert.Equal(-loss, result.BestFitnessScore, 4);
+        Assert.NotEmpty(reported);
+        Assert.All(reported, value => Assert.True(value >= 0f, $"A loss was reported as {value}."));
+        Assert.True(optimizer.TryGetRunError(result, out float error));
+        Assert.Equal(loss, error, 4);
+    }
+
+    /// <summary>The data are separable, so the validation loss falls in every epoch and the last one is the best.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ABuiltClassifier_LearnsUntilItsLastEpoch(bool indices, bool configuresOptimizer)
+    {
+        const int epochs = 12;
+        var optimizer = new Adam(null, new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = epochs, BatchSize = 7, UseAdaptiveLearningRate = false,
+            UseEarlyStopping = true, EarlyStoppingPatience = 2,
+        });
+        var (x, y) = Labelled(indices, noise: 0.1);
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder()
+            .ConfigureModel(configuresOptimizer ? Classifier() : Classifier(optimizer));
+        if (configuresOptimizer) builder = builder.ConfigureOptimizer(optimizer);
+
+        var result = await builder.ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(epochs, result.ReturnedEpoch);
+        var scores = result.Predict(x);
+        for (int r = 0; r < Rows; r++)
+        {
+            int highest = Enumerable.Range(0, Classes).OrderByDescending(c => scores[r, c]).First();
+            Assert.Equal(r % Classes, highest);
+        }
+    }
+
+    private sealed class CountingCalculator()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        public int Calls { get; private set; }
+
+        // Later epochs score lower, so the first one is the best.
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet) => -(++Calls);
+    }
+
+    /// <summary>The builder kept the configured calculator and never gave it to the optimizer.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheBuildersFitnessCalculator_ChoosesTheEpoch_AndLeavesTheOptimizerAsItWas()
+    {
+        var optimizer = new Adam(null, new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = 4, BatchSize = 7, UseAdaptiveLearningRate = false, UseEarlyStopping = false,
+        });
+        var before = optimizer.GetOptions().FitnessCalculator;
+        var calculator = new CountingCalculator();
+        var (x, y) = Labelled(indices: true, noise: 0.1);
+
+        var result = await new Builder().ConfigureModel(Classifier(optimizer)).ConfigureFitnessCalculator(calculator)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.True(calculator.Calls >= 4, $"{calculator.Calls} calls");
+        Assert.Equal(1, result.ReturnedEpoch);
+        Assert.Same(before, optimizer.GetOptions().FitnessCalculator);
+    }
+}

@@ -27003,7 +27003,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Only fires when element counts match and the extra dimension is exactly 1, so integer
     /// class-index targets against [B, C&gt;1] logits are never touched (the loss one-hots those).
     /// </summary>
-    private Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
+    internal Tensor<T> AlignTargetToOutputShape(Tensor<T> output, Tensor<T> expected)
     {
         if (output.Rank == expected.Rank || output.Length != expected.Length)
         {

@@ -1944,16 +1944,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? (TOutput)(object)releasing!.PredictIntoCallerArena((Tensor<T>)(object)x!, arena)
             : model.Predict(x);
         if (prediction is Tensor<T> predicted && y is Tensor<T> target)
-        {
-            if (lossKeepsNothing)
-            {
-                using var lossScope = Tensors.Engines.TensorScope.Begin();
-                return lossFunction.ComputeTapeLoss(predicted, target).Data.Span[0];
-            }
-
-            using (Tensors.Engines.TensorScope.Suspend())
-                return lossFunction.ComputeTapeLoss(predicted, target).Data.Span[0];
-        }
+            return AiDotNet.Training.HeldOutLoss<T>.Of(lossFunction, model as NeuralNetworks.NeuralNetworkBase<T>, predicted, target);
 
         return lossFunction.CalculateLoss(
             ConversionsHelper.ConvertToVector<T, TOutput>(prediction),

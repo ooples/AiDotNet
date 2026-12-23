@@ -353,7 +353,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
         {
             var parameters = InterfaceGuard.Parameterizable(solutions[k]).GetParameters();
             int paramLimit = Math.Min(pheromoneSize, parameters.Length);
-            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(FitnessList[k]));
+            var scaled = (Vector<T>)engine.Multiply(engine.Abs(parameters), DepositAmount(LossOrScore(FitnessList[k])));
 
             var source = new Vector<T>(pheromoneSize);
             scaled.AsSpan().Slice(0, paramLimit).CopyTo(source.AsWritableSpan());

@@ -219,6 +219,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ModelStateCopy.EnsureRestorable(model);
             bestState = new ModelStateCopy(model);
         }
+        if (validation.Length > 0)
+            ReportUnusedFitnessCalculator("this model compares its epochs by its own objective on the held-out samples");
         bool lastEpochIsBest = true;
         int epochsWithoutImprovement = 0;
         bool earlyStop = false;

@@ -858,7 +858,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <param name="input">The input data for model evaluation.</param>
     /// <returns>A tuple containing the fitness score, fit detection result, and evaluation data.</returns>
     private (T CurrentFitnessScore, FitDetectorResult<T> FitDetectionResult, ModelEvaluationData<T, TInput, TOutput> EvaluationData)
-        TrainAndEvaluateSolution(ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false)
+        TrainAndEvaluateSolution(
+            ModelEvaluationInput<T, TInput, TOutput> input, bool skipTraining = false, bool trainsItself = false)
     {
         // Skip training when the optimizer has already updated parameters externally
         // (e.g., gradient-based optimizers use UpdateSolution to set parameters directly).
@@ -873,9 +874,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             // The training samples are not Predict inputs (a stage trained on frame pairs), so prediction statistics
             // are undefined: the model is scored by its own training objective alone.
+            _scoresLoss = false;
             if (!TryTrainingObjectiveFitness(input, out var objectiveOnlyFitness))
                 throw new InvalidOperationException(
                     "The model trains on inputs Predict does not take, but its training objective cannot be evaluated on tensor data.");
+            _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
             var objectiveOnlyFit = new FitDetectorResult<T>();
             objectiveOnlyFit.Recommendations.Add(
                 "The training inputs are not prediction inputs, so the fit was judged by the model's training objective "
@@ -891,9 +894,119 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (ScoresHeldOutSplitOnTrainingData(input.InputData) is { } notice)
             fitDetectionResult.Recommendations.Add(notice);
         var currentFitnessScore = FitnessCalculator.CalculateFitnessScore(evaluationData);
-        if (TryTrainingObjectiveFitness(input, out var objectiveFitness)) currentFitnessScore = objectiveFitness;
+        _scoresLoss = false;
+        _scoreIsNegated = false;
+        if (TryTrainingObjectiveFitness(input, out var objectiveFitness))
+        {
+            currentFitnessScore = objectiveFitness;
+            _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
+        }
+        else if (TryLossFitness(input.Model, evaluationData.ValidationSet, trainsItself, fitDetectionResult, out var lossFitness))
+        {
+            currentFitnessScore = lossFitness;
+            _scoresLoss = true;
+            _scoreIsNegated = true;
+        }
 
         return (currentFitnessScore, fitDetectionResult, evaluationData);
+    }
+
+    // Whether the current scores are a network's loss, and whether they are a loss with its sign turned because the
+    // fitness calculator counts higher as better.
+    private bool _scoresLoss;
+    private bool _scoreIsNegated;
+
+    /// <summary>Whether the options' user chose no fitness calculator.</summary>
+    private bool UsesDefaultFitness => FitnessCalculator is DefaultFitnessCalculator<T, TInput, TOutput>;
+
+    /// <summary>The loss this optimizer minimizes when it trains <paramref name="network"/>.</summary>
+    private protected virtual ILossFunction<T> TrainingLossOf(NeuralNetworks.NeuralNetworkBase<T> network)
+        => network.DefaultLossFunction;
+
+    /// <summary>
+    /// The default fitness of a neural network: its loss on the validation set (the training set when that is empty),
+    /// negated because the default calculator counts higher as better.
+    /// </summary>
+    /// <remarks>
+    /// R-squared compares class scores with labels as if both were measurements, so it could prefer an epoch before the
+    /// network had learned anything, and it is 0 for every epoch when the targets are class indices.
+    /// </remarks>
+    /// <param name="model">The model that made the predictions.</param>
+    /// <param name="scored">The predictions and targets of the scored set.</param>
+    /// <param name="trainsItself">Whether the model's own <c>Train</c> takes the steps, on the model's own loss.</param>
+    /// <param name="fit">Told when the loss cannot be computed, which leaves the calculator's score.</param>
+    /// <param name="fitness">The negated loss.</param>
+    private bool TryLossFitness(
+        IFullModel<T, TInput, TOutput>? model, DataSetStats<T, TInput, TOutput> scored, bool trainsItself,
+        FitDetectorResult<T> fit, out T fitness)
+    {
+        fitness = NumOps.Zero;
+        if (!UsesDefaultFitness) return false;
+        while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
+        if (model is not NeuralNetworks.NeuralNetworkBase<T> network
+            || scored.Predicted is not Tensor<T> predicted || scored.Actual is not Tensor<T> target
+            || predicted.Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var loss = trainsItself ? network.DefaultLossFunction : TrainingLossOf(network);
+            fitness = NumOps.Negate(AiDotNet.Training.HeldOutLoss<T>.Of(loss, network, predicted, target));
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            fit.Recommendations.Add(
+                "The loss of the model's predictions could not be computed, so the epochs were compared by R-squared: "
+                + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>Turns a loss into a score in the direction of the fitness calculator.</summary>
+    private protected T ScoreOfLoss(T loss)
+    {
+        _scoresLoss = true;
+        _scoreIsNegated = FitnessCalculator.IsHigherScoreBetter;
+        return _scoreIsNegated ? NumOps.Negate(loss) : loss;
+    }
+
+    /// <summary>Says that the run's scores come from elsewhere than this class's evaluation, so none is a turned loss.</summary>
+    private protected void TakeScoresAsTheyAre()
+    {
+        _scoresLoss = false;
+        _scoreIsNegated = false;
+    }
+
+    /// <summary>The loss behind a score that is a negated loss, or else the score itself.</summary>
+    private protected T LossOrScore(T score) => _scoreIsNegated ? NumOps.Negate(score) : score;
+
+    /// <summary>
+    /// What a finished run is judged by, lower being better: the score of the fitness calculator the user chose, else the
+    /// loss. False when the run was scored by neither.
+    /// </summary>
+    internal bool TryGetRunError(OptimizationResult<T, TInput, TOutput> result, out T error)
+    {
+        bool chosen = !UsesDefaultFitness;
+        error = _scoreIsNegated || (chosen && FitnessCalculator.IsHigherScoreBetter)
+            ? NumOps.Negate(result.BestFitnessScore)
+            : result.BestFitnessScore;
+        return chosen || _scoreIsNegated;
+    }
+
+    /// <summary>Scores with <paramref name="calculator"/> until the returned action puts the previous one back.</summary>
+    internal virtual Action UseFitnessCalculator(IFitnessCalculator<T, TInput, TOutput> calculator)
+    {
+        var previous = FitnessCalculator;
+        Options.FitnessCalculator = calculator;
+        FitnessCalculator = calculator;
+        return () =>
+        {
+            Options.FitnessCalculator = previous;
+            FitnessCalculator = previous;
+        };
     }
 
     /// <summary>
@@ -2169,11 +2282,15 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     /// <summary>
     /// True when |previous - current| is below <paramref name="tolerance"/>: the scalar per-iteration convergence
-    /// test shared by the iterative optimizers (one comparison per iteration, not per element).
+    /// test shared by the iterative optimizers (one comparison per iteration, not per element). A network's loss is
+    /// compared relative to its size, because its scale is that of the targets.
     /// </summary>
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
     {
-        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), NumOps.FromDouble(tolerance));
+        T threshold = NumOps.FromDouble(tolerance);
+        if (_scoresLoss)
+            threshold = NumOps.Multiply(threshold, MathHelper.Max(NumOps.Abs(previous), NumOps.Abs(current)));
+        return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), threshold);
     }
 
     /// <summary>
@@ -2245,7 +2362,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             // SetEpochProgressCallback): without this reset an iteration that never calls UpdateBestSolution
             // would re-report the previous iteration's stale fitness.
             _hasObservedFitness = false;
-            if (!_epochProgressCallback(iteration, liveFitness))
+            // An observer reads a loss as a loss, not with the sign the score needs.
+            if (!_epochProgressCallback(iteration, isLoss ? liveFitness : LossOrScore(liveFitness)))
             {
                 return true; // Observer requested an early stop
             }
@@ -2509,7 +2627,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             (fitness, fitDetectionResult, _) = TrainAndEvaluateSolution(
                 new ModelEvaluationInput<T, TInput, TOutput> { Model = model, InputData = inputData },
-                skipTraining: true);
+                skipTraining: true,
+                trainsItself: true);
         }
         finally
         {

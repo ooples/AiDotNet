@@ -106,6 +106,38 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private static long StepsPerEpoch(long samples, int batchSize)
         => samples <= 0 ? 0 : (samples + Math.Max(1, batchSize) - 1) / Math.Max(1, batchSize);
 
+    private Action? _restoreFitnessCalculator;
+
+    /// <summary>
+    /// Makes the optimizer score with the calculator given to <see cref="ConfigureFitnessCalculator"/>, which wins over
+    /// the one on its options, until the build ends.
+    /// </summary>
+    private void ApplyConfiguredFitnessCalculator(IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (_trainingCore.FitnessCalculator is not { } calculator) return;
+        if (UnwrapOptimizer(optimizer) is not { } scoring)
+        {
+            ReportUnusedFitnessCalculator($"{optimizer.GetType().Name} scores models by a rule of its own");
+            return;
+        }
+
+        _restoreFitnessCalculator?.Invoke();
+        _restoreFitnessCalculator = scoring.UseFitnessCalculator(calculator);
+    }
+
+    private static OptimizerBase<T, TInput, TOutput>? UnwrapOptimizer(IOptimizer<T, TInput, TOutput>? optimizer)
+    {
+        while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
+        return optimizer as OptimizerBase<T, TInput, TOutput>;
+    }
+
+    /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
+    private void ReportUnusedFitnessCalculator(string rule)
+    {
+        if (_trainingCore.FitnessCalculator is { } calculator)
+            _trainingNotices.Add($"The configured {calculator.GetType().Name.Split('`')[0]} was not used: {rule}.");
+    }
+
     /// <summary>
     /// Why the weights of the best epoch cannot be returned for the configured build, or null when they can.
     /// </summary>
@@ -165,6 +197,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _evaluationData = evaluationData;
             _epochBridge = epochBridge;
             _validationLoss = validationLoss;
+            if (validationLoss is not null)
+                builder.ReportUnusedFitnessCalculator("this training compares its epochs by the loss on the held-out data");
             _lastEpochReason = _optimizer is null
                 ? "its optimizer does not score epochs."
                 : builder.NoBestEpochReason(
