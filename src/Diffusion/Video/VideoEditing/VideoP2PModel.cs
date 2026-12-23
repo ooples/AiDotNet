@@ -112,7 +112,8 @@ public partial class VideoP2PModel<T> : VideoDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // The base model's noise process: scaled_linear 0.00085 to 0.012, epsilon (Stable Diffusion 1.5 / Tune-A-Video scheduler_config.json (Video-P2P edits Stable Diffusion 1.5)).
+            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             defaultNumFrames,
             defaultFPS,
             architecture)

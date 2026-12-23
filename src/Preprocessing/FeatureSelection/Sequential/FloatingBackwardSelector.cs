@@ -77,6 +77,12 @@ public class FloatingBackwardSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
         T currentScore = SelectorTensorOps.RidgeRSquared(x, y, selected, 1e-6);
         T lowest = NumOps.FromDouble(double.MinValue);
 
+        // The best score seen for each subset size. A feature is added back only for a new best at the larger size
+        // (Pudil et al. 1994): more features always raise R squared, so comparing across sizes would never end.
+        var bestScores = new T[p + 1];
+        for (int size = 0; size < p; size++) bestScores[size] = lowest;
+        bestScores[p] = currentScore;
+
         while (selected.Count > numToSelect && selected.Count > 1)
         {
             // Backward step: remove worst feature (over a snapshot, since each trial edits the set)
@@ -101,12 +107,13 @@ public class FloatingBackwardSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             removed.Add(bestRemove);
             importances[bestRemove] = SelectorTensorOps.Difference(currentScore, bestRemoveScore);
             currentScore = bestRemoveScore;
+            if (PreprocessingTensorOps.IsAbove(currentScore, bestScores[selected.Count])) bestScores[selected.Count] = currentScore;
 
             // Forward steps: try adding features back
             for (int backtrack = 0; backtrack < _maxBacktracks && removed.Count > 0; backtrack++)
             {
                 int bestAdd = -1;
-                T bestAddScore = currentScore;
+                T bestAddScore = bestScores[selected.Count + 1];
 
                 foreach (int j in removed)
                 {
@@ -127,6 +134,7 @@ public class FloatingBackwardSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
                     selected.Add(bestAdd);
                     removed.Remove(bestAdd);
                     currentScore = bestAddScore;
+                    bestScores[selected.Count] = currentScore;
                 }
                 else
                 {
