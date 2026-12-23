@@ -5,7 +5,10 @@ using System.Threading.Tasks;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -83,8 +86,10 @@ public class Pix2PixPaperTests
     {
         await Task.Yield();
         var options = Small();
+        options.UNetDepth = 6; // The first decoder dropout appears at depth six.
+        options.ImageHeight = options.ImageWidth = 64;
         var model = new Pix2Pix<double>(options);
-        var image = Random(3, 1, 3, 32, 32);
+        var image = Random(3, 1, 3, 64, 64);
         var statistics = model.Generator.GetParameters().ToArray();
         Assert.NotEqual(model.Predict(image).ToArray(), model.Predict(image).ToArray());
         Assert.False(model.Generator.IsTrainingMode);
@@ -184,10 +189,67 @@ public class Pix2PixPaperTests
     }
 
     [Fact]
+    public void PredictWithGradients_UsesBatchStatisticsWithoutUpdatingThem()
+    {
+        var model = new Pix2Pix<double>(Small());
+        var norms = model.Generator.Layers[0].GetSubLayers().OfType<BatchNormalizationLayer<double>>().ToArray();
+        Assert.NotEmpty(norms);
+        double[] Statistics() => norms.SelectMany(n => n.GetRunningMean().ToArray().Concat(n.GetRunningVariance().ToArray())).ToArray();
+        var before = Statistics();
+        var input = Random(1, 2, 3, 32, 32);
+        using var tape = new GradientTape<double>();
+        var translated = model.PredictWithGradients(input);
+        var total = AiDotNetEngine.Current.ReduceSum(translated, [0, 1, 2, 3], keepDims: false);
+        var gradient = tape.ComputeGradients(total, new[] { input })[input].ToArray();
+        Assert.Contains(gradient, value => value != 0 && !double.IsInfinity(value) && !double.IsNaN(value));
+        Assert.Equal(before, Statistics());
+        Assert.False(model.Generator.IsTrainingMode);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GeneratorWarmup_PreservesTheTrainingCriticsRunningStatistics()
+    {
+        await Task.Yield();
+        var model = new Pix2Pix<double>(Small());
+        var generator = model.Generator;
+        var critic = model.Discriminator;
+        generator.SetTrainingMode(true);
+        critic.SetTrainingMode(true);
+        var norm = Assert.Single(critic.Layers[0].GetSubLayers().OfType<BatchNormalizationLayer<double>>());
+        var before = norm.GetRunningVariance().ToArray();
+        double[]? afterWarmup = null;
+        generator.AfterShapeWarmupForward = () => afterWarmup = norm.GetRunningVariance().ToArray();
+        var engine = AiDotNetEngine.Current;
+        generator.TrainCustomTapeStep(Random(1, 2, 3, 32, 32), new Tensor<double>([1]), source =>
+        {
+            var generated = generator.ForwardForTraining(source);
+            var pairs = engine.TensorConcatenate(new[] { source, generated }, axis: 1);
+            return critic.ForwardForTraining(pairs);
+        }, (scores, _) => engine.ReduceMean(scores, [0, 1, 2, 3], keepDims: false));
+        Assert.NotNull(afterWarmup);
+        Assert.Equal(before, afterWarmup);
+        Assert.NotEqual(before, norm.GetRunningVariance().ToArray());
+    }
+
+    [Theory]
+    [InlineData(18, 20)]
+    [InlineData(20, 18)]
+    public void ResNet_RequiresBothDimensionsToBeDivisibleByFour(int height, int width)
+    {
+        var paired = new Pix2PixOptions { Generator = ImageTranslationGeneratorType.ResNet, ImageHeight = height, ImageWidth = width };
+        var unpaired = new CycleGANOptions { ImageHeight = height, ImageWidth = width };
+        Assert.ThrowsAny<ArgumentException>(paired.Validate);
+        Assert.ThrowsAny<ArgumentException>(unpaired.Validate);
+    }
+
+    [Fact]
     public void SettingsOutOfRange_AreRefused()
     {
         foreach (Action<Pix2PixOptions> change in new Action<Pix2PixOptions>[]
         {
+            o => o.Generator = (ImageTranslationGeneratorType)99, o => o.ResidualPadding = (ImageTranslationPadding)99,
+            o => o.Discriminator = (ImageTranslationDiscriminatorType)99, o => o.Normalization = (ImageTranslationNormalization)99,
+            o => o.Initialization = (ImageTranslationInitialization)99, o => o.AdversarialLoss = (AdversarialLossType)99,
             o => o.L1Lambda = -1, o => o.ImageHeight = 30, o => o.UNetDepth = 4, o => o.DropoutRate = 1, o => o.DiscriminatorLayers = 6,
             o => o.InitializationGain = 0, o => o.Beta1 = 1, o => o.DecayEpochs = -1, o => o.MaxGradNorm = -1, o => o.InputChannels = 0,
         })

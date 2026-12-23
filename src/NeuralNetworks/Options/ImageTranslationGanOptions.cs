@@ -58,10 +58,10 @@ public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
     /// <summary>Gets or sets the channels of the translated images. Default: 3.</summary>
     public int OutputChannels { get; set; } = 3;
 
-    /// <summary>Gets or sets the image height in pixels. Default: 256.</summary>
+    /// <summary>Gets or sets the image height in pixels. For ResNet, use a multiple of four. Default: 256.</summary>
     public int ImageHeight { get; set; } = 256;
 
-    /// <summary>Gets or sets the image width in pixels. Default: 256.</summary>
+    /// <summary>Gets or sets the image width in pixels. For ResNet, use a multiple of four. Default: 256.</summary>
     public int ImageWidth { get; set; } = 256;
 
     /// <summary>Gets or sets the kind of generator.</summary>
@@ -150,10 +150,22 @@ public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
     /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     protected void ValidateImageTranslation()
     {
+        RequireThat(Enum.IsDefined(typeof(ImageTranslationGeneratorType), Generator), nameof(Generator), "must be a defined ImageTranslationGeneratorType value");
+        RequireThat(Enum.IsDefined(typeof(ImageTranslationPadding), ResidualPadding), nameof(ResidualPadding), "must be a defined ImageTranslationPadding value");
+        RequireThat(Enum.IsDefined(typeof(ImageTranslationDiscriminatorType), Discriminator), nameof(Discriminator), "must be a defined ImageTranslationDiscriminatorType value");
+        RequireThat(Enum.IsDefined(typeof(ImageTranslationNormalization), Normalization), nameof(Normalization), "must be a defined ImageTranslationNormalization value");
+        RequireThat(Enum.IsDefined(typeof(ImageTranslationInitialization), Initialization), nameof(Initialization), "must be a defined ImageTranslationInitialization value");
+        RequireThat(Enum.IsDefined(typeof(AdversarialLossType), AdversarialLoss), nameof(AdversarialLoss), "must be a defined AdversarialLossType value");
         Require(InputChannels, nameof(InputChannels));
         Require(OutputChannels, nameof(OutputChannels));
         Require(ImageHeight, nameof(ImageHeight));
         Require(ImageWidth, nameof(ImageWidth));
+        if (Generator == ImageTranslationGeneratorType.ResNet)
+        {
+            // Two stride-two convolutions round up before the two upsampling stages double the size.
+            RequireThat(ImageHeight % 4 == 0, nameof(ImageHeight), "must be divisible by four for the ResNet generator");
+            RequireThat(ImageWidth % 4 == 0, nameof(ImageWidth), "must be divisible by four for the ResNet generator");
+        }
         Require(GeneratorChannels, nameof(GeneratorChannels));
         Require(DiscriminatorChannels, nameof(DiscriminatorChannels));
         Require(InitialLearningRate, nameof(InitialLearningRate));

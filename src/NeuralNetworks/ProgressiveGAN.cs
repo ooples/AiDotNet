@@ -95,6 +95,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
                 throw new InvalidOperationException("The model fades new layers in by itself; set ProgressiveGANOptions.AutomaticGrowth to false to do it yourself.");
             if (!(value is >= 0.0 and <= 1.0)) throw new ArgumentOutOfRangeException(nameof(value), value, "Alpha must be from 0 to 1.");
             _alpha = value;
+            SynchronizeBodyState();
         }
     }
 
@@ -131,6 +132,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         CurrentResolutionLevel = options.StartResolutionLevel;
         EnableGradientPenalty(options.GradientPenaltyWeight > 0.0, options.GradientPenaltyWeight);
         if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+        SynchronizeBodyState();
     }
 
     private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> OptimizerOptions(ProgressiveGANOptions options)
@@ -171,6 +173,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             throw new InvalidOperationException($"The networks have reached their final size of {GetCurrentResolution()} pixels.");
         MoveTo(CurrentResolutionLevel + 1);
         _alpha = 0.0;
+        SynchronizeBodyState();
     }
 
     private void MoveTo(int level)
@@ -194,6 +197,21 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         bool latest = grown > 0 && start + grown <= MaxResolutionLevel && perLevel > 0;
         long within = latest ? beyondFirst % perLevel : _options.FadeImages;
         _alpha = within < _options.FadeImages ? (double)within / _options.FadeImages : 1.0;
+        SynchronizeBodyState();
+    }
+
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        SynchronizeBodyState();
+    }
+
+    // Inherited prediction and discrimination methods call the inner networks directly.
+    private void SynchronizeBodyState()
+    {
+        GeneratorBody(Generator);
+        if (AveragedGenerator is { } average) GeneratorBody(average);
+        DiscriminatorBody();
     }
 
     private ProgressiveGeneratorBody<T> GeneratorBody(NeuralNetworkBase<T> network)
@@ -270,6 +288,11 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
             : images;
     }
 
+    // Only capture the phase, never a training tensor or its arena. Score at the saved resolution
+    // with the current critic weights even when Grow() has changed the public inference resolution.
+    private Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>> CriticAt(int level, double alpha)
+        => (images, features) => DiscriminatorBody().Score(images, One(alpha), level, alpha < 1.0, features);
+
     private T StepDiscriminator(Tensor<T> realImages, Tensor<T> noise, Tensor<T> alpha)
     {
         int level = CurrentResolutionLevel;
@@ -277,7 +300,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
         Tensor<T> fakeImages;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             fakeImages = Engine.StopGradient(GeneratorBody(Generator).Generate(noise, alpha, level, fading));
-        RememberBatch(realImages, fakeImages);
+        RememberBatch(realImages, fakeImages, CriticAt(level, _alpha));
         int[] shape = realImages._shape;
         int length = realImages.Length;
         var body = DiscriminatorBody();
@@ -341,10 +364,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     /// <param name="input">The noise, [batch, <see cref="LatentSize"/>] or one row.</param>
     /// <returns>The images.</returns>
     protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return GeneratorBody(AveragedGenerator ?? Generator).Forward(WithBatchAxis(input, InputType.OneDimensional)).Clone();
-    }
+        => GeneratorBody(AveragedGenerator ?? Generator).Forward(WithBatchAxis(input, InputType.OneDimensional));
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()

@@ -354,9 +354,9 @@ internal sealed partial class ResNetTranslationBody<T> : LayerBase<T>, IShapeCon
 
     public override bool SupportsTraining => true;
 
-    // The size returns to the input's when both sides are divisible by four, and to the next multiple of four otherwise.
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
-        => ImageTranslationShapes.Image(inputRank, _outputChannels);
+        => ImageTranslationShapes.Image(inputRank, _outputChannels,
+            "Two downsampling and two upsampling stages round each spatial dimension up to a multiple of four.");
 
     internal IReadOnlyList<LayerBase<T>> Norms => _norms;
 

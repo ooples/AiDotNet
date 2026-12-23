@@ -18496,6 +18496,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             SetTrainingMode(false);
             try
             {
+                // An objective can also run another network (e.g. a discriminator) still in training mode.
+                // A shape probe must not update its BatchNorm statistics or consume its random draws.
+                using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
                 using (new NoGradScope<T>())
                     forward(input);
                 AfterShapeWarmupForward?.Invoke();
@@ -21935,6 +21938,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (consume is null) throw new ArgumentNullException(nameof(consume));
         DetachedTrainingForward(input, consume);
+    }
+
+    /// <summary>
+    /// Predicts with training-time dropout and batch statistics. For differentiable prediction, keep the
+    /// forward on the caller's tape but hold per-step state, including BatchNorm's running statistics.
+    /// </summary>
+    internal Tensor<T> PredictInTrainingMode(Tensor<T> input)
+    {
+        if (!t_differentiablePredict) return ForwardForTrainingDetached(input);
+        using var hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+        return AdaptedTrainingForward(input);
     }
 
     private Tensor<T>? DetachedTrainingForward(Tensor<T> input, Action<Tensor<T>>? consume)

@@ -141,7 +141,7 @@ internal static class ImageTranslationNetworks<T>
         generator.SetTrainingMode(!evaluationMode);
         try
         {
-            return evaluationMode ? generator.Predict(images) : generator.ForwardForTrainingDetached(images);
+            return evaluationMode ? generator.Predict(images) : generator.PredictInTrainingMode(images);
         }
         finally
         {

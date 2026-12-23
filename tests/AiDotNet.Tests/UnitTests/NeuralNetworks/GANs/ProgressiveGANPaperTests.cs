@@ -7,6 +7,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using Xunit;
@@ -103,9 +104,77 @@ public class ProgressiveGANPaperTests
         var images = new Tensor<double>([4, reference.GetProperty("options").GetProperty("channels").GetInt32(), side, side],
             new Vector<double>(Values(reference.GetProperty("penaltyImages"))));
         var alpha = new Tensor<double>([1], new Vector<double>([last.GetProperty("alpha").GetDouble()]));
+        var parameters = model.Discriminator.CollectModelTrainableTensors();
+        using var tape = new GradientTape<double>();
         var penalty = WassersteinCriticStep<double>.GradientPenalty(AiDotNetEngine.Current, images, images,
             points => body.Score(points, alpha, level, alpha[0] < 1.0, null), new Random(1));
         Assert.Equal(reference.GetProperty("penalty").GetDouble(), penalty.ToArray().Single(), 6);
+        var gradients = tape.ComputeGradients(penalty, parameters);
+        var flat = parameters.SelectMany(parameter => gradients.TryGetValue(parameter, out var gradient)
+            ? gradient.ToArray() : new double[parameter.Length]).ToArray();
+        AssertClose(Values(reference.GetProperty("penaltyGradient")), flat, "gradient penalty parameter derivatives", 1e-6);
+    }
+
+    [Fact]
+    public void ManualGrowth_UpdatesAllInferencePathsBeforeTraining()
+    {
+        var options = Small();
+        options.AutomaticGrowth = false;
+        options.StartResolutionLevel = 1;
+        var model = new ProgressiveGAN<double>(options);
+        var body = (ProgressiveDiscriminatorBody<double>)model.Discriminator.Layers[0];
+        var images = Random(12, 4, 1, 16, 16);
+
+        void CheckPhase(int level, double alpha)
+        {
+            foreach (var generator in new[] { model.Generator, model.AveragedGenerator! })
+            {
+                var active = (ProgressiveGeneratorBody<double>)generator.Layers[0];
+                Assert.Equal(level, active.Level);
+                Assert.Equal(alpha, active.Alpha);
+            }
+
+            var fade = new Tensor<double>([1], new Vector<double>([alpha]));
+            var expected = body.Score(body.Shrink(images, model.MaxResolutionLevel - level), fade, level, alpha < 1, null);
+            AssertClose(expected.ToArray(), model.DiscriminateImages(images).ToArray(), "current critic scores");
+        }
+
+        CheckPhase(1, 1.0);
+        model.Alpha = 0.5;
+        CheckPhase(1, 0.5);
+        model.Grow();
+        CheckPhase(2, 0.0);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AuxiliaryLoss_UsesTheRememberedResolutionAfterGrowth()
+    {
+        await Task.Yield();
+        var options = Small();
+        options.AutomaticGrowth = false;
+        var model = new ProgressiveGAN<double>(options);
+        model.EnableFeatureMatching();
+        var images = Random(10, 4, 1, 16, 16);
+        model.Train(Random(11, 4, 6), images);
+        double features = model.ComputeFeatureMatchingLoss();
+        Assert.InRange(model.ComputeAuxiliaryLoss(), 0.0, double.MaxValue);
+        model.Grow();
+        model.Alpha = 0.5;
+        Assert.Equal(features, model.ComputeFeatureMatchingLoss(), 10);
+        Assert.InRange(model.ComputeAuxiliaryLoss(), 0.0, double.MaxValue);
+        Assert.InRange(model.ComputeGradientPenalty(images, images), 0.0, double.MaxValue);
+    }
+
+    [Fact]
+    public void PredictWithGradients_TracksTheLatentInput()
+    {
+        var model = new ProgressiveGAN<double>(Small());
+        var input = Random(1, 2, model.LatentSize);
+        using var tape = new GradientTape<double>();
+        var images = model.PredictWithGradients(input);
+        var total = AiDotNetEngine.Current.ReduceSum(images, [0, 1, 2, 3], keepDims: false);
+        var gradient = tape.ComputeGradients(total, new[] { input })[input].ToArray();
+        Assert.Contains(gradient, value => value != 0 && !double.IsInfinity(value) && !double.IsNaN(value));
     }
 
     [Fact(Timeout = 120000)]
@@ -235,6 +304,8 @@ public class ProgressiveGANPaperTests
         {
             o => o.MaxResolutionLevel = 11, o => o.StartResolutionLevel = 3, o => o.FadeImages = -1, o => o.StabilizationImages = -1,
             o => o.ChannelBudget = 0, o => o.LeakySlope = -1, o => o.MinibatchStdDevGroupSize = -1, o => o.GradientPenaltyWeight = -1,
+            o => o.LeakySlope = double.PositiveInfinity, o => o.DriftPenalty = double.PositiveInfinity,
+            o => o.GradientPenaltyWeight = double.PositiveInfinity, o => o.MaxGradNorm = double.PositiveInfinity,
             o => o.DriftPenalty = -1, o => o.Beta1 = 1, o => o.Beta2 = 1, o => o.AverageDecay = 1, o => o.CriticIterations = 0,
         })
         {

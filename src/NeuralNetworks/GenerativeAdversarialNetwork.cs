@@ -299,6 +299,11 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     [Scratch]
     private Tensor<T>? _lastFakeBatch;
 
+    // Some critics accept a different image size in each training phase. Remember which scoring
+    // function those samples need, even if the model has moved on before diagnostics are requested.
+    [Scratch]
+    private Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>>? _lastBatchCritic;
+
     /// <summary>
     /// Stores the last computed gradient penalty value for diagnostics.
     /// </summary>
@@ -958,11 +963,13 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     }
 
     /// <summary>Keeps the images the auxiliary losses are reported for.</summary>
-    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages)
+    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages,
+        Func<Tensor<T>, List<Tensor<T>>?, Tensor<T>>? critic = null)
     {
         if (!HasAuxiliaryTerm) return;
         _lastRealBatch = realImages.Clone();
         _lastFakeBatch = fakeImages.Clone();
+        _lastBatchCritic = critic;
     }
 
     /// <summary>Records the losses of a derived model's own training step.</summary>
@@ -1093,9 +1100,10 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return Engine.TensorMultiplyScalar(distances.Aggregate((sum, next) => Engine.TensorAdd(sum, next)), NumOps.FromDouble(1.0 / distances.Count));
     }
 
-    internal int[] FeatureLayers()
+    internal int[] FeatureLayers() => FeatureLayers(FeatureLayerCount);
+
+    private int[] FeatureLayers(int count)
     {
-        int count = FeatureLayerCount;
         if (FeatureMatchingLayers is not { Length: > 0 } chosen)
             return new[] { count / 4, count / 2, count * 3 / 4 }.Distinct().ToArray();
         var layers = chosen.Select(layer => layer < 0 ? count + layer : layer).Distinct().ToArray();
@@ -1620,7 +1628,9 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         if (real == null || fake == null)
             return NumOps.Zero;
 
-        return ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
+        return _lastBatchCritic is { } critic
+            ? ComputeGradientPenalty(real, fake, _gradientPenaltyLambda, images => critic(images, null))
+            : ComputeGradientPenalty(real, fake, _gradientPenaltyLambda);
     }
 
     /// <summary>
@@ -1768,9 +1778,12 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         if (fakeSamples is null) throw new ArgumentNullException(nameof(fakeSamples));
         if (realSamples.Shape[0] != fakeSamples.Shape[0] || realSamples.Length != fakeSamples.Length)
             throw new ArgumentException("Real and fake samples must have the same batch size and shape.");
-        return InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(lambda), WassersteinCriticStep<T>.GradientPenalty(
-            Engine, realSamples, fakeSamples, Discriminator.ForwardFrozenOnTape, Random)[0]));
+        return ComputeGradientPenalty(realSamples, fakeSamples, lambda, Discriminator.ForwardFrozenOnTape);
     }
+
+    private T ComputeGradientPenalty(Tensor<T> realSamples, Tensor<T> fakeSamples, double lambda, Func<Tensor<T>, Tensor<T>> critic)
+        => InInferenceMode(() => NumOps.Multiply(NumOps.FromDouble(lambda), WassersteinCriticStep<T>.GradientPenalty(
+            Engine, realSamples, fakeSamples, critic, Random)[0]));
 
     /// <summary>
     /// The feature-matching loss of the last training batch: the mean squared distance between the discriminator's mean
@@ -1789,10 +1802,18 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return InInferenceMode(() =>
         {
             using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var layers = FeatureLayers();
-            var distance = FeatureDistance(DiscriminatorFeatures(real, layers).Features, DiscriminatorFeatures(fake, layers).Features);
+            var distance = FeatureDistance(RememberedFeatures(real), RememberedFeatures(fake));
             return NumOps.Multiply(distance[0], NumOps.FromDouble(FeatureMatchingWeight));
         });
+    }
+
+    private List<Tensor<T>> RememberedFeatures(Tensor<T> images)
+    {
+        if (_lastBatchCritic is not { } critic) return DiscriminatorFeatures(images, FeatureLayers()).Features;
+        var maps = new List<Tensor<T>>();
+        critic(images, maps);
+        var layers = FeatureLayers(maps.Count);
+        return maps.Where((_, index) => Array.IndexOf(layers, index) >= 0).ToList();
     }
 
     private T InInferenceMode(Func<T> read)
