@@ -53,6 +53,12 @@ tiny-target data. `LinearModelReferenceTests` reads it.
 `BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
 direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
 
+## Total least squares with a penalty
+
+`penalized_total_least_squares.py` writes `ModelFamilyTests/Regression/ReferenceData/penalized_total_least_squares.json`: the
+minimum of the L2-penalized total least squares objective on the data of `linear_models.py`, found by SciPy 1.18.1's
+general-purpose optimizers. `OrthogonalRegressionPaperTests` reads it.
+
 ## Generalized linear models
 
 `generalized_linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_linear_models.json`:

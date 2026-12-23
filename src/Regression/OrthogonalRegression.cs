@@ -67,7 +67,7 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// Initializes a new instance of the OrthogonalRegression class with the specified options and regularization.
     /// </summary>
     /// <param name="options">Configuration options for the orthogonal regression model. If null, default options will be used.</param>
-    /// <param name="regularization">Regularization method to prevent overfitting. If null, no regularization will be applied.</param>
+    /// <param name="regularization">An L2 penalty on the coefficients, or null for plain total least squares.</param>
     /// <remarks>
     /// <para>
     /// The constructor initializes the model with either the provided options or default settings.
@@ -77,6 +77,13 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// This constructor sets up the orthogonal regression model with your specified settings or uses
     /// default settings if none are provided. Regularization is an optional technique to prevent the model
     /// from becoming too complex and overfitting to the training data.
+    /// </para>
+    /// <para>
+    /// With an L2 penalty of strength k the model minimizes 1/2 ||y - Xb||^2 / (1 + ||b||^2) + k/2 ||b||^2, the Tikhonov
+    /// form of total least squares (Beck and Ben-Tal 2006). The penalty applies to the coefficients of the variables as
+    /// fitted, so to the standardized ones when <see cref="OrthogonalRegressionOptions{T}.ScaleVariables"/> is set, and
+    /// never to the intercept. Where collinear features leave the solution undetermined, it is sought among the combinations
+    /// of the training rows, the usual choice for total least squares. Training refuses other penalties.
     /// </para>
     /// </remarks>
     public OrthogonalRegression(OrthogonalRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
@@ -93,14 +100,10 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method performs the following steps:
-    /// 1. Applies regularization to the input matrix
-    /// 2. Centers the data by subtracting the mean from each feature and the target
-    /// 3. Optionally scales the variables to have unit variance
-    /// 4. Computes the augmented matrix [X y]
-    /// 5. Uses matrix decomposition to find the solution
-    /// 6. Rescales the solution and normalizes it
-    /// 7. Extracts the coefficients and intercept
-    /// 8. Applies regularization to the coefficients
+    /// 1. Centers the data by subtracting the mean from each feature and the target
+    /// 2. Optionally scales the variables to have unit variance
+    /// 3. Finds the solution from the singular vectors of the augmented matrix [X y], or, with an L2 penalty, from those of X
+    /// 4. Maps the coefficients back to the units of the data and computes the intercept
     /// </para>
     /// <para>
     /// For Beginners:
@@ -110,10 +113,18 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
     /// distance from all points. The result is a set of coefficients that define this line or plane.
     /// </para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">The configured regularization is not an L2 penalty.</exception>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
         int p = x.Columns;
+        var (l1, l2) = GetPenalty();
+        if (l1 > 0.0)
+        {
+            throw new NotSupportedException(
+                $"{nameof(OrthogonalRegression<T>)} supports L2 regularization only; {Regularization.GetType().Name} adds an " +
+                "L1 penalty. Use L2Regularization, or a Lasso or Elastic Net regression.");
+        }
 
         // Center the data
         var xTensor = Tensor<T>.FromMatrix(x);
@@ -149,6 +160,19 @@ public partial class OrthogonalRegression<T> : RegressionBase<T>
             {
                 centeredY = Engine.Divide(centeredY, scaleY);
             }
+        }
+
+        if (l2 > 0.0)
+        {
+            var penalized = PenalizedTotalLeastSquares.Fit(
+                Tensor<T>.FromMatrix(centeredX).Cast<double>().ToMatrix(), centeredY.AsTensor().Cast<double>().ToVector(), l2);
+            Coefficients = ZeroWhereConstant(
+                Engine.Multiply(
+                    new Vector<double>(penalized).AsTensor().Cast<T>().ToVector(),
+                    Engine.Divide(Engine.Fill(p, scaleY), scaleX)),
+                scaleX, NumOps.FromDouble(1e-14));
+            Intercept = NumOps.Subtract(meanY, Coefficients.DotProduct(meanX));
+            return;
         }
 
         // Total Least Squares via SVD of the augmented matrix [X | y]
