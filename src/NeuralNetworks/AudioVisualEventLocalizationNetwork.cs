@@ -172,7 +172,7 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         int? seed = null)
-        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), maxGradNorm: 0.0)
     {
         _options = options ?? new AudioVisualEventLocalizationOptions();
         _options.Validate();
@@ -194,7 +194,11 @@ public partial class AudioVisualEventLocalizationNetwork<T> : MultimodalModelLay
         _optimizer = optimizer ?? new Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            {
+                InitialLearningRate = _options.LearningRate,
+                // supervised_main.py steps Adam without clipping.
+                EnableGradientClipping = false,
+            });
 
         // Default event categories
         _supportedCategories = (eventCategories?.ToList() ?? GetDefaultEventCategories()).AsReadOnly();

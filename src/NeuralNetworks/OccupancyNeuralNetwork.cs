@@ -141,7 +141,8 @@ public partial class OccupancyNeuralNetwork<T> : VectorModelLayoutBase<T>
     public OccupancyNeuralNetwork(NeuralNetworkArchitecture<T> architecture,
         ILossFunction<T>? lossFunction = null,
         OccupancyNeuralNetworkOptions? options = null) :
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+            maxGradNorm: 0.0)
     {
         options ??= new OccupancyNeuralNetworkOptions();
         _options = options;
@@ -428,7 +429,8 @@ public partial class OccupancyNeuralNetwork<T> : VectorModelLayoutBase<T>
             new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 UseAMSGrad = true,
-                InitialLearningRate = _options.BaseOptimizerInitialLearningRate
+                InitialLearningRate = _options.BaseOptimizerInitialLearningRate,
+                EnableGradientClipping = false,
             });
 
 

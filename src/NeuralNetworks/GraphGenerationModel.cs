@@ -192,7 +192,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
     /// <param name="klWeight">Weight for KL divergence term (default: 1.0).</param>
     /// <param name="optimizer">Optional optimizer for training (default: AdamOptimizer).</param>
     /// <param name="lossFunction">Optional loss function for training (default: BinaryCrossEntropyLoss).</param>
-    /// <param name="maxGradNorm">Maximum gradient norm for clipping (default: 1.0).</param>
+    /// <param name="maxGradNorm">Maximum gradient norm for clipping (default: 0, no clipping).</param>
     /// <param name="learningRateScheduler">Optional learning-rate scheduler. The paper-faithful default keeps the rate constant.</param>
     /// <param name="options">Optional common neural-network options.</param>
     /// <param name="learningRate">Adam learning rate. Defaults to the paper's 0.01 and remains fully customizable.</param>
@@ -266,6 +266,8 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
             LearningRateScheduler = learningRateScheduler ?? new ConstantLRScheduler(options.LearningRate),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             UseAMSGrad = options.UseAMSGrad,
+            EnableGradientClipping = options.MaxGradNorm > 0.0,
+            MaxGradientNorm = options.MaxGradNorm,
         };
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOpts));

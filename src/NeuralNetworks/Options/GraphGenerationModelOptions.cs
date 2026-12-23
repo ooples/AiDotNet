@@ -34,6 +34,8 @@ public class GraphGenerationModelOptions : ModelHyperparameterOptions
         KlWeight = 1.0;
         LearningRate = 0.01;
         UseAMSGrad = false;
+        // gae/optimizer.py applies the gradients as they are.
+        MaxGradNorm = 0.0;
     }
 
     /// <summary>Initializes a new instance by copying another instance.</summary>
