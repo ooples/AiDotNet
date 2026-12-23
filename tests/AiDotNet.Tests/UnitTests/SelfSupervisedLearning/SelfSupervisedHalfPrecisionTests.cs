@@ -124,7 +124,7 @@ public class SelfSupervisedHalfPrecisionTests
     [Fact]
     public void MaeNormalizedPatchTargets_Half_VarianceBeyondHalfRange()
     {
-        // One 8-value patch alternating 0 and 400: mean 200, deviations ±200, variance 40000, targets ±1.
+        // One 8-value patch alternating 0 and 400: mean 200, deviations ±200, variance 320000 / 7, targets ±√(7/8).
         // The squared deviations sum to 320000, past Half's 65504: the variance was +inf and every target 0.
         var patches = new Tensor<Half>(new[] { 1, 1, 8 });
         for (int d = 0; d < 8; d++)
@@ -134,7 +134,7 @@ public class SelfSupervisedHalfPrecisionTests
 
         var target = AiDotNet.SelfSupervisedLearning.MAE<Half>.NormalizedPatchTargets(patches);
 
-        Assert.Equal(-1.0, (double)target[0, 0, 0], 3);
-        Assert.Equal(1.0, (double)target[0, 0, 1], 3);
+        Assert.Equal(-Math.Sqrt(7.0 / 8.0), (double)target[0, 0, 0], 3);
+        Assert.Equal(Math.Sqrt(7.0 / 8.0), (double)target[0, 0, 1], 3);
     }
 }

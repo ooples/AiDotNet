@@ -43,24 +43,14 @@ public class AutomaticParameterOwnershipTests
     {
         await Task.Yield();
         var onlineEncoder = BuildEncoder();
-        var targetEncoderNetwork = BuildEncoder();
         Materialize(onlineEncoder);
-        Materialize(targetEncoderNetwork);
 
-        var onlineProjector = new SymmetricProjector<double>(
-            inputDim: 4, hiddenDim: 6, projectionDim: 3, predictorHiddenDim: 2, seed: 7);
-        var targetProjector = new SymmetricProjector<double>(
-            inputDim: 4, hiddenDim: 6, projectionDim: 3, predictorHiddenDim: 0, seed: 11);
-        var byol = new BYOL<double>(
-            onlineEncoder,
-            new MomentumEncoder<double>(targetEncoderNetwork),
-            onlineProjector,
-            targetProjector);
+        var onlineProjector = new MLPProjector<double>(4, 6, 3, seed: 7);
+        var predictor = new MLPProjector<double>(3, 2, 3, seed: 11);
+        var byol = new BYOL<double>(onlineEncoder, onlineProjector, predictor);
 
-        long expected = onlineEncoder.GetParameters().Length
-            + targetEncoderNetwork.GetParameters().Length
-            + onlineProjector.ParameterCount
-            + targetProjector.ParameterCount;
+        // The teacher copies the encoder and the projector.
+        long expected = 2 * (onlineEncoder.GetParameters().Length + onlineProjector.ParameterCount) + predictor.ParameterCount;
         Assert.Equal(expected, byol.ParameterCount);
         Assert.Equal(expected, byol.GetParameters().Length);
         // Encoders expose layer slots and projectors expose tensor slots. Verify ownership
@@ -90,13 +80,9 @@ public class AutomaticParameterOwnershipTests
 
         Assert.Contains(trainableIds, id => id.Contains("::_encoder", StringComparison.Ordinal));
         AssertProjectorSlots(byolSlots, "_projector", ParameterSlotRole.Trainable, onlineProjector);
-        Assert.Single(frozenIds.Where(id => id.EndsWith("::_targetEncoder", StringComparison.Ordinal)));
-        AssertProjectorSlots(byolSlots, "_targetProjector", ParameterSlotRole.Frozen, targetProjector);
-
-        // The alias collapsed: _onlineProjector carries [ParameterAlias(nameof(_projector))] and must
-        // NOT surface under its own name anywhere, in either role.
-        Assert.DoesNotContain(byolSlots,
-            slot => slot.StableId.Contains("_onlineProjector", StringComparison.Ordinal));
+        Assert.Single(frozenIds.Where(id => id.EndsWith("::TeacherEncoder", StringComparison.Ordinal)));
+        AssertProjectorSlots(byolSlots, "TeacherProjector", ParameterSlotRole.Frozen, onlineProjector);
+        AssertProjectorSlots(byolSlots, "_predictor", ParameterSlotRole.Trainable, predictor);
 
         long byolTrainableScalars = byolSlots
             .Where(slot => slot.Role == ParameterSlotRole.Trainable)
@@ -106,16 +92,15 @@ public class AutomaticParameterOwnershipTests
             .Sum(slot => (slot.ParameterCount ?? throw new InvalidOperationException("slot.ParameterCount is null where it is required.")));
 
         Assert.Equal(
-            onlineEncoder.GetParameters().Length + onlineProjector.ParameterCount,
+            onlineEncoder.GetParameters().Length + onlineProjector.ParameterCount + predictor.ParameterCount,
             byolTrainableScalars);
         Assert.Equal(
-            targetEncoderNetwork.GetParameters().Length + targetProjector.ParameterCount,
+            onlineEncoder.GetParameters().Length + onlineProjector.ParameterCount,
             byolFrozenScalars);
 
-        var simSiamProjector = new SymmetricProjector<double>(
-            inputDim: 4, hiddenDim: 6, projectionDim: 3, predictorHiddenDim: 2, seed: 13);
-        var simSiam = new SimSiam<double>(onlineEncoder, simSiamProjector);
-        long simSiamExpected = onlineEncoder.GetParameters().Length + simSiamProjector.ParameterCount;
+        var simSiamProjector = new MLPProjector<double>(4, 6, 3, seed: 13);
+        var simSiam = new SimSiam<double>(onlineEncoder, simSiamProjector, predictor);
+        long simSiamExpected = onlineEncoder.GetParameters().Length + simSiamProjector.ParameterCount + predictor.ParameterCount;
         Assert.Equal(simSiamExpected, simSiam.ParameterCount);
         Assert.Equal(simSiamExpected, simSiam.GetParameters().Length);
 
@@ -142,7 +127,7 @@ public class AutomaticParameterOwnershipTests
 
     private static void AssertProjectorSlots(
         IReadOnlyList<ParameterSlotDescriptor> slots, string field,
-        ParameterSlotRole role, SymmetricProjector<double> projector)
+        ParameterSlotRole role, IProjectorHead<double> projector)
     {
         string marker = "::" + field;
         var owned = slots.Where(slot =>

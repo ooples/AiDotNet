@@ -118,14 +118,13 @@ public class CustomSSLMethodTests
     public async Task ShippedMethod_IsUsedWhenSupplied()
     {
         var encoder = BuildEncoder();
-        var result = RunPipeline(cfg =>
-            cfg.Method = MoCoV2<double>.Create(
-                encoder,
-                _ => BuildEncoder(),
-                EncoderOutputDim,
-                projectionDim: 4,
-                hiddenDim: 8,
-                queueSize: 8));
+        var result = new SelfSupervisedLearningPretrainingPipeline<double>(encoder, EncoderOutputDim).WithConfig(cfg =>
+        {
+            cfg.PretrainingEpochs = 1;
+            cfg.ProjectorOutputDimension = 4;
+            cfg.MoCo = new MoCoConfig { QueueSize = 8 };
+            cfg.Method = new MoCoV2<double>(encoder, EncoderOutputDim, cfg);
+        }).Train(BuildDataLoader());
 
         Assert.True(result.IsSuccess, result.ErrorMessage);
         Assert.Equal("MoCo v2", result.MethodName);
@@ -136,7 +135,9 @@ public class CustomSSLMethodTests
     public async Task CustomMethod_TheLibraryDoesNotShip_IsAccepted()
     {
         // The point of replacing the enum: a closed enum could only ever name the methods we ship.
-        var result = RunPipeline(cfg => cfg.Method = new SentinelSSLMethod(BuildEncoder()));
+        var encoder = BuildEncoder();
+        var result = new SelfSupervisedLearningPretrainingPipeline<double>(encoder, EncoderOutputDim)
+            .WithMethod(new SentinelSSLMethod(encoder)).WithConfig(cfg => cfg.PretrainingEpochs = 1).Train(BuildDataLoader());
 
         Assert.True(result.IsSuccess, result.ErrorMessage);
         Assert.Equal("sentinel", result.MethodName);

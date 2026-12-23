@@ -42,7 +42,7 @@ public class TeacherParameterTransferTests
             {
                 0 => new LinearProjector<float>(3, 2),
                 1 => new MLPProjector<float>(3, 4, 2),
-                _ => new SymmetricProjector<float>(3, 4, 2, source ? 4 : 0)
+                _ => new PrototypeHead<float>(3, 2, 4, 2, patchOutputDimension: source ? 4 : null)
             };
             var source = Make(true); var target = Make(false);
             var from = source.GetTrainableTensors(); var to = target.GetTrainableTensors();
