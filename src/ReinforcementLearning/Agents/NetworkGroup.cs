@@ -11,6 +11,10 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 /// one loss, such as MuZero's representation, dynamics and prediction functions.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
+// Part of an agent, not a model of its own: the agent carries the model metadata.
+[ModelMetadataExempt]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 internal sealed partial class NetworkGroup<T> : NeuralNetworkBase<T>
 {
     [Scratch]
