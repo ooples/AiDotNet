@@ -1966,7 +1966,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// terminal method absent from it is unreachable the moment a chain starts with <c>Configure*</c>, which is
     /// how every documented example is written.
     /// </remarks>
-    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(TInput features, TOutput labels, CancellationToken cancellationToken = default);
+    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(TInput features, TOutput labels, CancellationToken cancellationToken);
 
     /// <summary>Builds the model against data supplied directly, blocking until the build completes.</summary>
     /// <param name="features">The training inputs.</param>
@@ -1978,23 +1978,21 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     AiModelResult<T, TInput, TOutput> Build(TInput features, TOutput labels);
 
-    /// <summary>Builds the model against data supplied directly, with sample weights or other per-row data.</summary>
+    /// <summary>
+    /// Builds the model against data supplied directly, optionally with sample weights or other per-row data.
+    /// </summary>
     /// <param name="features">The training inputs.</param>
     /// <param name="labels">The training targets.</param>
-    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>, or null for none.</param>
     /// <param name="cancellationToken">A token that cancels the build.</param>
     /// <returns>The built result.</returns>
     /// <remarks>
     /// The settings follow their rows through the split. A given validation set takes the place of the rows the build
     /// would otherwise hold out for validation. A setting the model cannot use is an error.
     /// </remarks>
-    // The other overload's only parameter is the optional token, so the three required arguments keep every call
-    // unambiguous.
-#pragma warning disable RS0026
     Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null,
         CancellationToken cancellationToken = default);
-#pragma warning restore RS0026
 
     /// <summary>
     /// Builds the model against data supplied directly, with sample weights or other per-row data, blocking until the

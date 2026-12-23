@@ -1321,7 +1321,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <c>ConfigureDataLoader</c> instead when it comes from a file, a stream, or anywhere that needs batching.</para>
     /// </remarks>
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, CancellationToken cancellationToken = default)
+        TInput features, TOutput labels, CancellationToken cancellationToken)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));

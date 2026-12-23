@@ -14,14 +14,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private const double ValidationShare = 0.15;
 
     /// <summary>
-    /// Builds the model against data supplied directly, with sample weights or other per-row training data.
+    /// Builds the model against data supplied directly, optionally with sample weights or other per-row training data.
     /// </summary>
     /// <param name="features">The training inputs.</param>
     /// <param name="labels">The training targets.</param>
-    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>, or null for none.</param>
     /// <param name="cancellationToken">A token that cancels the build.</param>
     /// <returns>The built result.</returns>
-    /// <exception cref="ArgumentNullException">An argument is <c>null</c>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="features"/> or <paramref name="labels"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException">A setting does not have one entry per row.</exception>
     /// <exception cref="InvalidOperationException">A data loader was already configured.</exception>
     /// <exception cref="NotSupportedException">The model or another configured option cannot use a setting.</exception>
@@ -34,17 +34,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </para>
     /// <para>The row data is not saved with the model.</para>
     /// </remarks>
-    // The other overload's only parameter is the optional token, so the three required arguments keep every call
-    // unambiguous.
-#pragma warning disable RS0026
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput> rowData,
+        TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput>? rowData = null,
         CancellationToken cancellationToken = default)
-#pragma warning restore RS0026
     {
+        if (rowData is null) return BuildAsync(features, labels, cancellationToken);
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        if (rowData is null) throw new ArgumentNullException(nameof(rowData));
         ThrowIfStreamingTrainingConfigured("BuildAsync(features, labels, rowData) with in-memory data");
         if (_dataLoader is not null)
         {
@@ -71,7 +67,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     public AiModelResult<T, TInput, TOutput> Build(
         TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput> rowData) =>
-        BuildAsync(features, labels, rowData, CancellationToken.None).GetAwaiter().GetResult();
+        BuildAsync(features, labels, rowData ?? throw new ArgumentNullException(nameof(rowData)), CancellationToken.None)
+            .GetAwaiter().GetResult();
 
     /// <summary>The configured loader's row data, or null when there is none.</summary>
     private TrainingRowData<T, TInput, TOutput>? ConfiguredRowData()
