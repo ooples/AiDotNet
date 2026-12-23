@@ -99,7 +99,7 @@ public partial class LinearSupportVectorClassifier<T> : ClassifierBase<T>, IDeci
     public string? StopMessage => _stopMessage.Length == 0 ? null : _stopMessage;
 
     /// <summary>
-    /// Gets the objective at the start and after every round, or null before training.
+    /// Gets the objective before every round, or null before training.
     /// </summary>
     /// <remarks>
     /// Machines are trained one after another, and each value includes the finished ones, so it grows from one machine to the

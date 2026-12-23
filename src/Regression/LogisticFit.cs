@@ -199,6 +199,21 @@ internal sealed class LogisticFit
         bool intercept = settings.Intercept;
         double tolerance = settings.Tolerance;
         int outputs = classes == 2 ? 1 : classes;
+        // Zero weights must not influence the centre, spread, or the stopping
+        // test in scaled coordinates. Compact before choosing a solver so even
+        // stochastic passes see exactly the rows of the weighted objective.
+        if (weights is not null && Array.IndexOf(weights, 0.0) >= 0)
+        {
+            if (Array.Exists(x, value => double.IsNaN(value) || double.IsInfinity(value))) RequireFinite(x, features);
+            int[] kept = Enumerable.Range(0, rows).Where(i => weights[i] > 0.0).ToArray();
+            var active = new double[kept.Length * features];
+            for (int i = 0; i < kept.Length; i++)
+                Array.Copy(x, kept[i] * features, active, i * features, features);
+            x = active;
+            rows = kept.Length;
+            classOfRow = Array.ConvertAll(kept, i => classOfRow[i]);
+            weights = Array.ConvertAll(kept, i => weights[i]);
+        }
         double weightSum = weights is null ? rows : weights.Sum();
         if (!(weightSum > 0.0)) throw new ArgumentException("The sample weights must not all be zero.", nameof(weights));
         var (scaled, centre, scale) = ScaleColumns(x, rows, features, intercept, weights, weightSum);
@@ -287,16 +302,15 @@ internal sealed class LogisticFit
         double[] x, int rows, int features, bool centreColumns, double[]? weights, double weightSum)
     {
         // Weighted like the loss: a row that hardly counts must not set the scale.
-        int origin = weights is null ? 0 : Array.FindIndex(weights, weight => weight > 0.0) * features;
         int blocks = Math.Max(1, Math.Min(MostBlocks, (int)Math.Min(rows, (long)rows * features / ParallelValues)));
         int rowsPerBlock = (rows + blocks - 1) / blocks;
         var sums = new double[blocks][];
         Parallel.For(0, blocks, b =>
         {
-            // The row minus the first row that counts: exactly zero throughout for a constant column, whatever its value.
+            // The row minus the first row: exactly zero throughout for a constant column, whatever its value.
             var sum = new double[features];
             int end = Math.Min(rows, (b + 1) * rowsPerBlock);
-            for (int i = b * rowsPerBlock; i < end; i++) AddDifference(sum, x, i * features, origin, weights is null ? 1.0 : weights[i], features);
+            for (int i = b * rowsPerBlock; i < end; i++) AddDifference(sum, x, i * features, weights is null ? 1.0 : weights[i], features);
             sums[b] = sum;
         });
 
@@ -308,7 +322,7 @@ internal sealed class LogisticFit
         }
 
         var centre = new double[features];
-        for (int j = 0; j < features && centreColumns && rows > 0; j++) centre[j] = x[origin + j] + mean[j];
+        for (int j = 0; j < features && centreColumns && rows > 0; j++) centre[j] = x[j] + mean[j];
 
         var scaled = new double[x.Length];
         Parallel.For(0, blocks, b =>
@@ -354,17 +368,17 @@ internal sealed class LogisticFit
         throw new ArgumentException("The features are too large to fit.", nameof(x));
     }
 
-    private static void AddDifference(double[] sum, double[] x, int offset, int origin, double weight, int length)
+    private static void AddDifference(double[] sum, double[] x, int offset, double weight, int length)
     {
         var factor = new SimdVector(weight);
         int width = SimdVector.Count;
         int j = 0;
         for (; j <= length - width; j += width)
         {
-            (new SimdVector(sum, j) + factor * (new SimdVector(x, offset + j) - new SimdVector(x, origin + j))).CopyTo(sum, j);
+            (new SimdVector(sum, j) + factor * (new SimdVector(x, offset + j) - new SimdVector(x, j))).CopyTo(sum, j);
         }
 
-        for (; j < length; j++) sum[j] += weight * (x[offset + j] - x[origin + j]);
+        for (; j < length; j++) sum[j] += weight * (x[offset + j] - x[j]);
     }
 
     private static void CentreRow(double[] scaled, double[] squares, double[] x, int offset, double[] centre, double weight, int length)

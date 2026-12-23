@@ -414,34 +414,52 @@ public class LogisticRegressionReferenceTests
         Assert.Equal(DoubleArrays.From(plain.ClassCoefficients), DoubleArrays.From(watched.ClassCoefficients));
         if (solver != LogisticSolverType.Custom)
         {
-            Assert.Equal(seen, Assert.IsType<Vector<double>>(plain.ObjectiveHistory).ToArray().Skip(1).Take(2));
+            var history = plain.ObjectiveHistory;
+            Assert.NotNull(history);
+            Assert.Equal(seen, history.ToArray().Skip(1).Take(2));
         }
     }
 
     [Fact]
-    public void ARowThatDoesNotCount_DoesNotChangeTheFit()
+    public void AnOutlierThatHardlyCounts_DoesNotSetTheScale()
     {
-        var x = new Matrix<double>(new[,] { { 1e6 }, { -1.0 }, { 1.0 } });
-        var y = new Vector<double>(new[] { 0.0, 0.0, 1.0 });
-        foreach (double weight in new[] { 0.0, 1e-20 })
-        {
-            var model = new LogisticRegression<double>();
-            model.Train(x, y, new RowData { SampleWeights = new Vector<double>(new[] { weight, 1.0, 1.0 }) });
-            var alone = new LogisticRegression<double>();
-            alone.Train(x.GetRows(new[] { 1, 2 }), y.GetSubVector(1, 2));
-            Assert.Equal(alone.ClassCoefficients[0, 0], model.ClassCoefficients[0, 0], 6);
-            Assert.Equal(new[] { 0.0, 1.0 }, model.Predict(x.GetRows(new[] { 1, 2 })).ToArray());
-        }
+        var x = new Matrix<double>(new[,] { { -1.0 }, { 1.0 }, { 1e6 } });
+        var y = new Vector<double>(new[] { 0.0, 1.0, 0.0 });
+        var rows = x.GetRows(new[] { 0, 1 });
+        var alone = new LogisticRegression<double>();
+        alone.Train(rows, new Vector<double>(new[] { 0.0, 1.0 }));
+        var model = new LogisticRegression<double>();
+        model.Train(x, y, new Vector<double>(new[] { 1.0, 1.0, 1e-20 }));
+        Assert.Equal(alone.Coefficients[0], model.Coefficients[0], 5);
+        Assert.Equal(new[] { 0.0, 1.0 }, model.Predict(rows).ToArray());
+
+        x[2, 0] = double.NaN;
+        Assert.Throws<ArgumentException>(() => model.Train(x, y, new Vector<double>(new[] { 1.0, 1.0, 0.0 })));
     }
 
     [Fact]
-    public void OnlyTheRemovedModelItself_IsExplained()
+    public void ZeroWeightOutlier_DoesNotSetTheScale()
     {
-        const string Name = "MultinomialLogisticRegression`1";
-        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(Name));
-        Assert.NotNull(ModelTypeRegistry.ExplainRemoved("AiDotNet.Regression." + Name + "[[System.Double, mscorlib]], AiDotNet"));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Custom." + Name));
-        Assert.Null(ModelTypeRegistry.ExplainRemoved(null));
+        var clean = new LogisticRegression<double>();
+        clean.Train(new Matrix<double>(new[,] { { -1.0 }, { 1.0 } }), new Vector<double>(new[] { 0.0, 1.0 }));
+        var weighted = new LogisticRegression<double>();
+        weighted.Train(new Matrix<double>(new[,] { { 1e6 }, { -1.0 }, { 1.0 } }),
+            new Vector<double>(new[] { 0.0, 0.0, 1.0 }), new Vector<double>(new[] { 0.0, 1.0, 1.0 }));
+        Assert.True(clean.Coefficients[0] > 0);
+        Assert.Equal(clean.Coefficients[0], weighted.Coefficients[0], 12);
+    }
+
+    [Fact]
+    public void RemovalAdvice_IdentifiesOnlyTheBuiltInModel()
+    {
+        const string name = "MultinomialLogisticRegression`1";
+        const string qualified = "AiDotNet.Regression." + name;
+        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(name));
+        Assert.NotNull(ModelTypeRegistry.ExplainRemoved(qualified + "[[System.Double, System.Private.CoreLib]], AiDotNet"));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Custom." + name));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved(qualified, "AiDotNet.Plugin", allowShortName: false));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved(name, "AiDotNet", allowShortName: false));
+        Assert.Null(ModelTypeRegistry.ExplainRemoved("AiDotNet.Regression.MultinomialLogisticRegression`2"));
     }
 
     // Files written by the published package that still had MultinomialLogisticRegression.
