@@ -3,6 +3,7 @@ using AiDotNet.Distributions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Regression;
 
@@ -135,8 +136,7 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of BetaRegression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public BetaRegression(BetaRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+    public BetaRegression(BetaRegressionOptions? options = null)
         : base(null)
     {
         _options = options ?? new BetaRegressionOptions();
@@ -149,6 +149,10 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
         ThrowIfSoftTreeUnsupported(Options.UseSoftTree);
+        AdditiveShapes.RequireStrength(_options.L1Regularization, nameof(_options.L1Regularization));
+        AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
+        AdditiveShapes.RequireStrength(_options.PrecisionL1Regularization, nameof(_options.PrecisionL1Regularization));
+        AdditiveShapes.RequireStrength(_options.PrecisionL2Regularization, nameof(_options.PrecisionL2Regularization));
         _numFeatures = x.Columns;
 
         // Beta regression (Ferrari & Cribari-Neto 2004) models a proportion in (0,1) DIRECTLY: mu is the
@@ -268,7 +272,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         // Initialize mean coefficients to zero
         _meanCoefficients = new Vector<T>(_numFeatures);
 
-        // Initialize precision
+        // Start from the constructor's precision of 10, not from what an earlier fit left behind
+        _precisionIntercept = NumOps.FromDouble(Math.Log(10));
         if (_options.ModelVariablePrecision)
         {
             _precisionCoefficients = new Vector<T>(_numFeatures);
@@ -364,7 +369,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
             throw new InvalidOperationException("Mean coefficients not initialized.");
         }
 
-        UpdateCoefficientsWLS(x, z, weights, ref _meanCoefficients, ref _meanIntercept);
+        UpdateCoefficientsWLS(x, z, weights, _options.L1Regularization, _options.L2Regularization,
+            ref _meanCoefficients, ref _meanIntercept);
     }
 
     /// <summary>
@@ -406,7 +412,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         if (_options.ModelVariablePrecision && _precisionCoefficients != null)
         {
-            UpdateCoefficientsWLS(x, z, weights, ref _precisionCoefficients, ref _precisionIntercept);
+            UpdateCoefficientsWLS(x, z, weights, _options.PrecisionL1Regularization, _options.PrecisionL2Regularization,
+                ref _precisionCoefficients, ref _precisionIntercept);
         }
         else
         {
@@ -427,7 +434,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Updates coefficients using weighted least squares.
     /// </summary>
-    private void UpdateCoefficientsWLS(Matrix<T> x, Vector<T> z, Vector<T> weights, ref Vector<T> coefficients, ref T intercept)
+    private void UpdateCoefficientsWLS(Matrix<T> x, Vector<T> z, Vector<T> weights, double l1, double l2,
+        ref Vector<T> coefficients, ref T intercept)
     {
         int n = x.Rows;
         int p = _numFeatures;
@@ -450,16 +458,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var xtwx = Engine.MatrixMultiply(designTranspose, weightedDesign);
         var xtwz = Engine.MatrixVectorMultiply(designTranspose, Engine.Multiply(weights, z));
 
-        // Regularization (not on the intercept)
-        if (_options.UseRegularization)
-        {
-            T lambda = NumOps.FromDouble(_options.RegularizationStrength);
-            var penalty = Vector<T>.Concatenate(new[] { Engine.FillZero<T>(1), Engine.Fill(p, lambda) });
-            xtwx = Engine.MatrixAdd(xtwx, Matrix<T>.CreateDiagonal(penalty));
-        }
-
-        // Solve
-        var solution = SolveSystem(xtwx, xtwz, p + 1);
+        // Solve with the penalties, which leave the intercept alone
+        var solution = PenalizedNormalEquations.Solve(xtwx, xtwz, l1, l2, (a, b) => SolveSystem(a, b, p + 1));
 
         // Update with learning rate
         T lr = NumOps.FromDouble(_options.LearningRate);
@@ -469,9 +469,14 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
             NumOps.Multiply(oneMinusLr, intercept),
             NumOps.Multiply(lr, solution[0]));
 
-        coefficients = Engine.Add(
-            Engine.Multiply(coefficients, oneMinusLr),
-            Engine.Multiply(RegressionEngineOps2.Slice(solution, 1, p), lr));
+        var target = RegressionEngineOps2.Slice(solution, 1, p);
+        coefficients = Engine.Add(Engine.Multiply(coefficients, oneMinusLr), Engine.Multiply(target, lr));
+        if (l1 > 0)
+        {
+            // A damped step only approaches 0; a coefficient the L1 penalty removes is set to exactly 0.
+            var removed = Engine.TensorEquals(target.AsTensor(), NumOps.Zero);
+            coefficients = Engine.TensorWhere(removed, Engine.TensorZerosLike(target.AsTensor()), coefficients.AsTensor()).ToVector();
+        }
     }
 
     /// <summary>

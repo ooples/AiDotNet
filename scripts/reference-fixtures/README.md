@@ -165,3 +165,14 @@ tables of `tests/AiDotNet.Tests/UnitTests/Regression/ExplainableBoostingPenaltyT
 ```bash
 .venv-interpret/Scripts/python -I scripts/reference-fixtures/explainable_boosting_penalties.py
 ```
+
+## Beta and zero-inflated regression penalties
+
+`statistical_regression_penalties.py` prints the L1 and L2 tables of
+`tests/AiDotNet.Tests/UnitTests/Regression/StatisticalRegressionPenaltyTests.cs`: the minimum of the penalized negative
+log-likelihood found with SciPy, compared with statsmodels' `fit_regularized` where that offers the same penalty. It uses
+the environment of `regression.py`:
+
+```bash
+.venv/Scripts/python -I scripts/reference-fixtures/statistical_regression_penalties.py
+```

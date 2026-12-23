@@ -30413,6 +30413,10 @@ AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDot
 AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
 *REMOVED*AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
+*REMOVED*AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null) -> void
+*REMOVED*AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.get -> double
@@ -30466,3 +30470,27 @@ AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.get -
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.L2Regularization.set -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.get -> double
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.ShapeSmoothing.set -> void
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.RegularizationStrength.set -> void
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.UseRegularization.get -> bool
+*REMOVED*AiDotNet.Models.Options.BetaRegressionOptions.UseRegularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.L1Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.L1Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.L2Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.L2Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL1Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL1Regularization.set -> void
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL2Regularization.get -> double
+AiDotNet.Models.Options.BetaRegressionOptions.PrecisionL2Regularization.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.RegularizationStrength.get -> double
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.RegularizationStrength.set -> void
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.UseRegularization.get -> bool
+*REMOVED*AiDotNet.Models.Options.ZeroInflatedRegressionOptions.UseRegularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL1Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL1Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL2Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.CountL2Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularization.set -> void
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.get -> double
+AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.set -> void

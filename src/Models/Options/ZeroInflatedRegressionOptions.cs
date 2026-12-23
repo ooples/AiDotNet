@@ -69,16 +69,54 @@ public class ZeroInflatedRegressionOptions
     public ZeroInflatedZeroLink ZeroLink { get; set; } = ZeroInflatedZeroLink.Logit;
 
     /// <summary>
-    /// Gets or sets whether to use regularization.
+    /// Gets or sets the L1 penalty on the coefficients of the count model: large enough, it sets coefficients to exactly 0.
     /// </summary>
-    /// <value>Default is true.</value>
-    public bool UseRegularization { get; set; } = true;
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
+    /// the intercept.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double CountL1Regularization { get; set; }
 
     /// <summary>
-    /// Gets or sets the regularization strength.
+    /// Gets or sets the L2 penalty on the coefficients of the count model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01.</value>
-    public double RegularizationStrength { get; set; } = 0.01;
+    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
+    /// the intercept.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double CountL2Regularization { get; set; } = 0.01;
+
+    /// <summary>
+    /// Gets or sets the L1 penalty on the coefficients of the zero-inflation model: large enough, it sets coefficients to exactly 0.
+    /// </summary>
+    /// <value>Default is 0. Negative, NaN and infinite values are refused at training.</value>
+    /// <remarks>
+    /// <para>Has no effect when <see cref="ModelZeroInflation"/> is off: a constant probability has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
+    /// the intercept.</para>
+    /// <para><b>For Beginners:</b> Raise this to make the model ignore features that help little. Put the features on
+    /// similar scales first, because the penalty compares the sizes of their coefficients.</para>
+    /// </remarks>
+    public double ZeroInflationL1Regularization { get; set; }
+
+    /// <summary>
+    /// Gets or sets the L2 penalty on the coefficients of the zero-inflation model, which shrinks them all towards 0.
+    /// </summary>
+    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// training.</value>
+    /// <remarks>
+    /// <para>Has no effect when <see cref="ModelZeroInflation"/> is off: a constant probability has no coefficients.</para>
+    /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
+    /// the intercept.</para>
+    /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
+    /// </remarks>
+    public double ZeroInflationL2Regularization { get; set; } = 0.01;
 
     /// <summary>
     /// Gets or sets the random seed for reproducibility.
