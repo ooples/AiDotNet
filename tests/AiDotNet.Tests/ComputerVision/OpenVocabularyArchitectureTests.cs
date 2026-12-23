@@ -27,13 +27,6 @@ namespace AiDotNet.Tests.ComputerVision;
 /// </remarks>
 public class OpenVocabularyArchitectureTests
 {
-    [Fact]
-    public void ClassIndexMap_RequiresOneMaskPerImage()
-    {
-        var target = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 4, 5 });
-        Assert.Equal(new[] { 1, 4, 5 }, OpenVocabOps.ClassIndexMap(target, 1, 3).Shape.ToArray());
-        Assert.Throws<ArgumentException>(() => OpenVocabOps.ClassIndexMap(target, 2, 3));
-    }
     private const int Size = 64;
     private const int Classes = 3;
     private const int TextDim = 16;

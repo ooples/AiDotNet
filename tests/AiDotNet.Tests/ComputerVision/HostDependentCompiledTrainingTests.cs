@@ -33,6 +33,31 @@ namespace AiDotNet.Tests.ComputerVision;
 [Collection("FusedOptimizerGlobalState")]
 public class HostDependentCompiledTrainingTests
 {
+    [Fact]
+    public void ClassIndexMap_RequiresOneMaskPerImage()
+    {
+        var target = new AiDotNet.Tensors.LinearAlgebra.Tensor<float>(new[] { 4, 5 });
+        Assert.Equal(new[] { 1, 4, 5 }, OpenVocabOps.ClassIndexMap(target, 1, 3).Shape.ToArray());
+        Assert.Throws<ArgumentException>(() => OpenVocabOps.ClassIndexMap(target, 2, 3));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OpenVocabularyLoss_RequiresOneTargetPerImage(bool outputsScores)
+    {
+        var loss = new OpenVocabularyPaperLoss<double>(2, null, outputsScores);
+        var batch = new Tensor<double>(new[] { 2, 2, 3, 3 });
+        var labels = new Tensor<double>(new[] { 3, 3 });
+        Assert.Throws<ArgumentException>("target", () => loss.ComputeTapeLoss(batch, labels));
+        Assert.Throws<ArgumentException>("target", () => OpenVocabOps.ClassIndexMap(labels, 2, 2));
+        var single = new Tensor<double>(new[] { 1, 2, 3, 3 });
+        double singleLoss = loss.ComputeTapeLoss(single, labels).ToArray().Single();
+        double batchLoss = loss.ComputeTapeLoss(batch, new Tensor<double>(new[] { 2, 3, 3 })).ToArray().Single();
+        Assert.False(double.IsNaN(singleLoss) || double.IsInfinity(singleLoss));
+        Assert.Equal(singleLoss, batchLoss, 10);
+    }
+
     private const int Steps = 3;
 
     // The fused plan takes Adam's beta1, beta2 and epsilon as float (see ClosureObjectiveFusedTrainingTests), so double

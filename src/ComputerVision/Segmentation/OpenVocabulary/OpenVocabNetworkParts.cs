@@ -461,6 +461,8 @@ internal sealed class OpenVocabularyPaperLoss<T> : LossFunctionBase<T>
         // functions below hold plain numbers only: a plan is refused when it holds an object it cannot compare.
         if (target.Rank < 2) throw new ArgumentException("The target must be a class-index map or class scores.", nameof(target));
         int batch = batched.Shape[0], classes = NumClasses;
+        if (target.Rank == 2 && batch != 1)
+            throw new ArgumentException($"An [H, W] target labels one image, but the predictions contain {batch}. Supply [B, H, W] labels.", nameof(target));
         int? ignoreIndex = IgnoreIndex;
         var shape = new[] { batch, classes, target.Shape[target.Rank - 2], target.Shape[target.Rank - 1] };
         var oneHot = Training.CompiledStepHostValue<T>.Compute("OneHotLabels", new[] { target }, shape,
