@@ -818,7 +818,10 @@ public sealed class ModelStateRegistry<T>
     {
         foreach (var entry in _entries)
         {
-            if (entry.Required && RequiredInPhase(entry, restoreAfterParameters)) throw MissingRequired(entry.Name);
+            // Only a required layout entry: a payload older than every declared entry predates the layout, so the
+            // load is refused before the parameters are installed. Other required entries keep loading such payloads.
+            if (entry.Required && entry.ValidateBeforeParameters && RequiredInPhase(entry, restoreAfterParameters))
+                throw MissingRequired(entry.Name);
         }
 
         foreach (var entry in _entries)
