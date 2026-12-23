@@ -84,6 +84,35 @@ namespace AiDotNetTests.UnitTests.Agentic.Connectors
             Assert.Contains("Paris", call.ArgumentsJson);
         }
 
+        [Fact(Timeout = 60000)]
+        public async Task Gemini_SendsImagesInTheOrderTheyWereGiven()
+        {
+            await Task.Yield();
+
+            const string response = @"{ ""candidates"": [{ ""content"": { ""parts"": [{ ""text"": ""a cat"" }] }, ""finishReason"": ""STOP"" }] }";
+            var handler = new CapturingHandler(response);
+            var client = new GeminiChatClient<double>("key", httpClient: new HttpClient(handler));
+            var message = new ChatMessage(ChatRole.User, new AiContent[]
+            {
+                ImageContent.FromBytes(new byte[] { 1, 2, 3 }, ImageMediaType.Jpeg),
+                new TextContent("compare with"),
+                ImageContent.FromUri("https://example.com/cat.png", ImageMediaType.Png),
+                ImageContent.FromUri("https://example.com/dog"),
+            });
+
+            var result = await client.GetResponseAsync(new[] { message });
+
+            Assert.Equal("a cat", result.Text);
+            var expected = JArray.Parse(@"[
+                { ""inlineData"": { ""mimeType"": ""image/jpeg"", ""data"": ""AQID"" } },
+                { ""text"": ""compare with"" },
+                { ""fileData"": { ""fileUri"": ""https://example.com/cat.png"", ""mimeType"": ""image/png"" } },
+                { ""fileData"": { ""fileUri"": ""https://example.com/dog"" } }
+            ]");
+            var sent = JObject.Parse(handler.LastRequestBody);
+            Assert.True(JToken.DeepEquals(expected, sent["contents"]?[0]?["parts"]), handler.LastRequestBody);
+        }
+
         // ---- Cohere ----
 
         [Fact(Timeout = 60000)]

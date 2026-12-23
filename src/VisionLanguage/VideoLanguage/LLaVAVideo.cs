@@ -5,8 +5,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -21,6 +19,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// video-text datasets. It uses GPT-4V-generated video descriptions as training data to build
 /// robust video understanding capabilities, handling video question answering, temporal
 /// reasoning, and video captioning with high-quality instruction following.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Video Instruction Tuning With Synthetic Data" (ByteDance, 2024)</item></list></para>
@@ -39,7 +41,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new LLaVAVideo&lt;double&gt;(architecture, new LLaVAVideoOptions());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -61,7 +63,6 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
     private readonly LLaVAVideoOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -86,7 +87,6 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -110,7 +110,6 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -140,109 +139,19 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using LLaVA-Video's instruction-tuned visual-text fusion.
-    /// Trained on LLaVA-Video-178K synthetic data with temporal reasoning examples, the model
-    /// processes visual features with instruction-conditioned cross-attention. For single images,
-    /// the temporal reasoning adapts to spatial reasoning over image content.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Vision encoder
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize instruction prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-        {
-            promptTokens = TokenizeText(prompt);
-        }
-
-        // Step 3: Instruction-conditioned visual-text cross-attention
-        // The encoder ends in the MLP projection to the LLM width (the connector); the decoder reads its tokens
-        // followed by the embedded prompt.
-        var decoderInput = VisualDecoderSequence(encoderOut, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Generates output from video frames using LLaVA-Video's temporal token pooling with
-    /// cross-frame attention weighting. Per the paper (ByteDance 2024), frame features are
-    /// pooled using a learned importance weighting based on inter-frame similarity: frames
-    /// that are more distinct from their neighbors receive higher weight, emphasizing scene
-    /// transitions and action boundaries. The model is trained on LLaVA-Video-178K synthetic
-    /// data which specifically includes temporal reasoning examples (action ordering, duration
-    /// estimation, causal reasoning).
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int count = Math.Min(frames.Count, _options.MaxFrames);
-        if (count == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        // Step 1: Encode all frames
-        var frameFeatures = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frameFeatures[f] = EncodeImage(frames[f]);
-
-        int dim = frameFeatures[0].Length;
-
-        // Step 2: Compute inter-frame similarity for importance weighting
-        // Frames that differ from their neighbors are more informative (scene changes, actions)
-        var engine = Engine;
-        var stacked = StackLeading(frameFeatures, count, dim);
-        Tensor<T> frameWeights;
-        if (count == 1)
-        {
-            frameWeights = Tensor<T>.CreateDefault([1], NumOps.One);
-        }
-        else
-        {
-            // rms[f] = sqrt(mean_d (x[f] - x[f + 1])^2) between consecutive frames.
-            var diff = engine.TensorSubtract(
-                engine.TensorSlice(stacked, [0, 0], [count - 1, dim]), engine.TensorSlice(stacked, [1, 0], [count - 1, dim]));
-            var rms = engine.TensorSqrt(engine.TensorMultiplyScalar(
-                engine.ReduceSum(engine.TensorMultiply(diff, diff), [1], false), NumOps.FromDouble(1.0 / dim)));
-            // Each frame averages its distance to the previous and the next frame.
-            var zero = new Tensor<T>([1]);
-            var one = Tensor<T>.CreateDefault([1], NumOps.One);
-            var ones = Tensor<T>.CreateDefault([count - 1], NumOps.One);
-            var dissimilarity = engine.TensorAdd(
-                engine.TensorConcatenate([zero, rms], 0), engine.TensorConcatenate([rms, zero], 0));
-            var neighborCount = engine.TensorAdd(
-                engine.TensorConcatenate([zero, ones], 0), engine.TensorConcatenate([ones, zero], 0));
-            frameWeights = engine.TensorDivide(dissimilarity, neighborCount);
-        }
-
-        // Softmax normalization of weights (NaN weights are skipped when finding the max).
-        var negInf = Tensor<T>.CreateDefault([count], NumOps.FromDouble(double.NegativeInfinity));
-        T maxWeight = engine.TensorMaxValue(engine.TensorWhere(engine.TensorIsNan(frameWeights), negInf, frameWeights));
-        frameWeights = engine.TensorExp(engine.TensorSubtractScalar(frameWeights, maxWeight));
-        frameWeights = engine.TensorDivideScalar(frameWeights, engine.TensorSum(frameWeights));
-
-        // Step 3: Weighted temporal pooling
-        var pooled = engine.TensorMatMul(frameWeights.Reshape([1, count]), stacked).Reshape([dim]);
-
-        // Step 4: Decode through LLM layers
-        // The decoder reads the pooled visual features as decoder-width tokens, followed by the embedded prompt.
-        var output = VisualDecoderSequence(pooled, prompt is null ? null : TokenizeText(prompt));
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -298,14 +207,6 @@ public partial class LLaVAVideo<T> : VisionLanguageModelBase<T>, IVideoLanguageM
             + projectionLayers;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

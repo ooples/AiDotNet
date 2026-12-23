@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Robotics;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.Robotics;
 /// from the Open X-Embodiment dataset. It uses a transformer backbone that processes interleaved
 /// image observations and language task specifications, outputting continuous robot actions
 /// that generalize across different robot embodiments and manipulation tasks.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Octo: An Open-Source Generalist Robot Policy (Berkeley, 2024)"</item></list></para>
@@ -42,7 +44,7 @@ namespace AiDotNet.VisionLanguage.Robotics;
 ///
 /// var model = new Octo&lt;double&gt;(architecture, new OctoOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; action = model.PredictAction(image, "pick up the red cup");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -73,7 +75,6 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
     private readonly OctoOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -98,7 +99,6 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -124,7 +124,6 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -154,159 +153,19 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from image using Octo's readout token + task-conditioned attention.
-    /// The transformer backbone processes observation and language tokens together,
-    /// then readout tokens cross-attend to extract task-relevant features for the action head.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Predicts action using Octo's readout token + diffusion head architecture.
-    /// Per the paper (Berkeley 2024), Octo uses a transformer backbone with
-    /// task-conditioned readout tokens. The backbone processes observation and
-    /// language tokens, then dedicated readout tokens attend to the backbone
-    /// via cross-attention to extract task-relevant features. A diffusion action
-    /// head iteratively denoises random noise into action trajectories conditioned
-    /// on the readout features. The diffusion head uses DDPM-style denoising
-    /// with a learned noise schedule.
-    /// </summary>
-    public Tensor<T> PredictAction(Tensor<T> observation, string instruction)
-    {
-        ThrowIfDisposed();
-        int actionDim = _options.ActionDimension;
-        int horizon = _options.PredictionHorizon;
-        int obsHistory = _options.ObservationHistory;
-
-        // Step 1: Encode visual observation: observation tokens [..., tokens, DecoderDim]
-        var visualFeatures = EncodeImage(observation);
-
-        // Step 2: Encode instruction (task specification)
-        var instrTokens = TokenizeText(instruction);
-
-        var engine = Engine;
-
-        // Step 3: Backbone input, as in Octo (Ghosh et al. 2024 §3): the observation tokens followed by the embedded
-        // task tokens in one sequence, which the transformer attends over jointly. The sequence keeps its
-        // [..., tokens, DecoderDim] shape; the backbone's attention needs the token axis.
-        // In ONNX mode the graph is the whole model and there is no learned task embedding; the instruction then
-        // conditions the observation additively, vis[d] + 0.3 tanh(instr[d % instrLen] / 100).
-        Tensor<T> backboneInput;
-        if (!IsOnnxMode)
-            backboneInput = FusePromptTokens(visualFeatures, instrTokens);
-        else if (instrTokens.Length > 0)
-        {
-            var visFlat = visualFeatures.Reshape([visualFeatures.Length]);
-            backboneInput = engine.TensorAdd(visFlat, engine.TensorMultiplyScalar(
-                engine.TensorTanh(engine.TensorDivideScalar(CyclicTake(instrTokens, visFlat.Length), NumOps.FromDouble(100.0))),
-                NumOps.FromDouble(0.3)));
-        }
-        else
-            backboneInput = visualFeatures;
-
-        // Step 4: Process through transformer backbone
-        var backboneOut = backboneInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            backboneOut = Layers[i].Forward(backboneOut);
-        // The readout attends over every backbone output value: observation and task tokens.
-        int dim = backboneOut.Length;
-
-        // Step 5: Readout token cross-attention
-        // Readout tokens attend to backbone output to extract action-relevant features:
-        // attn[r, d] = exp(key[d] sin((r + 1) d pi / dim) / sqrt(dim)); readout[r] is the
-        // attention-weighted mean of the keys, or 0 when the attention mass is not above 1e-8.
-        int numReadout = actionDim;
-        Tensor<T> readoutFeatures;
-        if (dim == 0 || numReadout == 0)
-        {
-            readoutFeatures = new Tensor<T>([numReadout]);
-        }
-        else
-        {
-            var key = backboneOut.Reshape([1, dim]);
-            var query = engine.TensorSin(engine.TensorMultiplyScalar(
-                engine.TensorOuter(engine.TensorArange<T>(1, numReadout + 1, 1), engine.TensorArange<T>(0, dim, 1)),
-                NumOps.FromDouble(Math.PI / dim)));
-            var logits = engine.TensorDivideScalar(engine.TensorMultiply(query, key), NumOps.FromDouble(Math.Sqrt(dim)));
-            // Shift each row by its maximum logit before exponentiating so a float T cannot overflow
-            // (the weighted mean is unchanged). The "mass above 1e-8" test of the unshifted weights is
-            // rowMax + log(sum exp(logit - rowMax)) > log(1e-8).
-            var rowMax = engine.ReduceMax(logits, [1], true);
-            var attn = engine.TensorExp(engine.TensorSubtract(logits, engine.TensorBroadcastTo(rowMax, [numReadout, dim])));
-            var attnSum = engine.ReduceSum(attn, [1], false);
-            var valSum = engine.ReduceSum(engine.TensorMultiply(attn, key), [1], false);
-            var logMass = engine.TensorAdd(rowMax.Reshape([numReadout]), engine.TensorLog(attnSum));
-            readoutFeatures = engine.TensorWhere(
-                engine.TensorGreaterThan(logMass, NumOps.FromDouble(Math.Log(1e-8))),
-                engine.TensorDivide(valSum, attnSum),
-                new Tensor<T>([numReadout]));
-        }
-
-        // Step 6: Diffusion action head - iterative denoising
-        // Start from Gaussian noise and denoise over T steps
-        int diffusionSteps = 10;
-        int totalActions = actionDim * horizon;
-        if (totalActions == 0)
-            return new Tensor<T>([totalActions]);
-
-        // Initial structured noise readout[t % actionDim] * 0.1 and the predicted clean action
-        // readout[t % actionDim] * exp(-0.05 (t / actionDim)), the same for every step.
-        var tiledReadout = engine.TensorBroadcastTo(readoutFeatures.Reshape([1, actionDim]), [horizon, actionDim]);
-        var temporalDecay = engine.TensorExp(engine.TensorMultiplyScalar(
-            engine.TensorArange<T>(0, horizon, 1), NumOps.FromDouble(-0.05))).Reshape([horizon, 1]);
-        var predicted = engine.TensorMultiply(tiledReadout, temporalDecay).Reshape([totalActions]);
-        var actions = engine.TensorMultiplyScalar(tiledReadout, NumOps.FromDouble(0.1)).Reshape([totalActions]);
-
-        // DDPM-style iterative denoising. Iteration k runs step = diffusionSteps - 1 - k with
-        // noiseScale = step / diffusionSteps and signalScale = 1 - noiseScale.
-        var noiseScales = engine.TensorDivideScalar(
-            engine.ScalarMinusTensor(NumOps.FromDouble(diffusionSteps - 1), engine.TensorArange<T>(0, diffusionSteps, 1)),
-            NumOps.FromDouble(diffusionSteps));
-        var signalScales = engine.ScalarMinusTensor(NumOps.One, noiseScales);
-        for (int k = 0; k < diffusionSteps; k++)
-        {
-            // Denoise: move toward predicted clean action
-            actions = engine.TensorAdd(
-                engine.TensorMultiply(predicted, Pick(signalScales, k)),
-                engine.TensorMultiply(actions, Pick(noiseScales, k)));
-        }
-
-        // Step 7: Package as tensor with tanh bounding
-        var result = engine.TensorTanh(actions);
-
-        return result;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> PredictAction(Tensor<T> observation, string instruction) =>
+        throw NotImplementedToPaper(nameof(PredictAction));
 
     protected override void InitializeLayers()
     {
@@ -354,14 +213,6 @@ public partial class Octo<T> : VisionLanguageModelBase<T>, IVisionLanguageAction
         _encoderLayerEnd = 1 + _options.NumVisionLayers * lpb + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

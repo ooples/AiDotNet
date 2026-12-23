@@ -40,7 +40,6 @@ public class LLaVACoTOptions : ReasoningVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         ReasoningApproach = other.ReasoningApproach;
-        MaxReasoningTokens = other.MaxReasoningTokens;
         EnableThinkingSteps = other.EnableThinkingSteps;
         EnableStructuredReasoning = other.EnableStructuredReasoning;
     }

@@ -54,7 +54,7 @@ internal static class ModelFamilyTestGcGate
         // registration behind too). Reset the registry here — in the between-tests hook EVERY
         // model-family base already calls — after every test. This is the
         // generic cross-test fix for all foundation-scale streaming models (Phi3Vision, SmolVLM,
-        // GrokVision, …) across every shard, replacing per-model opt-ins. It is unconditional so a
+        // …) across every shard, replacing per-model opt-ins. It is unconditional so a
         // broken registry state cannot make the readable-report pre-check fail closed.
         lock (LohCompaction)
         {
@@ -5402,7 +5402,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         // Forward-cost gate: a single forward this slow means ComputeGradients (one backward,
         // ~2-3x a forward) plus even a 2-sample finite difference cannot fit the 120 s xUnit
-        // budget — huge VLM / segmentation models (GrokVision) at their fixture scale. Skip
+        // budget — huge VLM / segmentation models at their fixture scale. Skip
         // cleanly rather than time out; such models need a smaller CI fixture to be gradcheckable.
         if (forwardSeconds > 10.0) return;
 
@@ -5558,7 +5558,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         // Cost cap: each sampled parameter costs two forward passes. Large vision / segmentation /
         // VLM models have multi-second forwards, so a fixed sweep blows the 120 s xUnit budget
-        // (InternImage, GrokVision timed out — not a correctness failure). Scale the sample count
+        // (InternImage timed out — not a correctness failure). Scale the sample count
         // to a finite-difference wall-clock budget so the check stays a bounded smoke test; a
         // hard elapsed break below is the backstop when even the reduced sweep runs long.
         const double GradCheckBudgetSeconds = 60.0;

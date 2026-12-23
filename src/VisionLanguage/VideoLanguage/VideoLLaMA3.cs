@@ -7,8 +7,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -23,6 +21,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// and video understanding. It builds on the VideoLLaMA series with improved visual encoders,
 /// enhanced temporal modeling, and expanded training on large-scale image-video-text datasets
 /// for state-of-the-art performance on video comprehension benchmarks.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "VideoLLaMA 3: Frontier Multimodal Foundation Models" (Alibaba, 2025)</item></list></para>
@@ -41,7 +43,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new VideoLLaMA3&lt;double&gt;(architecture, new VideoLLaMA3Options());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -71,7 +73,6 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
     private readonly VideoLLaMA3Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -96,7 +97,6 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -121,7 +121,6 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -151,135 +150,20 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using VideoLLaMA 3's any-resolution visual tokenizer: the image's visual tokens,
-    /// projected to the LLM width, followed by the embedded prompt, go through the LLM decoder. Token reduction
-    /// (the differential frame pruner) applies to video only (Zhang et al. 2025 §3).
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Any-resolution visual tokenizer
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-        {
-            promptTokens = TokenizeText(prompt);
-        }
-
-        // The encoder ends in the MLP projection to the LLM width (the connector); the decoder reads its tokens
-        // followed by the embedded prompt.
-        var decoderInput = VisualDecoderSequence(encoderOut, promptTokens);
-
-        // Step 3: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// The adaptive spatial merge over a frame's first <paramref name="length"/> features: each adjacent pair whose
-    /// simplified cosine (a·b / ((|a| + 1e-8)(|b| + 1e-8))) exceeds <paramref name="threshold"/> becomes their mean.
-    /// The scan is sequential (a merge rewrites d + 1 before the next step reads it), so the next read sees the
-    /// merged value as stored in T.
-    /// </summary>
-    internal static void MergeSimilarNeighbours(T[] stored, int length, double threshold)
-    {
-        var values = ConversionsHelper.ToDoubles<T>(stored);
-        var mergedValue = new double[1];
-        var merged = new T[1];
-        for (int d = 0; d < length - 1; d++)
-        {
-            double a = values[d];
-            double b = values[d + 1];
-            double normA = Math.Abs(a) + 1e-8;
-            double normB = Math.Abs(b) + 1e-8;
-            double sim = (a * b) / (normA * normB);
-            if (sim > threshold)
-            {
-                mergedValue[0] = (a + b) / 2.0;
-                ConversionsHelper.FromDoubles<T>(mergedValue, merged);
-                stored[d] = merged[0];
-                stored[d + 1] = merged[0];
-                ConversionsHelper.ToDoubles<T>(merged, mergedValue);
-                values[d + 1] = mergedValue[0];
-            }
-        }
-    }
 
-    /// <summary>
-    /// Generates output from video frames using VideoLLaMA 3's adaptive spatial-temporal token
-    /// merging. Per the paper (Alibaba 2025), the any-resolution visual tokenizer processes
-    /// each frame at native resolution, then adaptive token merging reduces redundancy in both
-    /// spatial and temporal dimensions. Spatially similar tokens within each frame are merged
-    /// using bipartite soft matching, then temporally similar tokens across frames are merged
-    /// based on cosine similarity thresholds. This produces a compact representation that
-    /// preserves the most informative visual tokens.
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int count = Math.Min(frames.Count, _options.MaxFrames);
-        if (count == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        // Step 1: Encode each frame through any-resolution visual tokenizer
-        var frameFeatures = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frameFeatures[f] = EncodeImage(frames[f]);
-
-        int dim = frameFeatures[0].Length;
-
-        // Step 2: Adaptive spatial token merging within each frame
-        // Merge adjacent features with high similarity (bipartite soft matching)
-        double spatialMergeThreshold = 0.85; // Cosine similarity threshold for merging
-        for (int f = 0; f < count; f++)
-        {
-            var stored = frameFeatures[f].ToArray();
-            MergeSimilarNeighbours(stored, dim, spatialMergeThreshold);
-            frameFeatures[f] = new Tensor<T>(stored, frameFeatures[f]._shape);
-        }
-
-        // Step 3: Adaptive temporal token merging across frames
-        // For each spatial position, merge temporally similar tokens
-        double temporalMergeThreshold = 0.9;
-        var engine = Engine;
-        var stacked = StackLeading(frameFeatures, count, dim);
-        var merged = engine.ReduceSum(engine.TensorSlice(stacked, [0, 0], [1, dim]), [0], false);
-        if (count > 1)
-        {
-            // Frame f (f >= 1) adds x when it is similar to frame f - 1 (sim > threshold), else 1.5 x
-            // to boost novel temporal information; sim = (x * prev) / ((|x| + 1e-8) (|prev| + 1e-8)).
-            var current = engine.TensorSlice(stacked, [1, 0], [count - 1, dim]);
-            var prev = engine.TensorSlice(stacked, [0, 0], [count - 1, dim]);
-            T eps = NumOps.FromDouble(1e-8);
-            var sim = engine.TensorDivide(
-                engine.TensorMultiply(current, prev),
-                engine.TensorMultiply(engine.TensorAddScalar(engine.TensorAbs(current), eps), engine.TensorAddScalar(engine.TensorAbs(prev), eps)));
-            var factor = engine.TensorWhere(
-                engine.TensorGreaterThan(sim, NumOps.FromDouble(temporalMergeThreshold)),
-                Tensor<T>.CreateDefault([count - 1, dim], NumOps.One),
-                Tensor<T>.CreateDefault([count - 1, dim], NumOps.FromDouble(1.5)));
-            merged = engine.TensorAdd(merged, engine.ReduceSum(engine.TensorMultiply(current, factor), [0], false));
-        }
-        merged = engine.TensorDivideScalar(merged, NumOps.FromDouble(count));
-
-        // Step 4: Decode through LLM layers
-        // The decoder reads the pooled visual features as decoder-width tokens, followed by the embedded prompt.
-        var output = VisualDecoderSequence(merged, prompt is null ? null : TokenizeText(prompt));
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -335,14 +219,6 @@ public partial class VideoLLaMA3<T> : VisionLanguageModelBase<T>, IVideoLanguage
             + projectionLayers;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

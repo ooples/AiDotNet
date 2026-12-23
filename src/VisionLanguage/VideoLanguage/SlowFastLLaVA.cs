@@ -5,8 +5,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -21,6 +19,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// dual slow/fast pathways for token-efficient long video processing. The slow pathway processes
 /// fewer frames at high spatial resolution, while the fast pathway samples many frames at low
 /// spatial resolution, combining detailed spatial and broad temporal information efficiently.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "SlowFast-LLaVA: A Strong Training-Free Baseline for Video Large Language Models" (Meta, 2025)</item></list></para>
@@ -40,7 +42,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new SlowFastLLaVA&lt;double&gt;(architecture, new SlowFastLLaVAOptions());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -62,7 +64,6 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
     private readonly SlowFastLLaVAOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -87,7 +88,6 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -121,7 +121,6 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -151,118 +150,19 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using SlowFast-LLaVA's slow pathway at full resolution.
-    /// For a single image, only the Slow pathway applies (full spatial resolution, no temporal
-    /// dynamics). The Fast pathway is skipped since there's no temporal dimension to capture.
-    /// Text tokens are fused via cross-attention to condition the generation.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Slow pathway vision encoder (full spatial resolution)
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-        {
-            promptTokens = TokenizeText(prompt);
-        }
-
-        // Step 3: Slow pathway visual features + text cross-attention
-        // The encoder ends in the MLP projection to the LLM width (the connector); the decoder reads its tokens
-        // followed by the embedded prompt.
-        var decoderInput = VisualDecoderSequence(encoderOut, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Generates output from video frames using SlowFast-LLaVA's dual-pathway architecture.
-    /// Per the paper (Meta 2025), the Slow pathway processes a small number of frames (default 8)
-    /// at full spatial resolution to capture fine-grained details, while the Fast pathway processes
-    /// many frames (default 64) with aggressive spatial pooling to capture temporal dynamics.
-    /// The two pathways are fused via lateral connections before being fed to the LLM.
-    /// This is training-free: it uses an existing image VLM's encoder without new parameters.
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int totalFrames = Math.Min(frames.Count, _options.MaxFrames);
-        if (totalFrames == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        int slowCount = Math.Min(_options.SlowFrames, totalFrames);
-        int fastCount = Math.Min(_options.FastFrames, totalFrames);
-
-        // === Slow Pathway: fewer frames, full spatial resolution ===
-        // Uniformly sample slowCount frames from the video
-        var slowFeatures = new Tensor<T>[slowCount];
-        for (int s = 0; s < slowCount; s++)
-        {
-            int frameIdx =
-                totalFrames > 1 ? (int)((long)s * (totalFrames - 1) / (slowCount - 1)) : 0;
-            frameIdx = Math.Min(frameIdx, totalFrames - 1);
-            slowFeatures[s] = EncodeImage(frames[frameIdx]);
-        }
-
-        int dim = slowFeatures[0].Length;
-
-        // Slow pathway: preserve full spatial detail, average across slow frames
-        var engine = Engine;
-        var slowOutput = engine.TensorDivideScalar(
-            engine.ReduceSum(StackLeading(slowFeatures, slowCount, dim), [0], false), NumOps.FromDouble(slowCount));
-
-        // === Fast Pathway: many frames, aggressive spatial pooling ===
-        // Uniformly sample fastCount frames and apply 2x spatial pooling (halve feature dim)
-        int fastDim = dim / 2; // Aggressive spatial pooling reduces dimensionality
-        var fastOutput = new Tensor<T>([fastDim]);
-        T half = NumOps.FromDouble(0.5);
-
-        for (int f = 0; f < fastCount; f++)
-        {
-            int frameIdx =
-                totalFrames > 1 ? (int)((long)f * (totalFrames - 1) / (fastCount - 1)) : 0;
-            frameIdx = Math.Min(frameIdx, totalFrames - 1);
-            var enc = EncodeImage(frames[frameIdx]);
-
-            // Spatial pooling: average adjacent pairs of features (2x reduction); missing values read as 0.
-            var pairs = FitLength(enc, fastDim * 2).Reshape([fastDim, 2]);
-            var pooled = engine.TensorMultiplyScalar(engine.ReduceSum(pairs, [1], false), half);
-            fastOutput = engine.TensorAdd(fastOutput, pooled);
-        }
-
-        // Average fast pathway across frames
-        T fastScale = NumOps.FromDouble(1.0 / fastCount);
-        fastOutput = engine.TensorMultiplyScalar(fastOutput, fastScale);
-
-        // === Lateral Fusion: combine slow and fast pathways ===
-        // Per the paper, fast pathway features are projected up and added to slow pathway:
-        // fused[d] = 0.7 * slow[d] + 0.3 * fast[d / 2] (0 past the fast features).
-        var fastReplicated = FitLength(
-            engine.TensorBroadcastTo(fastOutput.Reshape([fastDim, 1]), [fastDim, 2]).Reshape([fastDim * 2]), dim);
-        var fused = engine.TensorAdd(
-            engine.TensorMultiplyScalar(slowOutput, NumOps.FromDouble(0.7)),
-            engine.TensorMultiplyScalar(fastReplicated, NumOps.FromDouble(0.3)));
-
-        // Project fused features through the LLM decoder
-        // The decoder reads the pooled visual features as decoder-width tokens, followed by the embedded prompt.
-        var output = VisualDecoderSequence(fused, prompt is null ? null : TokenizeText(prompt));
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -301,14 +201,6 @@ public partial class SlowFastLLaVA<T> : VisionLanguageModelBase<T>, IVideoLangua
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 2 * lpb + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

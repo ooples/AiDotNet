@@ -39,8 +39,6 @@ public class ThreeDVLAOptions : VisionLanguageActionOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
-        WorldModelDim = other.WorldModelDim;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -57,7 +55,4 @@ public class ThreeDVLAOptions : VisionLanguageActionOptions
         ActionDimension = 7;
         PredictionHorizon = 16;
     }
-
-    /// <summary>Gets or sets the 3D world model latent dimension.</summary>
-    public int WorldModelDim { get; set; } = 512;
 }

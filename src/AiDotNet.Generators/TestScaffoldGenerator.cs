@@ -4894,8 +4894,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
          // a step away from the 1x1 collapse that made a 32px XDecoder fixture produce silently zero
          // gradients. 112 keeps it at 7x7, which is a real test.
          : className == "Phi3Vision" ? 28
-         : className is "ClaudeVision" or "DEVA" or "DepthAnythingV2" or "FLIP" or "GeminiVision"
-             or "GrokVision" or "LLaVAVideo" or "Gemma3" or "ImageBindNeuralNetwork"
+         : className is "DEVA" or "DepthAnythingV2" or "FLIP"
+             or "LLaVAVideo" or "Gemma3" or "ImageBindNeuralNetwork"
              or "InternVL" or "InternVL2" or "InternVL25" or "InternVL3"
              or "OneFormer" or "OpenCLIP" or "Pix2Struct"
              or "SEEM" or "ShowO" or "ShowO2" or "SigLIP2" or "MetaCLIP" ? 32
@@ -6466,32 +6466,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "UpsampleRates = new[] { 4, 4 }, UpsampleKernelSizes = new[] { 8, 8 }, UpsampleInitialChannels = 16, " +
                     "ResblockKernelSizes = new[] { 3 }, ResblockDilationSizes = new[] { new[] { 1, 3, 5 } }, " +
                     "BertChannels = 16, JaBertChannels = 16, BertLayers = 2, BertHeads = 2, BertIntermediate = 32, DiscriminatorWidthDivisor = 16 })";
-            }
-            else if ((model.ClassName is "ClaudeVision" or "GeminiVision" or "GrokVision")
-                     && model.TypeParameterCount == 1)
-            {
-                // The proprietary VLM references share CreateDefaultProprietaryAPILayers and the
-                // same 1024/8192-wide, 32+64-layer defaults. The all-model fresh-process census
-                // proved the former split policy was unsafe: Gemini happened to use a bounded
-                // fixture, while Claude and the hand-written Grok fixture caused their hosted
-                // runners to shut down during a single cold forward. Exercise the complete shared
-                // projection -> vision transformer -> decoder topology at one block per side.
-                // Production defaults remain full scale; generated correctness and performance
-                // coverage now use one family policy instead of three drifting per-provider rules.
-                string proprietaryOptionsType = model.ClassName switch
-                {
-                    "ClaudeVision" => "AiDotNet.VisionLanguage.Proprietary.ClaudeVisionOptions",
-                    "GrokVision" => "AiDotNet.VisionLanguage.Proprietary.GrokVisionOptions",
-                    _ => "AiDotNet.VisionLanguage.Proprietary.GeminiVisionOptions",
-                };
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
-                    $"new {proprietaryOptionsType} {{ ImageSize = 32, " +
-                    "VisionDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumDecoderLayers = 1, " +
-                    "NumHeads = 4, VocabSize = 64, MaxSequenceLength = 16, MaxGenerationLength = 8, " +
-                    "MaxContextLength = 16, DropoutRate = 0.0 })";
             }
             else if ((model.ClassName is "KOSMOS1" or "KOSMOS2")
                      && model.TypeParameterCount == 1)
@@ -13059,7 +13033,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     $"new {kimiOptionsType} {{ ImageSize = 32, " +
                     "VisionDim = 32, DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, " +
                     "NumDecoderLayers = 1, NumHeads = 2, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, MaxReasoningTokens = 8, " +
+                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
                     $"{kimiLongContextFlag}, DropoutRate = 0.0 }})";
             }
             else if (model.ClassName == "Llama32Vision"
@@ -14737,11 +14711,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // default per-test gate (a single forward at their paper-scale width exceeds
         // the 120 s [Fact(Timeout)] envelope). Tag them HeavyTimeout so the default
         // sharded run (which filters Category!=HeavyTimeout) skips them and they run
-        // in the nightly lane. Two disjoint sources feed this: the canonical
-        // HeavyTimeoutTestClassNames set (foundation A-M / diffusion / TTS models) and
-        // the proprietary-VLM helper (ClaudeVision/GeminiVision/GrokVision, a1f1da95a),
-        // which ADDITIONALLY serializes those onto dedicated cores via the
-        // FoundationScaleSerial collection. Emit the trait once regardless of source.
+        // in the nightly lane. The HeavyTimeoutTestClassNames set (foundation A-M /
+        // diffusion / TTS models) feeds this.
         bool heavyTimeout = HeavyTimeoutTestClassNames.Contains(model.ClassName);
         // ELECTRA's bounded fixture passes repeatably in isolation, but its loss trajectory is
         // corrupted when another ModelFamily test invalidates process-wide training state while

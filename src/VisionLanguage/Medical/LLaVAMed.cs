@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Medical;
@@ -23,6 +21,10 @@ namespace AiDotNet.VisionLanguage.Medical;
 /// GPT-4-level visual understanding on biomedical images by first aligning visual and text
 /// features on biomedical figure-caption data, then fine-tuning on biomedical VQA instruction
 /// datasets for clinical and research applications.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "LLaVA-Med: Training a Large Language-and-Vision Assistant for Biomedicine (Microsoft, 2023)"</item></list></para>
@@ -41,7 +43,7 @@ namespace AiDotNet.VisionLanguage.Medical;
 ///
 /// var model = new LLaVAMed&lt;double&gt;(architecture, new LLaVAMedOptions());
 /// var scan = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerMedicalQuestion(scan, "Is there an opacity in the left lung?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(scan);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -64,7 +66,6 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
     private readonly LLaVAMedOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -89,7 +90,6 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -108,7 +108,6 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -138,46 +137,13 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a biomedical image using LLaVA-Med's curriculum learning pipeline.
-    /// Per the paper (Microsoft, 2023), LLaVA-Med adapts LLaVA for biomedicine via:
-    /// (1) Biomedical figure-caption alignment: pre-trained on PubMed Central image-text pairs
-    ///     to learn biomedical visual concepts (organs, pathologies, imaging modalities),
-    /// (2) Biomedical visual instruction tuning: fine-tuned on GPT-4-generated instruction data
-    ///     from medical images covering radiology, pathology, dermatology, etc.,
-    /// (3) Linear projection of CLIP ViT features to the LLM space, with the projection
-    ///     layer specifically trained on biomedical visual features,
-    /// (4) Medical-domain-aware attention: visual features are weighted by their diagnostic
-    ///     relevance based on learned attention patterns from biomedical training.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        // Step 1: CLIP ViT-L/14 biomedical-aligned encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -217,14 +183,6 @@ public partial class LLaVAMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

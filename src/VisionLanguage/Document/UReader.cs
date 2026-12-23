@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Document;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.Document;
 /// It handles diverse document types including scanned documents, web pages, slides, and natural
 /// scene text through adaptive resolution processing and shape-adaptive cropping, unifying
 /// document understanding across different visual text formats without requiring OCR preprocessing.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "UReader: Universal OCR-free Visually-situated Language Understanding" (2024)</item></list></para>
@@ -42,7 +44,7 @@ namespace AiDotNet.VisionLanguage.Document;
 ///
 /// var model = new UReader&lt;double&gt;(architecture, new UReaderOptions());
 /// var page = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB page, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerDocumentQuestion(page, "What is the invoice total?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(page);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -71,7 +73,6 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
     private readonly UReaderOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -96,7 +97,6 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -117,7 +117,6 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -145,56 +144,18 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a document image using UReader's shape-adaptive cropping pipeline.
-    /// Per the paper (2024), UReader enables universal OCR-free document reading by:
-    /// (1) Shape-Adaptive Cropping: divides the input image into sub-images based on its
-    ///     aspect ratio and content density, selecting from predefined grid configurations
-    ///     (e.g., 1x1, 1x2, 2x1, 2x2, 1x3, 3x1) to best match the document layout,
-    /// (2) Each crop is independently encoded by the ViT, producing local visual features
-    ///     that capture fine-grained details at native resolution,
-    /// (3) A global thumbnail (downscaled full image) provides coarse-level context,
-    /// (4) Crop Position Encoding: each sub-image gets positional embeddings indicating
-    ///     its (row, col) position in the grid for spatial coherence,
-    /// (5) All crop features + thumbnail are concatenated and projected for the LLM.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Vision encoder for full-image features
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Step 2: Tokenize prompt for shape-adaptive cropping decoder conditioning
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 3: Concatenate visual features with prompt tokens
-        // Shape-adaptive cropping, crop position encoding, and thumbnail fusion handled by layers
-        var decoderInput = visualFeatures;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(visualFeatures, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
-    public Tensor<T> ExtractText(Tensor<T> documentImage)
-    {
-        ThrowIfDisposed();
-        return GenerateFromImage(documentImage, "Extract all text from this document.");
-    }
+    /// <exception cref="NotSupportedException">In native mode; see <see cref="GenerateFromImage"/>.</exception>
+    public Tensor<T> ExtractText(Tensor<T> documentImage) => GenerateFromImage(documentImage);
 
     /// <inheritdoc />
     public Tensor<T> AnswerDocumentQuestion(Tensor<T> documentImage, string question)
@@ -241,15 +202,6 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
             + (_options.VisionDim != _options.DecoderDim ? 1 : 0);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

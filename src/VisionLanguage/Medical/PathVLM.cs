@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Medical;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.Medical;
 /// images at multiple magnification levels. It uses multi-scale patch processing to capture both
 /// cellular-level details and tissue-level context, enabling pathology report generation,
 /// diagnosis assistance, and visual question answering on histopathology specimens.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "PathVLM: A Vision-Language Model for Computational Pathology (Various, 2024)"</item></list></para>
@@ -40,7 +42,7 @@ namespace AiDotNet.VisionLanguage.Medical;
 ///
 /// var model = new PathVLM&lt;double&gt;(architecture, new PathVLMOptions());
 /// var scan = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerMedicalQuestion(scan, "Is there an opacity in the left lung?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(scan);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -63,7 +65,6 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
     private readonly PathVLMOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -88,7 +89,6 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -107,7 +107,6 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -137,47 +136,13 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a histopathology image using PathVLM's multi-scale encoding.
-    /// Per the paper (Various, 2024), PathVLM is designed for computational pathology via:
-    /// (1) Multi-scale patch processing: whole slide images are analyzed at multiple
-    ///     magnification levels (5x, 10x, 20x) to capture both tissue architecture
-    ///     (low magnification) and cellular morphology (high magnification),
-    /// (2) Pathology-specific feature scoring: emphasizes cell density regions, staining
-    ///     intensity patterns, and nuclear morphology features,
-    /// (3) Hierarchical aggregation: coarse-to-fine feature fusion where low-magnification
-    ///     context guides high-magnification detail extraction,
-    /// (4) Pathology vocabulary alignment: projects visual features to LLM space with
-    ///     bias toward pathology-specific tokens (tissue types, diagnoses).
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        // Step 1: Base ViT encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -217,14 +182,6 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -40,7 +40,6 @@ public class ThreeDLLMOptions : ThreeDVLMOptions
         PointChannels = other.PointChannels;
         LanguageModelName = other.LanguageModelName;
         PointEncoderDim = other.PointEncoderDim;
-        NumViews = other.NumViews;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -58,7 +57,4 @@ public class ThreeDLLMOptions : ThreeDVLMOptions
         PointChannels = 6;
         PointEncoderDim = 768;
     }
-
-    /// <summary>Gets or sets the number of multi-view images for 3D feature extraction.</summary>
-    public int NumViews { get; set; } = 8;
 }

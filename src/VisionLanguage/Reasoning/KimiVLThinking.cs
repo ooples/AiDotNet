@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Reasoning;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 /// capabilities trained through reinforcement learning alignment. It generates structured
 /// multi-step reasoning traces for complex visual problems, breaking down tasks into
 /// intermediate steps before producing final answers.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Kimi-VL Technical Report" (Moonshot AI, 2025)</item></list></para>
@@ -40,7 +42,7 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 ///
 /// var model = new KimiVLThinking&lt;double&gt;(architecture, new KimiVLThinkingOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.ReasonWithChainOfThought(image, "How many apples are left if two are eaten?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -62,7 +64,6 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
     private readonly KimiVLThinkingOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -87,7 +88,6 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -106,7 +106,6 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -136,46 +135,13 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from image using Kimi-VL-Thinking's RL-aligned long thinking pipeline.
-    /// Per the Kimi-VL Technical Report (Moonshot AI, 2025), the Thinking variant adds:
-    /// (1) Long thinking mode: generates extended reasoning chains (up to 4096 tokens)
-    ///     before producing the final answer, enabling deeper analysis,
-    /// (2) RL alignment: RLHF specifically tuned for visual reasoning accuracy with
-    ///     reward signals from correctness verification of reasoning steps,
-    /// (3) Same MoE backbone as Kimi-VL but with thinking-mode prompt formatting
-    ///     that triggers the extended reasoning behavior,
-    /// (4) Self-reflection: model can backtrack and revise reasoning when inconsistency detected.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: MoonViT encoding with thinking-mode preprocessing
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -194,148 +160,10 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
         return GenerateFromImage(image, sb.ToString());
     }
 
-    /// <summary>
-    /// Generates extended reasoning using Kimi-VL-Thinking's RL-aligned long thinking chains.
-    /// Per the paper (Moonshot AI, 2025), Thinking mode produces:
-    /// (1) Extended thinking chains: up to 4096 reasoning tokens with iterative refinement,
-    /// (2) Self-reflection: at each thinking step, the model re-evaluates previous reasoning
-    ///     against visual evidence, backtracking when inconsistencies are detected,
-    /// (3) RL reward shaping: reasoning quality is rewarded by outcome verification,
-    ///     training the model to produce useful intermediate reasoning steps,
-    /// (4) Expert-specialized thinking: MoE experts specialize for different reasoning types
-    ///     (spatial, counting, OCR, logical inference) activated as needed.
-    /// </summary>
-    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question)
-    {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        int numExperts = 8;
-        int maxThinkingSteps = _options.EnableLongThinking ? 8 : 4;
-
-        // Step 1: MoonViT encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-        int visDim = visualFeatures.Length;
-
-        // Step 2: Encode question
-        var questionTokens = TokenizeText(question);
-        int qLen = questionTokens.Length;
-
-        // Step 3: Long thinking with self-reflection and backtracking
-        var engine = Engine;
-        var thinkingState = new Tensor<T>([dim]);
-        int samples = Math.Min(24, visDim);
-        int patches = Math.Min(32, visDim);
-
-        // Per-step coefficients for all steps: stepWeight = 1 / sqrt(step + 1) and the router
-        // frequency (step + 1) * 0.3.
-        var stepNumber = engine.TensorArange<T>(1, maxThinkingSteps + 1, 1);
-        var stepWeights = engine.TensorDivide(
-            Tensor<T>.CreateDefault([maxThinkingSteps], NumOps.One), engine.TensorSqrt(stepNumber));
-        var routerFrequency = engine.TensorMultiplyScalar(stepNumber, NumOps.FromDouble(0.3));
-        var expertNumber = engine.TensorArange<T>(1, numExperts + 1, 1);
-        T visualWeight = NumOps.FromDouble(0.6);
-        T questionScale = NumOps.FromDouble(0.4 / _options.VocabSize);
-        T sampleCount = NumOps.FromDouble(samples);
-        T patchTotal = NumOps.FromDouble(patches);
-        T routerFloor = NumOps.FromDouble(double.MinValue);
-        T half = NumOps.FromDouble(0.5);
-        T epsilon = NumOps.FromDouble(1e-8);
-        T keepRate = NumOps.FromDouble(0.3);
-        T questionWeight = NumOps.FromDouble(0.15);
-        // Question conditioning: q[d % qLen] / vocab (the same every step).
-        var qEmb = engine.TensorMultiplyScalar(CyclicTake(questionTokens, dim), NumOps.FromDouble(1.0 / _options.VocabSize));
-        // Expert focus 1 + 0.25 cos((e + 1)(d + 1) 0.003), the same every step.
-        var positionFocus = samples == 0
-            ? new Tensor<T>([dim, numExperts])
-            : engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(
-                    engine.TensorCos(engine.TensorMultiplyScalar(
-                        engine.TensorOuter(engine.TensorArange<T>(1, dim + 1, 1), expertNumber), NumOps.FromDouble(0.003))),
-                    NumOps.FromDouble(0.25)),
-                NumOps.One);
-
-        for (int step = 0; step < maxThinkingSteps; step++)
-        {
-            // Save previous state for self-reflection
-            var prevStepState = thinkingState;
-
-            // MoE-based reasoning: select expert based on step and position.
-            // routerScore[d, e] = sin((e + 1)(step + 1) 0.3) * mean_s(0.6 vis[(d S + s + 19 step + 5 e) % visDim]
-            //                     + 0.4 q[(s + 3 step) % qLen] / vocab); the first expert with the highest
-            // score wins. With no visual features every score is NaN and no expert wins.
-            Tensor<T> bestOutput;
-            if (samples == 0)
-            {
-                bestOutput = new Tensor<T>([dim]);
-            }
-            else
-            {
-                var visSamples = engine.TensorMultiplyScalar(
-                    AffineModGather(visualFeatures, [dim, numExperts, samples], [samples, 5, 1], step * 19), visualWeight);
-                var qSamples = engine.TensorMultiplyScalar(AffineModGather(questionTokens, [samples], [1], step * 3), questionScale);
-                var sampleMean = engine.TensorDivideScalar(
-                    engine.ReduceSum(
-                        engine.TensorAdd(visSamples, engine.TensorBroadcastTo(qSamples.Reshape([1, 1, samples]), [dim, numExperts, samples])),
-                        [2], false),
-                    sampleCount);
-                var stepBias = engine.TensorSin(engine.TensorMultiply(expertNumber, Pick(routerFrequency, step)));
-                var routerScore = engine.TensorMultiply(
-                    sampleMean, engine.TensorBroadcastTo(stepBias.Reshape([1, numExperts]), [dim, numExperts]));
-                var bestExpert = RowFirstArgMaxMask(routerScore, routerFloor);
-
-                // Expert computation: expertVal[d, e] = mean_v vis[(v + 9 e + 23 step) % visDim]
-                //                     * (1 + 0.25 cos((e + 1)(d + 1) 0.003))
-                var expertMean = engine.TensorDivideScalar(
-                    engine.ReduceSum(AffineModGather(visualFeatures, [numExperts, patches], [9, 1], step * 23), [1], false),
-                    patchTotal);
-                var expertVal = engine.TensorMultiply(
-                    positionFocus, engine.TensorBroadcastTo(expertMean.Reshape([1, numExperts]), [dim, numExperts]));
-                bestOutput = MaskedRowSum(expertVal, bestExpert);
-            }
-
-            // Self-reflection: compare with previous step, reduce weight if inconsistent:
-            // consistency = 1 - |b - prev| / (|b| + |prev| + 1e-8); reflectionFactor = 0.5 + 0.5 consistency.
-            Tensor<T> reflectionFactor;
-            if (step > 0)
-            {
-                var consistency = engine.ScalarMinusTensor(
-                    NumOps.One,
-                    engine.TensorDivide(
-                        engine.TensorAbs(engine.TensorSubtract(bestOutput, prevStepState)),
-                        engine.TensorAddScalar(
-                            engine.TensorAdd(engine.TensorAbs(bestOutput), engine.TensorAbs(prevStepState)), epsilon)));
-                reflectionFactor = engine.TensorAddScalar(engine.TensorMultiplyScalar(consistency, half), half);
-            }
-            else
-            {
-                reflectionFactor = Tensor<T>.CreateDefault([dim], NumOps.One);
-            }
-
-            // Accumulate reasoning with reflection-modulated update
-            var scaledReflection = engine.TensorMultiply(reflectionFactor, Pick(stepWeights, step));
-            thinkingState = engine.TensorAdd(
-                engine.TensorMultiply(
-                    thinkingState,
-                    engine.ScalarMinusTensor(NumOps.One, engine.TensorMultiplyScalar(scaledReflection, keepRate))),
-                engine.TensorMultiply(
-                    engine.TensorAdd(bestOutput, engine.TensorMultiplyScalar(qEmb, questionWeight)), scaledReflection));
-        }
-
-        // Step 4: Generate final answer from thinking chain
-        var chainInput = thinkingState;
-
-        var output = chainInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question) =>
+        throw NotImplementedToPaper(nameof(ReasonWithChainOfThought));
 
     protected override void InitializeLayers()
     {
@@ -409,14 +237,6 @@ public partial class KimiVLThinking<T> : VisionLanguageModelBase<T>, IReasoningV
             );
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -40,7 +40,6 @@ public class SceneLLMOptions : ThreeDVLMOptions
         PointChannels = other.PointChannels;
         LanguageModelName = other.LanguageModelName;
         PointEncoderDim = other.PointEncoderDim;
-        VoxelResolution = other.VoxelResolution;
     }
 
     /// <summary>Initializes a new instance with default values.</summary>
@@ -58,7 +57,4 @@ public class SceneLLMOptions : ThreeDVLMOptions
         PointChannels = 6;
         PointEncoderDim = 768;
     }
-
-    /// <summary>Gets or sets the voxel grid resolution.</summary>
-    public int VoxelResolution { get; set; } = 64;
 }

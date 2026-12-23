@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Document;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.Document;
 /// benchmarks through unified structure learning. It learns document layout structure alongside
 /// text content in an OCR-free manner, using structure-aware pre-training objectives that teach
 /// the model to understand tables, lists, headers, and hierarchical document organization.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "mPLUG-DocOwl 1.5: Unified Structure Learning for OCR-free Document Understanding" (Alibaba, 2024)</item></list></para>
@@ -42,7 +44,7 @@ namespace AiDotNet.VisionLanguage.Document;
 ///
 /// var model = new MPLUGDocOwl15&lt;double&gt;(architecture, new MPLUGDocOwl15Options());
 /// var page = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB page, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerDocumentQuestion(page, "What is the invoice total?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(page);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -72,7 +74,6 @@ public partial class MPLUGDocOwl15<T> : VisionLanguageModelBase<T>, IDocumentUnd
     private readonly MPLUGDocOwl15Options _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -97,7 +98,6 @@ public partial class MPLUGDocOwl15<T> : VisionLanguageModelBase<T>, IDocumentUnd
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -118,7 +118,6 @@ public partial class MPLUGDocOwl15<T> : VisionLanguageModelBase<T>, IDocumentUnd
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -146,53 +145,18 @@ public partial class MPLUGDocOwl15<T> : VisionLanguageModelBase<T>, IDocumentUnd
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a document image using mPLUG-DocOwl 1.5's unified structure learning.
-    /// Per the paper (Alibaba, 2024), DocOwl 1.5 improves on DocOwl by adding:
-    /// (1) Unified structure learning that parses document structure (tables, lists, headings)
-    ///     using special structure-aware tokens during pre-training,
-    /// (2) H-Reducer: a horizontal token compression module that merges adjacent visual tokens
-    ///     along the horizontal axis to reduce sequence length while preserving reading order,
-    /// (3) Structure-aware cross-attention where query tokens learn structure-type-specific
-    ///     attention patterns (e.g., table queries attend to grid-aligned regions).
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: ViT encoder for high-res document features
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Step 2: Tokenize prompt for structure-aware abstractor conditioning
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 3: Concatenate visual features with prompt tokens
-        // H-Reducer and structure-aware abstractor compress features; decoder cross-attends
-        var decoderInput = visualFeatures;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(visualFeatures, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
-    public Tensor<T> ExtractText(Tensor<T> documentImage)
-    {
-        ThrowIfDisposed();
-        return GenerateFromImage(documentImage, "Extract all text from this document.");
-    }
+    /// <exception cref="NotSupportedException">In native mode; see <see cref="GenerateFromImage"/>.</exception>
+    public Tensor<T> ExtractText(Tensor<T> documentImage) => GenerateFromImage(documentImage);
 
     /// <inheritdoc />
     public Tensor<T> AnswerDocumentQuestion(Tensor<T> documentImage, string question)
@@ -239,15 +203,6 @@ public partial class MPLUGDocOwl15<T> : VisionLanguageModelBase<T>, IDocumentUnd
             + (_options.VisionDim != _options.DecoderDim ? 1 : 0);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

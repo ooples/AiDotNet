@@ -7,8 +7,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -23,6 +21,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// operations. Without adding any learnable parameters, it aggregates frame-level visual tokens
 /// using average pooling along the temporal dimension, providing a simple yet effective baseline
 /// for video dense captioning and video question answering.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "PLLaVA: Parameter-free LLaVA Extension from Images to Videos" (HKU, 2024)</item></list></para>
@@ -41,7 +43,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new PLLaVA&lt;double&gt;(architecture, new PLLaVAOptions());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -70,7 +72,6 @@ public partial class PLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel
     private readonly PLLaVAOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -95,7 +96,6 @@ public partial class PLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -129,7 +129,6 @@ public partial class PLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -159,109 +158,19 @@ public partial class PLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using PLLaVA's parameter-free approach.
-    /// For a single image, the full token budget is allocated to this frame (no temporal pooling
-    /// needed), so visual tokens pass through at full resolution. Text tokens are fused via
-    /// cross-attention to condition the LLM's generation on the instruction.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: Vision encoder (full resolution, no pooling for single image)
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Step 2: Tokenize prompt
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-        {
-            promptTokens = TokenizeText(prompt);
-        }
-
-        // Step 3: Parameter-free visual-text fusion
-        // PLLaVA is parameter-free for the pooling, so visual features pass directly
-        // The encoder ends in the MLP projection to the LLM width (the connector); the decoder reads its tokens
-        // followed by the embedded prompt.
-        var decoderInput = VisualDecoderSequence(encoderOut, promptTokens);
-
-        // Step 4: LLM decoder
-        var output = decoderInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Generates output from video frames using PLLaVA's parameter-free adaptive pooling.
-    /// Per the paper (HKU 2024), visual tokens from each frame are pooled using adaptive
-    /// average pooling across both spatial and temporal dimensions WITHOUT any learned parameters.
-    /// The pooling target size is determined by a budget formula that allocates tokens proportionally
-    /// to maintain the same total token count as a single high-res image. This enables any image
-    /// VLM to process videos without additional training.
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int count = Math.Min(frames.Count, _options.MaxFrames);
-        if (count == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        // Step 1: Encode all frames through the image VLM's vision encoder
-        var frameFeatures = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frameFeatures[f] = EncodeImage(frames[f]);
-
-        int dim = frameFeatures[0].Length;
-
-        if (!_options.EnableParameterFreePooling || count == 1)
-        {
-            var output = frameFeatures[0];
-            for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-                output = Layers[i].Forward(output);
-            return output;
-        }
-
-        // Step 2: Parameter-free adaptive pooling
-        // Budget formula: each frame gets dim/count tokens (proportional allocation)
-        // Then we adaptively pool each frame's features to this reduced size
-        int tokensPerFrame = Math.Max(1, dim / count);
-
-        // Step 3: Spatial pooling per frame - reduce each frame to tokensPerFrame features
-        // Uses adaptive average pooling (parameter-free) to compress spatial dimensions
-        var engine = Engine;
-        int poolSize = Math.Max(1, dim / tokensPerFrame);
-        Tensor<T> temporalPooled;
-        if (dim == 0)
-        {
-            temporalPooled = new Tensor<T>([0]);
-        }
-        else
-        {
-            // tokensPerFrame * poolSize <= dim, so every pooling window lies inside the frame.
-            var stacked = StackLeading(frameFeatures, count, tokensPerFrame * poolSize);
-            var pooledFrames = engine.TensorDivideScalar(
-                engine.ReduceSum(stacked.Reshape([count, tokensPerFrame, poolSize]), [2], false),
-                NumOps.FromDouble(poolSize));
-
-            // Step 4: Temporal pooling - adaptive average pool across the temporal dimension
-            // for each spatial position; output position d reads pooled token d % tokensPerFrame.
-            var temporalMean = engine.TensorDivideScalar(engine.ReduceSum(pooledFrames, [0], false), NumOps.FromDouble(count));
-            temporalPooled = CyclicTake(temporalMean, dim);
-        }
-
-        // Step 5: Project through LLM decoder
-        // The decoder reads the pooled visual features as decoder-width tokens, followed by the embedded prompt.
-        var decoderOutput = VisualDecoderSequence(temporalPooled, prompt is null ? null : TokenizeText(prompt));
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            decoderOutput = Layers[i].Forward(decoderOutput);
-        return decoderOutput;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -306,14 +215,6 @@ public partial class PLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageModel
         _encoderLayerEnd = 2 + _options.NumVisionLayers * perBlock + 5 + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

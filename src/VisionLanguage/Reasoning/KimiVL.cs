@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Reasoning;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 /// the MoonViT visual encoder and long-context processing capabilities. It uses sparse
 /// MoE routing for efficient scaling and supports extended context windows for processing
 /// high-resolution images and lengthy multi-turn conversations with visual inputs.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Kimi-VL Technical Report" (Moonshot AI, 2025)</item></list></para>
@@ -39,7 +41,7 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 ///
 /// var model = new KimiVL&lt;double&gt;(architecture, new KimiVLOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.ReasonWithChainOfThought(image, "How many apples are left if two are eaten?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -61,7 +63,6 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
     private readonly KimiVLOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -86,7 +87,6 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -111,7 +111,6 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -141,45 +140,13 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from image using Kimi-VL's MoE architecture with MoonViT encoder.
-    /// Per the Kimi-VL Technical Report (Moonshot AI, 2025), the architecture features:
-    /// (1) MoonViT: a native-resolution ViT that processes images at their original aspect ratio
-    ///     using dynamic token merging to handle variable-length visual token sequences,
-    /// (2) Mixture-of-Experts (MoE) LLM backbone: 16B total parameters with only 2.8B active
-    ///     per token via top-2 expert routing with load-balancing auxiliary loss,
-    /// (3) 128K long-context window enabling multi-image and video understanding,
-    /// (4) Visual token compression via adaptive pooling before the LLM.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        // Step 1: MoonViT native-resolution encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -198,119 +165,10 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return GenerateFromImage(image, sb.ToString());
     }
 
-    /// <summary>
-    /// Generates reasoning using Kimi-VL's MoE-based chain-of-thought with long-context.
-    /// Per the paper (Moonshot AI, 2025), Kimi-VL's reasoning leverages:
-    /// (1) MoE expert specialization: different experts activate for different reasoning tasks
-    ///     (spatial reasoning, counting, text reading, etc.),
-    /// (2) 128K long-context window allows accumulating extended reasoning chains,
-    /// (3) Load-balanced expert routing ensures diverse reasoning perspectives,
-    /// (4) Visual re-grounding at each reasoning step via MoonViT token re-attention.
-    /// </summary>
-    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question)
-    {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        int numExperts = 8;
-        int numReasoningSteps = 5;
-
-        // Step 1: MoonViT encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-        int visDim = visualFeatures.Length;
-
-        // Step 2: Encode question
-        var questionTokens = TokenizeText(question);
-        int qLen = questionTokens.Length;
-
-        // Step 3: Multi-step MoE reasoning with expert specialization per step
-        var engine = Engine;
-        var reasoningState = new Tensor<T>([dim]);
-        int numSamples = Math.Min(32, visDim);
-        int patchCount = Math.Min(48, visDim);
-
-        // Per-step coefficients for all steps: stepDecay = 1 / (step + 1), the router frequency
-        // (step + 1) * 0.4 and the expert focus frequency (step + 1) * 0.008.
-        var stepNumber = engine.TensorArange<T>(1, numReasoningSteps + 1, 1);
-        var stepDecay = engine.TensorDivide(Tensor<T>.CreateDefault([numReasoningSteps], NumOps.One), stepNumber);
-        var stateKeep = engine.ScalarMinusTensor(NumOps.One, engine.TensorMultiplyScalar(stepDecay, NumOps.FromDouble(0.25)));
-        var routerFrequency = engine.TensorMultiplyScalar(stepNumber, NumOps.FromDouble(0.4));
-        var focusFrequency = engine.TensorMultiplyScalar(stepNumber, NumOps.FromDouble(0.008));
-        var expertNumber = engine.TensorArange<T>(1, numExperts + 1, 1);
-        var patchNumber = engine.TensorArange<T>(1, patchCount + 1, 1);
-        T questionScale = NumOps.FromDouble(0.3 / _options.VocabSize);
-        T sampleCount = NumOps.FromDouble(numSamples);
-        T patchTotal = NumOps.FromDouble(patchCount);
-        T half = NumOps.FromDouble(0.5);
-        T focusAmplitude = NumOps.FromDouble(0.3);
-        T questionWeight = NumOps.FromDouble(0.2);
-        // Question conditioning: q[d % qLen] / vocab (the same every step).
-        var qEmb = engine.TensorMultiplyScalar(CyclicTake(questionTokens, dim), NumOps.FromDouble(1.0 / _options.VocabSize));
-
-        for (int step = 0; step < numReasoningSteps; step++)
-        {
-            // Step-dependent expert routing: different steps activate different experts.
-            // routerScore[d, e] = cos((e + 1)(step + 1) 0.4) * mean_s(vis[(d ns + s + 13 step) % visDim]
-            //                     + 0.3 q[(s + step) % qLen] / vocab); the first expert with the highest
-            // exp(0.5 routerScore) wins. With no visual features every score is NaN and no expert wins.
-            Tensor<T> bestExpertOut;
-            if (numSamples == 0)
-            {
-                bestExpertOut = new Tensor<T>([dim]);
-            }
-            else
-            {
-                var visSamples = AffineModGather(visualFeatures, [dim, numSamples], [numSamples, 1], step * 13);
-                var qSamples = engine.TensorMultiplyScalar(AffineModGather(questionTokens, [numSamples], [1], step), questionScale);
-                var sampleMean = engine.TensorDivideScalar(
-                    engine.ReduceSum(
-                        engine.TensorAdd(visSamples, engine.TensorBroadcastTo(qSamples.Reshape([1, numSamples]), [dim, numSamples])),
-                        [1], false),
-                    sampleCount);
-                var stepBias = engine.TensorCos(engine.TensorMultiply(expertNumber, Pick(routerFrequency, step)));
-                var routerScore = engine.TensorOuter(sampleMean, stepBias);
-                var expertProb = engine.TensorExp(engine.TensorMultiplyScalar(routerScore, half));
-                var bestExpert = RowFirstArgMaxMask(expertProb, NumOps.Zero);
-
-                // Expert processes visual features with step-specific focus:
-                // expertVal[e] = mean_v vis[(v + 11 e + 17 step) % visDim] * (1 + 0.3 sin((step + 1)(v + 1) 0.008))
-                var focus = engine.TensorAddScalar(
-                    engine.TensorMultiplyScalar(
-                        engine.TensorSin(engine.TensorMultiply(patchNumber, Pick(focusFrequency, step))), focusAmplitude),
-                    NumOps.One);
-                var expertPatches = AffineModGather(visualFeatures, [numExperts, patchCount], [11, 1], step * 17);
-                var expertVal = engine.TensorDivideScalar(
-                    engine.ReduceSum(
-                        engine.TensorMultiply(expertPatches, engine.TensorBroadcastTo(focus.Reshape([1, patchCount]), [numExperts, patchCount])),
-                        [1], false),
-                    patchTotal);
-                bestExpertOut = MaskedRowSum(
-                    engine.TensorBroadcastTo(expertVal.Reshape([1, numExperts]), [dim, numExperts]), bestExpert);
-            }
-
-            // Residual reasoning accumulation with long-context decay
-            reasoningState = engine.TensorAdd(
-                engine.TensorMultiply(reasoningState, Pick(stateKeep, step)),
-                engine.TensorMultiply(
-                    engine.TensorAdd(bestExpertOut, engine.TensorMultiplyScalar(qEmb, questionWeight)),
-                    Pick(stepDecay, step)));
-        }
-
-        // Step 4: the decoder reads one sequence: the visual tokens, the embedded question and the reasoning state as
-        // the final token (the decoder's attention needs a [tokens, DecoderDim] sequence, not a bare state vector).
-        var chainInput = AppendSequenceTokens(FusePromptTokens(visualFeatures, questionTokens), reasoningState);
-
-        var output = chainInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question) =>
+        throw NotImplementedToPaper(nameof(ReasonWithChainOfThought));
 
     protected override void InitializeLayers()
     {
@@ -359,14 +217,6 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
             trailingLayerCount: 1
         );
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -40,7 +40,6 @@ public class SkyworkR1VOptions : ReasoningVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         ReasoningApproach = other.ReasoningApproach;
-        MaxReasoningTokens = other.MaxReasoningTokens;
         EnableThinkingSteps = other.EnableThinkingSteps;
         EnableCrossModalTransfer = other.EnableCrossModalTransfer;
     }

@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.RemoteSensing;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.RemoteSensing;
 /// sensing. It provides spatially-aware understanding of satellite and aerial imagery with
 /// capabilities for scene classification, object grounding, region-level captioning, and
 /// visual question answering on remote sensing data.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "GeoChat: Grounded Large Vision-Language Model for Remote Sensing (MBZUAI, 2024)"</item></list></para>
@@ -41,7 +43,7 @@ namespace AiDotNet.VisionLanguage.RemoteSensing;
 ///
 /// var model = new GeoChat&lt;double&gt;(architecture, new GeoChatOptions());
 /// var tile = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerRemoteSensingQuestion(tile, "How many buildings are in this tile?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(tile);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -70,7 +72,6 @@ public partial class GeoChat<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<
     private readonly GeoChatOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -95,7 +96,6 @@ public partial class GeoChat<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -115,7 +115,6 @@ public partial class GeoChat<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -145,45 +144,13 @@ public partial class GeoChat<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a satellite image using GeoChat's grounded VLM pipeline.
-    /// Per the paper (MBZUAI, 2024), GeoChat adapts LLaVA for remote sensing via:
-    /// (1) CLIP ViT encoding adapted for satellite imagery with spatial awareness,
-    /// (2) Spatial feature grid: divides the visual feature map into a grid of cells
-    ///     and computes spatial descriptors (location, size, orientation) per cell,
-    /// (3) Grounding tokens: embeds coordinate information for spatial reasoning,
-    ///     enabling the model to output bounding box coordinates for objects,
-    /// (4) Region-guided cross-attention: attention scores are modulated by spatial
-    ///     position to encourage grounded, localized responses.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        // Step 1: CLIP ViT encoding for satellite imagery
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -223,14 +190,6 @@ public partial class GeoChat<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

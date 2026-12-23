@@ -182,43 +182,6 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         return AppendSequenceTokens(visual, text);
     }
 
-    /// <summary>
-    /// The decoder's input from a visual stream and an optional prompt: the visual values as
-    /// <see cref="EmbeddingDim"/>-wide tokens (<see cref="AsDecoderTokens"/>) followed by the embedded prompt
-    /// (<see cref="FusePromptTokens"/>). In ONNX mode the graph owns the whole model, so the visual stream is
-    /// returned as it is.
-    /// </summary>
-    /// <param name="visual">The visual features: a token sequence, or values pooled to a flat vector.</param>
-    /// <param name="promptTokenIds">The prompt's token ids, or null for none.</param>
-    /// <returns>The <c>[..., tokens, EmbeddingDim]</c> decoder input.</returns>
-    private protected Tensor<T> VisualDecoderSequence(Tensor<T> visual, Tensor<T>? promptTokenIds)
-    {
-        if (visual is null) throw new ArgumentNullException(nameof(visual));
-        if (IsOnnxMode)
-            return visual;
-        var tokens = AsDecoderTokens(visual);
-        return promptTokenIds is null ? tokens : FusePromptTokens(tokens, promptTokenIds);
-    }
-
-    /// <summary>
-    /// Visual values as a token sequence of the decoder's width: a <c>[..., tokens, EmbeddingDim]</c> sequence as it
-    /// is; anything else (a pooled or flattened feature vector) read flattened as consecutive
-    /// <see cref="EmbeddingDim"/>-wide tokens, the last zero-padded. The decoder's attention needs a token axis; a
-    /// flattened <c>[tokens * EmbeddingDim]</c> vector regroups into exactly its tokens.
-    /// </summary>
-    /// <param name="visual">The visual values.</param>
-    /// <returns>A <c>[..., tokens, EmbeddingDim]</c> sequence.</returns>
-    private protected Tensor<T> AsDecoderTokens(Tensor<T> visual)
-    {
-        if (visual is null) throw new ArgumentNullException(nameof(visual));
-        int width = EmbeddingDim;
-        if (width <= 0)
-            throw new InvalidOperationException($"{GetType().Name} has no decoder width (EmbeddingDim {width}).");
-        if (visual.Rank >= 2 && visual.Shape[visual.Rank - 1] == width)
-            return visual;
-        int count = Math.Max(1, (visual.Length + width - 1) / width);
-        return FitLength(visual, count * width).Reshape([count, width]);
-    }
 
     /// <summary>
     /// Appends <paramref name="tokens"/> after a token sequence along its sequence axis (the second-to-last), sharing
@@ -258,6 +221,34 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         }
         return Engine.TensorConcatenate([seq, add], seq.Rank - 2);
     }
+
+    /// <summary>
+    /// The output of a loaded ONNX graph for an image, for models whose published language model is not implemented: they
+    /// cannot answer in native mode, and a single-input graph never sees a prompt.
+    /// </summary>
+    /// <param name="image">The image.</param>
+    /// <param name="prompt">The prompt the caller gave, or null.</param>
+    /// <exception cref="NotSupportedException">In native mode, or when a prompt is given in ONNX mode.</exception>
+    private protected Tensor<T> RunAnswerGraph(Tensor<T> image, string? prompt)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (OnnxModel is null)
+            throw NotImplementedToPaper("GenerateFromImage");
+        if (!string.IsNullOrEmpty(prompt))
+            throw new NotSupportedException(
+                $"{ModelDisplayName} runs an ONNX graph that takes only the image, so the prompt would be ignored. "
+                + "Pass no prompt to get the graph's output for the image.");
+        return OnnxModel.Run(PreprocessImage(image));
+    }
+
+    /// <summary>The error of an answer method whose result would be made up, because the model's published architecture is
+    /// not implemented.</summary>
+    /// <param name="method">The method that was called.</param>
+    private protected NotSupportedException NotImplementedToPaper(string method) => new(
+        $"{ModelDisplayName}.{method} is not available: the model's published architecture is not implemented, so its result "
+        + "would not be an answer of that model.");
+
+    private string ModelDisplayName => GetType().Name.Split('`')[0];
 
     /// <inheritdoc/>
     protected override string? TrainingUnavailableReason =>
@@ -534,190 +525,6 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         return Engine.TensorSlice(tiled, [0], [count]);
     }
 
-    /// <summary>
-    /// Number of points a point-cloud scan reads: points p &lt; numPoints whose first three values
-    /// p * channels .. p * channels + 2 lie inside the cloud (the scan stops at the first that does not).
-    /// </summary>
-    /// <param name="numPoints">Points the scan visits at most.</param>
-    /// <param name="channels">Values per point.</param>
-    /// <param name="totalValues">Values in the cloud.</param>
-    /// <returns>The number of points read.</returns>
-    /// <exception cref="IndexOutOfRangeException">A negative channel count would address values before the start.</exception>
-    private protected static int ReadablePointCount(int numPoints, int channels, int totalValues)
-    {
-        int readPoints;
-        if (totalValues <= 2)
-            readPoints = 0;
-        else if (channels > 0)
-            readPoints = Math.Min(numPoints, (totalValues - 2 + channels - 1) / channels);
-        else
-            readPoints = Math.Max(0, numPoints);
-        if (channels < 0 && readPoints > 1)
-            throw new IndexOutOfRangeException("A negative point channel count addresses values before the start of the point cloud.");
-        return readPoints;
-    }
-
-    /// <summary>
-    /// The XYZ values (the first three values) of the first <paramref name="readPoints"/> points.
-    /// </summary>
-    /// <param name="pointCloud">The point cloud (read flattened).</param>
-    /// <param name="readPoints">Number of points (see <see cref="ReadablePointCount"/>).</param>
-    /// <param name="channels">Values per point.</param>
-    /// <returns>A [readPoints, 3] tensor.</returns>
-    private protected Tensor<T> PointCoordinates(Tensor<T> pointCloud, int readPoints, int channels)
-    {
-        var engine = Engine;
-        var pointBase = engine.TensorMultiplyScalar(engine.TensorArange<int>(0, readPoints, 1), channels).Reshape([readPoints, 1]);
-        var coordIndex = engine.TensorAdd(
-            engine.TensorBroadcastTo(pointBase, [readPoints, 3]),
-            engine.TensorBroadcastTo(engine.TensorArange<int>(0, 3, 1).Reshape([1, 3]), [readPoints, 3]));
-        return engine.TensorTake(pointCloud.Reshape([pointCloud.Length]), coordIndex);
-    }
-
-    /// <summary>
-    /// Spatial-hash bucket of each point, in int arithmetic:
-    /// |(int)(x * cellScale) * primeX ^ (int)(y * cellScale) * primeY ^ (int)(z * cellScale) * primeZ| % buckets.
-    /// </summary>
-    /// <param name="coords">[points, 3] XYZ coordinates.</param>
-    /// <param name="cellScale">Scale applied before truncating a coordinate to its cell.</param>
-    /// <param name="primeX">Hash multiplier of the X cell.</param>
-    /// <param name="primeY">Hash multiplier of the Y cell.</param>
-    /// <param name="primeZ">Hash multiplier of the Z cell.</param>
-    /// <param name="buckets">Number of buckets.</param>
-    /// <returns>A [points] tensor of bucket ids.</returns>
-    /// <exception cref="OverflowException">A hash is int.MinValue, which has no absolute value.</exception>
-    /// <exception cref="DivideByZeroException">buckets is 0 while there are points.</exception>
-    private protected Tensor<int> HashPointCells(Tensor<T> coords, double cellScale, int primeX, int primeY, int primeZ, int buckets)
-    {
-        var engine = Engine;
-        int points = coords.Shape[0];
-        if (points == 0)
-            return new Tensor<int>([0]);
-        if (buckets == 0)
-            throw new DivideByZeroException("Points cannot be hashed into zero buckets.");
-
-        var cells = engine.TensorTrunc(engine.TensorMultiplyScalar(coords, NumOps.FromDouble(cellScale))).Cast<int>();
-        var hashX = engine.TensorMultiplyScalar(engine.TensorSlice(cells, [0, 0], [points, 1]), primeX);
-        var hashY = engine.TensorMultiplyScalar(engine.TensorSlice(cells, [0, 1], [points, 1]), primeY);
-        var hashZ = engine.TensorMultiplyScalar(engine.TensorSlice(cells, [0, 2], [points, 1]), primeZ);
-        var mixed = engine.TensorBitwiseXor(engine.TensorBitwiseXor(hashX, hashY), hashZ).Reshape([points]);
-        if (engine.TensorSum(engine.TensorEquals(mixed, int.MinValue)) > 0)
-            throw new OverflowException("Negating the minimum value of a twos complement number is invalid.");
-        return engine.TensorRemainder(engine.TensorAbs(mixed), Tensor<int>.CreateDefault([points], buckets));
-    }
-
-    /// <summary>
-    /// Per-point features: value c &lt; channels of point p (when inside the cloud) is added to feature
-    /// c % featureDim.
-    /// </summary>
-    /// <param name="pointCloud">The point cloud (read flattened).</param>
-    /// <param name="readPoints">Number of points.</param>
-    /// <param name="channels">Values per point.</param>
-    /// <param name="featureDim">Feature width.</param>
-    /// <returns>A [readPoints, featureDim] tensor.</returns>
-    /// <exception cref="DivideByZeroException">featureDim is 0 while some value is read.</exception>
-    private protected Tensor<T> FoldedPointChannels(Tensor<T> pointCloud, int readPoints, int channels, int featureDim)
-    {
-        var engine = Engine;
-        int pointChannels = Math.Max(0, channels);
-        if (pointChannels == 0 || readPoints == 0)
-            return new Tensor<T>([readPoints, featureDim]);
-        if (featureDim == 0)
-            throw new DivideByZeroException("Point values cannot be folded into a zero-width feature vector.");
-
-        int totalValues = pointCloud.Length;
-        int folds = (pointChannels + featureDim - 1) / featureDim;
-        int width = folds * featureDim;
-        var local = engine.TensorBroadcastTo(engine.TensorArange<int>(0, width, 1).Reshape([1, width]), [readPoints, width]);
-        var channelIndex = engine.TensorAdd(
-            engine.TensorBroadcastTo(
-                engine.TensorMultiplyScalar(engine.TensorArange<int>(0, readPoints, 1), channels).Reshape([readPoints, 1]),
-                [readPoints, width]),
-            local);
-        var validChannel = engine.TensorMultiply(
-            engine.TensorLessThan(local, pointChannels), engine.TensorLessThan(channelIndex, totalValues)).Cast<T>();
-        var channelValues = engine.TensorWhere(
-            validChannel,
-            engine.TensorTake(pointCloud.Reshape([totalValues]), engine.TensorMin(channelIndex, totalValues - 1)),
-            new Tensor<T>([readPoints, width]));
-        return engine.ReduceSum(channelValues.Reshape([readPoints, folds, featureDim]), [1], false);
-    }
-
-    /// <summary>
-    /// Gates values with the prompt: values[d] * (0.5 + sigmoid(prompt[d % promptLength] / 100)); the
-    /// values themselves when the prompt is empty.
-    /// </summary>
-    /// <param name="values">Values to gate.</param>
-    /// <param name="promptTokens">Prompt token ids.</param>
-    /// <returns>The gated values, shaped like <paramref name="values"/>.</returns>
-    private protected Tensor<T> PromptGated(Tensor<T> values, Tensor<T> promptTokens)
-    {
-        if (promptTokens.Length == 0)
-            return values;
-        var engine = Engine;
-        var gate = engine.TensorAddScalar(
-            engine.TensorSigmoid(engine.TensorDivideScalar(CyclicTake(promptTokens, values.Length), NumOps.FromDouble(100.0))),
-            NumOps.FromDouble(0.5));
-        return engine.TensorMultiply(values, gate.Reshape(values.Shape.ToArray()));
-    }
-
-    /// <summary>
-    /// PointNet-style max pooling of point-cloud values into per-patch features: patch p reads the
-    /// values at p * patchStride + i for i &lt; patchValues (only those below validLimit) and keeps, per
-    /// feature f, the largest value with i % featureDim == f, floored at 0 (NaN values never win).
-    /// </summary>
-    /// <param name="values">The point-cloud values (read flattened).</param>
-    /// <param name="patches">Number of patches.</param>
-    /// <param name="patchStride">Flat offset between consecutive patch starts.</param>
-    /// <param name="patchValues">Number of values each patch reads.</param>
-    /// <param name="validLimit">Flat indices at or above this limit are skipped (at most the value count).</param>
-    /// <param name="featureDim">Feature width.</param>
-    /// <returns>A [patches, featureDim] tensor.</returns>
-    /// <exception cref="DivideByZeroException">featureDim is 0 while some value is read.</exception>
-    private protected Tensor<T> PatchMaxPool(Tensor<T> values, int patches, int patchStride, int patchValues, int validLimit, int featureDim)
-    {
-        var engine = Engine;
-        if (patches == 0 || patchValues <= 0 || validLimit <= 0)
-            return new Tensor<T>([patches, featureDim]);
-        if (featureDim == 0)
-            throw new DivideByZeroException("Point features cannot be pooled into a zero-width feature vector.");
-
-        int n = values.Length;
-        int folds = (patchValues + featureDim - 1) / featureDim;
-        int width = folds * featureDim;
-        var local = engine.TensorBroadcastTo(engine.TensorArange<int>(0, width, 1).Reshape([1, width]), [patches, width]);
-        var flat = engine.TensorAdd(
-            engine.TensorBroadcastTo(
-                engine.TensorMultiplyScalar(engine.TensorArange<int>(0, patches, 1), patchStride).Reshape([patches, 1]),
-                [patches, width]),
-            local);
-        var valid = engine.TensorMultiply(
-            engine.TensorLessThan(local, patchValues), engine.TensorLessThan(flat, validLimit)).Cast<T>();
-        var gathered = engine.TensorTake(values.Reshape([n]), engine.TensorMin(flat, n - 1));
-        // max(0, v) per value; values that are invalid, not positive or NaN contribute the initial 0.
-        var keep = engine.TensorMultiply(valid, engine.TensorGreaterThan(gathered, NumOps.Zero));
-        var floored = engine.TensorWhere(keep, gathered, new Tensor<T>([patches, width]));
-        return engine.ReduceMax(floored.Reshape([patches, folds, featureDim]), [1], false);
-    }
-
-    /// <summary>
-    /// Stacks the leading <paramref name="width"/> values of the first <paramref name="count"/> feature
-    /// tensors (each read flattened) into a [count, width] matrix.
-    /// </summary>
-    /// <param name="features">Per-item features.</param>
-    /// <param name="count">Number of leading items to stack.</param>
-    /// <param name="width">Number of leading values taken from each item.</param>
-    /// <returns>A [count, width] tensor.</returns>
-    private protected Tensor<T> StackLeading(IReadOnlyList<Tensor<T>> features, int count, int width)
-    {
-        var rows = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-        {
-            var item = features[f];
-            rows[f] = Engine.TensorSlice(item.Reshape([item.Length]), [0], [width]).Reshape([1, width]);
-        }
-        return Engine.TensorConcatenate(rows, 0);
-    }
 
     /// <summary>
     /// Returns the flattened values truncated or zero-padded to exactly <paramref name="length"/> values.
@@ -736,89 +543,6 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         return Engine.TensorConcatenate([flat, new Tensor<T>([length - n])], 0);
     }
 
-    /// <summary>
-    /// Gathers <c>source[(offset + sum_k coefficients[k] * i_k) % source.Length]</c> over an index grid of
-    /// <paramref name="shape"/> (source read flattened; coefficients and offset are non-negative).
-    /// </summary>
-    /// <param name="source">Values to read.</param>
-    /// <param name="shape">Grid shape.</param>
-    /// <param name="coefficients">Per-axis index multipliers.</param>
-    /// <param name="offset">Constant index offset.</param>
-    /// <returns>A tensor of <paramref name="shape"/>.</returns>
-    /// <exception cref="DivideByZeroException">The source is empty.</exception>
-    private protected Tensor<T> AffineModGather(Tensor<T> source, int[] shape, int[] coefficients, int offset)
-    {
-        int n = source.Length;
-        if (n == 0)
-            throw new DivideByZeroException();
-        var index = Tensor<int>.CreateDefault(shape, offset);
-        for (int axis = 0; axis < shape.Length; axis++)
-        {
-            if (coefficients[axis] == 0)
-                continue;
-            var axisShape = new int[shape.Length];
-            for (int k = 0; k < shape.Length; k++)
-                axisShape[k] = k == axis ? shape[axis] : 1;
-            var step = Engine.TensorMultiplyScalar(Engine.TensorArange<int>(0, shape[axis], 1), coefficients[axis]);
-            index = Engine.TensorAdd(index, Engine.TensorBroadcastTo(step.Reshape(axisShape), shape));
-        }
-        index = Engine.TensorRemainder(index, Tensor<int>.CreateDefault(shape, n));
-        return Engine.TensorTake(source.Reshape([n]), index);
-    }
-
-    /// <summary>
-    /// For each row of a [rows, cols] score matrix, marks the first column holding the row maximum among the
-    /// values strictly greater than <paramref name="floor"/> (a scan that keeps the best only on a strictly
-    /// greater score). NaN never qualifies; a row with no qualifying value is all zero.
-    /// </summary>
-    /// <param name="scores">Scores, shape [rows, cols].</param>
-    /// <param name="floor">Initial best value of the scan.</param>
-    /// <returns>A [rows, cols] 1/0 mask with at most one 1 per row.</returns>
-    private protected Tensor<T> RowFirstArgMaxMask(Tensor<T> scores, T floor)
-    {
-        int rows = scores.Shape[0], cols = scores.Shape[1];
-        var qualifies = Engine.TensorGreaterThan(scores, floor);
-        var negInf = Tensor<T>.CreateDefault([rows, cols], NumOps.FromDouble(double.NegativeInfinity));
-        var comparable = Engine.TensorWhere(qualifies, scores, negInf);
-        var rowMax = Engine.TensorBroadcastTo(Engine.ReduceMax(comparable, [1], true), [rows, cols]);
-        var isBest = Engine.TensorMultiply(Engine.TensorEquals(comparable, rowMax), qualifies);
-        var positions = Engine.TensorBroadcastTo(Engine.TensorArange<T>(0, cols, 1).Reshape([1, cols]), [rows, cols]);
-        var candidate = Engine.TensorWhere(isBest, positions, Tensor<T>.CreateDefault([rows, cols], NumOps.FromDouble(cols)));
-        // Row minimum of the candidate positions, as -max(-x).
-        T minusOne = NumOps.FromDouble(-1.0);
-        var first = Engine.TensorMultiplyScalar(
-            Engine.ReduceMax(Engine.TensorMultiplyScalar(candidate, minusOne), [1], true), minusOne);
-        return Engine.TensorEquals(positions, Engine.TensorBroadcastTo(first, [rows, cols]));
-    }
-
-    /// <summary>
-    /// Sums <paramref name="values"/> along the last axis of a [rows, cols] matrix where <paramref name="mask"/>
-    /// is non-zero (masked-out entries contribute nothing, even when they are NaN or infinite).
-    /// </summary>
-    /// <param name="values">Values, shape [rows, cols].</param>
-    /// <param name="mask">Selection mask, shape [rows, cols].</param>
-    /// <returns>A [rows] tensor.</returns>
-    private protected Tensor<T> MaskedRowSum(Tensor<T> values, Tensor<T> mask)
-    {
-        var zeros = new Tensor<T>(values._shape);
-        return Engine.ReduceSum(Engine.TensorWhere(mask, values, zeros), [1], false);
-    }
-
-    /// <summary>
-    /// Attention-weighted average per row: result[r] = sum_t weights[r, t] * values[t] / max(sum_t weights[r, t], 1e-8).
-    /// </summary>
-    /// <param name="weights">Non-negative weights, shape [rows, n].</param>
-    /// <param name="values">Values, shape [n] (read flattened).</param>
-    /// <returns>A [rows] tensor (zeros when n is 0).</returns>
-    private protected Tensor<T> WeightedAverage(Tensor<T> weights, Tensor<T> values)
-    {
-        int rows = weights.Shape[0], n = weights.Shape[1];
-        if (n == 0)
-            return new Tensor<T>([rows]);
-        var numerator = Engine.TensorMatMul(weights, values.Reshape([n, 1])).Reshape([rows]);
-        var denominator = Engine.TensorMax(Engine.ReduceSum(weights, [1], false), NumOps.FromDouble(1e-8));
-        return Engine.TensorDivide(numerator, denominator);
-    }
 
     /// <summary>
     /// Returns element <paramref name="index"/> of a sequence as a [1] tensor, so a per-step coefficient

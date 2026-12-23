@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Reasoning;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 /// generating structured step-by-step reasoning traces for complex visual tasks. The model
 /// produces intermediate reasoning steps including observation, hypothesis, and conclusion
 /// phases before arriving at the final answer, improving accuracy on visual reasoning benchmarks.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "LLaVA-CoT: Let Vision Language Models Reason Step-by-Step" (2024)</item></list></para>
@@ -40,7 +42,7 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 ///
 /// var model = new LLaVACoT&lt;double&gt;(architecture, new LLaVACoTOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.ReasonWithChainOfThought(image, "How many apples are left if two are eaten?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -62,7 +64,6 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
     private readonly LLaVACoTOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -87,7 +88,6 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -106,7 +106,6 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -136,48 +135,13 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from image using LLaVA-CoT's structured reasoning pipeline.
-    /// Per the paper (2024), LLaVA-CoT introduces systematic visual reasoning via:
-    /// (1) Stage-gated generation: output is structured into 4 explicit stages
-    ///     (Summary, Caption, Reasoning, Conclusion), each marked by special stage tokens,
-    /// (2) Each stage conditions on the previous stage's output, building progressively
-    ///     deeper understanding: global overview -> detailed description -> logical analysis -> answer,
-    /// (3) Stage-specific visual attention: Summary attends broadly, Caption focuses on objects,
-    ///     Reasoning re-attends based on the question, Conclusion synthesizes,
-    /// (4) Built on LLaMA-3 with CLIP ViT-L/14 encoder for strong visual grounding.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-
-        // Step 1: CLIP ViT-L/14 vision encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -196,131 +160,10 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return GenerateFromImage(image, sb.ToString());
     }
 
-    /// <summary>
-    /// Generates structured chain-of-thought reasoning using LLaVA-CoT's 4-stage pipeline.
-    /// Per the paper (2024), the explicit reasoning structure produces:
-    /// (1) Summary stage: "I see an image showing..." - global understanding of the scene,
-    /// (2) Caption stage: "The image contains..." - detailed object/attribute description,
-    /// (3) Reasoning stage: "To answer the question, I need to..." - step-by-step logical
-    ///     analysis that connects visual evidence to the question,
-    /// (4) Conclusion stage: "Therefore, the answer is..." - final answer derived from
-    ///     the reasoning chain with confidence based on visual grounding strength.
-    /// Each stage iteratively refines the internal representation with the question context.
-    /// </summary>
-    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question)
-    {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-
-        // Step 1: Encode visual features
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-        int visDim = visualFeatures.Length;
-
-        // Step 2: Encode question
-        var questionTokens = TokenizeText(question);
-        int qLen = questionTokens.Length;
-
-        int numTokens = Math.Min(visDim, 384);
-
-        var engine = Engine;
-        var tokenValues = numTokens > 0 ? CyclicTake(visualFeatures, numTokens) : new Tensor<T>([0]);
-        T invVocab = NumOps.FromDouble(1.0 / _options.VocabSize);
-        var qEmb = engine.TensorMultiplyScalar(CyclicTake(questionTokens, dim), invVocab);
-
-        // Stage 1: Summary - broad global understanding
-        // Uniform broad attention with slight position encoding: w[d, t] = 1 + 0.1 sin((d + 1) t 0.001)
-        var positionWeights = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiplyScalar(
-                    engine.TensorOuter(engine.TensorArange<T>(1, dim + 1, 1), engine.TensorArange<T>(0, numTokens, 1)),
-                    NumOps.FromDouble(0.001))),
-                NumOps.FromDouble(0.1)),
-            NumOps.One);
-        var summaryState = WeightedAverage(positionWeights, tokenValues);
-
-        // Stage 2: Caption - focused description with question awareness
-        // Saliency-weighted attention w_t = exp((|vis_t| + 0.1 q[t % qLen] / vocab) * 0.4), the same for every d.
-        Tensor<T> focusAttn;
-        if (numTokens > 0)
-        {
-            var captionBias = engine.TensorMultiplyScalar(CyclicTake(questionTokens, numTokens), NumOps.FromDouble(0.1 / _options.VocabSize));
-            var captionWeights = engine.TensorExp(engine.TensorMultiplyScalar(
-                engine.TensorAdd(engine.TensorAbs(tokenValues), captionBias), NumOps.FromDouble(0.4)));
-            focusAttn = WeightedAverage(captionWeights.Reshape([1, numTokens]), tokenValues);
-        }
-        else
-        {
-            focusAttn = new Tensor<T>([1]);
-        }
-        var captionState = engine.TensorAdd(
-            engine.TensorMultiplyScalar(engine.TensorBroadcastTo(focusAttn, [dim]), NumOps.FromDouble(0.7)),
-            engine.TensorMultiplyScalar(summaryState, NumOps.FromDouble(0.3)));
-
-        // Stage 3: Reasoning - question-conditioned multi-step analysis
-        int reasoningIterations = _options.EnableStructuredReasoning ? 3 : 1;
-
-        // Initialize from caption
-        var reasoningState = captionState;
-        var iterNumber = engine.TensorArange<T>(1, reasoningIterations + 1, 1);
-        var iterWeights = engine.TensorDivide(Tensor<T>.CreateDefault([reasoningIterations], NumOps.One), iterNumber);
-        var stateKeep = engine.ScalarMinusTensor(NumOps.One, engine.TensorMultiplyScalar(iterWeights, NumOps.FromDouble(0.3)));
-        var focusFrequency = engine.TensorMultiplyScalar(iterNumber, NumOps.FromDouble(0.01));
-        var tokenNumber = engine.TensorArange<T>(1, numTokens + 1, 1);
-        T questionScale = NumOps.FromDouble(0.4 / _options.VocabSize);
-        T focusAmplitude = NumOps.FromDouble(0.2);
-        T temperature = NumOps.FromDouble(0.35);
-        T questionWeight = NumOps.FromDouble(0.2);
-
-        for (int iter = 0; iter < reasoningIterations; iter++)
-        {
-            // Strong question conditioning, iteration-dependent focus (the same for every d):
-            // w_t = exp((vis_t + 0.4 q[(t + 7 iter) % qLen] / vocab + 0.2 sin((iter + 1)(t + 1) 0.01)) * 0.35)
-            Tensor<T> reasonAttn;
-            if (numTokens > 0)
-            {
-                var questionTerm = engine.TensorMultiplyScalar(
-                    AffineModGather(questionTokens, [numTokens], [1], iter * 7), questionScale);
-                var iterFocus = engine.TensorMultiplyScalar(
-                    engine.TensorSin(engine.TensorMultiply(tokenNumber, Pick(focusFrequency, iter))), focusAmplitude);
-                var weights = engine.TensorExp(engine.TensorMultiplyScalar(
-                    engine.TensorAdd(engine.TensorAdd(tokenValues, questionTerm), iterFocus), temperature));
-                reasonAttn = WeightedAverage(weights.Reshape([1, numTokens]), tokenValues);
-            }
-            else
-            {
-                reasonAttn = new Tensor<T>([1]);
-            }
-
-            // Residual update conditioned on question
-            reasoningState = engine.TensorAdd(
-                engine.TensorMultiply(reasoningState, Pick(stateKeep, iter)),
-                engine.TensorMultiply(
-                    engine.TensorAdd(engine.TensorBroadcastTo(reasonAttn, [dim]), engine.TensorMultiplyScalar(qEmb, questionWeight)),
-                    Pick(iterWeights, iter)));
-        }
-
-        // Stage 4: Conclusion - synthesize all stages into final answer
-        // Weighted synthesis: reasoning-heavy for CoT (0.1 * the 0.3-scaled question embedding).
-        var chainInput = engine.TensorAdd(
-            engine.TensorAdd(
-                engine.TensorMultiplyScalar(reasoningState, NumOps.FromDouble(0.55)),
-                engine.TensorMultiplyScalar(captionState, NumOps.FromDouble(0.25))),
-            engine.TensorAdd(
-                engine.TensorMultiplyScalar(summaryState, NumOps.FromDouble(0.1)),
-                engine.TensorMultiplyScalar(qEmb, NumOps.FromDouble(0.3 * 0.1))));
-
-        var output = chainInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question) =>
+        throw NotImplementedToPaper(nameof(ReasonWithChainOfThought));
 
     protected override void InitializeLayers()
     {
@@ -355,14 +198,6 @@ public partial class LLaVACoT<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.VideoLanguage;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// aligning image and video features before projection into the language model. It processes
 /// both images and videos through separate encoders that are aligned into a shared feature
 /// space, enabling the model to leverage image-text knowledge for video understanding.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Video-LLaVA: Learning United Visual Representation by Alignment Before Projection" (PKU, 2024)</item></list></para>
@@ -43,7 +45,7 @@ namespace AiDotNet.VisionLanguage.VideoLanguage;
 /// var model = new VideoLLaVA&lt;double&gt;(architecture, new VideoLLaVAOptions());
 /// var frames = new List&lt;Tensor&lt;double&gt;&gt;();
 /// for (int i = 0; i &lt; 8; i++) frames.Add(Tensor&lt;double&gt;.CreateRandom(3, 224, 224));   // 8 frames, [3, H, W] each
-/// Tensor&lt;double&gt; answer = model.GenerateFromVideo(frames, "What happens in this clip?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(frames[0]);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -73,7 +75,6 @@ public partial class VideoLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageM
     private readonly VideoLLaVAOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -98,7 +99,6 @@ public partial class VideoLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageM
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -124,7 +124,6 @@ public partial class VideoLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageM
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -154,109 +153,19 @@ public partial class VideoLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageM
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from a single image using Video-LLaVA's alignment-before-projection approach.
-    /// A single image is treated as a single-frame video: the LanguageBind encoder extracts visual
-    /// features, alignment embedding is added, then visual tokens are fused with text tokens via
-    /// cross-attention before MLP projection to LLM space.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-
-        // Step 1: LanguageBind vision encoder
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Generates output from video frames using Video-LLaVA's unified alignment before projection.
-    /// Per the paper (PKU 2024), frames are encoded with a shared LanguageBind vision encoder,
-    /// then aligned into a unified visual representation via learned temporal embedding before
-    /// being projected to the LLM embedding space. This alignment step ensures temporal coherence
-    /// across frames by adding sinusoidal temporal position embeddings and applying a learned
-    /// linear alignment layer before the MLP projection to LLM space.
-    /// </summary>
-    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null)
-    {
-        ThrowIfDisposed();
-        int count = Math.Min(frames.Count, _options.MaxFrames);
-        if (count == 0)
-            throw new ArgumentException("At least one frame is required.", nameof(frames));
-
-        // Step 1: Encode each frame through the shared LanguageBind vision encoder
-        var frameFeatures = new Tensor<T>[count];
-        for (int f = 0; f < count; f++)
-            frameFeatures[f] = EncodeImage(frames[f]);
-
-        int dim = frameFeatures[0].Length;
-
-        // Step 2: Add sinusoidal temporal position embeddings (alignment before projection)
-        // Video-LLaVA uses temporal embeddings to distinguish frame order
-        var engine = Engine;
-        var stacked = StackLeading(frameFeatures, count, dim);
-        Tensor<T> unified;
-        if (dim == 0)
-        {
-            unified = new Tensor<T>([0]);
-        }
-        else
-        {
-            // embedding[f, d] = sin / cos(pos_f * freq_d * pi) for even / odd d, with
-            // pos_f = f / max(1, count - 1) and freq_d = 10000^(-2 * floor(d / 2) / dim).
-            var featureIndex = engine.TensorArange<T>(0, dim, 1);
-            var pairIndex = engine.TensorMultiplyScalar(
-                engine.TensorFloor(engine.TensorMultiplyScalar(featureIndex, NumOps.FromDouble(0.5))), NumOps.FromDouble(2.0));
-            var freq = engine.TensorExp(engine.TensorMultiplyScalar(pairIndex, NumOps.FromDouble(-Math.Log(10000.0) / dim)));
-            var pos = engine.TensorMultiplyScalar(
-                engine.TensorArange<T>(0, count, 1), NumOps.FromDouble(Math.PI / Math.Max(1, count - 1)));
-            var phase = engine.TensorOuter(pos, freq);
-            var even = engine.TensorEquals(
-                engine.TensorRemainder(featureIndex, Tensor<T>.CreateDefault([dim], NumOps.FromDouble(2))), NumOps.Zero);
-            var embedding = engine.TensorWhere(
-                engine.TensorBroadcastTo(even.Reshape([1, dim]), [count, dim]), engine.TensorSin(phase), engine.TensorCos(phase));
-            stacked = engine.TensorAdd(stacked, engine.TensorMultiplyScalar(embedding, NumOps.FromDouble(0.1)));
-
-            // Step 3: Unified alignment - weighted temporal aggregation with soft attention on
-            // feature magnitude: weight = exp(0.5 |x|); unified = sum(x * w) / sum(w) when sum(w) > 1e-8.
-            var weight = engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorAbs(stacked), NumOps.FromDouble(0.5)));
-            var sumWeighted = engine.ReduceSum(engine.TensorMultiply(stacked, weight), [0], false);
-            var sumWeights = engine.ReduceSum(weight, [0], false);
-            var usable = engine.TensorGreaterThan(sumWeights, NumOps.FromDouble(1e-8));
-            var ones = Tensor<T>.CreateDefault([dim], NumOps.One);
-            unified = engine.TensorWhere(
-                usable, engine.TensorDivide(sumWeighted, engine.TensorWhere(usable, sumWeights, ones)), new Tensor<T>([dim]));
-        }
-
-        // Step 4: Project aligned features through the LLM decoder
-        var output = unified;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFromVideo(IReadOnlyList<Tensor<T>> frames, string? prompt = null) =>
+        throw NotImplementedToPaper(nameof(GenerateFromVideo));
 
     protected override void InitializeLayers()
     {
@@ -303,14 +212,6 @@ public partial class VideoLLaVA<T> : VisionLanguageModelBase<T>, IVideoLanguageM
         _encoderLayerEnd = 2 + _options.NumVisionLayers * perBlock + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

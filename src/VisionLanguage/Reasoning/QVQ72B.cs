@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Reasoning;
@@ -23,6 +21,10 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 /// reasoning where the model generates detailed step-by-step analysis of visual content
 /// before producing answers, achieving strong performance on mathematical and scientific
 /// visual reasoning benchmarks.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "QVQ: To See the World with Wisdom" (Qwen Team, 2024)</item></list></para>
@@ -41,7 +43,7 @@ namespace AiDotNet.VisionLanguage.Reasoning;
 ///
 /// var model = new QVQ72B&lt;double&gt;(architecture, new QVQ72BOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.ReasonWithChainOfThought(image, "How many apples are left if two are eaten?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -62,7 +64,6 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
     private readonly QVQ72BOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -87,7 +88,6 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -106,7 +106,6 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -136,45 +135,13 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from image using QVQ-72B's Qwen2-VL encoder with visual reasoning.
-    /// Per the Qwen Team (2024), QVQ uses:
-    /// (1) Qwen2-VL vision encoder (ViT with dynamic resolution via NaViT-style packing),
-    /// (2) Visual tokens are projected to the 72B LLM's embedding space,
-    /// (3) The LLM is RL-aligned (RLHF) specifically for visual reasoning accuracy,
-    /// (4) Output includes both reasoning trace and final answer.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-
-        // Step 1: Qwen2-VL vision encoding
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -193,82 +160,10 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         return GenerateFromImage(image, sb.ToString());
     }
 
-    /// <summary>
-    /// Generates multi-step reasoning using QVQ-72B's RL-aligned chain-of-thought.
-    /// Per the paper (Qwen, 2024), QVQ produces explicit visual reasoning chains:
-    /// (1) Visual grounding: identify relevant image regions for the question,
-    /// (2) Multi-step reasoning: iterative decoder passes where each step conditions
-    ///     on the accumulated reasoning context and visual features,
-    /// (3) Self-verification: re-attend to the image to verify reasoning consistency,
-    /// (4) Final answer consolidation from the reasoning chain.
-    /// </summary>
-    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question)
-    {
-        ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        int maxReasoningTokens = _options.MaxReasoningTokens;
-        int numReasoningSteps = 4; // observation, analysis, verification, conclusion
-
-        // Step 1: Encode visual features
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-        int visDim = visualFeatures.Length;
-
-        // Step 2: Encode question
-        var questionTokens = TokenizeText(question);
-        int qLen = questionTokens.Length;
-
-        // Step 3: Iterative reasoning with visual re-attention
-        var engine = Engine;
-        var reasoningState = new Tensor<T>([dim]);
-        int numPatches = Math.Min(visDim, 256);
-        var patchValues = numPatches > 0 ? CyclicTake(visualFeatures, numPatches) : new Tensor<T>([0]);
-        // Question-conditioned attention bias q[v % qLen] / vocab * 0.2 (the same every step).
-        var questionBias = numPatches > 0
-            ? engine.TensorMultiplyScalar(CyclicTake(questionTokens, numPatches), NumOps.FromDouble(0.2 / _options.VocabSize))
-            : new Tensor<T>([0]);
-        // Per-step coefficients: stepWeight = 1 / (step + 1) and the focus frequency (step + 1) * 0.01.
-        var stepNumber = engine.TensorArange<T>(1, numReasoningSteps + 1, 1);
-        var stepWeights = engine.TensorDivide(Tensor<T>.CreateDefault([numReasoningSteps], NumOps.One), stepNumber);
-        var stateKeep = engine.ScalarMinusTensor(NumOps.One, engine.TensorMultiplyScalar(stepWeights, NumOps.FromDouble(0.3)));
-        var focusFrequency = engine.TensorMultiplyScalar(stepNumber, NumOps.FromDouble(0.01));
-        var patchNumber = engine.TensorArange<T>(1, numPatches + 1, 1);
-        T focusAmplitude = NumOps.FromDouble(0.3);
-        T temperature = NumOps.FromDouble(0.3);
-        T questionWeight = NumOps.FromDouble(0.2);
-        var qEmb = engine.TensorMultiplyScalar(CyclicTake(questionTokens, dim), NumOps.FromDouble(1.0 / _options.VocabSize));
-
-        for (int step = 0; step < numReasoningSteps; step++)
-        {
-            // Visual re-attention at each reasoning step (the same for every output position):
-            // w_v = exp((vis_v + 0.3 sin((step + 1)(v + 1) 0.01) + 0.2 q[v % qLen] / vocab) * 0.3)
-            var stepBias = engine.TensorMultiplyScalar(
-                engine.TensorSin(engine.TensorMultiply(patchNumber, Pick(focusFrequency, step))), focusAmplitude);
-            var attention = engine.TensorExp(engine.TensorMultiplyScalar(
-                engine.TensorAdd(engine.TensorAdd(patchValues, stepBias), questionBias), temperature));
-            var visAttn = engine.TensorBroadcastTo(WeightedAverage(attention.Reshape([1, numPatches]), patchValues), [dim]);
-
-            // Accumulate reasoning: residual update
-            reasoningState = engine.TensorAdd(
-                engine.TensorMultiply(reasoningState, Pick(stateKeep, step)),
-                engine.TensorMultiply(
-                    engine.TensorAdd(visAttn, engine.TensorMultiplyScalar(qEmb, questionWeight)), Pick(stepWeights, step)));
-        }
-
-        // Step 4: Final answer generation from reasoning chain
-        var chainInput = reasoningState;
-
-        var output = chainInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> ReasonWithChainOfThought(Tensor<T> image, string question) =>
+        throw NotImplementedToPaper(nameof(ReasonWithChainOfThought));
 
     protected override void InitializeLayers()
     {
@@ -303,14 +198,6 @@ public partial class QVQ72B<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.RemoteSensing;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.RemoteSensing;
 /// It adapts the Q-Former cross-modal bridge for remote sensing imagery, providing satellite
 /// image captioning, visual question answering, and scene understanding capabilities with
 /// domain-specific visual encoders fine-tuned on remote sensing datasets.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "RSGPT: A Remote Sensing Vision Language Model and Benchmark (Various, 2024)"</item></list></para>
@@ -39,7 +41,7 @@ namespace AiDotNet.VisionLanguage.RemoteSensing;
 ///
 /// var model = new RSGPT&lt;double&gt;(architecture, new RSGPTOptions());
 /// var tile = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; answer = model.AnswerRemoteSensingQuestion(tile, "How many buildings are in this tile?");
+/// Tensor&lt;double&gt; features = model.EncodeImage(tile);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -62,7 +64,6 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
     private readonly RSGPTOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -87,7 +88,6 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -106,7 +106,6 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -136,49 +135,13 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates text from a remote sensing image using RSGPT's InstructBLIP pipeline.
-    /// Per the paper (Various, 2024), RSGPT uses InstructBLIP architecture for RS via:
-    /// (1) EVA-G ViT encoder (VisionDim=1408, 39 layers) for high-resolution RS features,
-    /// (2) Q-Former: a lightweight transformer with learned query tokens that cross-attend
-    ///     to the frozen ViT features, compressing spatial information into a fixed number
-    ///     of query embeddings while being conditioned on the instruction text,
-    /// (3) Instruction-aware visual feature selection: the Q-Former queries are modulated
-    ///     by the instruction text, so different queries activate for different tasks
-    ///     (captioning, VQA, scene classification),
-    /// (4) Linear projection to Vicuna LLM embedding space.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-
-        // Step 1: EVA-G ViT encoding (39 layers, 1408-dim)
-        var visualFeatures = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            visualFeatures = Layers[i].Forward(visualFeatures);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(visualFeatures, promptTokens);
-        }
-        else
-        {
-            fusedInput = visualFeatures;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
     /// <inheritdoc />
@@ -218,14 +181,6 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
         _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
