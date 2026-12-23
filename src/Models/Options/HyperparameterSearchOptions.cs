@@ -96,7 +96,8 @@ public class HyperparameterSearchOptions<T, TInput, TOutput> : ModelOptions
     /// ASHA or Hyperband search runs, or after it was interrupted, the folder also holds the partly trained models with
     /// their optimizer state. They contain no training rows unless <see cref="IncludeTrainingData"/> is on, but a fitted
     /// model can still reveal something about the rows it was trained on. Protect the folder as you would the finished
-    /// model. The models are deleted when the search ends.</para>
+    /// model. The models are deleted when the search ends, except
+    /// the best one of population-based training, which is the final model.</para>
     /// <para>A damaged file costs its trial only. Two searches cannot use one folder at the same time.</para>
     /// </remarks>
     public string? ResumeFolder { get; set; }

@@ -10,10 +10,10 @@ namespace AiDotNet.HyperparameterOptimization;
 /// </summary>
 /// <remarks>
 /// <b>For Beginners:</b> Population-based Training is an evolutionary approach that:
-/// - Trains a population of models simultaneously
+/// - Trains a population of models side by side, a part of the epochs at a time
 /// - Periodically checks each model's performance
-/// - Poor performers "exploit" better performers (copy their weights/hyperparameters)
-/// - Copies are then "explored" (slightly mutated hyperparameters)
+/// - Poor performers "exploit" better performers (copy their weights, optimizer state and hyperparameters)
+/// - Copies are then "explored" (slightly mutated hyperparameters) and go on training
 /// - This creates an online hyperparameter schedule adapted during training
 ///
 /// Key concepts:
@@ -24,6 +24,14 @@ namespace AiDotNet.HyperparameterOptimization;
 ///
 /// PBT can discover hyperparameter schedules that vary during training,
 /// something that grid/random/Bayesian search cannot do.
+/// <para>
+/// Through <c>AiModelBuilder</c> the best member is the final model: it is not trained again, because its settings changed
+/// while it was trained. Only optimizer settings that can change during training can be searched, not the model's own
+/// options. The number of trials is the number of members times the number of parts each one is trained in.
+/// </para>
+/// <para>
+/// The method is that of Jaderberg et al. (2017), "Population Based Training of Neural Networks", arXiv:1711.09846.
+/// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>
@@ -41,14 +49,33 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     // Population state
     private List<PopulationMember>? _population;
 
+    internal const string StepName = "step";
+    internal const string MemberName = "member_id";
+    internal const string GenerationName = "generation";
+    internal const string SourceName = "source_member_id";
+
+    internal int PopulationSize => _populationSize;
+
+    internal int ReadyInterval => _readyInterval;
+
+    /// <summary>
+    /// Called with every (source, copy) pair when members copy others, before any member trains again.
+    /// </summary>
+    internal Action<IReadOnlyList<(int Source, int Copy)>>? MembersCopied { get; set; }
+
     /// <summary>
     /// Initializes a new instance of the PopulationBasedTrainingOptimizer class.
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     /// <param name="populationSize">Number of models in the population.</param>
     /// <param name="readyInterval">Training steps between exploit/explore cycles.</param>
-    /// <param name="exploitFraction">Fraction of bottom performers that will exploit (default 0.2).</param>
-    /// <param name="perturbFactor">Factor for perturbing continuous hyperparameters (default 0.2).</param>
+    /// <param name="exploitFraction">
+    /// The share of the population that copies, and with <see cref="ExploitStrategy.Truncation"/> also the share that is
+    /// copied from (default 0.2).
+    /// </param>
+    /// <param name="perturbFactor">
+    /// How far a number is perturbed: it is multiplied by 1 plus or minus this (default 0.2, so 1.2 or 0.8 as in the paper).
+    /// </param>
     /// <param name="exploitStrategy">Strategy for selecting which member to copy from.</param>
     /// <param name="exploreStrategy">Strategy for perturbing hyperparameters.</param>
     /// <param name="seed">Random seed for reproducibility. If null, uses a random seed.</param>
@@ -84,8 +111,10 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     /// Runs Population-based Training optimization.
     /// </summary>
     /// <param name="objectiveFunction">
-    /// Function that trains and evaluates a configuration.
-    /// Should accept "step" and "member_id" in addition to hyperparameters.
+    /// Trains one member of the population for one more step and scores it. Besides the hyperparameters it gets "member_id",
+    /// which member; "step", how many steps that member has trained with this one; and "generation", counted from 0. After a
+    /// member has copied another, its next step also gets "source_member_id": first give the member the weights and the
+    /// optimizer state that this other member had at the end of the previous generation.
     /// </param>
     /// <param name="searchSpace">The hyperparameter search space.</param>
     /// <param name="nTrials">Total number of training steps across all population members.</param>
@@ -121,23 +150,25 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
                     var trial = new HyperparameterTrial<T>(trialId++);
                     var config = new Dictionary<string, object>(member.Configuration)
                     {
-                        ["step"] = member.StepCount,
-                        ["member_id"] = member.MemberId,
-                        ["generation"] = gen
+                        [StepName] = member.StepCount,
+                        [MemberName] = member.MemberId,
+                        [GenerationName] = gen
                     };
+                    if (member.Source is { } source) config[SourceName] = source;
+                    member.Source = null;
 
                     EvaluateTrialSafely(trial, objectiveFunction, config);
                     Trials.Add(trial);
 
-                    if (trial.Status == TrialStatus.Complete && trial.ObjectiveValue != null)
-                    {
-                        member.LastScore = trial.ObjectiveValue;
-                        member.Trials.Add(trial);
-                    }
+                    member.Score = trial.Status == TrialStatus.Complete && trial.ObjectiveValue is { } value
+                        && _numOps.ToDouble(value) is var score && !double.IsNaN(score)
+                            ? score
+                            : null;
+                    if (trial.Status == TrialStatus.Complete) member.Trials.Add(trial);
                 }
 
                 // Exploit and explore at ready intervals
-                if ((gen + 1) % _readyInterval == 0)
+                if ((gen + 1) % _readyInterval == 0 && gen + 1 < generations)
                 {
                     ExploitAndExplore(searchSpace);
                 }
@@ -163,57 +194,76 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     }
 
     /// <summary>
-    /// Performs the exploit and explore phase.
+    /// Lets weak members copy strong ones and then changes the settings they copied. A member without a score, because its
+    /// last step failed, is the weakest.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
     private void ExploitAndExplore(HyperparameterSearchSpace searchSpace)
     {
         if (_population == null) return;
 
-        // Get members with valid scores
-        var scoredMembers = _population
-            .Where(m => m.LastScore != null)
-            .ToList();
+        var ranked = Ranked();
+        int scored = ranked.Count(member => member.Score is not null);
+        if (scored == 0) return;
 
-        if (scoredMembers.Count < 2) return;
-
-        // Sort by performance
-        var sorted = Maximize
-            ? scoredMembers.OrderByDescending(m => _numOps.ToDouble((m.LastScore ?? throw new InvalidOperationException("m.LastScore is null where it is required.")))).ToList()
-            : scoredMembers.OrderBy(m => _numOps.ToDouble((m.LastScore ?? throw new InvalidOperationException("m.LastScore is null where it is required.")))).ToList();
-
-        // Determine how many members will exploit
-        int numToExploit = Math.Max(1, (int)(_populationSize * _exploitFraction));
-        int numTop = Math.Max(1, _populationSize - numToExploit);
-
-        // Bottom performers exploit top performers
-        for (int i = sorted.Count - 1; i >= numTop; i--)
+        int share = Math.Max(1, (int)(_populationSize * _exploitFraction));
+        var copies = new List<(PopulationMember Source, PopulationMember Copy)>();
+        if (_exploitStrategy == ExploitStrategy.Binary)
         {
-            var exploiter = sorted[i];
-
-            // Select a member to copy from
-            PopulationMember target = SelectExploitTarget(sorted, numTop);
-
-            // Exploit: copy configuration
-            exploiter.Configuration = new Dictionary<string, object>(target.Configuration);
-
-            // Explore: perturb hyperparameters
-            ExploreConfiguration(exploiter.Configuration, searchSpace);
+            // Every member meets a random other one, and the weaker of the two copies.
+            for (int i = 0; i < ranked.Count; i++)
+            {
+                int other = Draws.Next(ranked.Count - 1);
+                if (other >= i) other++;
+                if (other < i && ranked[other].Score is not null) copies.Add((ranked[other], ranked[i]));
+            }
         }
+        else
+        {
+            int survivors = Math.Min(scored, _populationSize - share);
+            for (int i = ranked.Count - 1; i >= _populationSize - share; i--)
+            {
+                var source = _exploitStrategy switch
+                {
+                    ExploitStrategy.Truncation => ranked[Draws.Next(Math.Min(share, survivors))],
+                    ExploitStrategy.Probabilistic => SelectProbabilistic(ranked, survivors),
+                    _ => throw new NotSupportedException($"Unknown exploit strategy {_exploitStrategy}."),
+                };
+                copies.Add((source, ranked[i]));
+            }
+        }
+
+        if (copies.Count == 0) return;
+
+        // A source can itself be a copy, so all configurations are read before any is replaced.
+        var configurations = copies.Select(pair => new Dictionary<string, object>(pair.Source.Configuration)).ToList();
+        for (int i = 0; i < copies.Count; i++)
+        {
+            ExploreConfiguration(configurations[i], searchSpace);
+            copies[i].Copy.Configuration = configurations[i];
+            copies[i].Copy.Source = copies[i].Source.MemberId;
+        }
+
+        MembersCopied?.Invoke(copies.Select(pair => (pair.Source.MemberId, pair.Copy.MemberId)).ToList());
     }
 
+    /// <summary>The population from the best member to the worst, with those that have no score at the end.</summary>
+    private List<PopulationMember> Ranked()
+        => (_population ?? new List<PopulationMember>())
+            .OrderBy(member => member.Score is null)
+            .ThenBy(member => member.Score is { } score ? (Maximize ? -score : score) : 0.0)
+            .ToList();
+
     /// <summary>
-    /// Selects a member to exploit from.
+    /// The best trial among those trained longest: the score of a member's earlier step belongs to a model that is gone.
     /// </summary>
-    private PopulationMember SelectExploitTarget(List<PopulationMember> sorted, int numTop)
+    protected override HyperparameterTrial<T> FindBestTrial(List<HyperparameterTrial<T>> completedTrials)
     {
-        return _exploitStrategy switch
-        {
-            ExploitStrategy.Truncation => sorted[Draws.Next(numTop)],
-            ExploitStrategy.Binary => sorted[0], // Always copy best
-            ExploitStrategy.Probabilistic => SelectProbabilistic(sorted, numTop),
-            _ => sorted[Draws.Next(numTop)]
-        };
+        if (completedTrials is null) throw new ArgumentNullException(nameof(completedTrials));
+        static int StepOf(HyperparameterTrial<T> trial)
+            => trial.Parameters.TryGetValue(StepName, out object? step) && step is int number ? number : 0;
+        int last = completedTrials.Max(StepOf);
+        return base.FindBestTrial(completedTrials.Where(trial => StepOf(trial) == last).ToList());
     }
 
     /// <summary>
@@ -279,38 +329,19 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     }
 
     private double PerturbContinuous(double value, ContinuousDistribution dist)
-    {
-        // Multiply or divide by perturbFactor
-        double factor = Draws.NextDouble() < 0.5
-            ? 1.0 + _perturbFactor
-            : 1.0 / (1.0 + _perturbFactor);
-
-        double newValue;
-        if (dist.LogScale)
-        {
-            newValue = value * factor;
-        }
-        else
-        {
-            double range = dist.Max - dist.Min;
-            double perturbation = range * _perturbFactor * (Draws.NextDouble() * 2 - 1);
-            newValue = value + perturbation;
-        }
-
-        return Math.Max(dist.Min, Math.Min(dist.Max, newValue));
-    }
+        => Math.Max(dist.Min, Math.Min(dist.Max, value * PerturbingFactor()));
 
     private int PerturbInteger(int value, IntegerDistribution dist)
     {
-        // Move by whole grid steps so the result stays on the declared step grid (Min + k * Step)
-        int gridSteps = dist.GridSteps;
-        int perturbation = (int)Math.Ceiling(gridSteps * _perturbFactor);
-        int delta = Draws.Next(-perturbation, perturbation + 1);
-        int step = Math.Max(1, dist.Step);
+        double factor = PerturbingFactor();
         int current = dist.SnapToGrid(value);
+        int perturbed = dist.SnapToGrid(current * factor);
 
-        return dist.SnapToGrid(current + (double)delta * step);
+        // A small number would round back to itself.
+        return perturbed != current ? perturbed : dist.SnapToGrid(current + (factor > 1.0 ? 1.0 : -1.0) * Math.Max(1, dist.Step));
     }
+
+    private double PerturbingFactor() => Draws.NextDouble() < 0.5 ? 1.0 + _perturbFactor : 1.0 - _perturbFactor;
 
     private object PerturbCategorical(object value, CategoricalDistribution dist)
     {
@@ -363,7 +394,7 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
             return _population.Select(m => new PopulationMemberInfo(
                 m.MemberId,
                 new Dictionary<string, object>(m.Configuration),
-                m.LastScore != null ? _numOps.ToDouble(m.LastScore) : (double?)null,
+                m.Score,
                 m.StepCount,
                 m.Trials.Count
             )).ToList();
@@ -380,17 +411,13 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         {
             if (_population == null) return null;
 
-            var scoredMembers = _population.Where(m => m.LastScore != null).ToList();
-            if (scoredMembers.Count == 0) return null;
-
-            var best = Maximize
-                ? scoredMembers.OrderByDescending(m => _numOps.ToDouble((m.LastScore ?? throw new InvalidOperationException("m.LastScore is null where it is required.")))).First()
-                : scoredMembers.OrderBy(m => _numOps.ToDouble((m.LastScore ?? throw new InvalidOperationException("m.LastScore is null where it is required.")))).First();
+            var best = Ranked()[0];
+            if (best.Score is not { } score) return null;
 
             return new PopulationMemberInfo(
                 best.MemberId,
                 new Dictionary<string, object>(best.Configuration),
-                _numOps.ToDouble((best.LastScore ?? throw new InvalidOperationException("best.LastScore is null where it is required."))),
+                score,
                 best.StepCount,
                 best.Trials.Count
             );
@@ -403,7 +430,13 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
     {
         public int MemberId { get; }
         public Dictionary<string, object> Configuration { get; set; }
-        public T? LastScore { get; set; }
+
+        /// <summary>The score after the last step, or null when that step failed.</summary>
+        public double? Score { get; set; }
+
+        /// <summary>The member this one copied and has not trained since.</summary>
+        public int? Source { get; set; }
+
         public int StepCount { get; set; }
         public List<HyperparameterTrial<T>> Trials { get; }
 
@@ -424,17 +457,17 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
 public enum ExploitStrategy
 {
     /// <summary>
-    /// Randomly sample from top performers (truncation selection).
+    /// The weakest members each copy a random one of the strongest (truncation selection).
     /// </summary>
     Truncation,
 
     /// <summary>
-    /// Always copy from the best performer.
+    /// Every member is compared with a random other one and copies it if that one is better (binary tournament).
     /// </summary>
     Binary,
 
     /// <summary>
-    /// Fitness-proportional selection weighted by rank.
+    /// The weakest members each copy one of the others, the better ones with a higher probability.
     /// </summary>
     Probabilistic
 }
@@ -445,7 +478,7 @@ public enum ExploitStrategy
 public enum ExploreStrategy
 {
     /// <summary>
-    /// Perturb each hyperparameter by a factor.
+    /// Multiply each number by 1 plus or minus the perturbation factor.
     /// </summary>
     Perturb,
 

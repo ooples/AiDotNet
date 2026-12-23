@@ -109,6 +109,8 @@ public sealed class SearchResumeTests : IDisposable
         "bayesian" => new BayesianOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, nInitialPoints: 3, seed: 5),
         "asha" => new ASHAOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, maxResource: 9, seed: 5),
         "hyperband" => new HyperbandOptimizer<double, Tensor<double>, Tensor<double>>(maximize: false, maxResource: 9, seed: 5),
+        "population" => new PopulationBasedTrainingOptimizer<double, Tensor<double>, Tensor<double>>(
+            maximize: false, populationSize: 3, readyInterval: 1, exploitFraction: 0.34, seed: 5),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -131,6 +133,7 @@ public sealed class SearchResumeTests : IDisposable
     [InlineData("bayesian")]
     [InlineData("asha")]
     [InlineData("hyperband")]
+    [InlineData("population")]
     public async Task AnInterruptedSearch_EndsLikeAnUninterruptedOne(string kind)
     {
         var whole = await Run(Create(kind), new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false });
@@ -149,6 +152,29 @@ public sealed class SearchResumeTests : IDisposable
         // Everything is in the folder now.
         AssertSame(whole, await Run(Create(kind), Kept()));
         Assert.Equal(0, _scored);
+    }
+
+    /// <summary>Members go on with their weights, optimizer state and dropout masks, also those that copied another one.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task APopulation_EndsLikeAnUninterruptedOne_WhereverItStops()
+    {
+        _dropout = true;
+        using var restarts = new Restarts();
+        var whole = await Run(Create("population"), new SearchOptions { Scorer = Score, ScorerGreaterIsBetter = false }, trials: 12);
+        int all = _scored;
+        for (int stop = 2; stop <= all; stop += 2)
+        {
+            _stopAt = stop;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run(Create("population"), Kept(), trials: 12));
+            _stopAt = int.MaxValue;
+            AssertSame(whole, await Run(Create("population"), Kept(), trials: 12));
+
+            // The best member is the final model, so it stays.
+            Assert.Single(Directory.GetFiles(_folder, "*.training"));
+            Directory.Delete(_folder, recursive: true);
+        }
+
+        Assert.Empty(restarts.Notices);
     }
 
     /// <summary>The pruner compares new trials with those of before the interruption, epoch by epoch.</summary>

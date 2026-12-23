@@ -99,7 +99,6 @@ public class HyperparameterSearchFacadeTests
         yield return new object[] { "grid" };
         yield return new object[] { "random" };
         yield return new object[] { "bayesian" };
-        yield return new object[] { "population" };
     }
 
     private static Search Create(string name) => name switch
@@ -133,6 +132,7 @@ public class HyperparameterSearchFacadeTests
     [Theory]
     [InlineData("hyperband")]
     [InlineData("asha")]
+    [InlineData("population")]
     public async Task ASearchThatSharesOutEpochs_RefusesAModelWithoutThem(string name)
     {
         var refused = await Assert.ThrowsAsync<NotSupportedException>(() => Run(Create(name), AlphaSpace()));

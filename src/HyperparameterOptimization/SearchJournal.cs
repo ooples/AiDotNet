@@ -221,9 +221,14 @@ internal sealed class SearchJournal : IDisposable
     }
 
     /// <summary>Removes the training of all trials: the search has ended, so none is promoted any more.</summary>
-    public void DropAllTraining()
+    /// <param name="keep">A trial whose training stays, because the search has no other way to its model, or null.</param>
+    public void DropAllTraining(int? keep = null)
     {
-        foreach (string path in Directory.GetFiles(_folder, "trial-*.training")) File.Delete(path);
+        string? kept = keep is { } trial ? TrainingOf(trial) : null;
+        foreach (string path in Directory.GetFiles(_folder, "trial-*.training"))
+        {
+            if (kept is null || Path.GetFileName(path) != Path.GetFileName(kept)) File.Delete(path);
+        }
     }
 
     /// <summary>Removes the training of a trial that another one has gone on with and finished.</summary>

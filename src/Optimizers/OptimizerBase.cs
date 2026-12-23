@@ -3147,6 +3147,28 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     }
 
     /// <summary>
+    /// Changes options in the middle of a run, as population-based training does. The state of the run stays: moments, step
+    /// counts, random stream. A learning rate or momentum that has moved away from its initial value changes in proportion.
+    /// </summary>
+    /// <param name="change">Changes the options it is given.</param>
+    internal void ChangeOptions(Action<object> change)
+    {
+        using var state = new MemoryStream();
+        using (var writer = new BinaryWriter(state, System.Text.Encoding.UTF8, leaveOpen: true)) WriteRunState(writer);
+        var adoptRates = PrepareRateChange();
+        change(Options);
+        AdoptRestoredOptions(Options);
+
+        // Adopting options starts the random numbers and the rates again.
+        state.Position = 0;
+        using (var reader = new BinaryReader(state, System.Text.Encoding.UTF8, leaveOpen: true)) ReadRunState(reader);
+        adoptRates();
+    }
+
+    /// <summary>Notes the initial rates, and gives what applies their change to the current ones.</summary>
+    private protected virtual Action PrepareRateChange() => static () => { };
+
+    /// <summary>
     /// Writes the fields of a run in progress that <see cref="Serialize"/> leaves out, because a new run starts them over.
     /// </summary>
     private protected virtual void WriteRunState(BinaryWriter writer)

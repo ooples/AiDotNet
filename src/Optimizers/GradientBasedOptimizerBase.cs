@@ -3652,6 +3652,34 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     internal override bool HasStepped => base.HasStepped || _currentStep > 0 || _tapeStepCount > 0;
 
     /// <inheritdoc />
+    private protected override Action PrepareRateChange()
+    {
+        double rate = GradientOptions.InitialLearningRate;
+        double momentum = GradientOptions.InitialMomentum;
+        return () =>
+        {
+            if (GradientOptions.InitialLearningRate != rate)
+            {
+                if (_learningRateScheduler is not null)
+                {
+                    throw new NotSupportedException(
+                        "The initial learning rate cannot change during a run whose learning rate follows a schedule.");
+                }
+
+                SetLearningRate(Scaled(_currentLearningRate, rate, GradientOptions.InitialLearningRate));
+            }
+
+            if (GradientOptions.InitialMomentum != momentum)
+            {
+                _currentMomentum = Scaled(_currentMomentum, momentum, GradientOptions.InitialMomentum);
+                CurrentMomentum = NumOps.FromDouble(_currentMomentum);
+            }
+        };
+
+        static double Scaled(double current, double before, double after) => before > 0.0 ? current * (after / before) : after;
+    }
+
+    /// <inheritdoc />
     private protected override void WriteRunState(BinaryWriter writer)
     {
         base.WriteRunState(writer);

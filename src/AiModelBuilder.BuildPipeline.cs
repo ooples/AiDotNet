@@ -5129,6 +5129,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return null;
     }
 
+    /// <summary>Scores a model on every split and adds that to a training that reported no scores.</summary>
+    private void AddDirectBranchResults(
+        OptimizationResult<T, TInput, TOutput> result, IFullModel<T, TInput, TOutput> model,
+        OptimizationInputData<T, TInput, TOutput> split)
+    {
+        int features = InputHelper<T, TInput>.GetInputSize(split.XTrain);
+        if (BuildDirectBranchDatasetResult(model, split.XTrain, split.YTrain, features) is not { } training) return;
+        result.TrainingResult = training;
+        result.ValidationResult =
+            BuildDirectBranchDatasetResult(model, split.XValidation, split.YValidation, features) ?? training;
+        result.TestResult = BuildDirectBranchDatasetResult(model, split.XTest, split.YTest, features) ?? training;
+    }
+
     private OptimizationResult<T, TInput, TOutput> TrainTensorNeuralNetworkRows(
         IFullModel<T, TInput, TOutput> model,
         INeuralNetwork<T> neuralNetwork,
@@ -6981,6 +6994,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Trained above; the standard-supervised branches are skipped.
                     optimizationResult = imageSpaceResult;
                 }
+                else if (_trainedInSearch is { } trainedInSearch)
+                {
+                    optimizationResult = trainedInSearch;
+                    optimizationResult.BestSolution ??= model;
+
+                    // The build's own epoch loops report no predictions.
+                    if (optimizationResult.TrainingResult is not { Predictions: { } reported }
+                        || ConversionsHelper.GetSampleCount<T, TOutput>(reported)
+                            != ConversionsHelper.GetSampleCount<T, TOutput>(optimizationInputData.YTrain))
+                    {
+                        AddDirectBranchResults(optimizationResult, model, optimizationInputData);
+                    }
+                }
                 else if (trainRowData?.QueryGroups is { } queryGroups
                     && TrainsInGroups(model)
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
@@ -7008,16 +7034,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     optimizationResult = TrainTensorNeuralNetworkRows(model, neuralNetwork, neuralX, neuralY, epochs, epochBridge, finalOptimizer, optimizationInputData);
                     // Direct training reports no evaluation, so configured regression/classification metrics would
                     // have nothing to score: evaluate the trained model on the existing train/validation/test splits.
-                    int featureCount = InputHelper<T, TInput>.GetInputSize(XTrain);
-                    var trainEval = BuildDirectBranchDatasetResult(model, XTrain, yTrain, featureCount);
-                    if (trainEval is not null)
-                    {
-                        optimizationResult.TrainingResult = trainEval;
-                        optimizationResult.ValidationResult =
-                            BuildDirectBranchDatasetResult(model, XVal, yVal, featureCount) ?? trainEval;
-                        optimizationResult.TestResult =
-                            BuildDirectBranchDatasetResult(model, XTest, yTest, featureCount) ?? trainEval;
-                    }
+                    AddDirectBranchResults(optimizationResult, model, optimizationInputData);
                 }
                 // Register the per-epoch driver so the optimizer's internal epoch loop streams
                 // metrics to the monitor and consults user callbacks. Scoped to this Optimize

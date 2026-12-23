@@ -69,6 +69,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         Func<IReadOnlyDictionary<string, object>, (IFullModel<T, TInput, TOutput>, IOptimizer<T, TInput, TOutput>)> install;
+        HyperparameterAssignment? assignment = null;
         if (_modelFactorySession is { } session)
         {
             CheckFactoryNames(session, model, optimizer);
@@ -76,9 +77,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         else
         {
-            var assignment = new HyperparameterAssignment(
+            var matched = assignment = new HyperparameterAssignment(
                 searchSpace, (model as IConfigurableModel<T>)?.GetOptions(), OptimizerOptionsFor(model, optimizer));
-            install = values => InstallTrial(model, optimizer, assignment, values);
+            install = values => InstallTrial(model, optimizer, matched, values);
         }
 
         var configured = (Model: _model, Optimizer: _optimizer);
@@ -98,6 +99,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             RequireEpochs(model, optimizer, data, ComparesEpochs);
             pruner.Reset();
         }
+
+        var populationSearch = search as PopulationBasedTrainingOptimizer<T, TInput, TOutput>;
+        var population = populationSearch is null
+            ? null
+            : PreparePopulation(populationSearch, searchSpace, options, assignment, model, optimizer, data);
 
         using var journal = OpenJournal(search, searchSpace, options, model, optimizer, data);
 
@@ -123,6 +129,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         journal.DropTraining(before);
                     }
 
+                    if (population is not null)
+                    {
+                        var member = population.MemberOf(values);
+                        (member.Trial, member.Copied, member.Values) = (null, null, values);
+                        member.ChangesSettings = false;
+                        member.Saved = finished.Error is null ? new SavedTrial(journal.Current, finished.TrainingNotKept) : null;
+                    }
+
                     if (pruner is not null) ReplayEpochs(pruner, search, finished, scoring);
                     return ScoreFor(search.Maximize, finished.ScoreOrThrow(), scoring);
                 }
@@ -131,10 +145,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 double score = RequireRankable(budget is not null
                     ? ScoreBudgetedTrial(budget, values, install, options.CrossValidator, options.RestartPromotedTrials, data,
                         scoring, journal, options.IncludeTrainingData)
-                    : pruner is not null
-                        ? ScorePrunableTrial(
-                            pruner, search, install(values), data, scoring, epochScores, cancellationToken)
-                        : ScoreTrial(install(values), options.CrossValidator, data, scoring));
+                    : population is not null
+                        ? ScoreMember(population, values, install, data, scoring, journal, options.IncludeTrainingData)
+                        : pruner is not null
+                            ? ScorePrunableTrial(
+                                pruner, search, install(values), data, scoring, epochScores, cancellationToken)
+                            : ScoreTrial(install(values), options.CrossValidator, data, scoring));
                 journal?.Record(values, score, error: null, epochScores);
                 if (budget?.TookNumber is int continued) journal?.DropTraining(continued);
                 return ScoreFor(search.Maximize, score, scoring);
@@ -148,7 +164,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             catch (Exception ex)
             {
                 firstFailure ??= ExceptionDispatchInfo.Capture(ex);
-                if (ex is OperationCanceledException or ModelFactoryContractException || options.ThrowOnTrialFailure)
+                if (ex is OperationCanceledException or ModelFactoryContractException or PopulationTrainingException
+                    || options.ThrowOnTrialFailure)
                 {
                     stopped = true;
                     firstFailure = ExceptionDispatchInfo.Capture(ex);
@@ -174,7 +191,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         HyperparameterOptimizationResult<T> result;
         try
         {
-            result = search.Optimize(Objective, searchSpace, _hyperparameterTrials);
+            if (populationSearch is not null && population is not null)
+            {
+                populationSearch.MembersCopied = pairs => CopyMembers(population, pairs);
+            }
+
+            result = search.Optimize(Objective, searchSpace, population?.Trials ?? _hyperparameterTrials);
         }
         catch (InvalidOperationException) when (firstFailure is not null && !stopped)
         {
@@ -191,11 +213,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             firstFailure.Throw();
             throw;
         }
+        finally
+        {
+            if (populationSearch is not null) populationSearch.MembersCopied = null;
+        }
 
         if (stopped) firstFailure?.Throw();
         if (journal is not null && options.ResumeFolder is { } folder)
         {
-            journal.DropAllTraining();
+            journal.DropAllTraining(keep: population is null ? null : result.BestTrial?.TrialNumber);
             ReportReplayedTrials(journal, folder);
         }
 
@@ -204,7 +230,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (search.Maximize != scoring.HigherIsBetter) result = WithNegatedScores(result);
         // A factory's model is only in place for the length of the build, which removes it itself.
         if (_modelFactorySession is null) _configuredBeforeSearch = configured;
-        var (winner, winnerOptimizer) = install(result.BestParameters);
+        var (winner, winnerOptimizer) = population is null
+            ? install(result.BestParameters)
+            : TakeOverMember(population, result.BestParameters, install, journal, data);
         return (result, winner, winnerOptimizer);
     }
 
@@ -228,6 +256,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <summary>Puts the configured model and optimizer back once a build that searched has ended.</summary>
     private void RestoreConfigurationAfterSearch()
     {
+        _trainedInSearch = null;
         if (_configuredBeforeSearch is not { } configured) return;
         _model = configured.Model;
 

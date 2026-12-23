@@ -15,7 +15,7 @@ internal sealed class HyperparameterAssignment
 
     // Names the multi-fidelity and population searches add to every trial themselves. They are not options.
     private static readonly HashSet<string> SearchOwnNames =
-        new(StringComparer.Ordinal) { "resource", "step", "member_id", "generation" };
+        new(StringComparer.Ordinal) { "resource", "step", "member_id", "generation", "source_member_id" };
 
     // Short and alternative names, tried in order when no option has the given name itself.
     private static readonly Dictionary<string, string[]> Aliases = new(StringComparer.Ordinal)
@@ -124,6 +124,14 @@ internal sealed class HyperparameterAssignment
 
     /// <summary>Whether any name sets an option of the optimizer.</summary>
     public bool ChangesOptimizer => _targets.Values.Any(t => !t.IsModel);
+
+    /// <summary>The names that set an option of the model.</summary>
+    public IEnumerable<string> ModelNames => _targets.Where(target => target.Value.IsModel).Select(target => target.Key);
+
+    /// <summary>The name that sets an option of the optimizer, or null when none does.</summary>
+    public string? NameOfOptimizerOption(string property)
+        => _targets.Where(target => !target.Value.IsModel && target.Value.Property == property)
+            .Select(target => target.Key).FirstOrDefault();
 
     /// <summary>Sets one trial's values on the model's options.</summary>
     public void ApplyToModel(object options, IReadOnlyDictionary<string, object> values) => Apply(true, options, values);
