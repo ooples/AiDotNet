@@ -87,6 +87,10 @@ public class KMeansOptions<T> : IterativeClusteringOptions<T>
     /// </remarks>
     [PaperDefault(KMeansAlgorithm.Lloyd, Source = "scikit-learn 1.10.0, KMeans: algorithm='lloyd'")]
     public KMeansAlgorithm Algorithm { get; set; } = KMeansAlgorithm.Lloyd;
+
+    /// <summary>Whether the tolerance is used as it is and not multiplied by the variance (scikit-learn's bisections).</summary>
+    [Newtonsoft.Json.JsonIgnore]
+    internal bool ToleranceIsAbsolute { get; set; }
 }
 
 /// <summary>

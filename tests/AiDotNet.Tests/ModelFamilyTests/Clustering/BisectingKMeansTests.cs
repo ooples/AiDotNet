@@ -20,6 +20,6 @@ public class BisectingKMeansTests : ClusteringModelTestBase
         ClusteringReferenceCase reference, int seed)
         => new BisectingKMeans<double>(new BisectingKMeansOptions<double>
         {
-            NumClusters = 3, NumBisectionTrials = 5, ClusterSelection = BisectionClusterSelection.Largest, Seed = seed
+            NumClusters = 3, NumInitializations = 5, ClusterSelection = BisectionClusterSelection.Largest, Seed = seed
         });
 }

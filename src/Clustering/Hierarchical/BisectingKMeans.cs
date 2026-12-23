@@ -3,6 +3,7 @@ using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
+using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
@@ -60,14 +61,13 @@ namespace AiDotNet.Clustering.Hierarchical;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("A Comparison of Document Clustering Techniques", "https://www.cs.cmu.edu/~dunja/KDDpapers/Steinbach_IR.pdf")]
-public partial class BisectingKMeans<T> : ClusteringBase<T>
+public partial class BisectingKMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>
 {
     private readonly BisectingKMeansOptions<T> _options;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
-    private readonly IDistanceMetric<T> _distanceMetric;
-    private Random _random;
+    private IDistanceMetric<T> Metric => _options.DistanceMetric ?? new EuclideanDistance<T>();
     private List<BisectionNode>? _hierarchy;
 
     // The bisection tree (scikit-learn's _BisectingTree): node 0 is the root; an internal node has the two child
@@ -86,19 +86,13 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         : base(options ??= new BisectingKMeansOptions<T>())
     {
         _options = options;
-        _distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        _random = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSeededRandom(42);
         NumClusters = _options.NumClusters;
     }
 
     /// <summary>
-    /// Gets the bisection hierarchy if BuildHierarchy was enabled.
+    /// Gets every node of the bisection tree if <see cref="BisectingKMeansOptions{T}.BuildHierarchy"/> is on, parents first.
     /// </summary>
     public IReadOnlyList<BisectionNode>? Hierarchy => _hierarchy?.AsReadOnly();
-
-    /// <inheritdoc />
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -108,179 +102,167 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         return newInstance;
     }
 
+    /// <summary>Chooses the two starting centers of a bisection from its rows; tests set it to compare with a reference.</summary>
+    internal Func<Matrix<T>, Matrix<T>>? StartCenters { get; set; }
+
     /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public bool SupportsSampleWeights => true;
+
+    /// <inheritdoc />
+    public override void Train(Matrix<T> x, Vector<T> y) => Fit(x, null);
+
+    /// <inheritdoc />
+    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
+        => Fit(x, TrainingWeights.Validate(sampleWeights, x.Rows, allowNegative: false));
+
+    private void Fit(Matrix<T> x, double[]? weights)
     {
         x = TrainingColumns(x);
-        ValidateInputData(x);
-
-        int n = x.Rows;
-        int d = x.Columns;
+        int n = x.Rows, d = x.Columns;
+        ValidateFit(n, d);
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
         NumFeatures = d;
         RetainLabelledTrainingRows(x);
-        _treeLeft = null;
-        _treeRight = null;
-        _treeCenters = null;
-        _treeLeafLabels = null;
+        var random = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
-        if (_options.NumClusters <= 0)
+        var nodes = new List<Node> { CreateNode(x, weights, -1, Enumerable.Range(0, n).ToArray(), ClusteringTensorOps.ColumnMeans(x)) };
+        var leaves = new List<int> { 0 }; // from the left end of the tree to the right
+        while (leaves.Count < _options.NumClusters)
         {
-            throw new ArgumentException("Number of clusters must be positive.");
-        }
-
-        if (_options.NumClusters >= n)
-        {
-            // Each point is its own cluster
-            Labels = ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.Range(0, n));
-            ClusterCenters = x.Clone();
-            Inertia = NumOps.Zero;
-            IsTrained = true;
-            return;
-        }
-
-        // Initialize with all points in cluster 0
-        var clusterAssignments = new int[n];
-        var clusterInfos = new List<ClusterInfo>
-        {
-            CreateClusterInfo(x, clusterAssignments, 0, Enumerable.Range(0, n).ToList())
-        };
-
-        if (_options.BuildHierarchy)
-        {
-            _hierarchy = new List<BisectionNode>
+            int place = PlaceToSplit(nodes, leaves);
+            if (place < 0) break;
+            var node = nodes[leaves[place]];
+            if (Bisect(x, weights, node.Rows, random.Next()) is not { } halves)
             {
-                new BisectionNode
-                {
-                    ClusterId = 0,
-                    ParentId = -1,
-                    Size = n,
-                    Inertia = InertiaValue(clusterInfos[0].Inertia)
-                }
-            };
-        }
-
-        int currentNumClusters = 1;
-        int nextClusterId = 1;
-
-        // Bisection tree: children of each node, each node's center, and the leaf node of each current cluster id
-        var treeChildren = new List<(int Left, int Right)> { (-1, -1) };
-        var treeCenters = new List<Vector<T>> { clusterInfos[0].Center ?? new Vector<T>(d) };
-        var leafOf = new Dictionary<int, int> { [0] = 0 };
-
-        // Bisect until we have the desired number of clusters
-        while (currentNumClusters < _options.NumClusters)
-        {
-            // Select cluster to bisect
-            int clusterToSplit = SelectClusterToBisect(clusterInfos);
-
-            if (clusterToSplit < 0 || clusterInfos[clusterToSplit].Indices.Count < _options.MinClusterSizeForBisection)
-            {
-                // No cluster can be split further
-                break;
-            }
-
-            // Get the points in this cluster
-            var indices = clusterInfos[clusterToSplit].Indices;
-            var subData = ExtractSubMatrix(x, indices);
-
-            // Bisect the cluster
-            var (leftIndices, rightIndices, leftCenter, rightCenter) = BisectCluster(subData);
-
-            if (leftIndices.Count == 0 || rightIndices.Count == 0)
-            {
-                // Bisection failed, mark cluster as unsplittable
-                clusterInfos[clusterToSplit].CanSplit = false;
+                node.CanSplit = false;
                 continue;
             }
 
-            // Map back to original indices
-            var originalLeftIndices = leftIndices.Select(i => indices[i]).ToList();
-            var originalRightIndices = rightIndices.Select(i => indices[i]).ToList();
-
-            // Update cluster assignments
-            int leftClusterId = clusterInfos[clusterToSplit].ClusterId;
-            int rightClusterId = nextClusterId++;
-
-            foreach (int idx in originalLeftIndices)
-            {
-                clusterAssignments[idx] = leftClusterId;
-            }
-            foreach (int idx in originalRightIndices)
-            {
-                clusterAssignments[idx] = rightClusterId;
-            }
-
-            // Update cluster info
-            clusterInfos[clusterToSplit] = CreateClusterInfo(x, clusterAssignments, leftClusterId, originalLeftIndices);
-            clusterInfos[clusterToSplit].Center = leftCenter;
-
-            clusterInfos.Add(CreateClusterInfo(x, clusterAssignments, rightClusterId, originalRightIndices));
-            clusterInfos[clusterInfos.Count - 1].Center = rightCenter;
-
-            // The split node gets two leaves holding the 2-means centers the bisection assigned by
-            int splitNode = leafOf[leftClusterId];
-            treeChildren[splitNode] = (treeChildren.Count, treeChildren.Count + 1);
-            leafOf[leftClusterId] = treeChildren.Count;
-            treeChildren.Add((-1, -1));
-            treeCenters.Add(leftCenter);
-            leafOf[rightClusterId] = treeChildren.Count;
-            treeChildren.Add((-1, -1));
-            treeCenters.Add(rightCenter);
-
-            // Record hierarchy
-            if (_options.BuildHierarchy && _hierarchy is not null)
-            {
-                _hierarchy.Add(new BisectionNode
-                {
-                    ClusterId = rightClusterId,
-                    ParentId = leftClusterId,
-                    Size = originalRightIndices.Count,
-                    Inertia = InertiaValue(clusterInfos[clusterInfos.Count - 1].Inertia)
-                });
-            }
-
-            currentNumClusters++;
+            node.Left = nodes.Count;
+            nodes.Add(CreateNode(x, weights, leaves[place], halves.Left, halves.LeftCenter));
+            node.Right = nodes.Count;
+            nodes.Add(CreateNode(x, weights, leaves[place], halves.Right, halves.RightCenter));
+            leaves[place] = node.Left;
+            leaves.Insert(place + 1, node.Right);
         }
 
-        // Renumber clusters to be 0, 1, 2, ... k-1 (in order of first appearance)
-        var clusterMapping = new Dictionary<int, int>();
-        var finalLabels = new int[n];
-        for (int i = 0; i < n; i++)
+        // Clusters are numbered from left to right, as in scikit-learn.
+        var labels = new int[n];
+        for (int label = 0; label < leaves.Count; label++)
         {
-            if (!clusterMapping.TryGetValue(clusterAssignments[i], out int mapped))
-            {
-                mapped = clusterMapping.Count;
-                clusterMapping[clusterAssignments[i]] = mapped;
-            }
-
-            finalLabels[i] = mapped;
+            nodes[leaves[label]].Label = label;
+            foreach (int row in nodes[leaves[label]].Rows) labels[row] = label;
         }
 
-        Labels = ClusteringTensorOps.FromIntArray<T>(finalLabels);
-
-        // Build final cluster centers (every renumbered cluster has members)
-        NumClusters = clusterMapping.Count;
-        ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
-
-        // Compute final inertia
-        Inertia = ComputeInertia(x, Labels, ClusterCenters);
-
-        // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
-
-        // Each leaf of the tree carries the final label of its rows
-        var finalIds = ClusteringTensorOps.ToIntArray(Labels);
-        var leafLabels = Enumerable.Repeat(-1, treeChildren.Count).ToArray();
-        for (int i = 0; i < n; i++)
+        NumClusters = leaves.Count;
+        Labels = ClusteringTensorOps.FromIntArray<T>(labels);
+        ClusterCenters = Matrix<T>.FromRows(leaves.Select(leaf => (IEnumerable<T>)nodes[leaf].Center).ToArray());
+        Inertia = NumOps.FromDouble(leaves.Sum(leaf => nodes[leaf].Inertia));
+        _treeLeft = nodes.Select(node => node.Left).ToArray();
+        _treeRight = nodes.Select(node => node.Right).ToArray();
+        _treeCenters = Matrix<T>.FromRows(nodes.Select(node => (IEnumerable<T>)node.Center).ToArray());
+        _treeLeafLabels = nodes.Select(node => node.Label).ToArray();
+        _hierarchy = !_options.BuildHierarchy ? null : nodes.Select((node, index) => new BisectionNode
         {
-            leafLabels[leafOf[clusterAssignments[i]]] = finalIds[i];
-        }
-
-        _treeLeft = treeChildren.Select(c => c.Left).ToArray();
-        _treeRight = treeChildren.Select(c => c.Right).ToArray();
-        _treeCenters = Matrix<T>.FromRows(treeCenters.Select(c => (IEnumerable<T>)c).ToArray());
-        _treeLeafLabels = leafLabels;
+            ClusterId = index,
+            ParentId = node.Parent,
+            Size = node.Rows.Length,
+            Inertia = node.Inertia,
+            Label = node.Label < 0 ? null : node.Label
+        }).ToList();
 
         IsTrained = true;
+    }
+
+    private void ValidateFit(int n, int d)
+    {
+        if (n == 0 || d == 0) throw new ArgumentException("Bisecting k-means needs at least one row and one column.");
+        if (_options.NumClusters < 1 || _options.NumClusters > n)
+        {
+            throw new ArgumentException(
+                $"NumClusters must be between 1 and the number of rows ({n}), not {_options.NumClusters}.");
+        }
+
+        if (_options.MinClusterSizeForBisection < 2)
+        {
+            throw new ArgumentException(
+                $"MinClusterSizeForBisection must be at least 2, not {_options.MinClusterSizeForBisection}.");
+        }
+
+        if (_options.InitMethod == KMeansInitMethod.Custom)
+        {
+            throw new ArgumentException("Bisecting k-means has no fixed centers to start from. Set InitMethod to Random or KMeansPlusPlus.");
+        }
+
+        if (_options.NumInitializations is < 1)
+        {
+            throw new ArgumentException($"NumInitializations must be at least 1, not {_options.NumInitializations}.");
+        }
+    }
+
+    // The first leaf with the highest score, or -1 if none can be split.
+    private int PlaceToSplit(List<Node> nodes, List<int> leaves)
+    {
+        int best = -1;
+        for (int place = 0; place < leaves.Count; place++)
+        {
+            var node = nodes[leaves[place]];
+            if (node.CanSplit && (best < 0 || Score(node) > Score(nodes[leaves[best]]))) best = place;
+        }
+
+        return best;
+    }
+
+    private double Score(Node node) => _options.ClusterSelection switch
+    {
+        BisectionClusterSelection.Largest => node.Rows.Length,
+        BisectionClusterSelection.HighestInertia => node.Inertia,
+        BisectionClusterSelection.LargestDiameter => node.Radius,
+        _ => throw new ArgumentOutOfRangeException(nameof(node), _options.ClusterSelection, "Unknown cluster selection.")
+    };
+
+    private Node CreateNode(Matrix<T> x, double[]? weights, int parent, int[] rows, Vector<T> center)
+    {
+        var distances = HostDoubles.Of(
+            ClusteringTensorOps.DistancesToPoint(Metric, ClusteringTensorOps.SelectRows(x, rows), center));
+        double inertia = 0;
+        for (int i = 0; i < rows.Length; i++) inertia += (weights?[rows[i]] ?? 1) * distances[i] * distances[i];
+        return new Node(parent, rows, center, inertia, distances.Max(), rows.Length >= _options.MinClusterSizeForBisection
+            && (weights is null || rows.Count(row => weights[row] > 0) >= 2));
+    }
+
+    // Two-means on the rows of one cluster, or null if it puts all of them on one side.
+    private (int[] Left, int[] Right, Vector<T> LeftCenter, Vector<T> RightCenter)? Bisect(
+        Matrix<T> x, double[]? weights, int[] rows, int seed)
+    {
+        var members = ClusteringTensorOps.SelectRows(x, rows);
+        var split = new KMeans<T>(new KMeansOptions<T>
+        {
+            NumClusters = 2,
+            InitMethod = _options.InitMethod,
+            NumInitializations = _options.NumInitializations ?? 1,
+            InitialCenters = StartCenters?.Invoke(members),
+            MaxIterations = _options.MaxIterations,
+            Tolerance = _options.Tolerance,
+            ToleranceIsAbsolute = true,
+            DistanceMetric = Metric,
+            FeatureImportanceSampleSize = 1,
+            Seed = seed
+        });
+        var none = new Vector<T>(rows.Length);
+        if (weights is null) split.Train(members, none);
+        else split.Train(members, none, HostDoubles.ToVector<T>(rows.Select(row => weights[row]).ToArray()));
+
+        if (split.Labels is not { } labels || split.ClusterCenters is not { } centers)
+        {
+            throw new InvalidOperationException("The bisection gave no labels.");
+        }
+
+        var sides = ClusteringTensorOps.ToIntArray(labels);
+        var left = rows.Where((_, i) => sides[i] == 0).ToArray();
+        var right = rows.Where((_, i) => sides[i] == 1).ToArray();
+        return left.Length == 0 || right.Length == 0 ? null : (left, right, centers.GetRow(0), centers.GetRow(1));
     }
 
     /// <summary>
@@ -295,7 +277,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         var centers = _treeCenters ?? throw new InvalidOperationException("The model has no bisection tree.");
 
         // Distance of every row to every node's center, once; the walk then only compares entries
-        var distances = Tensor<T>.FromMatrix(_distanceMetric.ComputePairwise(x, centers)).Cast<double>().ToArray();
+        var distances = Tensor<T>.FromMatrix(Metric.ComputePairwise(x, centers)).Cast<double>().ToArray();
         int nodes = centers.Rows;
         var assigned = new int[x.Rows];
         for (int i = 0; i < assigned.Length; i++)
@@ -312,9 +294,6 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         return assigned;
     }
 
-    /// <summary>Inertia as the double stored on hierarchy nodes (0 when unknown).</summary>
-    private double InertiaValue(T? inertia) => inertia is T value ? NumOps.ToDouble(value) : 0;
-
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
@@ -329,209 +308,15 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
 
         if (_treeLeft is null)
         {
-            // Every training row is its own cluster (NumClusters >= rows): no bisection was made
+            // Saved by an earlier release, which made no tree for as many clusters as rows
             var centers = ClusterCenters.Rows == NumClusters
                 ? ClusterCenters
                 : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-            return PredictKeepingTrainingLabels(x, _distanceMetric, centers);
+            return PredictKeepingTrainingLabels(x, Metric, centers);
         }
 
         // Training rows keep their labels; any other row walks the bisection tree
         return PredictKeepingTrainingLabels(x, WalkBisectionTree);
-    }
-
-    private int SelectClusterToBisect(List<ClusterInfo> clusterInfos)
-    {
-        int bestIdx = -1;
-        T bestScore = NumOps.Negate(NumOps.MaxValue);
-
-        for (int i = 0; i < clusterInfos.Count; i++)
-        {
-            var info = clusterInfos[i];
-            if (!info.CanSplit || info.Indices.Count < _options.MinClusterSizeForBisection)
-            {
-                continue;
-            }
-
-            T score = SelectionScore(info);
-            if (IsHigher(score, bestScore))
-            {
-                bestScore = score;
-                bestIdx = i;
-            }
-        }
-
-        return bestIdx;
-    }
-
-    /// <summary>The bisection priority of a cluster under the configured selection rule.</summary>
-    private T SelectionScore(ClusterInfo info) => _options.ClusterSelection switch
-    {
-        BisectionClusterSelection.Largest => NumOps.FromDouble(info.Indices.Count),
-        BisectionClusterSelection.HighestInertia => info.Inertia ?? NumOps.Zero,
-        BisectionClusterSelection.LargestDiameter => info.Diameter,
-        _ => NumOps.FromDouble(info.Indices.Count)
-    };
-
-    /// <summary>Scalar comparison of two scores.</summary>
-    private bool IsHigher(T candidate, T reference) => NumOps.GreaterThan(candidate, reference);
-
-    private (List<int> LeftIndices, List<int> RightIndices, Vector<T> LeftCenter, Vector<T> RightCenter)
-    BisectCluster(Matrix<T> subData)
-    {
-        if (subData.Rows < 2)
-        {
-            return (new List<int>(), new List<int>(), new Vector<T>(subData.Columns), new Vector<T>(subData.Columns));
-        }
-
-        int n = subData.Rows;
-        int d = subData.Columns;
-
-        List<int> bestLeftIndices = new List<int>();
-        List<int> bestRightIndices = new List<int>();
-        Vector<T> bestLeftCenter = new Vector<T>(d);
-        Vector<T> bestRightCenter = new Vector<T>(d);
-        T bestInertia = NumOps.MaxValue;
-
-        // Try multiple bisection attempts
-        for (int trial = 0; trial < _options.NumBisectionTrials; trial++)
-        {
-            // Initialize two centers randomly
-            int idx1 = _random.Next(n);
-            int idx2;
-            do
-            {
-                idx2 = _random.Next(n);
-            } while (idx2 == idx1 && n > 1);
-
-            // Run K-Means with k=2
-            var (leftIndices, rightIndices, finalCenter1, finalCenter2, inertia) =
-                RunBinaryKMeans(subData, subData.GetRow(idx1), subData.GetRow(idx2));
-
-            if (IsLower(inertia, bestInertia) && leftIndices.Count > 0 && rightIndices.Count > 0)
-            {
-                bestInertia = inertia;
-                bestLeftIndices = leftIndices;
-                bestRightIndices = rightIndices;
-                bestLeftCenter = finalCenter1;
-                bestRightCenter = finalCenter2;
-            }
-        }
-
-        return (bestLeftIndices, bestRightIndices, bestLeftCenter, bestRightCenter);
-    }
-
-    /// <summary>Scalar comparison of two inertias.</summary>
-    private bool IsLower(T candidate, T reference) => NumOps.LessThan(candidate, reference);
-
-    private (List<int> LeftIndices, List<int> RightIndices, Vector<T> Center1, Vector<T> Center2, T Inertia)
-    RunBinaryKMeans(Matrix<T> data, Vector<T> center1, Vector<T> center2)
-    {
-        int n = data.Rows;
-
-        var centers = Matrix<T>.FromRows(new IEnumerable<T>[] { center1, center2 });
-        var assignments = new int[n];
-        var prevAssignments = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            prevAssignments[i] = -1;
-        }
-
-        for (int iter = 0; iter < _options.MaxIterations; iter++)
-        {
-            // Assignment step (ties go to the first center)
-            assignments = ClusteringTensorOps.NearestCenters(_distanceMetric, data, centers);
-            bool changed = false;
-            for (int i = 0; i < n; i++)
-            {
-                if (assignments[i] != prevAssignments[i])
-                {
-                    changed = true;
-                    break;
-                }
-            }
-
-            if (!changed)
-            {
-                break;
-            }
-
-            Array.Copy(assignments, prevAssignments, n);
-
-            // Update step (an empty side keeps its center)
-            var means = ClusteringTensorOps.ClusterMeans(data, ClusteringTensorOps.FromIntArray<T>(assignments), 2, out var counts);
-            centers = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
-        }
-
-        // Build result lists
-        var leftIndices = new List<int>();
-        var rightIndices = new List<int>();
-        for (int i = 0; i < n; i++)
-        {
-            if (assignments[i] == 0)
-            {
-                leftIndices.Add(i);
-            }
-            else
-            {
-                rightIndices.Add(i);
-            }
-        }
-
-        var distances = ClusteringTensorOps.AssignedDistances(
-            _distanceMetric, data, ClusteringTensorOps.FromIntArray<T>(assignments), centers);
-        T totalInertia = Engine.DotProduct(distances, distances);
-
-        return (leftIndices, rightIndices, centers.GetRow(0), centers.GetRow(1), totalInertia);
-    }
-
-    private ClusterInfo CreateClusterInfo(Matrix<T> x, int[] assignments, int clusterId, List<int> indices)
-    {
-        int d = x.Columns;
-        var center = new Vector<T>(d);
-
-        // Compute inertia and diameter
-        T inertia = NumOps.Zero;
-        T diameter = NumOps.Zero;
-
-        if (indices.Count > 0)
-        {
-            var members = ExtractSubMatrix(x, indices);
-            center = ClusteringTensorOps.ColumnMeans(members);
-            var distances = ClusteringTensorOps.DistancesToPoint(_distanceMetric, members, center);
-            inertia = Engine.DotProduct(distances, distances);
-
-            // Approximate diameter using center + max distance from center * 2
-            if (indices.Count > 1)
-            {
-                diameter = NumOps.Multiply(ClusteringTensorOps.MaxOrZero(distances), NumOps.FromDouble(2.0));
-            }
-        }
-
-        return new ClusterInfo
-        {
-            ClusterId = clusterId,
-            Indices = indices,
-            Center = center,
-            Inertia = inertia,
-            Diameter = diameter,
-            CanSplit = indices.Count >= _options.MinClusterSizeForBisection
-        };
-    }
-
-    private Matrix<T> ExtractSubMatrix(Matrix<T> x, List<int> indices)
-    {
-        return indices.Count == 0
-            ? new Matrix<T>(0, x.Columns)
-            : ClusteringTensorOps.SelectRows(x, indices.ToArray());
-    }
-
-    private void ValidateInputData(Matrix<T> x)
-    {
-        if (x.Rows == 0 || x.Columns == 0)
-        {
-            throw new ArgumentException("Input data cannot be empty.");
-        }
     }
 
     private void ValidatePredictInput(Matrix<T> x)
@@ -542,14 +327,36 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         }
     }
 
-    private class ClusterInfo
+    private sealed class Node
     {
-        public int ClusterId { get; set; }
-        public List<int> Indices { get; set; } = new List<int>();
-        public Vector<T>? Center { get; set; }
-        public T? Inertia { get; set; }
-        public T Diameter { get; set; } = MathHelper.GetNumericOperations<T>().Zero;
-        public bool CanSplit { get; set; } = true;
+        public Node(int parent, int[] rows, Vector<T> center, double inertia, double radius, bool canSplit)
+        {
+            Parent = parent;
+            Rows = rows;
+            Center = center;
+            Inertia = inertia;
+            Radius = radius;
+            CanSplit = canSplit;
+        }
+
+        public int Parent { get; }
+
+        public int[] Rows { get; }
+
+        public Vector<T> Center { get; }
+
+        public double Inertia { get; }
+
+        /// <summary>The largest distance of a row to the center.</summary>
+        public double Radius { get; }
+
+        public bool CanSplit { get; set; }
+
+        public int Left { get; set; } = -1;
+
+        public int Right { get; set; } = -1;
+
+        public int Label { get; set; } = -1;
     }
 }
 
@@ -559,12 +366,12 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
 public class BisectionNode
 {
     /// <summary>
-    /// The cluster ID of this node.
+    /// The number of this node in the hierarchy; 0 is the root.
     /// </summary>
     public int ClusterId { get; set; }
 
     /// <summary>
-    /// The parent cluster ID (-1 for root).
+    /// The number of the parent node (-1 for the root).
     /// </summary>
     public int ParentId { get; set; }
 
@@ -577,4 +384,9 @@ public class BisectionNode
     /// Inertia (sum of squared distances to center) of this cluster.
     /// </summary>
     public double Inertia { get; set; }
+
+    /// <summary>
+    /// The label of this cluster if it was not split further, otherwise null.
+    /// </summary>
+    public int? Label { get; set; }
 }

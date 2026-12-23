@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -12,7 +14,7 @@ namespace AiDotNet.Clustering.Options;
 /// </para>
 /// <para><b>For Beginners:</b> Bisecting K-Means works by:
 /// 1. Starting with all data in one big cluster
-/// 2. Splitting the largest cluster into two using K-Means
+/// 2. Splitting the most spread out cluster into two using K-Means
 /// 3. Repeating step 2 until you have k clusters
 ///
 /// Advantages over regular K-Means:
@@ -21,33 +23,30 @@ namespace AiDotNet.Clustering.Options;
 /// - Builds a cluster hierarchy as a side effect
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 300, Source = "scikit-learn 1.10.0, BisectingKMeans: max_iter=300")]
+[PaperDefault(nameof(Tolerance), 1e-4, Source = "scikit-learn 1.10.0, BisectingKMeans: tol=1e-4")]
 public class BisectingKMeansOptions<T> : IterativeClusteringOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of clusters to find.
     /// </summary>
     /// <value>The number of clusters. Must be positive. Default is 8.</value>
+    [PaperDefault(8, Source = "scikit-learn 1.10.0, BisectingKMeans: n_clusters=8")]
     public int NumClusters { get; set; } = 8;
 
     /// <summary>
-    /// Gets or sets the number of bisection trials at each split.
+    /// Gets or sets how the two starting centers of each bisection are chosen.
     /// </summary>
-    /// <value>
-    /// Number of times to try bisecting a cluster, keeping the best result.
-    /// Higher values give better quality but are slower. Default is 5.
-    /// </value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When splitting a cluster, we try multiple times
-    /// and keep the best split. This helps avoid bad splits caused by random initialization.
-    /// </para>
-    /// </remarks>
-    public int NumBisectionTrials { get; set; } = 5;
+    /// <value>Default is Random. To try several starts per bisection and keep the best, set NumInitializations.</value>
+    [PaperDefault(KMeansInitMethod.Random, Source = "scikit-learn 1.10.0, BisectingKMeans: init='random'")]
+    public KMeansInitMethod InitMethod { get; set; } = KMeansInitMethod.Random;
 
     /// <summary>
     /// Gets or sets the cluster selection method for bisection.
     /// </summary>
-    /// <value>The selection method. Default is Largest.</value>
-    public BisectionClusterSelection ClusterSelection { get; set; } = BisectionClusterSelection.Largest;
+    /// <value>The selection method. Default is HighestInertia.</value>
+    [PaperDefault(BisectionClusterSelection.HighestInertia, Source = "scikit-learn 1.10.0, BisectingKMeans: bisecting_strategy='biggest_inertia'")]
+    public BisectionClusterSelection ClusterSelection { get; set; } = BisectionClusterSelection.HighestInertia;
 
     /// <summary>
     /// Gets or sets the minimum cluster size that can be bisected.
@@ -80,7 +79,7 @@ public enum BisectionClusterSelection
     HighestInertia,
 
     /// <summary>
-    /// Bisect the cluster with the largest diameter (max pairwise distance).
+    /// Bisect the cluster whose farthest row is farthest from its center.
     /// This tends to split the most spread out clusters.
     /// </summary>
     LargestDiameter
