@@ -33,5 +33,9 @@ public abstract class ModelOptions
     /// This is useful when you want consistent results or when debugging. If left as null (the default),
     /// the algorithm will make truly random decisions each time it runs.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("WebRTC's detector starts from published Gaussians and draws nothing at random. "
+        + "WebRTCVadPaperTests.Decisions_AreThoseOfTheOriginalCode checks it.", ModelType = typeof(AiDotNet.Audio.VoiceActivity.WebRTCVad<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("A tempogram starts from the published equations and draws nothing at random. "
+        + "TempogramPaperTests.Tempogram_MatchesTheEquationsAndTheirGradients checks it.", ModelType = typeof(AiDotNet.Audio.MusicAnalysis.Tempogram<>))]
     public int? Seed { get; set; }
 }
