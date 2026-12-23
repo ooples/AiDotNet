@@ -6,9 +6,14 @@ namespace AiDotNet.Helpers;
 /// <remarks>This changes the text of that error only, not how a type is found or created.</remarks>
 internal static class RemovedModels
 {
+    // The last release on NuGet that has every class below.
+    private const string LastVersionWithThem = "0.236.1";
+
     // The class name without namespace or type parameters, and what replaces it.
     private static readonly Dictionary<string, string> Replacements = new(StringComparer.Ordinal)
     {
+        ["DLinearModel"] = "DLinear<T> (with AsTimeSeriesModel() for tables)",
+        ["NLinearModel"] = "NLinear<T> (with AsTimeSeriesModel() for tables)",
         ["ClaudeVision"] = "AnthropicChatClient<T>",
         ["GeminiVision"] = "GeminiChatClient<T>",
         ["GrokVision"] = "OpenAIChatClient<T> with xAI's endpoint",
@@ -24,7 +29,8 @@ internal static class RemovedModels
         name = name.Substring(name.LastIndexOf('.') + 1);
         return Replacements.TryGetValue(name, out string? replacement)
             ? $"{name} was removed from AiDotNet, and its saved files cannot be loaded or converted. " +
-              $"Use {replacement} instead; a model you trained has to be trained again."
+              $"Use {replacement} instead; a model you trained has to be trained again. " +
+              $"AiDotNet {LastVersionWithThem} is the last release that can still load the file, for example to get its forecasts out."
             : null;
     }
 }

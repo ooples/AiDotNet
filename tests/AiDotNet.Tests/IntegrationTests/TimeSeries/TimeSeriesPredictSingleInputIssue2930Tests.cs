@@ -173,36 +173,4 @@ public class TimeSeriesPredictSingleInputIssue2930Tests
         Vector<double> viaForecast = tbats.Forecast(y, 3);
         for (int h = 0; h < 3; h++) Assert.Equal(viaForecast[h], viaPredict[h], 9);
     }
-
-    [Theory]
-    [InlineData("DLinear")]
-    [InlineData("NLinear")]
-    [Trait("category", "integration")]
-    public void WindowPredict_IsGuarded_LikePredictSingle(string name)
-    {
-        var x = new Matrix<double>(60, 1);
-        var y = new Vector<double>(60);
-        for (int t = 0; t < 60; t++)
-        {
-            x[t, 0] = t;
-            y[t] = 10.0;
-        }
-
-        TimeSeriesModelBase<double> model = name == "DLinear"
-            ? new DLinearModel<double>(new DLinearOptions<double>
-            {
-                LookbackWindow = 8, Epochs = 5, Seed = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None, MaxPredictionAbsValue = 1,
-            })
-            : new NLinearModel<double>(new NLinearOptions<double>
-            {
-                LookbackWindow = 8, Epochs = 5, Seed = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.None, MaxPredictionAbsValue = 1,
-            });
-        model.Train(x, y);
-
-        Vector<double> window = y.GetSubVector(52, 8);
-        // Both paths apply the configured guard (|prediction| <= 1) the same way.
-        Assert.Equal(model.Forecast(window, 1)[0], model.PredictSingle(window), 9);
-        Assert.Equal(model.Predict(window, 1)[0], model.PredictSingle(window), 9);
-        Assert.InRange(model.PredictSingle(window), -1.0, 1.0);
-    }
 }

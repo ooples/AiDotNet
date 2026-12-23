@@ -574,12 +574,24 @@ public class JoinedParameterStepTests
     public async Task Builder_TrainsModelsWithTheirOwnOptimizerThroughTheTapeStep(string name)
     {
         var (x, y) = LinearData(60, name == "nlinear" ? 1 : 3);
-        var optimizers = new List<AdamOptimizer<double, Matrix<double>, Vector<double>>>();
+        var steps = new List<Func<int>>();
         AdamOptimizer<double, Matrix<double>, Vector<double>> NewOptimizer()
         {
             var optimizer = Adam(0.01);
-            optimizers.Add(optimizer);
+            steps.Add(() => optimizer.TapeStepCount);
             return optimizer;
+        }
+
+        IFullModel<double, Matrix<double>, Vector<double>> NLinearTable()
+        {
+            var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01, MaxIterations = 5,
+            });
+            steps.Add(() => optimizer.TapeStepCount);
+            return new AiDotNet.Finance.Forecasting.Neural.NLinear<double>(
+                new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
+                new NLinearOptions<double> { LookbackWindow = 8, ForecastHorizon = 1, Epochs = 5, Seed = 1 }, optimizer).AsTimeSeriesModel();
         }
 
         IFullModel<double, Matrix<double>, Vector<double>> model = name switch
@@ -596,7 +608,7 @@ public class JoinedParameterStepTests
                 MaxEpochs = 5,
                 Optimizer = NewOptimizer(),
             }),
-            _ => new NLinearModel<double>(new NLinearOptions<double> { LookbackWindow = 8, Epochs = 5, Seed = 1 }, NewOptimizer()),
+            _ => NLinearTable(),
         };
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
@@ -604,7 +616,7 @@ public class JoinedParameterStepTests
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
             .BuildAsync();
 
-        Assert.Contains(optimizers, optimizer => optimizer.TapeStepCount > 0);
+        Assert.Contains(steps, count => count() > 0);
         Assert.All(result.Predict(x).ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
     }
 

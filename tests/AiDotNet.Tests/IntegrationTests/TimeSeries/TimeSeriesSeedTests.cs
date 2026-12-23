@@ -74,37 +74,6 @@ public class TimeSeriesSeedTests
         Assert.True(Same(initial, InitialParameters(model, first.UsedSeed)), $"{model} cannot replay its own seed");
     }
 
-    /// <summary>DLinear and NLinear start from the 1/L averaging weights by design; the seed drives their training
-    /// shuffle, so it shows up in the TRAINED weights.</summary>
-    [Theory]
-    [InlineData("DLinear")]
-    [InlineData("NLinear")]
-    public void LinearModels_SeedChangesTheTrainedWeights(string model)
-    {
-        Vector<double> Trained(int seed)
-        {
-            const int n = 80;
-            var x = new Matrix<double>(n, 1);
-            var y = new Vector<double>(n);
-            for (int i = 0; i < n; i++)
-            {
-                x[i, 0] = i;
-                y[i] = Math.Sin(i * 0.3) + 0.01 * i;
-            }
-
-            var m = model == "DLinear"
-                ? (TimeSeriesModelBase<double>)new DLinearModel<double>(new DLinearOptions<double>
-                    { LookbackWindow = 8, ForecastHorizon = 2, Epochs = 2, BatchSize = 4, Seed = seed })
-                : new NLinearModel<double>(new NLinearOptions<double>
-                    { LookbackWindow = 8, ForecastHorizon = 2, Epochs = 2, BatchSize = 4, Seed = seed });
-            m.Train(x, y);
-            return m.GetParameters();
-        }
-
-        Assert.True(Same(Trained(3), Trained(3)), $"{model} training is not reproducible under one seed");
-        Assert.False(Same(Trained(3), Trained(4)), $"{model} training ignores Options.Seed");
-    }
-
     [Fact]
     public void NBeatsBlocks_DoNotShareInitialWeights()
     {

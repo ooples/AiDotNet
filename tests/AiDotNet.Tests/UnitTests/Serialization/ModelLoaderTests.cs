@@ -298,12 +298,15 @@ public class ModelLoaderTests
     [InlineData("ClaudeVision`1", "AnthropicChatClient")]
     [InlineData("AiDotNet.VisionLanguage.Proprietary.GeminiVision`1[[System.Double]]", "GeminiChatClient")]
     [InlineData("GrokVision", "OpenAIChatClient")]
+    [InlineData("DLinearModel`1", "DLinear<T> (with AsTimeSeriesModel()")]
+    [InlineData("AiDotNet.TimeSeries.NLinearModel`1[[System.Double]]", "NLinear<T> (with AsTimeSeriesModel()")]
     public void ARemovedModel_IsNamedWithItsReplacement(string savedName, string replacement)
     {
         string? advice = RemovedModels.Advice(savedName);
 
         Assert.Contains(replacement, advice);
         Assert.Contains("trained again", advice);
+        Assert.Contains("AiDotNet 0.236.1 is the last release that can still load the file", advice);
     }
 
     [Theory]

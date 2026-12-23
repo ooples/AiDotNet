@@ -374,44 +374,12 @@ public class TimeSeriesHalfPrecisionTests
             }
         }
 
-        var model = new NLinearModel<Half>(new NLinearOptions<Half> { LookbackWindow = 4, Epochs = 1, BatchSize = 32 });
+        var model = NLinearTable(new NLinearOptions<Half> { LookbackWindow = 4, ForecastHorizon = 1, Epochs = 1, BatchSize = 32, Seed = 1 });
         model.Train(x, y);
 
-        double prediction = (double)model.PredictSingle(new Vector<Half>(new[] { (Half)1000, (Half)1000, (Half)1000, (Half)1000 }));
+        double prediction = (double)model.Forecast(new Vector<Half>(new[] { (Half)1000, (Half)1000, (Half)1000, (Half)1000 }), 1)[0];
 
         Assert.InRange(prediction, 990.0, 1010.0);
-    }
-
-    [Fact]
-    public void DLinear_Half_TrainsInDoubleWithoutOverflow()
-    {
-        // Windows of 500 with targets of 600: one batch gradient is 32 * 500 * 100 = 1.6e6, past
-        // Half's 65504, and the step 1e-7 / 32 rounds to 0 in Half, so training in T made every weight
-        // NaN and the forecast fell back to 0. In double the forecast moves from 500 toward 600.
-        const int rows = 300;
-        var x = new Matrix<Half>(rows, 4);
-        var y = new Vector<Half>(rows);
-        for (int i = 0; i < rows; i++)
-        {
-            y[i] = (Half)600;
-            for (int j = 0; j < 4; j++)
-            {
-                x[i, j] = (Half)500;
-            }
-        }
-
-        var model = new DLinearModel<Half>(new DLinearOptions<Half>
-        {
-            LookbackWindow = 4,
-            MovingAverageKernel = 3,
-            LearningRate = 1e-7,
-            Epochs = 1,
-        });
-        model.Train(x, y);
-
-        double prediction = (double)model.PredictSingle(new Vector<Half>(new[] { (Half)500, (Half)500, (Half)500, (Half)500 }));
-
-        Assert.InRange(prediction, 501.0, 601.0);
     }
 
     [Fact]
@@ -431,129 +399,62 @@ public class TimeSeriesHalfPrecisionTests
         }
     }
 
+    /// <summary>NLinear on a table.</summary>
+    private static IQuantileTimeSeriesModel<T> NLinearTable<T>(NLinearOptions<T> options, double? constantRate = null)
+        => new AiDotNet.Finance.Forecasting.Neural.NLinear<T>(
+            new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>(
+                AiDotNet.Enums.InputType.OneDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
+            options,
+            constantRate is double rate
+                ? new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = rate, MaxIterations = options.Epochs, BatchSize = options.BatchSize, UseAdaptiveLearningRate = false,
+                })
+                : null).AsTimeSeriesModel();
+
     [Fact]
     public void NLinear_Half_SubnormalScalerPreservedAcrossPredictSerializeAndClone()
     {
-        // Targets repeat [0, 0, 0, Half.Epsilon], whose population std is sqrt(3)/4 * 2^-24 ≈ 2.5809568e-8.
-        // Stored in Half, that std rounds to 0; a fallback divisor of 1.0 inflated the O(1) normalized bias
-        // into an O(1) prediction (~2.08) instead of Half.Epsilon (~5.96e-8).
-        const int blocks = 32;
-        const int rows = blocks * 4;
-        Half epsHalf = Half.Epsilon;
-        double epsDouble = (double)epsHalf;
-
-        var xHalf = new Matrix<Half>(rows, 4);
-        var yHalf = new Vector<Half>(rows);
-        var xFloat = new Matrix<float>(rows, 4);
-        var yFloat = new Vector<float>(rows);
-        var xDouble = new Matrix<double>(rows, 4);
-        var yDouble = new Vector<double>(rows);
-
-        for (int b = 0; b < blocks; b++)
+        // The series repeats [0, 0, 0, Half.Epsilon], whose standard deviation sqrt(3)/4 * 2^-24 (about 2.58e-8) is 0 in Half. With
+        // statistics kept in Half the series could not be scaled at all; in double NLinear learns the pulse exactly.
+        const int rows = 128;
+        double epsilon = (double)Half.Epsilon;
+        NLinearOptions<T> Options<T>() => new()
         {
-            for (int k = 0; k < 3; k++)
+            LookbackWindow = 4, ForecastHorizon = 1, Epochs = 80, BatchSize = 16, LearningRate = 0.05, Seed = 42,
+        };
+        double[][] Forecasts<T>(IQuantileTimeSeriesModel<T> model, Func<double, T> value)
+        {
+            var ops = AiDotNet.Helpers.MathHelper.GetNumericOperations<T>();
+            double Single(IQuantileTimeSeriesModel<T> m, double first)
+                => ops.ToDouble(m.Forecast(new Vector<T>(new[] { value(first), value(0), value(0), value(epsilon - first) }), 1)[0]);
+            var restored = NLinearTable(Options<T>());
+            restored.Deserialize(model.Serialize());
+            var copies = new[] { model, restored, (IQuantileTimeSeriesModel<T>)model.Clone(), (IQuantileTimeSeriesModel<T>)model.DeepCopy() };
+            // After a pulse comes 0; three steps after a pulse, the next one.
+            return copies.Select(m => new[] { Single(m, 0), Single(m, epsilon) }).ToArray();
+        }
+
+        IQuantileTimeSeriesModel<T> Trained<T>(Func<double, T> value)
+        {
+            var times = new Matrix<T>(rows, 1);
+            var series = new Vector<T>(rows);
+            for (int t = 0; t < rows; t++)
             {
-                int r = b * 4 + k;
-                xHalf[r, 3] = epsHalf;
-                xFloat[r, 3] = (float)epsDouble;
-                xDouble[r, 3] = epsDouble;
-                yHalf[r] = (Half)0;
-                yFloat[r] = 0.0f;
-                yDouble[r] = 0.0;
+                times[t, 0] = value(t);
+                series[t] = value(t % 4 == 3 ? epsilon : 0);
             }
 
-            int r3 = b * 4 + 3;
-            yHalf[r3] = epsHalf;
-            yFloat[r3] = (float)epsDouble;
-            yDouble[r3] = epsDouble;
+            var model = NLinearTable(Options<T>(), constantRate: 0.05);
+            model.Train(times, series);
+            return model;
         }
 
-        var halfModel = new NLinearModel<Half>(new NLinearOptions<Half>
+        foreach (var forecast in Forecasts(Trained(v => (Half)v), v => (Half)v)) Assert.Equal(new[] { 0.0, epsilon }, forecast);
+        foreach (var forecast in Forecasts(Trained(v => (float)v), v => (float)v))
         {
-            LookbackWindow = 4,
-            Epochs = 80,
-            BatchSize = 16,
-            LearningRate = 0.05,
-            Seed = 42
-        });
-        var floatModel = new NLinearModel<float>(new NLinearOptions<float>
-        {
-            LookbackWindow = 4,
-            Epochs = 80,
-            BatchSize = 16,
-            LearningRate = 0.05,
-            Seed = 42
-        });
-        var doubleModel = new NLinearModel<double>(new NLinearOptions<double>
-        {
-            LookbackWindow = 4,
-            Epochs = 80,
-            BatchSize = 16,
-            LearningRate = 0.05,
-            Seed = 42
-        });
-
-        halfModel.Train(xHalf, yHalf);
-        floatModel.Train(xFloat, yFloat);
-        doubleModel.Train(xDouble, yDouble);
-
-        var zeroWindowHalf = new Vector<Half>(new[] { (Half)0, (Half)0, (Half)0, (Half)0 });
-        var pulseWindowHalf = new Vector<Half>(new[] { (Half)0, (Half)0, (Half)0, epsHalf });
-        var zeroWindowFloat = new Vector<float>(new[] { 0.0f, 0.0f, 0.0f, 0.0f });
-        var pulseWindowFloat = new Vector<float>(new[] { 0.0f, 0.0f, 0.0f, (float)epsDouble });
-        var zeroWindowDouble = new Vector<double>(new[] { 0.0, 0.0, 0.0, 0.0 });
-        var pulseWindowDouble = new Vector<double>(new[] { 0.0, 0.0, 0.0, epsDouble });
-
-        double refZero = doubleModel.PredictSingle(zeroWindowDouble);
-        double refPulse = doubleModel.PredictSingle(pulseWindowDouble);
-        Assert.InRange(refZero, 0.8 * epsDouble, 1.2 * epsDouble);
-        Assert.InRange(Math.Abs(refPulse), 0.0, 0.2 * epsDouble);
-
-        // 1. Half training + PredictSingle preserves subnormal std = 2.58e-8 (returns Half.Epsilon, not ~2.08 or 0).
-        Assert.Equal(epsHalf, halfModel.PredictSingle(zeroWindowHalf));
-        Assert.Equal((Half)0, halfModel.PredictSingle(pulseWindowHalf));
-
-        // 2. Public Half persistence must preserve both parameters and exact double scaler state.
-        // Populate metrics so the shared serializer also exercises its numeric metric values.
-        Assert.NotEmpty(halfModel.EvaluateModel(xHalf, yHalf));
-        var restoredHalf = new NLinearModel<Half>(new NLinearOptions<Half>
-        {
-            LookbackWindow = 4,
-            Epochs = 80,
-            BatchSize = 16,
-            LearningRate = 0.05,
-            Seed = 42
-        });
-        restoredHalf.Deserialize(halfModel.Serialize());
-        var clonedHalf = (NLinearModel<Half>)halfModel.Clone();
-        var deepCopiedHalf = (NLinearModel<Half>)halfModel.DeepCopy();
-        foreach (var candidate in new[] { restoredHalf, clonedHalf, deepCopiedHalf })
-        {
-            Assert.Equal(epsHalf, candidate.PredictSingle(zeroWindowHalf));
-            Assert.Equal((Half)0, candidate.PredictSingle(pulseWindowHalf));
-        }
-
-        // 3. Float persistence also preserves the same std = 2.58e-8.
-        var reloadedFloat = new NLinearModel<float>(new NLinearOptions<float>
-        {
-            LookbackWindow = 4,
-            Epochs = 80,
-            BatchSize = 16,
-            LearningRate = 0.05,
-            Seed = 42
-        });
-        reloadedFloat.Deserialize(floatModel.Serialize());
-
-        var clonedFloat = (NLinearModel<float>)floatModel.Clone();
-        var deepCopiedFloat = (NLinearModel<float>)floatModel.DeepCopy();
-
-        foreach (var candidate in new[] { floatModel, reloadedFloat, clonedFloat, deepCopiedFloat })
-        {
-            double predZero = candidate.PredictSingle(zeroWindowFloat);
-            double predPulse = candidate.PredictSingle(pulseWindowFloat);
-
-            Assert.InRange(predZero, 0.8 * epsDouble, 1.2 * epsDouble);
-            Assert.InRange(Math.Abs(predPulse), 0.0, 0.2 * epsDouble);
+            Assert.InRange(Math.Abs(forecast[0]), 0.0, 0.2 * epsilon);
+            Assert.InRange(forecast[1], 0.8 * epsilon, 1.2 * epsilon);
         }
     }
 

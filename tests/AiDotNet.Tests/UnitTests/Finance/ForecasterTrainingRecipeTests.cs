@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
+using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
@@ -49,6 +50,14 @@ public class ForecasterTrainingRecipeTests
                 SequenceLength = 8, PredictionHorizon = 3, NumFeatures = 2, ModelDimension = 4, NumHeads = 2, FeedForwardDimension = 4,
                 NumLayers = 1, Dropout = 0, LearningRate = Rate, Epochs = Epochs, BatchSize = 4, Seed = 1,
             }),
+            "DLinear" => new DLinear<double>(architecture, new DLinearOptions<double>
+            {
+                LookbackWindow = 8, ForecastHorizon = 3, MovingAverageKernel = 3, LearningRate = Rate, Epochs = Epochs, BatchSize = 4, Seed = 1,
+            }, optimizer),
+            "NLinear" => new NLinear<double>(architecture, new NLinearOptions<double>
+            {
+                LookbackWindow = 8, ForecastHorizon = 3, LearningRate = Rate, Epochs = Epochs, BatchSize = 4, Seed = 1,
+            }, optimizer),
             _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model."),
         };
     }
@@ -74,6 +83,8 @@ public class ForecasterTrainingRecipeTests
     [InlineData("TimesNet")]
     [InlineData("FEDformer")]
     [InlineData("ITransformer")]
+    [InlineData("DLinear")]
+    [InlineData("NLinear")]
     public async Task ByDefault_TheRateHalvesAfterEveryEpoch(string name)
     {
         var model = Model(name);
@@ -89,6 +100,8 @@ public class ForecasterTrainingRecipeTests
     [InlineData("TimesNet")]
     [InlineData("FEDformer")]
     [InlineData("ITransformer")]
+    [InlineData("DLinear")]
+    [InlineData("NLinear")]
     public async Task AnOptimizerSetOnTheBuilder_KeepsItsOwnRate(string name)
     {
         var model = Model(name);
@@ -106,6 +119,8 @@ public class ForecasterTrainingRecipeTests
     [InlineData("TimesNet")]
     [InlineData("FEDformer")]
     [InlineData("ITransformer")]
+    [InlineData("DLinear")]
+    [InlineData("NLinear")]
     public async Task AnOptimizerGivenToTheModel_KeepsItsOwnRate(string name)
     {
         var given = ConstantRate();
@@ -120,6 +135,8 @@ public class ForecasterTrainingRecipeTests
     [InlineData("TimesNet")]
     [InlineData("FEDformer")]
     [InlineData("ITransformer")]
+    [InlineData("DLinear")]
+    [InlineData("NLinear")]
     public async Task AScheduleSetOnTheBuilder_ReplacesTheHalving(string name)
     {
         var model = Model(name);

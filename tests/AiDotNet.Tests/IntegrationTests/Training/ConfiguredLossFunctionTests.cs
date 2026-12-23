@@ -91,13 +91,12 @@ public class ConfiguredLossFunctionTests
     }
 
     /// <summary>
-    /// The three models whose objective is dictated by their architecture must not advertise the
+    /// The models whose objective is dictated by their architecture must not advertise the
     /// capability at all — unsupported is a fact of the type, not a runtime surprise.
     /// </summary>
     [Theory(Timeout = 60000)]
     [InlineData(typeof(DeepARModel<double>))]
     [InlineData(typeof(TemporalFusionTransformer<double>))]
-    [InlineData(typeof(DLinearModel<double>))]
     public async Task IntrinsicLossModels_DoNotClaimToSupportLossInjection(Type modelType)
     {
         Assert.False(

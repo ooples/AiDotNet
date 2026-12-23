@@ -319,7 +319,7 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
             Engine.TensorCopyInPlace(_inputStds, GuardStd(stds).Cast<T>());
         }
 
-        // Non-finite targets are EXCLUDED from the statistics, matching NLinearModel.FitScalers.
+        // Non-finite targets are EXCLUDED from the statistics.
         // Window already clamps non-finite inputs, so _inputMeans and _inputStds were protected;
         // the target path was not. A single NaN label made _targetMean NaN, and while _targetStd
         // rescues _targetStd back to 1.0, nothing rescued the mean -- every normalized target,

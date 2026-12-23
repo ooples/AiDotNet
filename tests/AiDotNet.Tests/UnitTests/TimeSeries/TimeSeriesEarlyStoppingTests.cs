@@ -7,6 +7,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
+using AiDotNet.TimeSeries.AnomalyDetection;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.TimeSeries;
@@ -18,7 +19,7 @@ namespace AiDotNet.Tests.UnitTests.TimeSeries;
 /// These models run their own epoch loop inside Train(), which the facade calls once. That made
 /// them invisible to ConfigureTrainingCallback: callers got a single synthetic epoch reported
 /// after training had already finished, so no callback could observe real progress or stop a run.
-/// DLinear is used as the representative model because it is by far the cheapest to fit.
+/// A small DeepANT is used as the representative model because it is cheap to fit.
 /// </remarks>
 public class TimeSeriesEarlyStoppingTests
 {
@@ -40,16 +41,19 @@ public class TimeSeriesEarlyStoppingTests
         return (x, y);
     }
 
-    private static DLinearModel<double> BuildModel(Action<DLinearOptions<double>>? configure = null)
+    private static DeepANT<double> BuildModel(Action<DeepANTOptions<double>>? configure = null)
     {
-        var options = new DLinearOptions<double>
+        var options = new DeepANTOptions<double>
         {
-            LookbackWindow = 4,
-            ForecastHorizon = 1,
+            WindowSize = 8,
+            Filters = 4,
+            HiddenUnits = 4,
+            DropoutRate = 0,
+            Seed = 1,
             Epochs = 40,
         };
         configure?.Invoke(options);
-        return new DLinearModel<double>(options);
+        return new DeepANT<double>(options);
     }
 
     [Fact(Timeout = 60000)]
@@ -96,12 +100,12 @@ public class TimeSeriesEarlyStoppingTests
     public async Task EarlyStopping_StopsOnceLossPlateaus()
     {
         var (x, y) = BuildSeries();
-        // A zero learning rate guarantees a flat loss, so patience must expire on schedule. This
+        // A learning rate below the rounding of every weight guarantees a flat loss, so patience must expire on schedule. This
         // asserts the stopping rule itself rather than a particular convergence trajectory.
         var model = BuildModel(o =>
         {
             o.Epochs = 100;
-            o.LearningRate = 0.0;
+            o.LearningRate = 1e-300;
             o.UseEarlyStopping = true;
             o.EarlyStoppingPatience = 3;
         });
@@ -127,7 +131,7 @@ public class TimeSeriesEarlyStoppingTests
         var model = BuildModel(o =>
         {
             o.Epochs = 20;
-            o.LearningRate = 0.0; // flat loss would trip patience if early stopping were on
+            o.LearningRate = 1e-300; // flat loss would trip patience if early stopping were on
             o.UseEarlyStopping = false;
         });
 

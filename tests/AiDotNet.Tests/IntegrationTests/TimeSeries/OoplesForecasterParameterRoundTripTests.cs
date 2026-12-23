@@ -46,8 +46,6 @@ public class OoplesForecasterParameterRoundTripTests
             LookbackWindow = 10, LabelLength = 5, ForecastHorizon = 1, EmbeddingDim = 8, NumEncoderLayers = 1,
             NumDecoderLayers = 1, Epochs = 2, Seed = seed,
         }),
-        "dlinear" => new DLinearModel<double>(new DLinearOptions<double>
-            { LookbackWindow = 10, ForecastHorizon = 1, Epochs = 2, Seed = seed }),
         _ => throw new ArgumentException(name),
     };
 
@@ -59,7 +57,6 @@ public class OoplesForecasterParameterRoundTripTests
     [InlineData("tft")]
     [InlineData("nhits")]
     [InlineData("autoformer")]
-    [InlineData("dlinear")]
     public void GetSetParameters_ReproducesTrainedForecasts(string name)
     {
         int n = 60;

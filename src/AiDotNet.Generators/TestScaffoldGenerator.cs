@@ -7522,11 +7522,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "GroupNormGroups = 4, TimeEmbeddingDim = 8, ConditionDim = 16, TrainingWaveformSamples = 4096, " +
                     "InferenceWaveformSamples = 4096, NumDiffusionSteps = 1, MinimumAlphaBar = 0.01, SilenceBlockSize = 128, SamplingSeed = 3 })";
             }
-            else if (model.ClassName == "DLinearModel" && model.TypeParameterCount == 1)
+            else if (model.ClassName is "DLinear" or "NLinear" && model.TypeParameterCount == 1)
             {
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.DLinearOptions<double> {{ " +
-                    "LookbackWindow = 24, ForecastHorizon = 1, MovingAverageKernel = 3, " +
-                    "LearningRate = 0.0001, Epochs = 100, BatchSize = 8 })";
+                // Seven series; the authors' defaults otherwise.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 7, outputSize: 7), " +
+                    $"new AiDotNet.Models.Options.{model.ClassName}Options<double> {{ Seed = 1 }})";
             }
             else if (model.ClassName == "DGCNN" && model.TypeParameterCount == 1)
             {
@@ -23531,6 +23534,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimesNet (Wu et al. 2023 ICLR) defaults SequenceLength=96 in
             // TimesNetOptions, and the model takes no other length.
             "TimesNet" => 96,
+            // The authors' defaults: 96 steps in, 96 out.
+            "DLinear" or "NLinear" => 96,
             // NHiTSFinance (Challu et al. 2022 §3.2): NHiTSOptions.LookbackWindow
             // default = 48, ForecastHorizon = 24. Pooling kernels [8, 4, 1] all
             // divide 48 cleanly so ApplyPoolingTape's reshape contract holds.
@@ -23638,6 +23643,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // EnsureWeightShapeForInput re-init mid-test, which would break
             // determinism + Clone parity invariants).
             "TimesNet" => "1, 96, 7",
+            "DLinear" or "NLinear" => "1, 96, 7",
 
             // NHiTSFinance: NHiTSOptions.ForecastHorizon = 24. Pairs with
             // GetForecastingPaperContextLength returning 48 for NHiTSFinance
@@ -23698,6 +23704,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimesNet (Wu et al. 2023): paper-faithful multivariate input
             // [B, S, M]. M = TimesNetOptions.NumFeatures default 7.
             "TimesNet" => $"1, {ctx}, 7",
+            "DLinear" or "NLinear" => $"1, {ctx}, 7",
 
             // N-HiTS pooling slices axis 1 in its native tape path. A flat [48] public probe is
             // accepted by Predict (which promotes it), but BuildTrainingObjective receives the

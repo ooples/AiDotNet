@@ -39,12 +39,10 @@ public class WindowForecastConsistencyIssue2915Tests
 
     private static double Sine(int t) => Math.Sin(2 * Math.PI * t / 12.0) + 2.0;
 
-    public static TheoryData<string> TrendModels => new() { "DLinear", "NLinear", "TiDE", "TFT" };
+    public static TheoryData<string> TrendModels => new() { "TiDE", "TFT" };
 
     private static TimeSeriesModelBase<double> CreateTrendModel(string name) => name switch
     {
-        "DLinear" => new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, Epochs = 20, Seed = 42 }),
-        "NLinear" => new NLinearModel<double>(new NLinearOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, Epochs = 20, Seed = 42 }),
         "TiDE" => new TiDEModel<double>(new TiDEOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 16, Epochs = 10, Seed = 42 }),
         "TFT" => new TemporalFusionTransformer<double>(new TemporalFusionTransformerOptions<double>
         {

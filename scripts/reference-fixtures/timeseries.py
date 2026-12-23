@@ -541,7 +541,6 @@ def build():
 
     garch_cases(cases)
     state_space_cases(cases, data)
-    linear_window_cases(cases, sunspots)
     isolation_forest_cases(cases, sunspots)
     return cases
 
@@ -661,60 +660,6 @@ def state_space_cases(cases, data):
 
 
 
-# ---------------- linear lookback-window forecasters (DLinear, NLinear) ----------------
-# A DLinear or NLinear model trained to convergence with no regularisation is the least-squares fit of its linear
-# map over the training windows; the test classes configure full-batch gradient descent run long enough to reach it.
-TOL_CONVERGED_GD = (
-    1e-6, "full-batch gradient descent on a convex quadratic: with step 0.5 (below 2 / the largest Hessian "
-          "eigenvalue, about 3.1 on these windows) and condition numbers below 100, 2000 epochs contract the gap to "
-          "the least-squares solution by (1 - 1/100)^2000 < 1e-8, leaving only rounding (about 1e-14 sd when "
-          "simulated); 1e-6 is the closed-form rounding tolerance")
-LINEAR_LOOKBACK = 4
-DLINEAR_KERNEL = 3
-
-
-def lookback_windows(y, lookback):
-    """The windows AiDotNet cuts from a series: row t-1 holds the lookback values before observation t (t >= 1),
-    extended to the left by repeating the first value."""
-    rows = [[y[max(0, t - lookback + j)] for j in range(lookback)] for t in range(1, len(y))]
-    return np.asarray(rows, float), np.asarray(y[1:], float)
-
-
-def moving_average_decomposition(windows, kernel):
-    """DLinear's series_decomp: a centred moving average over the window padded by repeating its end values."""
-    half = kernel // 2
-    padded = np.concatenate([np.repeat(windows[:, :1], half, 1), windows, np.repeat(windows[:, -1:], half, 1)], 1)
-    trend = np.stack([padded[:, i:i + kernel].mean(1) for i in range(windows.shape[1])], 1)
-    return windows - trend, trend
-
-
-def recursive_forecast(y, steps, lookback, predict):
-    history = [float(v) for v in y]
-    for _ in range(steps):
-        window = np.asarray([[history[max(0, len(history) - lookback + j)] for j in range(lookback)]])
-        history.append(float(predict(window)[0]))
-    return history[len(y):]
-
-
-
-# ---------------- isolation forest (randomized reference) ----------------
-# sklearn's IsolationForest draws its subsamples, features and split points at random, as AiDotNet's does, and the two
-# random streams cannot be made equal. The reference is therefore a distribution: the 100-tree forests of reference
-# seeds 1..50 are each measured by the mean absolute difference of their anomaly scores from a fixed anchor, the
-# expected score (a 20000-tree forest of seed 12345, so large that its own seed no longer matters, and not one of
-# the sampled seeds). AiDotNet's forests of seeds 0..9 are measured the same way, and their median must lie within
-# the reference's 5th..95th percentile (linear interpolation). The anchor is the expected score rather than labels
-# of injected anomalies because every forest ranks a gross outlier first, so an AUC against such labels is 1 for
-# nearly every seed of any isolation forest and would not tell a mis-normalised or mis-split forest apart.
-ISOLATION_LAGS = 10
-ISOLATION_WINDOW = 20
-ISOLATION_TREES = 100
-ISOLATION_SAMPLES = 256
-TOL_SEED_RANGE = (
-    0.0, "no forecast is compared: the check is that the median of AiDotNet's ten per-seed values lies within the "
-         "5th..95th percentile of the reference's fifty (a seed-to-seed spread, not a tolerance)")
-
-
 def isolation_features(x, lags, window):
     """TimeSeriesIsolationForest's features for every time t >= max(lags, window): the value, lags 1..lags, the
     mean, population standard deviation, minimum and maximum of the window ending at t, the first difference and
@@ -744,33 +689,6 @@ def isolation_forest_cases(cases, sunspots):
                                 "|score - expected score|, the expected score from 20000 trees", [], None,
                                 TOL_SEED_RANGE, expected_scores=expected, per_seed=per_seed)]
     cases["sklearn.ensemble.IsolationForest(n_estimators=100, max_samples=256) on TimeSeriesIsolationForest features"] = case
-
-
-def linear_window_cases(cases, sunspots):
-    from sklearn.linear_model import LinearRegression
-    tr, ho = sunspots[:289], sunspots[289:]
-    x, y = lookback_windows(tr, LINEAR_LOOKBACK)
-
-    case = series_case(tr, ho)
-    case["dataset"] = "sunspots (yearly, statsmodels.datasets.sunspots), 1700-1988 train, 1989-2008 holdout"
-    case["lookback"] = LINEAR_LOOKBACK
-    case["moving_average_kernel"] = DLINEAR_KERNEL
-    dlinear = LinearRegression().fit(np.hstack(moving_average_decomposition(x, DLINEAR_KERNEL)), y)
-    forecast = recursive_forecast(tr, len(ho), LINEAR_LOOKBACK, lambda w: dlinear.predict(
-        np.hstack(moving_average_decomposition(w, DLINEAR_KERNEL))))
-    case["alternatives"] = [alt("least squares of the next value on the windows' seasonal and trend parts "
-                                "(sklearn LinearRegression), recursive forecast", forecast, None, TOL_CONVERGED_GD)]
-    cases["sklearn.linear_model.LinearRegression on DLinear(lookback=4, kernel=3) decomposed windows"] = case
-
-    case = series_case(tr, ho)
-    case["dataset"] = "sunspots (yearly, statsmodels.datasets.sunspots), 1700-1988 train, 1989-2008 holdout"
-    case["lookback"] = LINEAR_LOOKBACK
-    nlinear = LinearRegression().fit(x[:, :-1] - x[:, -1:], y - x[:, -1])
-    forecast = recursive_forecast(tr, len(ho), LINEAR_LOOKBACK,
-                                  lambda w: w[:, -1] + nlinear.predict(w[:, :-1] - w[:, -1:]))
-    case["alternatives"] = [alt("least squares of the next value less the window's last on the window less its last "
-                                "(sklearn LinearRegression), recursive forecast", forecast, None, TOL_CONVERGED_GD)]
-    cases["sklearn.linear_model.LinearRegression on NLinear(lookback=4) last-value-centred windows"] = case
 
 
 def versions():

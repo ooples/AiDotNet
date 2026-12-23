@@ -27944,12 +27944,8 @@ AiDotNet.Configuration.YamlModelConfig.Quantization.get -> AiDotNet.Configuratio
 override AiDotNet.NeuralNetworks.MixtureOfExpertsNeuralNetwork<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.get -> double
 AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.ScaleFloorRatio.set -> void
-override AiDotNet.TimeSeries.NLinearModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.TiDEModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.TimeSeries.DLinearModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.TiDEModel<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.TimeSeries.NLinearModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
-override AiDotNet.TimeSeries.DLinearModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.Reset() -> void
 override AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.RegisterComponents() -> void
 AiDotNet.OnlineLearning.OnlineLinearClassifierBase<T>.OnlineLinearClassifierBase(double learningRate, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule) -> void
@@ -28737,7 +28733,6 @@ AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>.NumHeads.get -> int
 AiDotNet.Diffusion.Control.ImageEncoder<T>.EmbedDim.get -> int
 AiDotNet.Diffusion.Control.ImageEncoder<T>.NumHeads.get -> int
 AiDotNet.Diffusion.Control.ImageEncoder<T>.NumLayers.get -> int
-override AiDotNet.TimeSeries.DLinearModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.get -> int?
 AiDotNet.Models.Options.MixedEffectsModelOptions.GroupColumnIndex.set -> void
 override AiDotNet.Optimizers.GeneticAlgorithmOptimizer<T, TInput, TOutput>.SkipTrainingInEvaluation.get -> bool
@@ -28812,8 +28807,6 @@ override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.SerializeCore(System.IO
 override AiDotNet.TimeSeries.AnomalyDetection.LSTMVAE<T>.ValidateTrainingInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.TimeSeries.NHiTSModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.TimeSeries.NHiTSModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
-override AiDotNet.TimeSeries.NLinearModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
-override AiDotNet.TimeSeries.NLinearModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.OrdinalLogisticRegression(AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>? options = null) -> void
 override AiDotNet.Classification.Ordinal.OrdinalLogisticRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 AiDotNet.Models.Options.OrdinalLogisticRegressionOptions<T>
@@ -31608,6 +31601,22 @@ AiDotNet.Models.Options.FEDformerOptions<T>.GradientClipNorm.set -> void
 *REMOVED*AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernel.get -> int
 *REMOVED*AiDotNet.Models.Options.FEDformerOptions<T>.MovingAverageKernel.set -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.FEDformer<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+*REMOVED*AiDotNet.TimeSeries.DLinearModel<T>
+*REMOVED*AiDotNet.TimeSeries.DLinearModel<T>.DLinearModel(AiDotNet.Models.Options.DLinearOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.TimeSeries.NLinearModel<T>
+*REMOVED*AiDotNet.TimeSeries.NLinearModel<T>.NLinearModel(AiDotNet.Models.Options.NLinearOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? optimizer = null) -> void
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.CreateInstance() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.PredictSingle(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> T
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.TimeSeries.DLinearModel<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.CreateInstance() -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.PredictSingle(AiDotNet.Tensors.LinearAlgebra.Vector<T>! input) -> T
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.TimeSeries.NLinearModel<T>.TrainCore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 AiDotNet.Models.Options.FEDformerOptions<T>.CrossActivation.get -> AiDotNet.Models.Options.FrequencyCrossActivation
 AiDotNet.Models.Options.FEDformerOptions<T>.CrossActivation.set -> void
 AiDotNet.Models.Options.FEDformerOptions<T>.WaveletBasis.get -> AiDotNet.Models.Options.MultiwaveletBasis
@@ -31690,3 +31699,70 @@ AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.M
 AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSampling(AiDotNet.Models.Options.ForecastSamplingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void
+AiDotNet.Enums.LinearForecasterInitialization
+AiDotNet.Enums.LinearForecasterInitialization.Average = 1 -> AiDotNet.Enums.LinearForecasterInitialization
+AiDotNet.Enums.LinearForecasterInitialization.Uniform = 0 -> AiDotNet.Enums.LinearForecasterInitialization
+AiDotNet.Models.Options.DLinearOptions<T>.GradientClipNorm.get -> double
+AiDotNet.Models.Options.DLinearOptions<T>.GradientClipNorm.set -> void
+AiDotNet.Models.Options.DLinearOptions<T>.Individual.get -> bool
+AiDotNet.Models.Options.DLinearOptions<T>.Individual.set -> void
+AiDotNet.Models.Options.DLinearOptions<T>.InitialWeights.get -> AiDotNet.Enums.LinearForecasterInitialization
+AiDotNet.Models.Options.DLinearOptions<T>.InitialWeights.set -> void
+AiDotNet.Models.Options.DLinearOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>?
+AiDotNet.Models.Options.DLinearOptions<T>.LossFunction.set -> void
+AiDotNet.Models.Options.DLinearOptions<T>.Validate() -> System.Collections.Generic.List<string!>!
+AiDotNet.Finance.Forecasting.Neural.DLinear<T>
+AiDotNet.Finance.Forecasting.Neural.DLinear<T>.DLinear() -> void
+AiDotNet.Finance.Forecasting.Neural.DLinear<T>.DLinear(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.DLinearOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Finance.Forecasting.Neural.DLinear<T>.DLinear(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.Models.Options.DLinearOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.ApplyInstanceNormalization(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.ForecastCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.InitializeLayers() -> void
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.IsChannelIndependent.get -> bool
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.NumFeatures.get -> int
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.PatchSize.get -> int
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.PredictionHorizon.get -> int
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.SequenceLength.get -> int
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.Stride.get -> int
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.SupportsTraining.get -> bool
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.TrainingUnavailableReason.get -> string?
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Finance.Forecasting.Neural.DLinear<T>.UseNativeMode.get -> bool
+AiDotNet.Models.Options.NLinearOptions<T>.GradientClipNorm.get -> double
+AiDotNet.Models.Options.NLinearOptions<T>.GradientClipNorm.set -> void
+AiDotNet.Models.Options.NLinearOptions<T>.Individual.get -> bool
+AiDotNet.Models.Options.NLinearOptions<T>.Individual.set -> void
+AiDotNet.Models.Options.NLinearOptions<T>.InitialWeights.get -> AiDotNet.Enums.LinearForecasterInitialization
+AiDotNet.Models.Options.NLinearOptions<T>.InitialWeights.set -> void
+AiDotNet.Models.Options.NLinearOptions<T>.LossFunction.get -> AiDotNet.Interfaces.ILossFunction<T>?
+AiDotNet.Models.Options.NLinearOptions<T>.LossFunction.set -> void
+AiDotNet.Models.Options.NLinearOptions<T>.Validate() -> System.Collections.Generic.List<string!>!
+AiDotNet.Finance.Forecasting.Neural.NLinear<T>
+AiDotNet.Finance.Forecasting.Neural.NLinear<T>.NLinear() -> void
+AiDotNet.Finance.Forecasting.Neural.NLinear<T>.NLinear(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.NLinearOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+AiDotNet.Finance.Forecasting.Neural.NLinear<T>.NLinear(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.Models.Options.NLinearOptions<T>? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.ApplyInstanceNormalization(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.ForecastCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.ForecastNative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, double[]? quantiles) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.InitializeLayers() -> void
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.IsChannelIndependent.get -> bool
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.NumFeatures.get -> int
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.PatchSize.get -> int
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.PredictionHorizon.get -> int
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.SequenceLength.get -> int
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.Stride.get -> int
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.SupportsTraining.get -> bool
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TrainingUnavailableReason.get -> string?
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Finance.Forecasting.Neural.NLinear<T>.UseNativeMode.get -> bool
