@@ -509,6 +509,12 @@ internal static class OptionSensitivityFixtureSetup
             // audio reports all of them; the per-window probabilities are observed beside the events.
             var eventOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
             var recording = LongWaveform<T>();
+            if (detector is AiDotNet.Audio.Classification.AudioSep<T> separator)
+            {
+                // AudioSep detects only events it has embeddings for; the fixture's are eight numbers wide.
+                separator.SetEventQueries(new[] { "Speech", "Music" }, new Tensor<double>(
+                    Enumerable.Range(0, 16).Select(i => Math.Cos(1.3 * i)).ToArray(), new[] { 2, 8 }).Cast<T>());
+            }
             var values = detector.GetEventProbabilities(recording).ToArray().Select(eventOps.ToDouble).ToList();
             foreach (var detected in detector.Detect(recording).Events)
             {
@@ -518,6 +524,64 @@ internal static class OptionSensitivityFixtureSetup
                 values.Add(detected.EndTime);
             }
             return OptionSensitivityHarness.Fingerprint(values);
+        }
+        if (network is AiDotNet.Audio.VoiceActivity.MarbleNet<T> marbleNet
+            && option is "SampleRate" or "FftSize" or "HopLength" or "FrameDurationMs" or "Threshold" or "MinSpeechDurationMs" or "MinSilenceDurationMs")
+        {
+            // These options act on a recording: its MFCCs, the frames it is cut into, and the runs of speech and silence
+            // a segment needs. The fixture feeds ready-made MFCCs. Bursts and pauses move an untrained network's
+            // probabilities little, so for the durations the threshold is set to their median.
+            var vadOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
+            var talk = new Tensor<double>(Enumerable.Range(0, 48000)
+                .Select(n => (Math.Sin(n * n * 1e-9) * Math.Sin(0.06 * n)) + (0.05 * random.NextDouble())).ToArray(), new[] { 48000 }).Cast<T>();
+            var heard = marbleNet.GetFrameProbabilities(talk).Select(vadOps.ToDouble).ToList();
+            if (option is "FftSize" or "HopLength" or "SampleRate" or "FrameDurationMs") return OptionSensitivityHarness.Fingerprint(heard);
+            if (option != "Threshold") marbleNet.Threshold = heard.OrderBy(p => p).ElementAt(heard.Count / 2);
+            return OptionSensitivityHarness.Fingerprint(marbleNet.DetectSpeechSegments(talk).SelectMany(s => new double[] { s.StartSample, s.EndSample }));
+        }
+        if (network is AiDotNet.Interfaces.IAudioFingerprinter<T> fingerprinter
+            && network is AiDotNet.Audio.Fingerprinting.GraFPrint<T> or AiDotNet.Audio.Fingerprinting.NeuralFP<T>
+            && option is "FftSize" or "HopLength" or "NumMels" or "SampleRate" or "MatchThreshold" or "Temperature")
+        {
+            // These options shape a recording's fingerprint, the search for one, or the contrastive loss; the fixture feeds
+            // ready-made spectrograms.
+            var fingerprintOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            if (option == "Temperature" && network is AiDotNet.Audio.Fingerprinting.GraFPrint<T> contrastive)
+            {
+                // Every segment is told apart from the others, so it takes at least two.
+                var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+                int height = input.Shape[^2], width = input.Shape[^1];
+                var pair = engine.Reshape(engine.TensorConcatenate(new[] { input, NearbyTarget(input, 0.5) }, 0), new[] { 2 * input.Length / (height * width), 1, height, width });
+                return OptionSensitivityHarness.Fingerprint(new[] { fingerprintOps.ToDouble(contrastive.ComputeContrastiveLoss(pair, NearbyTarget(pair, 0.1))) });
+            }
+            var print = fingerprinter.Fingerprint(Waveform<T>(48000));
+            var found = print.Data.Select(fingerprintOps.ToDouble).ToList();
+            if (option == "MatchThreshold")
+                foreach (var match in fingerprinter.FindMatches(print, print, 1)) found.Add(match.Confidence);
+            return OptionSensitivityHarness.Fingerprint(found);
+        }
+        if (network is AiDotNet.Audio.Effects.AudioSuperResolution<T> upsampler && option is "UpsampleFactor" or "InputSampleRate" or "OutputSampleRate")
+            // The network keeps the length of what it reads; Enhance first interpolates a recording UpsampleFactor times as
+            // often. The two rates label its input and its output.
+            return OptionSensitivityHarness.Fingerprint(upsampler.Enhance(Waveform<T>(64))
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble)
+                .Concat(new double[] { upsampler.LatencySamples, upsampler.SampleRate }));
+        if (network is AiDotNet.Audio.VoiceActivity.WebRTCVad<T> vad && option is "Threshold" or "MinSpeechDurationMs" or "MinSilenceDurationMs")
+        {
+            // Decisions and segments, over bursts and pauses shorter and longer than the minimums.
+            int milliseconds = vad.SampleRate / 1000, position = 0;
+            var spans = new[] { (60, 500), (120, 420), (240, 340), (360, 460), (480, 260), (660, 300), (300, 380), (900, 600) };
+            var talk = new double[spans.Sum(s => s.Item1 + s.Item2) * milliseconds];
+            foreach (var (burst, pause) in spans)
+            {
+                for (int n = 0; n < burst * milliseconds; n++)
+                    talk[position + n] = 0.3 * Enumerable.Range(1, 8).Sum(h => Math.Sin(2 * Math.PI * 150 * h * n / vad.SampleRate) / h);
+                position += (burst + pause) * milliseconds;
+            }
+            var spoken = new Tensor<double>(talk, new[] { talk.Length }).Cast<T>();
+            var decisions = vad.DetectSpeechSegments(spoken).SelectMany(s => new double[] { s.StartSample, s.EndSample }).ToList();
+            return OptionSensitivityHarness.Fingerprint(decisions);
         }
         if (network is AiDotNet.Audio.Classification.AudioEventDetector<T> events && option == "PatchFrames")
             // A recording becomes one PatchFrames-frame log-mel patch (Hershey et al.'s 960 ms window); the fixture
@@ -2075,8 +2139,45 @@ internal static class OptionSensitivityFixtureSetup
     private static void SetOption(AiDotNet.Models.Options.ModelOptions options, string name, object? value)
         => options.GetType().GetProperty(name)?.SetValue(options, value);
 
+    /// <summary>
+    /// The fixture row of a network for tables with 1 and 2 in its first two columns, which <see cref="PrepareOptions"/>
+    /// declares categorical: without categorical columns the options about them have nothing to act on.
+    /// </summary>
+    internal static Tensor<T> WithCategoryCodes<T>(INeuralNetworkModel<T> network, Tensor<T> input)
+    {
+        if (network is not AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            || table.GetOptions() is not AiDotNet.Models.Options.TabularNetworkOptions)
+            return input;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        int columns = input.Shape[input.Rank - 1];
+        for (int row = 0; row < input.Length; row += columns)
+        {
+            input[row] = ops.One;
+            input[row + 1] = ops.FromDouble(2);
+        }
+        return input;
+    }
+
+    private static void PrepareTable(AiDotNet.Models.Options.TabularNetworkOptions options, string option)
+    {
+        options.CategoricalColumns = [0, 1];
+        options.CategoricalCardinalities = [3, 4];
+        if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
+            && option == "ShareKeyValueCompression")
+            SetOption(options, "KeyValueCompressionRatio", 0.5);
+        if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.AutoIntOptions<double> or AiDotNet.Models.Options.AutoIntOptions<float>)
+        {
+            // The deep part and its batch norm are off by default.
+            SetOption(options, "DeepHiddenDimensions", new[] { 8 });
+            SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // Step schedules whose first switch is hundreds of thousands of batches out: bring the switch inside the
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")

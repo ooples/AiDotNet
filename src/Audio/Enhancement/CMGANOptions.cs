@@ -1,3 +1,4 @@
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
 
@@ -30,30 +31,51 @@ namespace AiDotNet.Audio.Enhancement;
 /// <item>Repository: https://github.com/ruizhecao96/CMGAN</item>
 /// </list>
 /// </para>
+/// <para>The defaults are the published ones. The metric discriminator is not implemented; training uses the paper's other losses.</para>
 /// </remarks>
-public class CMGANOptions : ModelOptions
+public class CMGANOptions : ModelOptions, IConfigurationCopyCompletion
 {
+    /// <inheritdoc />
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+    {
+        // Sizes that follow another option until they are set.
+        if (source is CMGANOptions other)
+        {
+            _numFreqBins = other._numFreqBins;
+        }
+    }
+
     #region Audio Preprocessing
 
     /// <summary>
     /// Gets or sets the audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
     /// Gets or sets the FFT window size.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(400, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int FftSize { get; set; } = 400;
 
     /// <summary>
     /// Gets or sets the hop length between frames.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(100, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int HopLength { get; set; } = 100;
 
     /// <summary>
-    /// Gets or sets the number of frequency bins.
+    /// Gets or sets the number of frequency bins. It follows <see cref="FftSize"/> until it is set.
     /// </summary>
-    public int NumFreqBins { get; set; } = 201;
+    public int NumFreqBins
+    {
+        get => _numFreqBins ?? ((FftSize / 2) + 1);
+        set => _numFreqBins = value;
+    }
+
+    private int? _numFreqBins;
 
     /// <summary>
     /// Gets or sets the power-law compression exponent applied to the input spectrogram.
@@ -70,7 +92,18 @@ public class CMGANOptions : ModelOptions
     /// below 1 pulls the loud and quiet parts closer together so the model pays attention to
     /// both, and the inverse is applied afterwards to restore the true levels.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only the training loss and enhancing a recording read it. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public double PowerLawCompressionExponent { get; set; } = 0.3;
+
+    /// <summary>
+    /// Gets or sets the most seconds the network sees at once. Longer recordings are cleaned in pieces of this length.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Memory grows with the square of this length, because every moment is compared with every other.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
+    public double SegmentSeconds { get; set; } = 16;
 
     #endregion
 
@@ -97,6 +130,7 @@ public class CMGANOptions : ModelOptions
     /// width — which made the model both unfaithful to the paper and needlessly expensive:
     /// CMGAN was 54 s of training probes on the A-C shard largely because of this.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public int ConformerDim { get; set; } = 64;
 
     /// <summary>
@@ -109,33 +143,9 @@ public class CMGANOptions : ModelOptions
     /// </summary>
     public int ConformerKernelSize { get; set; } = 31;
 
-    /// <summary>
-    /// Gets or sets the number of U-Net encoder channels.
-    /// </summary>
-    /// <remarks>
-    /// <para>CMGAN uses a U-Net structure where the encoder compresses the spectrogram and
-    /// the decoder reconstructs it, with skip connections preserving detail.</para>
-    /// </remarks>
-    public int[] EncoderChannels { get; set; } = [16, 32, 64, 128, 256];
-
-    /// <summary>
-    /// Gets or sets the decoder kernel size.
-    /// </summary>
-    public int DecoderKernelSize { get; set; } = 5;
-
     #endregion
 
     #region Discriminator
-
-    /// <summary>
-    /// Gets or sets whether to use the metric discriminator during training.
-    /// </summary>
-    public bool UseDiscriminator { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the discriminator learning rate.
-    /// </summary>
-    public double DiscriminatorLearningRate { get; set; } = 5e-4;
 
     #endregion
 
@@ -144,16 +154,18 @@ public class CMGANOptions : ModelOptions
     /// <summary>
     /// Gets or sets the enhancement strength (0.0 = no enhancement, 1.0 = maximum).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. CMGANPaperTests.StrengthPhaseAndNoiseProfile_ChangeTheResult checks it.")]
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
-    public double DropoutRate { get; set; } = 0.05;
+    public double DropoutRate { get; set; } = 0.2;
 
     /// <summary>
     /// Gets or sets whether to enhance both magnitude and phase.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. CMGANPaperTests.AudioOptions_ChangeTheEnhancement checks it.")]
     public bool EnhancePhase { get; set; } = true;
 
     #endregion
@@ -177,12 +189,13 @@ public class CMGANOptions : ModelOptions
     /// <summary>
     /// Gets or sets the generator learning rate.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(5e-4, Source = "The authors' training script (ruizhecao96/CMGAN).")]
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>
     /// Gets or sets the weight decay for regularization.
     /// </summary>
-    public double WeightDecay { get; set; } = 1e-4;
+    public double WeightDecay { get; set; } = 0.01;
 
     #endregion
 }

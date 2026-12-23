@@ -700,7 +700,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                         Engine.Reshape(expectedOutput, new[] { expectedOutput.Length }));
                     return Engine.ReduceMean(Engine.TensorSquare(diff), new[] { 0 }, keepDims: false);
                 },
-                _generatorOptimizer);
+                ResolveCustomStepOptimizer(_generatorOptimizer));
         }
         finally
         {
