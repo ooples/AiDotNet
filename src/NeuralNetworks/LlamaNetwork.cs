@@ -142,6 +142,12 @@ internal sealed record LlamaConfiguration
     /// each.</summary>
     public bool FusedLora { get; init; }
 
+    /// <summary>
+    /// Qwen2-VL's multimodal rotary positions (<c>mrope_section</c>): how many consecutive frequencies turn by each axis of
+    /// a position (time, height, width, and around again); they add up to half the rotary dimensions. Null for one axis.
+    /// </summary>
+    public IReadOnlyList<int>? RotarySections { get; init; }
+
     /// <summary>The rotary dimensions of each head.</summary>
     internal int RotaryDim => (int)(ResolvedHeadDim * PartialRotaryFactor);
 
@@ -227,6 +233,8 @@ internal sealed class LlamaNetwork<T>
         if ((c.LongRopeShortFactors is not null && c.LongRopeShortFactors.Length != c.RotaryDim / 2)
             || (c.LongRopeLongFactors is not null && c.LongRopeLongFactors.Length != c.RotaryDim / 2))
             throw new ArgumentException("LongRoPE needs one factor per rotary frequency.", nameof(configuration));
+        if (c.RotarySections is { } sections && (sections.Any(size => size < 0) || sections.Sum() != c.RotaryDim / 2))
+            throw new ArgumentException($"The rotary sections must add up to {c.RotaryDim / 2}.", nameof(configuration));
         if (c.TieWordEmbeddings && (c.VocabSize <= 0 || !c.IncludeHead))
             throw new ArgumentException("A tied head needs a token table and a head.", nameof(configuration));
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
@@ -449,10 +457,14 @@ internal sealed class LlamaNetwork<T>
     /// (<c>[B, 1, VocabSize]</c>), as generation reads them.
     /// </summary>
     /// <param name="attentionMask">False for padding keys over every position read so far and these, <c>[B, past + L]</c>.</param>
+    /// <param name="axisPositions">With <see cref="LlamaConfiguration.RotarySections"/>, the positions <c>[3, B, L]</c> in time,
+    /// height and width, in place of <paramref name="positionIds"/>; null where the three are equal, as in text.</param>
     public (Tensor<T> Hidden, Tensor<T>? Logits) Forward(Tensor<T> embeddings, bool[,]? attentionMask, int[,]? positionIds, LlamaCache<T>? cache,
-        bool lastLogitsOnly)
+        bool lastLogitsOnly, int[,,]? axisPositions = null)
     {
         var c = Configuration;
+        if (axisPositions is not null && c.RotarySections is null)
+            throw new ArgumentException("This decoder has one rotary axis.", nameof(axisPositions));
         int b = embeddings.Shape[0], l = embeddings.Shape[1], rd = c.RotaryDim, half = rd / 2;
         int past = cache?.Length ?? 0, total = past + l;
         if (positionIds is null)
@@ -463,6 +475,8 @@ internal sealed class LlamaNetwork<T>
 
         // Rotary tables per (batch, position): cos and sin of position times the inverse frequencies, repeated for both halves.
         var frequencies = InverseFrequencies(total);
+        var axes = axisPositions is null ? null
+            : (c.RotarySections ?? Array.Empty<int>()).SelectMany((size, section) => Enumerable.Repeat(section % 3, size)).ToArray();
         double attentionScale = LongRopeScale();
         var cos = new Tensor<T>(new[] { b, 1, l, rd });
         var sin = new Tensor<T>(new[] { b, 1, l, rd });
@@ -470,7 +484,8 @@ internal sealed class LlamaNetwork<T>
             for (int j = 0; j < l; j++)
                 for (int k = 0; k < half; k++)
                 {
-                    double angle = positionIds[i, j] * frequencies[k];
+                    int position = axisPositions is not null && axes is not null ? axisPositions[axes[k], i, j] : positionIds[i, j];
+                    double angle = position * frequencies[k];
                     cos[i, 0, j, k] = cos[i, 0, j, k + half] = NumOps.FromDouble(attentionScale * Math.Cos(angle));
                     sin[i, 0, j, k] = sin[i, 0, j, k + half] = NumOps.FromDouble(attentionScale * Math.Sin(angle));
                 }

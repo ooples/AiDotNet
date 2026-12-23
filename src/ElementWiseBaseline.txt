@@ -1613,7 +1613,6 @@
 2	ADNELEM002|AiDotNet.Helpers.DiffusionNoiseHelper<T>.SampleGaussian(int[], System.Random)
 2	ADNELEM002|AiDotNet.Helpers.DiffusionNoiseHelper<T>.SampleGaussianVector(int, System.Random)
 3	ADNELEM002|AiDotNet.Helpers.ImageHelper<T>.LoadBmp(string, bool)
-3	ADNELEM002|AiDotNet.Helpers.ImageHelper<T>.LoadEncodedImage(string, bool)
 2	ADNELEM002|AiDotNet.Helpers.ImageHelper<T>.LoadPgm(string, bool)
 6	ADNELEM002|AiDotNet.Helpers.ImageHelper<T>.LoadPpm(string, bool)
 1	ADNELEM002|AiDotNet.Helpers.ImageHelper<T>.LoadRaw(string, int, int, int, int, bool)

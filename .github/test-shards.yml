@@ -1657,6 +1657,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.ConsumingDetachedForwardTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANs.GanAdversarialStepTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.AutoregressiveDecoderTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Generation.TextGeneratorReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GenomeActivationCollectionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Gpt4VisionOnnxContractTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GraphCaptureCompatibilityTests.|
