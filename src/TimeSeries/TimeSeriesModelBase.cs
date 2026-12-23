@@ -238,8 +238,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// The seed for one of this model's random streams.
     /// </summary>
     /// <param name="fallback">The fixed seed the stream has always used.</param>
-    /// <returns><paramref name="fallback"/> when <see cref="ModelOptions.Seed"/> is unset, so results without a seed
-    /// reproduce exactly as before; otherwise a seed derived from <see cref="ModelOptions.Seed"/> and the stream.</returns>
+    /// <returns>A seed derived from the recorded root and this stream's identifier.</returns>
     /// <remarks>
     /// <para>Every deep time-series model used a hard-coded seed (42, 12345) and ignored <c>Options.Seed</c>, so two
     /// runs with different seeds were the same run. Seed-to-seed variance could not be measured, and an ensemble over
@@ -247,7 +246,12 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <para>The derivation is a SplitMix64 finalizer over (seed, stream), so streams stay distinct from each other and
     /// from neighbouring seeds. It is deterministic across processes, unlike <see cref="HashCode"/>.</para>
     /// </remarks>
-    protected int SeedOr(int fallback) => Options?.Seed is int seed ? DeriveSeed(seed, fallback) : fallback;
+    protected int SeedOr(int fallback) => DeriveSeed(RunSeed, fallback);
+
+    // Every stochastic component shares the root, including models that use a reference's seed directly.
+    private protected int RunSeed => UsedSeed ??= _constructionSeed;
+
+    private readonly int _constructionSeed;
 
     /// <summary>A reproducible seed for stream <paramref name="stream"/> of a run seeded with <paramref name="seed"/>.</summary>
     internal static int DeriveSeed(int seed, int stream)
@@ -509,9 +513,10 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
 
         // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
         // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
-        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
-        // initialization unseeded.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
+        // armed, and equal seeds gave run-order-dependent weights. Report the root only when a stream is used.
+        _constructionSeed = AiDotNet.Helpers.FitSeed.Choose(options.Seed
+            ?? AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed);
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(_constructionSeed);
         Options = options;
         NumOps = MathHelper.GetNumericOperations<T>();
         ModelParameters = new Vector<T>(0); // Initialize with empty vector

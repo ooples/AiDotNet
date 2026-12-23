@@ -2666,8 +2666,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         // The base adopts them first so its own state - the shared generator above all - matches what was restored,
         // then the derived class reacts.
         if (options == null) return;
+        int? restoredSeed = UsedSeed;
         ApplyOptions(options);
         UpdateOptions(options);
+        UsedSeed = restoredSeed;
+        if (restoredSeed.HasValue) Random = RandomHelper.CreateSeededRandom(restoredSeed.Value);
     }
 
     private bool OverridesDeserializeAdditionalData()
@@ -3491,7 +3494,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// cannot be debugged, and a benchmark from a single unrepeatable run says more about its seed
     /// than about the method.
     /// </remarks>
-    protected Random CreateSearchRandom() => StartRunSeed();
+    protected Random CreateSearchRandom() => Random = StartRunSeed();
 
     /// <summary>
     /// Chooses the seed of a new run, the configured one or else a random one, records it in <see cref="UsedSeed"/> and
@@ -3499,7 +3502,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// </summary>
     private protected Random StartRunSeed()
     {
-        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        int? configured = Options.Seed ?? (AiDotNet.Tensors.Engines.AiDotNetEngine.DeterministicMode ? 0 : (int?)null);
+        var random = AiDotNet.Helpers.FitSeed.Start(configured, out int usedSeed);
         UsedSeed = usedSeed;
         return random;
     }

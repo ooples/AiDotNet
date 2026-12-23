@@ -904,8 +904,8 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
 
     #region ICheckpointableModel Implementation
 
-    // Format 1 had no architecture revision; format 2 records it after the version.
-    private const int StateFormatVersion = 2;
+    // Format 1 had no architecture revision; format 2 records it after the version. Format 3 adds the seed after the weights.
+    private const int StateFormatVersion = 3;
 
     /// <summary>
     /// The revision of this VAE's layer layout, recorded in every checkpoint. A VAE whose layers change in a way the
@@ -941,6 +941,8 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
         // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
         // cannot exist past int.MaxValue scalars.
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Write(UsedSeed.HasValue);
+        if (UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         stream.Flush();
     }
@@ -956,7 +958,7 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
         var version = reader.ReadInt32();
-        if (version != 1 && version != StateFormatVersion)
+        if (version is < 1 or > StateFormatVersion)
             throw new InvalidOperationException($"Unsupported model version: {version}");
         int savedRevision = version == 1 ? 1 : reader.ReadInt32();
         if (savedRevision != ArchitectureRevision)
@@ -989,6 +991,9 @@ public abstract partial class VAEModelBase<T> : IRecordsUsedSeed, IVAEModel<T>, 
             throw new InvalidOperationException($"Unsupported parameter payload marker: {parameterMarker}.");
         else
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
+
+        // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
+        UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
     }
 
     #endregion

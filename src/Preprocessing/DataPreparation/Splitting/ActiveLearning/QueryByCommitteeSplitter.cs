@@ -107,6 +107,7 @@ public class QueryByCommitteeSplitter<T> : DataSplitterBase<T>
         // Create subsets for each committee member
         int subsetSize = Math.Max(1, (int)(labeledPool.Length * _subsampleRatio));
 
+        UsedSeed = _randomSeed;
         for (int c = 0; c < _committeeSize; c++)
         {
             // Bootstrap subsample from labeled pool

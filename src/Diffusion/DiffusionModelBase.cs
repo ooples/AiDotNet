@@ -49,7 +49,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
     /// </summary>
     /// <remarks>
-    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// Records the construction and training stream. Inference uses its own per-call seed, then the configured
+    /// options seed, then zero. To replay an unseeded model rebuilt with this seed, pass zero to generation.
     /// </remarks>
     public int? UsedSeed { get; private protected set; }
 
@@ -2260,10 +2261,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     #region ICheckpointableModel Implementation
 
     /// <summary>
-    /// The <see cref="SaveState"/> payload version: 2 records the scheduler family and settings; 1 (still read) recorded
+    /// The <see cref="SaveState"/> payload version: 3 adds the recorded seed after the weights, 2 records the scheduler family and settings; 1 (still read) recorded
     /// six scheduler config values only.
     /// </summary>
-    private const int CheckpointPayloadVersion = 2;
+    private const int CheckpointPayloadVersion = 3;
 
     /// <inheritdoc />
     public virtual void SaveState(Stream stream)
@@ -2288,6 +2289,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // A sentinel keeps old files readable: it is negative, and a legacy payload starts with a
         // vector LENGTH, which never is.
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Write(UsedSeed.HasValue);
+        if (UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         stream.Flush();
     }
@@ -2325,7 +2328,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 betaSchedule: (BetaSchedule)reader.ReadInt32(),
                 predictionType: (DiffusionPredictionType)reader.ReadInt32(),
                 clipSample: reader.ReadBoolean()),
-            CheckpointPayloadVersion => DiffusionSchedulerCheckpoint<T>.ReadAndResolve(reader, _scheduler),
+            2 or CheckpointPayloadVersion => DiffusionSchedulerCheckpoint<T>.ReadAndResolve(reader, _scheduler),
             _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
         };
 
@@ -2342,7 +2345,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
         }
 
-        // Swapped in only once the weights loaded, so a failed load leaves the model's sampling process as it was.
+        // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
+        UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
         _scheduler = scheduler;
     }
 

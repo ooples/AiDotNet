@@ -41,10 +41,17 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// <summary>
     /// Initializes a new supervised AutoML model with sensible default dependencies.
     /// </summary>
-    /// <param name="random">Optional RNG; if null, a secure RNG is used.</param>
+    /// <param name="random">Optional RNG; if null, a fresh seed is drawn and recorded.</param>
     protected SupervisedAutoMLModelBase(Random? random = null)
     {
-        _random = random ?? RandomHelper.CreateSecureRandom();
+        if (random is not null)
+        {
+            _random = random;
+            return;
+        }
+
+        _random = AiDotNet.Helpers.FitSeed.Start(null, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>

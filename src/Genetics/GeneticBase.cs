@@ -1542,7 +1542,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             writer.Write(modelData.Length);
             writer.Write(modelData);
 
-            return ms.ToArray();
+            return AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, ms.ToArray());
         }
     }
 

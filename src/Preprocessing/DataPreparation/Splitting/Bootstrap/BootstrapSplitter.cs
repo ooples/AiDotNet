@@ -71,6 +71,7 @@ public class BootstrapSplitter<T> : DataSplitterBase<T>
         ValidateInputs(X, y);
 
         int n = X.Rows;
+        if (n < 2) throw new ArgumentException("A bootstrap split needs at least two rows for an out-of-bag sample.", nameof(X));
 
         for (int iter = 0; iter < _nIterations; iter++)
         {
@@ -95,9 +96,10 @@ public class BootstrapSplitter<T> : DataSplitterBase<T>
                 }
             }
 
-            // Skip iteration if no OOB samples (rare but possible)
+            // Reject permutations so every requested fold has an out-of-bag sample.
             if (testIndices.Count == 0)
             {
+                iter--;
                 continue;
             }
 

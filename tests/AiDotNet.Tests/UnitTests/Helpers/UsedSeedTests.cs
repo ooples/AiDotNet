@@ -163,5 +163,19 @@ public class UsedSeedTests : IDisposable
 
     [Fact]
     public void ASplitterThatDrawsNothing_ReportsNoSeed()
-        => Assert.Null(new LeaveOneOutSplitter<double>().UsedSeed);
+    {
+        Assert.Null(new LeaveOneOutSplitter<double>().UsedSeed);
+        Assert.Null(new TrainTestSplitter<double>(shuffle: false, randomSeed: 9).UsedSeed);
+    }
+
+    [Fact]
+    public void BootstrapRejectsDrawsWithNoOutOfBagRows()
+    {
+        var rows = new Matrix<double>(3, 1);
+        for (int seed = 0; seed < 32; seed++)
+        {
+            var splitter = new AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.BootstrapSplitter<double>(1, seed);
+            Assert.NotEmpty(splitter.Split(rows).TestIndices);
+        }
+    }
 }
