@@ -1204,7 +1204,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TabROptions<T>",
             "AiDotNet.Models.Options.TabSynOptions<T>",
             "AiDotNet.Models.Options.TabTransformerGenOptions<T>",
-            "AiDotNet.Models.Options.TabTransformerOptions<T>",
             "AiDotNet.Models.Options.TableGANOptions<T>",
             "AiDotNet.Models.Options.TabularActorCriticOptions<T>",
             "AiDotNet.Models.Options.TabularQLearningOptions<T>",

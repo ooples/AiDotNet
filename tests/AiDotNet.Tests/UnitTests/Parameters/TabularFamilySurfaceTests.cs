@@ -101,16 +101,6 @@ public class TabularFamilySurfaceTests
         return features;
     }
 
-    private static Matrix<int> CreateCategoricalIndices()
-    {
-        var categories = new Matrix<int>(2, 2);
-        categories[0, 0] = 1;
-        categories[0, 1] = 2;
-        categories[1, 0] = 4;
-        categories[1, 1] = 0;
-        return categories;
-    }
-
     /// <summary>
     /// The count must equal the length of the vector — the contract that could not previously be
     /// stated for these models, because there was no vector.

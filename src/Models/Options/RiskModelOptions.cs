@@ -57,6 +57,7 @@ public class RiskModelOptions<T> : FinancialNeuralNetworkOptions
     /// </para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("A synthetic table generator samples rows rather than a financial forecast horizon; native generator schema tests exercise differing inherited risk metadata.", ModelType = typeof(AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("States over how many periods the training losses were measured; the calculation is the same for every horizon.", ModelType = typeof(AiDotNet.Finance.Base.QuantileRiskModelBase<>))]
     public int TimeHorizon { get; set; } = 1;
 
     /// <summary>
