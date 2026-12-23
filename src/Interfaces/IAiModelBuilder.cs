@@ -1966,7 +1966,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// terminal method absent from it is unreachable the moment a chain starts with <c>Configure*</c>, which is
     /// how every documented example is written.
     /// </remarks>
-    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(TInput features, TOutput labels, CancellationToken cancellationToken = default);
+    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(TInput features, TOutput labels, CancellationToken cancellationToken);
 
     /// <summary>Builds the model against data supplied directly, blocking until the build completes.</summary>
     /// <param name="features">The training inputs.</param>
@@ -1989,7 +1989,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// would otherwise hold out for validation. A setting the model cannot use is an error.
     /// </remarks>
     Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

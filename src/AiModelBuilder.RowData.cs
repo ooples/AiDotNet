@@ -35,12 +35,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <para>The row data is not saved with the model.</para>
     /// </remarks>
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput> rowData,
+        TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput>? rowData = null,
         CancellationToken cancellationToken = default)
     {
+        if (rowData is null) return BuildAsync(features, labels, cancellationToken);
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        if (rowData is null) throw new ArgumentNullException(nameof(rowData));
         ThrowIfStreamingTrainingConfigured("BuildAsync(features, labels, rowData) with in-memory data");
         if (_dataLoader is not null)
         {
@@ -67,7 +67,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     public AiModelResult<T, TInput, TOutput> Build(
         TInput features, TOutput labels, TrainingRowData<T, TInput, TOutput> rowData) =>
-        BuildAsync(features, labels, rowData, CancellationToken.None).GetAwaiter().GetResult();
+        BuildAsync(features, labels, rowData ?? throw new ArgumentNullException(nameof(rowData)), CancellationToken.None)
+            .GetAwaiter().GetResult();
 
     /// <summary>The configured loader's row data, or null when there is none.</summary>
     private TrainingRowData<T, TInput, TOutput>? ConfiguredRowData()
