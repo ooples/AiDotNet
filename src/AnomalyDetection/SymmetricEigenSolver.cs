@@ -1,4 +1,6 @@
+using System.Buffers;
 using AiDotNet.Tensors.Helpers;
+using Lanes = System.Numerics.Vector<double>;
 
 namespace AiDotNet.AnomalyDetection;
 
@@ -17,9 +19,11 @@ internal sealed class SymmetricEigenSolver
     private const int PanelSize = 32;
     private const int Parts = 8;
     private const long SerialWork = 1 << 19;
-    // Rotations collected before they are applied, and the columns one thread applies them to at a time
+    // Rotations collected before they are applied
     private const int RotationBatch = 1 << 15;
-    private const int ChunkColumns = 64;
+    // Vectors transformed back together, and the columns of a pass over them, so that a pass stays in cache
+    private const int VectorGroup = 16;
+    private const int BlockColumns = 256;
 
     private readonly int _n;
     private readonly double[] _diagonal;
@@ -55,19 +59,136 @@ internal sealed class SymmetricEigenSolver
     internal double[] Vectors(int count)
     {
         var result = new double[checked(count * _n)];
-        CpuParallelSettings.ParallelForOrSerial(0, count, 4L * count * _n * _n, c =>
+        // Reflectors first .. first + size - 1 together are 1 - V' T V with V holding one reflector per row
+        int panels = (_reflectors.Length + PanelSize - 1) / PanelSize;
+        var factors = new double[panels][];
+        CpuParallelSettings.ParallelForOrSerial(0, panels, (long)panels * PanelSize * PanelSize * _n, p => factors[p] = PanelFactor(p * PanelSize));
+        CpuParallelSettings.ParallelForOrSerial(0, (count + VectorGroup - 1) / VectorGroup, 4L * count * _n * _n, group =>
         {
-            int offset = c * _n;
-            Array.Copy(_rows, _order[c] * _n, result, offset, _n);
-            for (int k = _reflectors.Length - 1; k >= 0; k--)
-            {
-                if (_reflectorScales[k] == 0.0) continue;
-                int length = _n - k - 1;
-                double product = Dot(_reflectors[k], k + 1, result, offset + k + 1, length);
-                AddScaled(result, offset + k + 1, _reflectors[k], k + 1, -_reflectorScales[k] * product, length);
-            }
+            int from = group * VectorGroup;
+            int to = Math.Min(count, from + VectorGroup);
+            for (int c = from; c < to; c++) Array.Copy(_rows, _order[c] * _n, result, c * _n, _n);
+            var along = new double[VectorGroup * PanelSize];
+            for (int p = panels - 1; p >= 0; p--) ApplyPanel(p * PanelSize, factors[p], result, from, to, along);
         });
         return result;
+    }
+
+    private int SizeOfPanel(int first) => Math.Min(PanelSize, _reflectors.Length - first);
+
+    // The upper triangular matrix T of a panel
+    private double[] PanelFactor(int first)
+    {
+        int size = SizeOfPanel(first);
+        var factor = new double[PanelSize * PanelSize];
+        var products = new double[size];
+        for (int j = 0; j < size; j++)
+        {
+            int start = first + j + 1;
+            double scale = _reflectorScales[first + j];
+            for (int i = 0; i < j; i++) products[i] = Dot(_reflectors[first + i], start, _reflectors[first + j], start, _n - start);
+            for (int i = 0; i < j; i++)
+            {
+                double sum = 0.0;
+                for (int m = i; m < j; m++) sum += factor[i * PanelSize + m] * products[m];
+                factor[i * PanelSize + j] = -scale * sum;
+            }
+
+            factor[j * PanelSize + j] = scale;
+        }
+
+        return factor;
+    }
+
+    // Applies a panel of reflectors to the vectors `from` .. `to` - 1
+    private void ApplyPanel(int first, double[] factor, double[] vectors, int from, int to, double[] along)
+    {
+        int size = SizeOfPanel(first);
+        Array.Clear(along, 0, along.Length);
+        for (int start = first + 1; start < _n; start += BlockColumns)
+        {
+            int length = Math.Min(BlockColumns, _n - start);
+            for (int c = from; c < to; c++)
+            {
+                int target = (c - from) * PanelSize;
+                int j = 0;
+                for (; j <= size - 4; j += 4) FourDots(vectors, c * _n + start, first + j, start, length, along, target + j);
+                for (; j < size; j++) along[target + j] += Dot(_reflectors[first + j], start, vectors, c * _n + start, length);
+            }
+        }
+
+        for (int c = 0; c < to - from; c++)
+        {
+            for (int i = 0; i < size; i++)
+            {
+                double sum = 0.0;
+                for (int j = i; j < size; j++) sum += factor[i * PanelSize + j] * along[c * PanelSize + j];
+                along[c * PanelSize + i] = -sum;
+            }
+        }
+
+        for (int start = first + 1; start < _n; start += BlockColumns)
+        {
+            int length = Math.Min(BlockColumns, _n - start);
+            for (int c = from; c < to; c++)
+            {
+                int source = (c - from) * PanelSize;
+                int j = 0;
+                for (; j <= size - 4; j += 4) AddFourScaled(vectors, c * _n + start, first + j, start, length, along, source + j);
+                for (; j < size; j++) AddScaled(vectors, c * _n + start, _reflectors[first + j], start, along[source + j], length);
+            }
+        }
+    }
+
+    // Adds the dot products of part of a vector with four reflectors to `sums`
+    private void FourDots(double[] vectors, int offset, int reflector, int start, int length, double[] sums, int target)
+    {
+        double[] a = _reflectors[reflector], b = _reflectors[reflector + 1], c = _reflectors[reflector + 2], d = _reflectors[reflector + 3];
+        Lanes sumA = Lanes.Zero, sumB = Lanes.Zero, sumC = Lanes.Zero, sumD = Lanes.Zero;
+        int j = 0;
+        for (; j <= length - Lanes.Count; j += Lanes.Count)
+        {
+            var x = new Lanes(vectors, offset + j);
+            sumA += x * new Lanes(a, start + j);
+            sumB += x * new Lanes(b, start + j);
+            sumC += x * new Lanes(c, start + j);
+            sumD += x * new Lanes(d, start + j);
+        }
+
+        double restA = 0.0, restB = 0.0, restC = 0.0, restD = 0.0;
+        for (; j < length; j++)
+        {
+            double x = vectors[offset + j];
+            restA += x * a[start + j];
+            restB += x * b[start + j];
+            restC += x * c[start + j];
+            restD += x * d[start + j];
+        }
+
+        sums[target] += restA + System.Numerics.Vector.Dot(sumA, Lanes.One);
+        sums[target + 1] += restB + System.Numerics.Vector.Dot(sumB, Lanes.One);
+        sums[target + 2] += restC + System.Numerics.Vector.Dot(sumC, Lanes.One);
+        sums[target + 3] += restD + System.Numerics.Vector.Dot(sumD, Lanes.One);
+    }
+
+    // Adds four reflectors, each times its factor, to part of a vector
+    private void AddFourScaled(double[] vectors, int offset, int reflector, int start, int length, double[] factors, int source)
+    {
+        double[] a = _reflectors[reflector], b = _reflectors[reflector + 1], c = _reflectors[reflector + 2], d = _reflectors[reflector + 3];
+        double byA = factors[source], byB = factors[source + 1], byC = factors[source + 2], byD = factors[source + 3];
+        Lanes scaleA = new(byA), scaleB = new(byB), scaleC = new(byC), scaleD = new(byD);
+        int j = 0;
+        for (; j <= length - Lanes.Count; j += Lanes.Count)
+        {
+            (new Lanes(vectors, offset + j)
+                + (scaleA * new Lanes(a, start + j) + scaleB * new Lanes(b, start + j))
+                + (scaleC * new Lanes(c, start + j) + scaleD * new Lanes(d, start + j))).CopyTo(vectors, offset + j);
+        }
+
+        for (; j < length; j++)
+        {
+            vectors[offset + j] += byA * a[start + j] + byB * b[start + j] + (byC * c[start + j] + byD * d[start + j]);
+        }
     }
 
     // Reflector k zeroes row k beyond its second entry and changes the rest of the matrix to a - v w' - w v'. Those changes
@@ -246,40 +367,72 @@ internal sealed class SymmetricEigenSolver
         Rotate(rotations);
     }
 
-    // Applies the rotations to the rows of the eigenvector matrix, a band of columns at a time so that it stays in cache.
+    // Applies the rotations to the rows of the eigenvector matrix. Each thread copies four vectors' width of columns to one
+    // compact block, which stays in cache for the whole batch. Within a sweep every rotation works on the upper row of the
+    // one before, so that row is carried along instead of being written and read again.
     private void Rotate(List<(int Row, double Cosine, double Sine)> rotations)
     {
+        if (rotations.Count == 0) return;
         var batch = rotations.ToArray();
         rotations.Clear();
-        int lanes = System.Numerics.Vector<double>.Count;
-        CpuParallelSettings.ParallelForOrSerial(0, (_n + ChunkColumns - 1) / ChunkColumns, 6L * batch.Length * _n, chunk =>
+        int top = batch.Min(r => r.Row);
+        int count = batch.Max(r => r.Row) + 2 - top;
+        int width = 4 * Lanes.Count;
+        CpuParallelSettings.ParallelForOrSerial(0, (_n + width - 1) / width, 6L * batch.Length * _n, chunk =>
         {
-            int start = chunk * ChunkColumns;
-            int width = Math.Min(ChunkColumns, _n - start);
-            foreach (var (row, cosine, sine) in batch)
-            {
-                int upper = row * _n + start;
-                int lower = upper + _n;
-                var c = new System.Numerics.Vector<double>(cosine);
-                var s = new System.Numerics.Vector<double>(sine);
-                int j = 0;
-                for (; j <= width - lanes; j += lanes)
-                {
-                    var first = new System.Numerics.Vector<double>(_rows, upper + j);
-                    var second = new System.Numerics.Vector<double>(_rows, lower + j);
-                    (s * first + c * second).CopyTo(_rows, lower + j);
-                    (c * first - s * second).CopyTo(_rows, upper + j);
-                }
-
-                for (; j < width; j++)
-                {
-                    double first = _rows[upper + j];
-                    double second = _rows[lower + j];
-                    _rows[lower + j] = sine * first + cosine * second;
-                    _rows[upper + j] = cosine * first - sine * second;
-                }
-            }
+            var block = ArrayPool<double>.Shared.Rent(count * width);
+            int start = chunk * width;
+            int columns = Math.Min(width, _n - start);
+            Array.Clear(block, 0, count * width);
+            for (int i = 0; i < count; i++) Array.Copy(_rows, (top + i) * _n + start, block, i * width, columns);
+            RotateBlock(block, batch, top, width);
+            for (int i = 0; i < count; i++) Array.Copy(block, i * width, _rows, (top + i) * _n + start, columns);
+            ArrayPool<double>.Shared.Return(block);
         });
+    }
+
+    private static void RotateBlock(double[] block, (int Row, double Cosine, double Sine)[] batch, int top, int width)
+    {
+        int lanes = Lanes.Count;
+        int carried = -1;
+        Lanes first = Lanes.Zero, second = first, third = first, fourth = first;
+        foreach (var (row, cosine, sine) in batch)
+        {
+            int upper = (row - top) * width;
+            int lower = upper + width;
+            if (lower != carried)
+            {
+                if (carried >= 0) Store(block, carried, first, second, third, fourth);
+                first = new Lanes(block, lower);
+                second = new Lanes(block, lower + lanes);
+                third = new Lanes(block, lower + 2 * lanes);
+                fourth = new Lanes(block, lower + 3 * lanes);
+            }
+
+            var c = new Lanes(cosine);
+            var s = new Lanes(sine);
+            var a = new Lanes(block, upper);
+            var b = new Lanes(block, upper + lanes);
+            var d = new Lanes(block, upper + 2 * lanes);
+            var e = new Lanes(block, upper + 3 * lanes);
+            Store(block, lower, s * a + c * first, s * b + c * second, s * d + c * third, s * e + c * fourth);
+            first = c * a - s * first;
+            second = c * b - s * second;
+            third = c * d - s * third;
+            fourth = c * e - s * fourth;
+            carried = upper;
+        }
+
+        Store(block, carried, first, second, third, fourth);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void Store(double[] block, int offset, Lanes first, Lanes second, Lanes third, Lanes fourth)
+    {
+        first.CopyTo(block, offset);
+        second.CopyTo(block, offset + Lanes.Count);
+        third.CopyTo(block, offset + 2 * Lanes.Count);
+        fourth.CopyTo(block, offset + 3 * Lanes.Count);
     }
 
     // sqrt(a^2 + b^2) without overflow
