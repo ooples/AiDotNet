@@ -109,6 +109,24 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// </summary>
     protected Random Random { get; set; }
 
+    /// <summary>The population the last optimizer run ended with, which the next run must not start from.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>? _searchedPopulation;
+
+    /// <summary>
+    /// Starts a new optimizer run. A population that was loaded, or evolved outside an optimizer, is still taken as the
+    /// starting point; the one an earlier run left is not, because the run would then depend on more than its seed and
+    /// data.
+    /// </summary>
+    internal void BeginSearch()
+    {
+        if (ReferenceEquals(Population, _searchedPopulation))
+            Population = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>();
+    }
+
+    /// <summary>Marks the current population as the outcome of an optimizer run.</summary>
+    internal void EndSearch() => _searchedPopulation = Population;
+
     /// <summary>
     /// Replaces the random source with one seeded from <paramref name="seed"/>, so an optimizer configured with a seed
     /// evolves reproducibly.
