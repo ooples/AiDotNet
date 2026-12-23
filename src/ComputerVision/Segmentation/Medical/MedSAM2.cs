@@ -60,7 +60,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
                         + "for the image encoder and 5.0e-5 for the other components, for 70 epochs. The official config "
                         + "adds a cosine schedule to a tenth, layer-wise decay 0.9 and clipping at 0.1. The model builds this "
                         + "optimizer itself (Sam2Optimizer): no single rate is declared because the rates differ per parameter.")]
-public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
+public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>, IVideoMaskPropagation<T>
 {
     private readonly MedSAM2Options _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
@@ -185,6 +185,11 @@ public partial class MedSAM2<T> : Common.MedicalSegmentationBase<T>, ITrainingOb
         var outputs = Runtime.Track(frames, new Dictionary<int, Sam2Prompt<T>> { [keyFrame] = prompt }, freshReverse: true);
         return Engine.TensorStack(outputs.Select(o => Runtime.VideoProbabilities(o, h, w)).ToArray(), 0);
     }
+
+    /// <inheritdoc/>
+    Tensor<T> IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
+        Common.VideoMaskOps.Run(frames, mask, maskFrame, anyFrame: true, nameof(MedSAM2<T>),
+            (video, regions) => Runtime.Follow(video.Select(Rgb).ToList(), regions, maskFrame, freshReverse: true));
 
     /// <summary>Segments a structure in one slice <c>[C, H, W]</c> from a box <c>[x0, y0, x1, y1]</c> (the image predictor).</summary>
     public MedicalSegmentationResult<T> SegmentSlice(Tensor<T> slice, float[] box)

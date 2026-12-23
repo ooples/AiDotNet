@@ -198,6 +198,13 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
         }
     }
 
+    /// <inheritdoc/>
+    private protected override bool FollowsFromAnyFrame => true;
+
+    /// <inheritdoc/>
+    private protected override IReadOnlyList<Tensor<T>> FollowRegions(List<Tensor<T>> frames, Tensor<T> regions, int maskFrame) =>
+        Runtime.Follow(frames, regions, maskFrame);
+
     /// <summary>Tracks every object into the next frame <c>[3, H, W]</c>; an object given a correction is prompted with that
     /// mask on this frame.</summary>
     protected override VideoSegmentationResult<T> PropagateToFrameInternal(Tensor<T> frame, int frameIndex)
