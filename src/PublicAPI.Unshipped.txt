@@ -30196,14 +30196,6 @@ AiDotNet.Regression.QuantileRegressionForests<T>.QuantileRegressionForests(AiDot
 AiDotNet.Regression.RandomForestRegression<T>.RandomForestRegression(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
 *REMOVED*AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
 AiDotNet.TransferLearning.Algorithms.TransferRandomForest<T>.TransferRandomForest(AiDotNet.Models.Options.RandomForestRegressionOptions! options) -> void
-*REMOVED*AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.BetaRegression<T>.BetaRegression(AiDotNet.Models.Options.BetaRegressionOptions? options = null) -> void
-*REMOVED*AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null) -> void
-*REMOVED*AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.ZeroInflatedRegression<T>.ZeroInflatedRegression(AiDotNet.Models.Options.ZeroInflatedRegressionOptions? options = null) -> void
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.get -> int
 AiDotNet.Models.Options.ExplainableBoostingMachineOptions.OuterBags.set -> void
 AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.L1Regularization.get -> double

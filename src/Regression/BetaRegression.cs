@@ -135,7 +135,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of BetaRegression.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    public BetaRegression(BetaRegressionOptions? options = null)
+    /// <param name="regularization">Optional regularization.</param>
+    public BetaRegression(BetaRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(null)
     {
         _options = options ?? new BetaRegressionOptions();
