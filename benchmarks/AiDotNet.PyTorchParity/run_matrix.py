@@ -54,7 +54,10 @@ FAMILIES = {
     "faster-rcnn": dict(family="detection", batch=1, inference=[1], train_batches=10, iterations=10),
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
-    # PilotRows.cs and pytorch/pilot_rows.py. A deep-coral step is one whole fit of 2,000 updates.
+    # PilotRows.cs and pytorch/pilot_rows.py. A medical-sam2 step is one set or volume, and its four batches differ in
+    # their prompts. A deep-coral step is one whole fit of 2,000 updates.
+    "medical-sam2": dict(family="segmentation (image sets)", batch=8, inference=[8], train_batches=4, iterations=10),
+    "medical-sam2-volume": dict(family="segmentation (volumes)", batch=8, inference=[8], train_batches=4, iterations=10),
     "deep-coral": dict(family="domain adaptation", batch=128, inference=[1, 128], train_batches=1),
     "pheme-t2s": dict(family="TTS (text to semantic)", batch=1, inference=[1], train_batches=10, iterations=20),
     "pheme-s2a": dict(family="TTS (semantic to acoustic)", batch=1, inference=[1], train_batches=20, iterations=20),

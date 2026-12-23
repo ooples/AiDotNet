@@ -700,6 +700,8 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "hifigan-v1" => new AiDotNetHifiGanV1Model(seed, hifiFixture),
         // PilotRows.cs: Deep CORAL at the paper's layer size, and the networks Pheme and Vevo train, on ten seconds of speech.
         "deep-coral" => new AiDotNetDeepCoralRow(seed),
+        "medical-sam2" => new AiDotNetMedicalSam2Row(seed, volume: false),
+        "medical-sam2-volume" => new AiDotNetMedicalSam2Row(seed, volume: true),
         "pheme-t2s" => new AiDotNetPhemeRow(seed, AiDotNet.TextToSpeech.CodecBased.PhemeTrainingStage.TextToSemantic),
         "pheme-s2a" => new AiDotNetPhemeRow(seed, AiDotNet.TextToSpeech.CodecBased.PhemeTrainingStage.SemanticToAcoustic),
         "vevo-ar" => new AiDotNetVevoRow(seed, AiDotNet.TextToSpeech.CodecBased.VevoStage.TextToContentStyle),

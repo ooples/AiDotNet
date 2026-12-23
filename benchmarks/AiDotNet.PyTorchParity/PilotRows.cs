@@ -1,3 +1,4 @@
+using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
@@ -237,4 +238,103 @@ internal sealed class AiDotNetVevoRow : SpeechRow
     }
 
     public override void Forward() => _ = _model.EvaluateTrainingObjective(Batch);
+}
+
+/// <summary>
+/// The "medical-sam2" and "medical-sam2-volume" rows: a training step of <see cref="MedicalSAM2{T}"/> with its default settings on
+/// one set of images, or on the slices of one volume, without the warm-up updates. The prompts of a step come from the same
+/// generator as the twin's, so both sides make the same number of clicks. The first and last loss are those of the first of the
+/// four batches. Inference segments the set from a click on its first image, or the volume from the mask of its first slice.
+/// The twin is medical_sam2_twin.py's <c>MedicalSam2</c>.
+/// </summary>
+internal sealed class AiDotNetMedicalSam2Row : BatchRow<AiDotNetMedicalSam2Row.Data>
+{
+    private const int Size = 256, Plans = 4, PlanStep = 7919;
+
+    internal sealed record Data(Tensor<float> Images, Tensor<float> Masks, long Plan, List<Tensor<float>> Set, float[,] Click,
+        Tensor<float> Volume, Dictionary<int, Tensor<float>> FirstMask);
+
+    /// <summary>Draws a step's prompts as medical_sam2_twin.py's <c>Draws</c> does, and everything after them from another
+    /// generator, which dropout uses.</summary>
+    private sealed class PlanRandom(long state, Random rest) : Random
+    {
+        // A plan takes at most 16 draws; what is left of them goes to the first clicks.
+        private int _left = 16;
+
+        public override double NextDouble()
+        {
+            if (_left == 0) return rest.NextDouble();
+            _left--;
+            state = (state * 1103515245 + 12345) % 2147483648;
+            return state / 2147483648.0;
+        }
+
+        public override int Next(int maxValue) => _left == 0 ? rest.Next(maxValue) : (int)(NextDouble() * maxValue);
+        public override int Next(int minValue, int maxValue) => minValue + Next(maxValue - minValue);
+        public override int Next() => rest.Next();
+        public override void NextBytes(byte[] buffer) => rest.NextBytes(buffer);
+    }
+
+    private readonly bool _volume;
+    private readonly MedicalSAM2<float> _model;
+    private int _made;
+    private double? _loss;
+
+    public AiDotNetMedicalSam2Row(int seed, bool volume) : base(seed)
+    {
+        _volume = volume;
+        var architecture = new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional, NeuralNetworkTaskType.BinaryClassification,
+            inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: 1);
+        _model = new MedicalSAM2<float>(architecture, options: new MedicalSAM2Options { WarmupSteps = 0, Seed = seed });
+        ParameterCount = AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(_model.LayersIncludingComponents())
+            .Sum(weights => (long)weights.Length);
+    }
+
+    public override long ParameterCount { get; }
+
+    /// <summary>Noisy images with a brighter ellipse that moves and grows from one to the next.</summary>
+    protected override Data Create(int batchSize)
+    {
+        const int Pixels = Size * Size;
+        var masks = new float[batchSize * Pixels];
+        var images = new float[batchSize * 3 * Pixels];
+        for (int t = 0; t < batchSize; t++)
+            for (int i = 0; i < Pixels; i++)
+            {
+                double x = (i % Size - (0.4 + 0.02 * t) * Size) / ((0.15 + 0.01 * t) * Size), y = (i / Size - (0.55 - 0.02 * t) * Size) / (0.2 * Size);
+                float mask = x * x + y * y <= 1 ? 1 : 0;
+                masks[t * Pixels + i] = mask;
+                for (int c = 0; c < 3; c++) images[(t * 3 + c) * Pixels + i] = Math.Clamp(0.3f + 0.4f * mask + 0.1f * Gaussian(), 0f, 1f);
+            }
+
+        var set = Enumerable.Range(0, batchSize)
+            .Select(t => new Tensor<float>(images.AsSpan(t * 3 * Pixels, 3 * Pixels).ToArray(), [3, Size, Size])).ToList();
+        var inside = Enumerable.Range(0, Pixels).Where(i => masks[i] > 0).ToList();
+        float[,] click = { { (float)Math.Round(inside.Average(i => i % Size)), (float)Math.Round(inside.Average(i => i / Size)) } };
+        // A volume is [C, D, H, W].
+        var volume = new float[images.Length];
+        for (int t = 0; t < batchSize; t++)
+            for (int c = 0; c < 3; c++)
+                Array.Copy(images, (t * 3 + c) * Pixels, volume, (c * batchSize + t) * Pixels, Pixels);
+        return new Data(new Tensor<float>(images, [batchSize, 3, Size, Size]), new Tensor<float>(masks, [batchSize, Size, Size]),
+            (_made++ % Plans + 1) * PlanStep, set, click, new Tensor<float>(volume, [3, batchSize, Size, Size]),
+            new Dictionary<int, Tensor<float>> { [0] = new(masks.AsSpan(0, Pixels).ToArray(), [Size, Size]) });
+    }
+
+    public override void Backward()
+    {
+        var batch = Batch;
+        _model.Runtime.TrainingRandom = new PlanRandom(batch.Plan, Random);
+        if (_volume) _model.TrainOnVolume(batch.Volume, batch.Masks);
+        else _model.Train(batch.Images, batch.Masks);
+        if (batch.Plan == PlanStep) _loss = _model.GetLastLoss();
+    }
+
+    public override double? LastLoss => _loss;
+
+    public override void Forward()
+    {
+        if (_volume) _ = _model.SegmentVolume(Batch.Volume, Batch.FirstMask);
+        else _ = _model.SegmentImageSet(Batch.Set, 0, Batch.Click, [1]);
+    }
 }

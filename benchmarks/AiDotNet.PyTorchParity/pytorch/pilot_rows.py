@@ -6,6 +6,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from medical_sam2_twin import MedicalSam2
+
 
 class DeepCoral(nn.Module):
     """The "deep-coral" row: Sun and Saenko (2016) at the size of the layer the paper adapts, 4096 features, 4096 hidden ReLU
@@ -440,4 +442,5 @@ class VevoFlow(nn.Module):
         return batch
 
 
-ROWS = {"deep-coral": DeepCoral, "pheme-t2s": PhemeText, "pheme-s2a": PhemeAcoustic, "vevo-ar": VevoStyle, "vevo-flow": VevoFlow}
+ROWS = {"medical-sam2": MedicalSam2, "medical-sam2-volume": lambda: MedicalSam2(bank=False),
+        "deep-coral": DeepCoral, "pheme-t2s": PhemeText, "pheme-s2a": PhemeAcoustic, "vevo-ar": VevoStyle, "vevo-flow": VevoFlow}

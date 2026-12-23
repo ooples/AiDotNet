@@ -166,7 +166,7 @@ internal sealed class Sam2Runtime<T>
     public List<LayerBase<T>> Layers { get; }
 
     /// <summary>Draws the training prompts, corrective clicks, drop-path and dropout masks.</summary>
-    public Random TrainingRandom { get; }
+    public Random TrainingRandom { get; set; }
 
     public int ImageSize => Network.Configuration.ImageSize;
 

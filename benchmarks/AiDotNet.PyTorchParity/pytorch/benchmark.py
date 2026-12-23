@@ -275,6 +275,9 @@ MODEL_NOTES = {
     "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's.",
     "wav2vec2-base": "Feature encoder frozen and LayerDrop 0 on both sides; CTC loss averaged per utterance (not "
                      "transformers' sum or target-length reduction).",
+    "medical-sam2": "The batch is one set of images. The first and last loss are those of the first of four batches with different prompts. "
+                    "AiDotNet also fills small holes in the masks of an inference.",
+    "medical-sam2-volume": "As medical-sam2, with the slices of one volume.",
     "deep-coral": "One training step is one whole fit of 2,000 updates; the batch is the source rows per update.",
     "pheme-s2a": "AiDotNet also computes the speaker embedding from the recording in every step.",
     "hifigan-v1": "One utterance per step: run at --batch-size 1. A step updates the discriminators then the "
@@ -1970,7 +1973,7 @@ def make_vision_model(name: str) -> nn.Module:
 VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", "vit")
 
 
-PILOT_ROWS = ("deep-coral", "pheme-t2s", "pheme-s2a", "vevo-ar", "vevo-flow")
+PILOT_ROWS = ("medical-sam2", "medical-sam2-volume", "deep-coral", "pheme-t2s", "pheme-s2a", "vevo-ar", "vevo-flow")
 
 
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:

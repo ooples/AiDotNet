@@ -37,6 +37,7 @@ ROWS = {
     "AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1": ["wav2vec2-base"],
     "AiDotNet.TextToSpeech.Vocoders.HiFiGAN`1": ["hifigan-v1"],
     "AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN`1": ["faster-rcnn"],
+    "AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1": ["medical-sam2", "medical-sam2-volume"],
     "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1": ["deep-coral"],
     "AiDotNet.TextToSpeech.CodecBased.Pheme`1": ["pheme-t2s", "pheme-s2a"],
     "AiDotNet.TextToSpeech.CodecBased.Vevo`1": ["vevo-ar", "vevo-flow"],
