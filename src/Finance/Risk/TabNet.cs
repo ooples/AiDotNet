@@ -233,55 +233,29 @@ public partial class TabNet<T> : RiskModelBase<T>
     #endregion
 
     /// <summary>
-    /// Calculates risk using the TabNet model.
+    /// Not available: this network predicts the mean of its target, which is not a risk measure.
     /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <returns>Risk metric.</returns>
+    /// <param name="input">Unused.</param>
+    /// <returns>Nothing; the method always throws.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method runs the model forward and turns its output
-    /// into a single "risk number." Higher values mean more risk. The absolute value
-    /// is used so the score is always positive and easier to interpret.
-    /// </para>
-    /// <para>
-    /// TabNet is especially useful here because it focuses on the most important
-    /// columns in your data (for example, leverage ratios or volatility measures),
-    /// which makes the risk estimate more interpretable than a generic black box.
-    /// </para>
+    /// <b>For Beginners:</b> A risk measure answers "how bad can it get?"; an average prediction doesn't. Use
+    /// <see cref="NeuralVaR{T}"/>, which is trained to predict the loss that is exceeded only rarely.
     /// </remarks>
-    public override T CalculateRisk(Tensor<T> input)
-    {
-        var prediction = Predict(input);
-        return NumOps.Abs(prediction.ToVector()[0]);
-    }
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override T CalculateRisk(Tensor<T> input) => throw NoRiskMeasure();
 
     /// <summary>
-    /// Adjusts action for risk.
+    /// Not available, because <see cref="CalculateRisk"/> isn't.
     /// </summary>
-    /// <param name="action">Proposed action.</param>
-    /// <param name="riskBudget">Risk budget.</param>
-    /// <returns>Adjusted action.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Think of this like a safety governor on a car engine.
-    /// If the model predicts that the action is too risky (above the budget),
-    /// this method scales the action down to stay within limits.
-    /// </para>
-    /// <para>
-    /// Example: If the budget is "risk = 1.0" but the prediction says the action
-    /// has risk "2.0", the action is scaled by 1.0 / 2.0 = 0.5.
-    /// This keeps your system from taking oversized or dangerous positions.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AdjustForRisk(Tensor<T> action, T riskBudget)
-    {
-        var risk = CalculateRisk(action);
-        if (NumOps.GreaterThan(risk, riskBudget))
-        {
-            return action.Multiply(NumOps.Divide(riskBudget, risk));
-        }
-        return action;
-    }
+    /// <param name="action">Unused.</param>
+    /// <param name="riskBudget">Unused.</param>
+    /// <returns>Nothing; the method always throws.</returns>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override Tensor<T> AdjustForRisk(Tensor<T> action, T riskBudget) => throw NoRiskMeasure();
+
+    private static NotSupportedException NoRiskMeasure() => new(
+        "TabNet predicts an expected value by default, which is not a risk measure. "
+        + "Use NeuralVaR or NeuralCVaR for a value at risk or an expected shortfall.");
 
     #region NeuralNetworkBase Overrides
 

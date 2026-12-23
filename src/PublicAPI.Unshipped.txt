@@ -30280,3 +30280,68 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ActivateForHead(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! clsRepresentation) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FTTransformerBase(int numNumericalFeatures, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetAttentionWeights() -> System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>?>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumLayers.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SequenceLength.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetTrainingMode(bool isTraining) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, int[]! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ComputeF1Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.FTTransformerClassifier(int numNumericalFeatures, int numClasses, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> int[]!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> int[]!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, int[]! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMAPE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.FTTransformerRegression(int numNumericalFeatures, int outputDimension = 1, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! numericalFeatures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate, AiDotNet.Tensors.LinearAlgebra.Matrix<int>? categoricalIndices = null) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.FTTransformerRegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.EncoderLayers -> System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>!>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.FinalLayerNorm -> AiDotNet.NeuralNetworks.Layers.LayerNormalizationLayer<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumCategoricalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumNumericalFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Options -> AiDotNet.Models.Options.FTTransformerOptions<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.Tokenizer -> AiDotNet.NeuralNetworks.Tabular.FeatureTokenizer<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetFeatureImportance() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameterGradients() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.FTTransformerBase<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.get -> int[]?
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.CategoricalCardinalities.set -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.get -> double
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.set -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> int
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.set -> void
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.get -> bool
+*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

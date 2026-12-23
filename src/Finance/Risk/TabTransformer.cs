@@ -227,38 +227,29 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     #endregion
 
     /// <summary>
-    /// Calculates risk using TabTransformer.
+    /// Not available: this network predicts the mean of its target, which is not a risk measure.
     /// </summary>
+    /// <param name="input">Unused.</param>
+    /// <returns>Nothing; the method always throws.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This runs the model forward and extracts a single
-    /// risk number. A higher value means higher risk.
-    /// </para>
+    /// <b>For Beginners:</b> A risk measure answers "how bad can it get?"; an average prediction doesn't. Use
+    /// <see cref="NeuralVaR{T}"/>, which is trained to predict the loss that is exceeded only rarely.
     /// </remarks>
-    public override T CalculateRisk(Tensor<T> input)
-    {
-        var prediction = Predict(input);
-        return NumOps.Abs(prediction.ToVector()[0]);
-    }
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override T CalculateRisk(Tensor<T> input) => throw NoRiskMeasure();
 
     /// <summary>
-    /// Adjusts action for risk.
+    /// Not available, because <see cref="CalculateRisk"/> isn't.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> If the risk is too high, this scales the action down
-    /// so it fits within your allowed budget.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> AdjustForRisk(Tensor<T> action, T riskBudget)
-    {
-        var risk = CalculateRisk(action);
-        if (NumOps.GreaterThan(risk, riskBudget))
-        {
-            return action.Multiply(NumOps.Divide(riskBudget, risk));
-        }
-        return action;
-    }
+    /// <param name="action">Unused.</param>
+    /// <param name="riskBudget">Unused.</param>
+    /// <returns>Nothing; the method always throws.</returns>
+    /// <exception cref="NotSupportedException">Always.</exception>
+    public override Tensor<T> AdjustForRisk(Tensor<T> action, T riskBudget) => throw NoRiskMeasure();
+
+    private static NotSupportedException NoRiskMeasure() => new(
+        "TabTransformer predicts an expected value by default, which is not a risk measure. "
+        + "Use NeuralVaR or NeuralCVaR for a value at risk or an expected shortfall.");
 
     #region NeuralNetworkBase Overrides
 
