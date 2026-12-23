@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -241,13 +242,44 @@ public class S4LayerReferenceTests
     }
 
     [Fact]
+    public void StepConstraint_ReachesALayerInsideAnother()
+    {
+        var inner = new S4Layer<double>(sequenceLength: 8, modelDimension: 2, stateDimension: 4);
+        var outer = new Composite(inner);
+        var unstable = inner.NormalA.ToArray();
+        for (int h = 0; h < 2; h++)
+            for (int i = 0; i < 4; i++) unstable[(((h * 4) + i) * 4) + i] += 5.0;
+        Load(inner.NormalA, unstable);
+
+        outer.ConstrainParametersAfterOptimizerStep();
+
+        Assert.NotEqual(unstable, inner.NormalA.ToArray());
+    }
+
+    [AiDotNet.Attributes.ElementWiseShape]
+    private sealed class Composite : LayerBase<double>
+    {
+        private readonly S4Layer<double> _inner;
+        public Composite(S4Layer<double> inner) : base(new[] { 8, 2 }, new[] { 8, 2 }) { _inner = inner; RegisterSubLayer(inner); }
+        public override bool SupportsTraining => true;
+        protected override Tensor<double> ForwardTraced(Tensor<double> input) => _inner.Forward(input);
+        public override void ResetState() { }
+    }
+
+    [Fact]
     public void Forward_IsCausalAndDoesNotWrapAround()
     {
         // The last input reaches the last output only: a circular convolution would carry it to the first ones.
         const int length = 33;
         var layer = new S4Layer<double>(sequenceLength: length, modelDimension: 2, stateDimension: 8);
+        // C = B makes the kernel's first value positive (A is dissipative). With D = 1 and an identity output map the
+        // impulse stays on the rising side of the GELU, which would flatten a negative one to the baseline.
+        Load(layer.OutputMatrix, layer.InputMatrix.ToArray());
+        Load(layer.Skip, new[] { 1.0, 1.0 });
+        Load(layer.OutputWeights, new[] { 1.0, 0, 0, 0, 0, 1.0, 0, 0 });
+        Load(layer.OutputBias, new double[4]);
         var changed = new double[length * 2];
-        changed[^1] = 100.0;
+        changed[^1] = 1.0;
         var before = layer.Forward(new Tensor<double>(new double[length * 2], new[] { 1, length, 2 })).ToArray();
         var after = layer.Forward(new Tensor<double>(changed, new[] { 1, length, 2 })).ToArray();
         AssertClose(before.Take((length - 1) * 2).ToArray(), after.Take((length - 1) * 2).ToArray(), 1e-9);

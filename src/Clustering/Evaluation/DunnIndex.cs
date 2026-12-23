@@ -52,89 +52,44 @@ public class DunnIndex<T> : IClusterMetric<T>
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        int n = data.Rows;
+        var ids = ClusteringTensorOps.ToIntArray(labels);
+        var members = Enumerable.Range(0, data.Rows).Where(i => ids[i] >= 0).ToArray(); // noise is left out
+        if (members.Select(i => ids[i]).Distinct().Count() < 2) return double.NaN; // not defined for fewer than two clusters
+
+        // The smallest squared distance between clusters, and the largest within one
+        var rows = HostDoubles.Of(data);
         int d = data.Columns;
-
-        // Get unique cluster labels
-        var clusterLabels = new HashSet<int>();
-        var labelsIds = ClusteringTensorOps.ToIntArray(labels);
-        for (int i = 0; i < n; i++)
+        double between = double.PositiveInfinity, within = 0;
+        var gate = new object();
+        Parallel.For(0, members.Length, () => (Between: double.PositiveInfinity, Within: 0.0), (a, _, local) =>
         {
-            int label = labelsIds[i];
-            if (label >= 0)
+            int i = members[a];
+            for (int b = a + 1; b < members.Length; b++)
             {
-                clusterLabels.Add(label);
-            }
-        }
-
-        var clusters = clusterLabels.ToArray();
-        if (clusters.Length < 2)
-        {
-            return 0;
-        }
-
-        // Group points by cluster
-        var clusterPoints = new Dictionary<int, List<int>>();
-        foreach (int c in clusters)
-        {
-            clusterPoints[c] = new List<int>();
-        }
-
-        for (int i = 0; i < n; i++)
-        {
-            int label = labelsIds[i];
-            if (label >= 0 && clusterPoints.ContainsKey(label))
-            {
-                clusterPoints[label].Add(i);
-            }
-        }
-
-        // Compute minimum inter-cluster distance
-        double minInterCluster = double.MaxValue;
-        for (int ci = 0; ci < clusters.Length; ci++)
-        {
-            for (int cj = ci + 1; cj < clusters.Length; cj++)
-            {
-                int c1 = clusters[ci];
-                int c2 = clusters[cj];
-
-                foreach (int i in clusterPoints[c1])
+                int j = members[b];
+                double sum = 0;
+                for (int column = 0; column < d; column++)
                 {
-                    foreach (int j in clusterPoints[c2])
-                    {
-                        double dist = ComputeDistance(data, i, j, d, numOps);
-                        minInterCluster = Math.Min(minInterCluster, dist);
-                    }
+                    double difference = rows[i * d + column] - rows[j * d + column];
+                    sum += difference * difference;
                 }
-            }
-        }
 
-        // Compute maximum intra-cluster diameter
-        double maxIntraCluster = 0;
-        foreach (int c in clusters)
+                if (ids[i] == ids[j]) local.Within = Math.Max(local.Within, sum);
+                else local.Between = Math.Min(local.Between, sum);
+            }
+
+            return local;
+        }, local =>
         {
-            var points = clusterPoints[c];
-            for (int i = 0; i < points.Count; i++)
+            lock (gate)
             {
-                for (int j = i + 1; j < points.Count; j++)
-                {
-                    double dist = ComputeDistance(data, points[i], points[j], d, numOps);
-                    maxIntraCluster = Math.Max(maxIntraCluster, dist);
-                }
+                between = Math.Min(between, local.Between);
+                within = Math.Max(within, local.Within);
             }
-        }
+        });
 
-        if (maxIntraCluster == 0)
-        {
-            return 0;
-        }
-
-        return minInterCluster / maxIntraCluster;
-    }
-
-    private double ComputeDistance(Matrix<T> data, int i, int j, int d, INumericOperations<T> numOps)
-    {
-        return numOps.ToDouble(VectorHelper.EuclideanDistance(data.GetRow(i), data.GetRow(j)));
+        // Every cluster is one point
+        if (within == 0) return between > 0 ? double.PositiveInfinity : double.NaN;
+        return Math.Sqrt(between) / Math.Sqrt(within); // the roots first: the ratio of the squares can overflow
     }
 }

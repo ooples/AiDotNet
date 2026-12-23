@@ -57,4 +57,21 @@ public partial class LayerNormalizationLayer<T> : IChannelPrunableLayer<T>
 
     void IChannelPrunableLayer<T>.SlimInputChannels(int[] keep)
         => throw new NotSupportedException("A layer normalization's features are pruned with the layer that makes them.");
+
+    void IChannelPrunableLayer<T>.RestoreChannels(IChannelPrunableLayer<T> original)
+    {
+        var full = (LayerNormalizationLayer<T>)original;
+        var gamma = full._gamma.Clone();
+        var beta = full._beta.Clone();
+        ReplaceTrainableParameter(_gamma, gamma, PersistentTensorRole.NormalizationParams);
+        ReplaceTrainableParameter(_beta, beta, PersistentTensorRole.NormalizationParams);
+        _gamma = gamma;
+        _beta = beta;
+        _featureSize = full._featureSize;
+        _gammaGradient = null;
+        _betaGradient = null;
+        _gammaVelocity = null;
+        _betaVelocity = null;
+        RestoreDeclaredShapes(full);
+    }
 }

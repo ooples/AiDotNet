@@ -6,6 +6,7 @@ using AiDotNet.Helpers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Optimizers;
 using Microsoft.ML.OnnxRuntime;
 using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
@@ -96,6 +97,9 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
     private readonly int[] _depths;
     private readonly int[] _numHeads;
     private readonly double _dropRate;
+    private SegFormerHead<T>? _head;
+    private int[] _stageEnds = Array.Empty<int>();
+    private Random _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
 
     #endregion
 
@@ -296,6 +300,30 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
     }
 
     /// <summary>
+    /// The exclusive end index of each Mix Transformer stage in the encoder layer list: a patch embedding, then per
+    /// block a spatial-reduction convolution (where R &gt; 1, i.e. R = 8, 4, 2, 1 per stage) and the three Mix-FFN layers.
+    /// </summary>
+    internal static int[] StageEnds(int[] depths)
+    {
+        int[] srRatios = [8, 4, 2, 1];
+        var ends = new int[4];
+        int end = 0;
+        for (int stage = 0; stage < 4; stage++)
+        {
+            end += 1 + depths[stage] * (srRatios[stage] > 1 ? 4 : 3);
+            ends[stage] = end;
+        }
+        return ends;
+    }
+
+    /// <summary>The model's analytic configuration (stage widths and decoder width) for a size.</summary>
+    internal static (int[] EmbedDims, int DecoderDim) HeadConfig(SegFormerModelSize size)
+    {
+        var (dims, _, _, decoder) = GetModelConfig(size);
+        return (dims, decoder);
+    }
+
+    /// <summary>
     /// Executes the full forward pass through the SegFormer encoder and decoder in native mode.
     /// </summary>
     /// <param name="input">The input image tensor. Can be [C, H, W] (unbatched) or [B, C, H, W] (batched).</param>
@@ -316,32 +344,30 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
     /// </remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
+        if (_head is null) return base.Forward(input);
         bool hasBatch = input.Rank == 4;
-        if (!hasBatch)
-        {
-            input = AddBatchDimension(input);
-        }
-
-        // Encoder: extract multi-scale features through 4 transformer stages
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-        {
-            features = Layers[i].Forward(features);
-        }
-
-        // Decoder: MLP decode head projects features to per-pixel class predictions
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-        {
-            features = Layers[i].Forward(features);
-        }
-
-        if (!hasBatch)
-        {
-            features = RemoveBatchDimension(features);
-        }
-
-        return features;
+        if (!hasBatch) input = AddBatchDimension(input);
+        // Mix Transformer encoder: the four stage outputs (1/4, 1/8, 1/16, 1/32) feed the All-MLP head.
+        var stages = StagedEncoder.Run(Layers, _stageEnds, input);
+        var logits = _head.Forward(stages, IsTrainingMode, _trainingRandom);
+        return hasBatch ? logits : RemoveBatchDimension(logits);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The decode head reads every encoder stage, so the training forward runs the same graph as prediction.</remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    /// <inheritdoc />
+    /// <remarks>The encoder's lazy layers are resolved from the input shape at construction.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_head is null) base.ResolveLazyLayerShapes();
+    }
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _head is null ? base.GetNamedLayerActivations(input) : ObservedLayerActivations(input);
+
 
     /// <summary>
     /// Runs inference using the ONNX runtime session for optimized prediction.
@@ -461,26 +487,17 @@ public partial class SegFormer<T> : Common.SemanticSegmentationBase<T>
 
             _encoderLayerEnd = encoderLayers.Count;
             Layers.AddRange(encoderLayers);
+            StagedEncoder.ResolveShapes(Layers, _encoderLayerEnd, new[] { _channels, _height, _width });
+            _stageEnds = StageEnds(_depths);
 
-            // Compute encoder output spatial dimensions
-            // Strides per stage: [4, 2, 2, 2] → total downscale = 32x
-            int[] patchKernels = [7, 3, 3, 3];
-            int[] patchStrides = [4, 2, 2, 2];
-            int[] patchPaddings = [3, 1, 1, 1];
-            int featureH = _height;
-            int featureW = _width;
-            for (int stage = 0; stage < 4; stage++)
-            {
-                featureH = (featureH + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-                featureW = (featureW + 2 * patchPaddings[stage] - patchKernels[stage]) / patchStrides[stage] + 1;
-            }
-
-            int encoderOutputChannels = _embedDims[^1]; // last stage output
-            var decoderLayers = LayerHelper<T>.CreateSegFormerDecoderLayers(
-                encoderOutputChannels, _decoderDim, _numClasses,
-                featureH, featureW);
-
-            Layers.AddRange(decoderLayers);
+            // NVlabs/SegFormer SegFormerHead: per-stage linear to the decoder width, upsample to 1/4, concatenate,
+            // 1x1 fusion ConvModule (conv + BN + ReLU), dropout (DropRate, the reference 0.1) and a 1x1 classifier.
+            var headLayers = new List<LayerBase<T>>();
+            _head = new SegFormerHead<T>(Engine, headLayers, _embedDims, _decoderDim, _numClasses, _dropRate);
+            int seed = _options.Seed ?? 42;
+            _head.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
+            _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
+            Layers.AddRange(headLayers);
         }
     }
 
