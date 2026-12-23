@@ -163,15 +163,15 @@ internal sealed class MedicalSam2OfficialRecipe<T>
         Network.TrainingRandom = random;
         try
         {
-            double total = 0;
+            var losses = new List<Tensor<T>>();
             for (int pass = 0; pass < passes; pass++)
             {
                 var (tracker, bank) = Start();
                 for (int t = 0; t < set.Count; t++)
-                    total += NumOps.ToDouble(Loss(Segment(set[t].Image, Click(t, set[t].Mask, random), tracker, bank, random).LowRes, set[t].Mask, nearest: true)[0]);
+                    losses.Add(Loss(Segment(set[t].Image, Click(t, set[t].Mask, random), tracker, bank, random).LowRes, set[t].Mask, nearest: true));
             }
 
-            return NumOps.FromDouble(total / (passes * set.Count));
+            return Mean(losses)[0];
         }
         finally
         {
@@ -269,15 +269,11 @@ internal sealed class MedicalSam2OfficialRecipe<T>
     {
         var filled = Sam2Runtime<T>.FillHoles(logits, Sam2Runtime<T>.FillHoleArea);
         if (ReferenceEquals(filled, logits)) return logits;
-        var keep = new Tensor<T>(logits.Shape.ToArray());
-        var constant = new Tensor<T>(logits.Shape.ToArray());
-        for (int i = 0; i < logits.Length; i++)
-        {
-            bool hole = NumOps.ToDouble(logits[i]) <= 0 && NumOps.ToDouble(filled[i]) > 0;
-            keep[i] = hole ? NumOps.Zero : NumOps.One;
-            constant[i] = hole ? filled[i] : NumOps.Zero;
-        }
-
+        // Filling only raises pixels, from at most 0 to 0.1.
+        var hole = _engine.TensorGreaterThan(_engine.TensorSubtract(filled, logits), NumOps.Zero);
+        var zeros = _engine.TensorZerosLike(filled);
+        var keep = _engine.TensorWhere(hole, zeros, _engine.TensorOnesLike(filled));
+        var constant = _engine.TensorWhere(hole, filled, zeros);
         return _engine.TensorAdd(_engine.TensorMultiply(logits, keep), constant);
     }
 
@@ -295,8 +291,10 @@ internal sealed class MedicalSam2OfficialRecipe<T>
         // y·w·softplus(−x) + (1 − y)·softplus(x) = (1 + (w − 1)·y)·softplus(x) − w·y·x, softplus(x) = max(x, 0) + log(1 + exp(−|x|)).
         var softplus = _engine.TensorAdd(_engine.ReLU(x), _engine.TensorLog(_engine.TensorAddScalar(
             _engine.TensorExp(_engine.TensorMultiplyScalar(_engine.TensorAbs(x), NumOps.FromDouble(-1.0))), NumOps.One)));
-        Tensor<T> Map(Func<double, double> value) => new(new[] { 1, size * size }, new Vector<T>(mask.Select(v => NumOps.FromDouble(value(v))).ToArray()));
-        var loss = _engine.TensorSubtract(_engine.TensorMultiply(softplus, Map(y => 1 + (_positiveWeight - 1) * y)), _engine.TensorMultiply(x, Map(y => _positiveWeight * y)));
+        var y = new Tensor<double>(new[] { 1, size * size }, new Vector<double>(mask)).Cast<T>();
+        var weight = _engine.TensorAddScalar(_engine.TensorMultiplyScalar(y, NumOps.FromDouble(_positiveWeight - 1)), NumOps.One);
+        var loss = _engine.TensorSubtract(_engine.TensorMultiply(softplus, weight),
+            _engine.TensorMultiply(x, _engine.TensorMultiplyScalar(y, NumOps.FromDouble(_positiveWeight))));
         return _engine.Reshape(_engine.ReduceMean(loss, new[] { 1 }, keepDims: false), new[] { 1 });
     }
 
