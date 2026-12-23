@@ -226,6 +226,22 @@ public sealed class SkyworkR1VPaperTests : IDisposable
     }
 
     [Fact]
+    public void UntrainedProjector_StartsAsPyTorchsLayersDo()
+    {
+        // Neither published class initializes the projector: uniform within 1/sqrt(inputs) for weights and biases, a unit norm.
+        using var model = Create(Small());
+        var network = model.Network;
+        Assert.Equal(Enumerable.Repeat(1.0, 48).Concat(Enumerable.Repeat(0.0, 48)), network.ProjectorNorm.GetParameters().ToArray().OrderByDescending(v => v));
+        foreach (var (layer, inputs) in new[] { (network.Projector1, 48), (network.Projector2, 24) })
+        {
+            var weights = layer.GetParameters().ToArray();
+            double bound = 1 / Math.Sqrt(inputs), deviation = Math.Sqrt(weights.Average(v => v * v));
+            Assert.All(weights, v => Assert.InRange(v, -bound, bound));
+            Assert.InRange(deviation, 0.9 * bound / Math.Sqrt(3), 1.1 * bound / Math.Sqrt(3));
+        }
+    }
+
+    [Fact]
     public void Options_AreUsedOrRefused()
     {
         void Refused(Action<SkyworkR1VOptions> change)
