@@ -553,6 +553,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Makes a prediction using a single tree for a row of a matrix.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Follows one row from the root to a leaf: each comparison depends on the one before it.")]
     private T PredictTree(DARTTree tree, Matrix<T> x, int row, GateTemperatures? gates)
     {
         if (tree.IsConstant)
@@ -585,6 +586,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Makes a prediction using a single tree for a vector input.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Follows one row from the root to a leaf: each comparison depends on the one before it.")]
     private T PredictTree(DARTTree tree, Vector<T> x, GateTemperatures? gates)
     {
         if (tree.IsConstant)

@@ -638,21 +638,18 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
         for (int f = 0; f < _numFeatures; f++)
         {
             // Get unique values for this feature
-            var values = new List<double>();
-            for (int i = 0; i < x.Rows; i++)
-            {
-                values.Add(NumOps.ToDouble(x[i, f]));
-            }
-            values.Sort();
+            Vector<T> column = x.GetColumn(f);
+            double[] values = ConversionsHelper.ToDoubles<T>(column.AsSpan());
+            Array.Sort(values);
 
             // Determine number of bins: limit by unique values AND data size
             // to ensure each bin has enough samples for reliable gradient estimates
-            int numUnique = values.Count > 0 ? 1 : 0;
-            for (int i = 1; i < values.Count; i++)
+            int numUnique = values.Length > 0 ? 1 : 0;
+            for (int i = 1; i < values.Length; i++)
             {
                 if (values[i] != values[i - 1]) numUnique++;
             }
-            int maxBinsForData = Math.Max(2, values.Count / Math.Max(1, _options.MinSamplesPerBin));
+            int maxBinsForData = Math.Max(2, values.Length / Math.Max(1, _options.MinSamplesPerBin));
             int numBins = Math.Min(_options.MaxBins, Math.Min(numUnique, maxBinsForData));
 
             if (numBins <= 1)
@@ -661,34 +658,34 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
                 continue;
             }
 
-            var edges = new List<T>();
+            var edges = new List<double>();
             if (numUnique <= numBins)
             {
                 // Room for a bin per distinct value, as in InterpretML. Quantiles would merge the rarer ones.
-                for (int i = 1; i < values.Count; i++)
+                for (int i = 1; i < values.Length; i++)
                 {
-                    if (values[i] != values[i - 1] && !double.IsNaN(values[i])) edges.Add(NumOps.FromDouble(values[i]));
+                    if (values[i] != values[i - 1] && !double.IsNaN(values[i])) edges.Add(values[i]);
                 }
 
-                _binEdges.Add(new Vector<T>(edges));
+                _binEdges.Add(new Vector<T>(ConversionsHelper.FromDoubles<T>(edges.ToArray())));
                 continue;
             }
 
             // Create quantile-based bin edges
             for (int b = 1; b < numBins; b++)
             {
-                int idx = (int)((double)b / numBins * values.Count);
-                idx = Math.Min(idx, values.Count - 1);
+                int idx = (int)((double)b / numBins * values.Length);
+                idx = Math.Min(idx, values.Length - 1);
                 double edge = values[idx];
 
                 // Avoid duplicate edges
-                if (edges.Count == 0 || NumOps.ToDouble(edges[^1]) < edge - 1e-10)
+                if (edges.Count == 0 || edges[^1] < edge - 1e-10)
                 {
-                    edges.Add(NumOps.FromDouble(edge));
+                    edges.Add(edge);
                 }
             }
 
-            _binEdges.Add(new Vector<T>(edges));
+            _binEdges.Add(new Vector<T>(ConversionsHelper.FromDoubles<T>(edges.ToArray())));
         }
     }
 

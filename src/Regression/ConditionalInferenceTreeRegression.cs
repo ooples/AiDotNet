@@ -470,6 +470,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// Think of it like following a flowchart until you reach a final result.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Follows one row from the root to a leaf: each comparison depends on the one before it.")]
     private T PredictSingle(Vector<T> input, GateTemperatures? gates)
     {
         if (gates is { } temperatures)

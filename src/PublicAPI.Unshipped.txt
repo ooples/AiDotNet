@@ -30283,7 +30283,6 @@ AiDotNet.Models.Options.HistGradientBoostingOptions.CategoricalFeatures.set -> v
 AiDotNet.Models.Options.HistGradientBoostingOptions.InteractionConstraints.get -> int[]![]?
 AiDotNet.Models.Options.HistGradientBoostingOptions.InteractionConstraints.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.get -> int?
-AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.MaxFeatures.get -> double
 AiDotNet.Models.Options.HistGradientBoostingOptions.MaxFeatures.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.MonotonicConstraints.get -> int[]?
@@ -30293,7 +30292,6 @@ AiDotNet.Models.Options.HistGradientBoostingOptions.NJobs.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.Tolerance.get -> double
 AiDotNet.Models.Options.HistGradientBoostingOptions.Tolerance.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.get -> bool?
-AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.ValidationFraction.get -> double
 AiDotNet.Models.Options.HistGradientBoostingOptions.ValidationFraction.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.Loss.get -> AiDotNet.Enums.HistGradientBoostingLoss
@@ -30350,13 +30348,11 @@ override AiDotNet.Regression.HistGradientBoostingRegression<T>.RegisterState(AiD
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.ColsampleByTree.get -> double
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.ColsampleByTree.set -> void
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.get -> int
-*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MaxDepth.set -> void
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MinGainToSplit.get -> double
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.MinGainToSplit.set -> void
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.SubsampleRatio.get -> double
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.SubsampleRatio.set -> void
 *REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.get -> bool
-*REMOVED*AiDotNet.Models.Options.HistGradientBoostingOptions.UseEarlyStopping.set -> void
 *REMOVED*override AiDotNet.Classification.Boosting.HistGradientBoostingClassifier<T>.WithParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
 *REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.ApplyGradients(AiDotNet.Tensors.LinearAlgebra.Vector<T>! gradients, T learningRate) -> void
 *REMOVED*override AiDotNet.Regression.HistGradientBoostingRegression<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! input, AiDotNet.Tensors.LinearAlgebra.Vector<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
