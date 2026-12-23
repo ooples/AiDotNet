@@ -254,6 +254,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 double trainLoss = sum / training.Length;
                 trainLosses.Add(trainLoss);
 
+                if (validation.Length == 0 || !options.RestoreBestModel) _returnedEpoch = epoch + 1;
                 double monitored = trainLoss;
                 if (validation.Length > 0)
                 {
@@ -272,7 +273,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         lastEpochIsBest = true;
                         // The whole serialized state, not GetParameters: running statistics and other buffers
                         // change in training too, and the input/target path keeps a DeepCopy of its best model.
-                        if (options.RestoreBestModel) bestState = SnapshotModelState(model);
+                        if (options.RestoreBestModel)
+                        {
+                            bestState = SnapshotModelState(model);
+                            _returnedEpoch = epoch + 1;
+                        }
                     }
                     else
                     {
@@ -307,6 +312,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // As the input/target path returns its best step's model: the epoch with the lowest held-out objective.
         if (bestState is not null && !lastEpochIsBest) RestoreModelState(model, bestState);
+        if (_returnedEpoch is null && trainLosses.Count > 0)
+            ReportLastEpoch(trainLosses.Count, "no epoch had a finite validation score.");
 
         var history = new Dictionary<string, List<double>> { ["train_loss"] = trainLosses };
         if (validationLosses.Count > 0) history["validation_loss"] = validationLosses;

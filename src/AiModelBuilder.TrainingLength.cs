@@ -1,0 +1,255 @@
+using System.Diagnostics;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Optimizers;
+
+namespace AiDotNet;
+
+public partial class AiModelBuilder<T, TInput, TOutput>
+{
+    // What the current build reports on its result (AiModelResult.ReturnedEpoch and TrainingNotices).
+    private int? _returnedEpoch;
+    private readonly List<string> _trainingNotices = new();
+    private Action? _restoreTrainingLength;
+
+    private static string ModelName(object model) => model.GetType().Name.Split('`')[0];
+
+    private void ResetTrainingReport()
+    {
+        _returnedEpoch = null;
+        _trainingNotices.Clear();
+    }
+
+    /// <summary>
+    /// Records that a report or audit is missing, and why. Such a failure doesn't stop the build; a step that changes the
+    /// model or its scores must throw instead.
+    /// </summary>
+    /// <param name="part">What is missing, as the subject of a sentence.</param>
+    /// <param name="ex">The failure.</param>
+    /// <param name="result">The result, when it was already made and its notices were copied.</param>
+    private void ReportMissing(string part, Exception ex, AiModelResult<T, TInput, TOutput>? result = null)
+    {
+        Trace.TraceWarning($"[AiDotNet] {part} failed: {ex}");
+        ReportMissing(part, $"{ex.GetType().Name}: {ex.Message}", result);
+    }
+
+    private void ReportMissing(string part, string reason, AiModelResult<T, TInput, TOutput>? result = null)
+    {
+        // The first reason is the cause; a later one about the same part only follows from it.
+        string start = $"{part} is missing: ";
+        if (!_trainingNotices.Any(notice => notice.StartsWith(start, StringComparison.Ordinal)))
+            _trainingNotices.Add(start + reason);
+        if (result is not null) result.TrainingNotices = _trainingNotices.ToArray();
+    }
+
+    private void ReportLastEpoch(int epoch, string reason)
+    {
+        _returnedEpoch = epoch;
+        _trainingNotices.Add($"The model of the last epoch ({epoch}) was returned: {reason}");
+    }
+
+    /// <summary>
+    /// Settles how long a model trains: the epochs set on the optimizer's options, by the user or the model, else the
+    /// length its paper recipe records, else the general default, which is reported once per build.
+    /// </summary>
+    /// <param name="options">The options of the optimizer that trains the model.</param>
+    /// <param name="stepsPerEpoch">The optimizer steps of one epoch, or 0 when unknown.</param>
+    /// <param name="lengthSetElsewhere">Whether another setting, such as a step budget, already limits the run.</param>
+    /// <returns>The optimizer steps the recipe trains for, or null when epochs decide.</returns>
+    private long? ApplyTrainingLength(
+        OptimizationAlgorithmOptions<T, TInput, TOutput>? options, long stepsPerEpoch, bool lengthSetElsewhere)
+    {
+        if (options is null || lengthSetElsewhere || options.ConfiguredMaxIterations is not null
+            || _model is not IOwnTrainingSetup<T>)
+        {
+            return null;
+        }
+
+        var recipe = PaperOptimizerFactory.Find(_model);
+        if (recipe is { Epochs: > 0 } or { TrainingSteps: > 0 })
+        {
+            // Of two lengths a recipe states, the epochs are the one that carries over to data of another size.
+            long epochs = recipe.Epochs > 0
+                ? recipe.Epochs
+                : stepsPerEpoch > 0
+                    ? (recipe.TrainingSteps + stepsPerEpoch - 1) / stepsPerEpoch
+                    : recipe.TrainingSteps;
+            options.ConfiguredMaxIterations = (int)Math.Min(int.MaxValue, Math.Max(1, epochs));
+            var trained = ReferenceEquals(_optimizer?.GetOptions(), options) ? _optimizer : null;
+            _restoreTrainingLength = () =>
+            {
+                options.ConfiguredMaxIterations = null;
+                // Restoring the best epoch gives the optimizer new options, saved while this length applied.
+                if (trained?.GetOptions() is { } current) current.ConfiguredMaxIterations = null;
+            };
+            return recipe.Epochs > 0 ? null : recipe.TrainingSteps;
+        }
+
+        string notice =
+            $"{ModelName(_model)} records no training length from its paper, so it trains for up to " +
+            $"{options.MaxIterations} epochs, a general default and not the paper's value. Set " +
+            $"{nameof(options.MaxIterations)} on the options of the optimizer that trains it to choose another.";
+        _trainingNotices.Add(notice);
+        Trace.TraceWarning("[AiDotNet] " + notice);
+        return null;
+    }
+
+    private void ReleaseTrainingLength()
+    {
+        _restoreTrainingLength?.Invoke();
+        _restoreTrainingLength = null;
+    }
+
+    private static long StepsPerEpoch(long samples, int batchSize)
+        => samples <= 0 ? 0 : (samples + Math.Max(1, batchSize) - 1) / Math.Max(1, batchSize);
+
+    /// <summary>
+    /// Why the weights of the best epoch cannot be returned for the configured build, or null when they can.
+    /// </summary>
+    private string? NoBestEpochReason(OptimizationAlgorithmOptions<T, TInput, TOutput>? options, bool hasValidationData)
+    {
+        if (options is { RestoreBestModel: false }) return $"{nameof(options.RestoreBestModel)} is off.";
+        if (_model is IOwnTrainingSetup<T> { HasValidationScore: false })
+            return $"{ModelName(_model)} has no validation score that tells which epoch is best.";
+        if (!hasValidationData) return "there was no validation data to compare the epochs on.";
+        if (_configuredModelCompressionStrategy is ModelCompression.PruningCompressionStrategy<T>)
+            return "the network was pruned while it trained, so earlier epochs are different networks.";
+        if (_knowledgeDistillationOptions is not null && _knowledgeDistillationOptions.MultiTokenLookaheadSteps > 0)
+            return "distillation trained extra heads that are not part of the returned model.";
+        return null;
+    }
+
+    /// <summary>
+    /// The end of each epoch, and of the run, for a loop that trains a model through its own <c>Train</c>: schedules, the
+    /// best epoch, early stopping, callbacks and the monitor.
+    /// </summary>
+    private sealed class DirectTrainingRun
+    {
+        private readonly AiModelBuilder<T, TInput, TOutput> _builder;
+        private readonly IFullModel<T, TInput, TOutput> _model;
+        private readonly IOwnTrainingSetup<T> _trainee;
+        private readonly OptimizerBase<T, TInput, TOutput>? _optimizer;
+        private readonly OptimizationInputData<T, TInput, TOutput>? _evaluationData;
+        private readonly Func<T>? _validationLoss;
+        private readonly EpochProgressBridge? _epochBridge;
+        private readonly string? _lastEpochReason;
+        private readonly BestEpoch? _bestEpoch;
+        private int _lastEpoch;
+
+        /// <param name="builder">The builder whose result reports the run.</param>
+        /// <param name="model">The model the build returns.</param>
+        /// <param name="trainee">The same model, as the loop trains it.</param>
+        /// <param name="optimizer">The optimizer whose options and fitness calculator score the epochs.</param>
+        /// <param name="evaluationData">The splits to score with the optimizer's fitness calculator, or null.</param>
+        /// <param name="epochBridge">Reports epochs to the callbacks and the monitor, or null without any.</param>
+        /// <param name="validationLoss">
+        /// The loss on held-out data, lower being better, for data the fitness calculator cannot score, such as the
+        /// held-out nodes of one graph. It replaces <paramref name="evaluationData"/>.
+        /// </param>
+        public DirectTrainingRun(
+            AiModelBuilder<T, TInput, TOutput> builder,
+            IFullModel<T, TInput, TOutput> model,
+            IOwnTrainingSetup<T> trainee,
+            IOptimizer<T, TInput, TOutput>? optimizer,
+            OptimizationInputData<T, TInput, TOutput>? evaluationData,
+            EpochProgressBridge? epochBridge,
+            Func<T>? validationLoss = null)
+        {
+            _builder = builder;
+            _model = model;
+            _trainee = trainee;
+            _optimizer = optimizer as OptimizerBase<T, TInput, TOutput>;
+            _evaluationData = evaluationData;
+            _epochBridge = epochBridge;
+            _validationLoss = validationLoss;
+            _lastEpochReason = _optimizer is null
+                ? "its optimizer does not score epochs."
+                : builder.NoBestEpochReason(
+                    _optimizer.GetOptions(),
+                    validationLoss is not null || evaluationData is not null && HasRows(evaluationData.XValidation));
+            _bestEpoch = _lastEpochReason is null ? new BestEpoch() : null;
+        }
+
+        /// <summary>Ends an epoch.</summary>
+        /// <param name="epoch">The epoch, counted from 0.</param>
+        /// <param name="meanLoss">The mean of the epoch's batch losses.</param>
+        /// <param name="reportedLoss">The loss for callbacks and the monitor, read only when there are any.</param>
+        /// <returns>Whether training goes on.</returns>
+        public bool EndEpoch(int epoch, T meanLoss, Func<T> reportedLoss)
+        {
+            _lastEpoch = epoch + 1;
+            _trainee.EndTrainingEpoch(meanLoss);
+
+            // The optimizer's own loop does not run here, so its scoring and early stopping are applied before a
+            // callback can end the run on an epoch that was never compared.
+            bool stop = _optimizer is not null && _trainee.HasValidationScore && Score(_optimizer, epoch);
+            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, reportedLoss())) && !stop;
+        }
+
+        private bool Score(OptimizerBase<T, TInput, TOutput> optimizer, int epoch)
+        {
+            if (_validationLoss is not null)
+            {
+                if (_bestEpoch is null && !optimizer.GetOptions().UseEarlyStopping) return false;
+                T loss = _validationLoss();
+                _bestEpoch?.Offer(
+                    _lastEpoch, MathHelper.GetNumericOperations<T>().ToDouble(loss), () => SnapshotModelState(_model));
+                return OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(optimizer, epoch, () => loss);
+            }
+
+            return _evaluationData is not null && optimizer.RecordEpochAndCheckEarlyStopping(
+                epoch, _model, _evaluationData,
+                _bestEpoch is null ? null : () => _bestEpoch.Keep(_lastEpoch, () => SnapshotModelState(_model)));
+        }
+
+        /// <summary>Leaves the model in the state of the epoch the build returns, and reports which one that is.</summary>
+        public void Finish()
+        {
+            if (_bestEpoch is { Epoch: > 0 })
+            {
+                _bestEpoch.Restore(_model, _lastEpoch);
+                _builder._returnedEpoch = _bestEpoch.Epoch;
+            }
+            else if (_lastEpoch > 0)
+            {
+                _builder.ReportLastEpoch(_lastEpoch, _lastEpochReason ?? "no epoch had a finite validation score.");
+            }
+        }
+    }
+
+    /// <summary>The state of the epoch with the best validation score so far.</summary>
+    private sealed class BestEpoch
+    {
+        private double _loss = double.PositiveInfinity;
+        private byte[]? _state;
+
+        /// <summary>The best epoch, counted from 1, or 0 when no epoch had a finite score.</summary>
+        public int Epoch { get; private set; }
+
+        /// <summary>Keeps the state when <paramref name="loss"/> is the lowest so far.</summary>
+        public void Offer(int epoch, double loss, Func<byte[]> snapshot)
+        {
+            if (double.IsNaN(loss) || double.IsInfinity(loss) || loss >= _loss) return;
+            Keep(epoch, snapshot);
+            _loss = loss;
+        }
+
+        /// <summary>Keeps the state of an epoch the caller found to be the best so far.</summary>
+        public void Keep(int epoch, Func<byte[]> snapshot)
+        {
+            // The whole serialized state, not only the parameters: running statistics change in training too.
+            _state = snapshot();
+            Epoch = epoch;
+        }
+
+        /// <summary>Puts the best epoch's state back unless the model still holds it.</summary>
+        public void Restore(IFullModel<T, TInput, TOutput> model, int lastEpoch)
+        {
+            if (_state is not null && Epoch != lastEpoch) RestoreModelState(model, _state);
+            _state = null;
+        }
+    }
+}

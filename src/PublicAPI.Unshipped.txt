@@ -30759,6 +30759,22 @@ AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.set -
 AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.XDecoder(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions? options) -> void
 override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.UsesSharedSegProjection.get -> bool
+override AiDotNet.TimeSeries.ARIMAXModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.StateSpaceModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.TransferFunctionModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.UnobservedComponentsModel<T, TInput, TOutput>.OnParametersRestored() -> void
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.ReportTrainingLoss(T loss) -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.get -> bool
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
 override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.SupportsBatchedEstimateFlow.get -> bool

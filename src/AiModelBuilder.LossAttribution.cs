@@ -100,16 +100,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _pendingLossAttribution = (model, measurement);
     }
 
-    private static LossAttributionMeasurement SafeMeasureLossAttribution(
+    private LossAttributionMeasurement SafeMeasureLossAttribution(
         IFullModel<T, TInput, TOutput> model, TInput? evalX, TOutput? evalY, TOutput? trainingTargets, LossAttributionRequest request)
     {
         try
         {
             return ComputeLossAttribution(model, evalX, evalY, trainingTargets, request);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"Loss attribution failed and was skipped: {ex}");
+            ReportMissing("The loss attribution", ex);
             return new LossAttributionMeasurement
             {
                 ModelName = model.GetType().Name,

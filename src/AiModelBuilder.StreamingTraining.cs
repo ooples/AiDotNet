@@ -292,7 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo)
         {
-            neuralNet.SetBaseTrainOptimizer(gbo);
+            InstallTrainingOptimizer(neuralNet, gbo);
         }
 
         if (distBackend is null || distBackend.WorldSize <= 1)
@@ -2180,27 +2180,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-        try
-        {
-            IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
-                ? calibrationSamples
-                : null;
+        IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
+            ? calibrationSamples
+            : null;
 
-            var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
-                optimizationResult.BestSolution,
-                _quantizer,
-                calibrationData,
-                skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
+        var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
+            optimizationResult.BestSolution,
+            _quantizer,
+            calibrationData,
+            skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
 
-            if (quantizedModel is not null && quantizationInfo is not null)
-            {
-                optimizationResult.BestSolution = quantizedModel;
-                return (quantizationInfo, retentionReport);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        if (quantizedModel is not null && quantizationInfo is not null)
         {
-            System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
+            optimizationResult.BestSolution = quantizedModel;
+            return (quantizationInfo, retentionReport);
         }
 
         return (null, null);

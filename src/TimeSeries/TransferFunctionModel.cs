@@ -85,7 +85,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Residuals (errors) from the model fit.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -97,7 +97,7 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The original output time series data.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _y;
 
     // The input series the model was trained on: the first column of the training matrix.
@@ -531,6 +531,16 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
 
         // Populate ModelParameters for GetParameters()
         ModelParameters = Vector<T>.Concatenate(_arParameters, _maParameters);
+    }
+
+    /// <summary>Recomputes the residuals the model reports for the restored parameters.</summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_y.Length == 0) return;
+        double[] noise = NoiseOf(ArimaEstimation.ToDoubles(_y), ExplainedBy(ArimaEstimation.ToDoubles(_x)));
+        _residuals = ArimaEstimation.ToVector<T>(ArimaEstimation.InnovationsOf(CurrentNoise(), noise));
+        _fitted = (Vector<T>)Engine.Subtract(_y, _residuals);
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),
