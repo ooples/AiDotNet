@@ -271,10 +271,11 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTinyTimeMixersLayers(
+            var layers = LayerHelper<T>.CreateDefaultTinyTimeMixersLayers(
                 _contextLength, _forecastHorizon, _numFeatures,
                 _patchLength, _hiddenDimension, _numMixerLayers, _expansionFactor,
-                _dropout));
+                _dropout);
+            Layers.AddRange(_useAdaptivePatching == true ? WithAdaptivePatching(layers.ToList()) : layers);
         }
 
         if (_useNativeMode && _quantileLevels.Length > 0) _quantileHead = BuildQuantileHead();
@@ -293,6 +294,40 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
         expand.ResolveShapesOnly(new[] { 1, 1 });
         outputs.ResolveShapesOnly(new[] { 1, hidden });
         return new List<ILayer<T>> { convolution, expand, outputs };
+    }
+
+    /// <summary>
+    /// Replaces the mixer stack by the published adaptive patching levels (Ekambaram et al. 2024): level i reads
+    /// 2^i times as many patches of 1/2^i of the width, coarsest split first, and each level has NumMixerLayers mixers.
+    /// </summary>
+    private IEnumerable<ILayer<T>> WithAdaptivePatching(List<ILayer<T>> layers)
+    {
+        const int EmbeddingLayers = 2, HeadLayers = 2;
+        int patches = _contextLength / _patchLength;
+
+        foreach (var layer in layers.Take(EmbeddingLayers)) yield return layer;
+        for (int level = AdaptivePatchingLevels - 1; level >= 0; level--)
+        {
+            int factor = PatchFactor(level, _hiddenDimension);
+            if (factor > 1) yield return new ReshapeLayer<T>(new[] { patches * factor, _hiddenDimension / factor });
+            for (int block = 0; block < _numMixerLayers; block++)
+            {
+                yield return new MLPMixerBlockLayer<T>(patches * factor, _hiddenDimension / factor, _expansionFactor);
+                if (_dropout > 0) yield return new DropoutLayer<T>(_dropout);
+            }
+            if (factor > 1) yield return new ReshapeLayer<T>(new[] { patches, _hiddenDimension });
+        }
+        foreach (var layer in layers.Skip(layers.Count - HeadLayers)) yield return layer;
+    }
+
+    /// <summary>The number of levels of the released TinyTimeMixers models.</summary>
+    private const int AdaptivePatchingLevels = 3;
+
+    /// <summary>How often a level splits each patch: 2^level, or not at all where that leaves a width of 4 or less.</summary>
+    private static int PatchFactor(int level, int width)
+    {
+        int factor = 1 << level;
+        return width / factor <= 4 ? 1 : factor;
     }
 
     /// <inheritdoc/>
@@ -329,6 +364,9 @@ public partial class TinyTimeMixers<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
         if (options.NumFeatures < 1)
             errors.Add("NumFeatures must be at least 1.");
+        if (options.UseAdaptivePatching == true
+            && Enumerable.Range(0, AdaptivePatchingLevels).Any(level => options.HiddenDimension % PatchFactor(level, options.HiddenDimension) != 0))
+            errors.Add("HiddenDimension must be divisible by 4 when UseAdaptivePatching is true.");
 
         if (options.QuantileLevels is { Length: > 0 } levels)
         {

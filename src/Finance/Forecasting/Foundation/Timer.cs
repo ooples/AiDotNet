@@ -193,6 +193,10 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private double _maskRatio;
 
+    /// <summary>How many random masks were drawn.</summary>
+    [Scratch]
+    private int _maskDraws;
+
     /// <summary>
     /// Whether to use autoregressive decoding.
     /// </summary>
@@ -1070,7 +1074,10 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     private Tensor<T> GenerateRandomMask(Tensor<T> input)
     {
         var mask = new Tensor<T>(input._shape);
-        var rand = RandomHelper.CreateSecureRandom();
+        // With a seed the masks are reproducible but still differ from call to call.
+        var rand = _options.Seed is int seed
+            ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
+            : RandomHelper.CreateSecureRandom();
 
         for (int i = 0; i < input.Length; i++)
         {

@@ -30476,6 +30476,8 @@ override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.Impute(AiDotNet.Tenso
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SupportedTasks.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Enums.TimeSeriesFoundationModelTask>!
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GenerationTemperature.get -> double
 *REMOVED*AiDotNet.Models.Options.MOIRAIOptions<T>.NumMixtures.get -> int
 *REMOVED*AiDotNet.Models.Options.MOIRAIOptions<T>.NumMixtures.set -> void
 override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?

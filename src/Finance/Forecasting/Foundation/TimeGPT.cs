@@ -861,17 +861,25 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
         if (_fineTuningSteps <= 0)
             return;
 
-        var rand = RandomHelper.CreateSecureRandom();
+        var rand = _options.Seed is int seed
+            ? RandomHelper.CreateSeededRandom(seed)
+            : RandomHelper.CreateSecureRandom();
 
-        for (int step = 0; step < _fineTuningSteps; step++)
+        // Fine-tuning is its own stage at its own learning rate: a fresh optimizer steps it, and the one that trained
+        // the model (with its moments and schedule) is back in place afterwards.
+        var trainedWith = InstalledTrainOptimizer;
+        SetBaseTrainOptimizer(CreateRecipeOptimizer(_fineTuningLearningRate));
+        try
         {
-            // Random sample from training data
-            int idx = rand.Next(trainingData.Count);
-            var input = trainingData[idx];
-            var target = targets[idx];
-
-            // Training step with reduced learning rate
-            Train(input, target);
+            for (int step = 0; step < _fineTuningSteps; step++)
+            {
+                int idx = rand.Next(trainingData.Count);
+                Train(trainingData[idx], targets[idx]);
+            }
+        }
+        finally
+        {
+            SetBaseTrainOptimizer(trainedWith);
         }
     }
 

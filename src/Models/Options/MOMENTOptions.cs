@@ -266,10 +266,11 @@ public class MOMENTOptions<T> : TimeSeriesFoundationModelOptions, IConfiguration
     public int NumFeatures { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets the mask ratio for pretraining and imputation tasks.
+    /// Gets or sets the share of patches hidden in each training step of the imputation task.
     /// </summary>
     /// <value>Defaults to 0.3 (30% of patches are masked).</value>
     /// <remarks>
+    /// <para>The loss then covers the hidden patches only. 0 trains on the reconstruction of the whole window.</para>
     /// <para><b>For Beginners:</b> During pretraining and imputation, a portion of patches
     /// are masked and the model learns to reconstruct them. 0.3 means 30% are masked.
     /// </para>

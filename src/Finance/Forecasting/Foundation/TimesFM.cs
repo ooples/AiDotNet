@@ -184,11 +184,30 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
     /// <value>The number of patches.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This is ContextLength / PatchLength.
+    /// <b>For Beginners:</b> This is ContextLength (at most MaxContextLength) / PatchLength.
     /// With defaults (512/32 = 16), the transformer processes 16 tokens.
     /// </para>
     /// </remarks>
-    public int NumPatches => _contextLength / _patchLength;
+    public int NumPatches => ReadLength / _patchLength;
+
+    /// <summary>How many steps the model reads: the last MaxContextLength of a longer context, as published.</summary>
+    private int ReadLength => Math.Min(_contextLength, _options.MaxContextLength);
+
+    /// <summary>The steps of a [steps] or [batch, steps] series that the model reads.</summary>
+    private Tensor<T> LastSteps(Tensor<T> series)
+    {
+        int batch = series.Rank == 1 ? 1 : series.Shape[0], steps = series.Length / batch;
+        if (steps <= ReadLength) return series;
+        var last = Engine.TensorNarrow(Engine.Reshape(series, new[] { batch, steps }), 1, steps - ReadLength, ReadLength);
+        return series.Rank == 1 ? Engine.Reshape(last, new[] { ReadLength }) : last;
+    }
+
+    /// <summary>The layers read <see cref="ReadLength"/> steps, whatever window the architecture states.</summary>
+    /// <returns>The shape of the layers' first input.</returns>
+    protected override int[]? TryGetArchitectureInputShape()
+        => _useNativeMode && _contextLength > 0 && ReadLength < _contextLength
+            ? new[] { 1, ReadLength }
+            : base.TryGetArchitectureInputShape();
 
     /// <summary>
     /// Gets the number of attention heads in the transformer.
@@ -341,7 +360,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         else if (_useNativeMode)
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultTimesFMLayers(
-                _contextLength, _forecastHorizon, 1,
+                ReadLength, _forecastHorizon, 1,
                 _patchLength, _hiddenDimension, _numLayers, _numHeads, _dropout,
                 _outputPatchLength * (1 + _numQuantiles)));
             if (_numQuantiles > 0) _quantileHead = BuildQuantileHead();
@@ -413,8 +432,13 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("ForecastHorizon must be at least 1.");
         if (options.PatchLength < 1)
             errors.Add("PatchLength must be at least 1.");
-        if (options.ContextLength % options.PatchLength != 0)
+        if (options.PatchLength >= 1 && options.ContextLength % options.PatchLength != 0)
             errors.Add("ContextLength must be divisible by PatchLength.");
+        if (options.MaxContextLength < 1)
+            errors.Add("MaxContextLength must be at least 1.");
+        else if (options.PatchLength >= 1 && options.MaxContextLength < options.ContextLength
+            && options.MaxContextLength % options.PatchLength != 0)
+            errors.Add("A MaxContextLength below ContextLength must be divisible by PatchLength.");
         if (options.HiddenDimension < 1)
             errors.Add("HiddenDimension must be at least 1.");
         if (options.NumLayers < 1)
@@ -433,7 +457,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
             errors.Add("QuantileHeadDimension must be at least 1.");
         if (options.PatchLength >= 1 && options.ContextLength >= 1 && options.OutputPatchLength >= 1)
         {
-            int numPatches = options.ContextLength / options.PatchLength;
+            int numPatches = Math.Min(options.ContextLength, options.MaxContextLength) / options.PatchLength;
             if ((long)numPatches * options.OutputPatchLength < options.ForecastHorizon)
                 errors.Add(
                     $"OutputPatchLength ({options.OutputPatchLength}) is too small to cover ForecastHorizon ("
@@ -727,7 +751,7 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
 
         var activations = new Dictionary<string, Tensor<T>>();
 
-        var current = ApplyInstanceNormalization(input);
+        var current = ApplyInstanceNormalization(LastSteps(input));
         if (current.Rank == 1)
             current = current.Reshape(new[] { 1, current.Length });
 
@@ -799,8 +823,8 @@ public partial class TimesFM<T> : TimeSeriesFoundationModelBase<T>
         spread = null;
         bool wantSpread = withSpread && _quantileHead is not null && _forecastHorizon <= QuantileHeadSteps;
         int batch = input.Rank == 1 ? 1 : input.Shape[0];
-        int context = input.Length / batch;
-        var window = Engine.Reshape(input, new[] { batch, context });
+        int context = Math.Min(input.Length / batch, ReadLength);
+        var window = Engine.Reshape(LastSteps(input), new[] { batch, context });
         var pieces = new List<Tensor<T>>();
         int produced = 0;
         while (produced < _forecastHorizon)

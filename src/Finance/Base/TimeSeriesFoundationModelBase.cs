@@ -465,19 +465,13 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
     private protected Tensor<T> SeparateMissing(Tensor<T> series, out Tensor<T>? observed)
     {
         observed = null;
-        var values = series.ToArray();
-        if (!values.Any(value => NumOps.IsNaN(value))) return series;
+        var values = ConversionsHelper.ToDoubles<T>(series.ToArray());
+        if (!Array.Exists(values, double.IsNaN)) return series;
 
-        var seen = new T[values.Length];
-        for (int i = 0; i < values.Length; i++)
-        {
-            bool missing = NumOps.IsNaN(values[i]);
-            seen[i] = missing ? NumOps.Zero : NumOps.One;
-            if (missing) values[i] = NumOps.Zero;
-        }
-
-        observed = new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(seen));
-        return new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(values));
+        var seen = Array.ConvertAll(values, value => double.IsNaN(value) ? 0.0 : 1.0);
+        var filled = Array.ConvertAll(values, value => double.IsNaN(value) ? 0.0 : value);
+        observed = new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(ConversionsHelper.FromDoubles<T>(seen)));
+        return new Tensor<T>((int[])series._shape.Clone(), new Vector<T>(ConversionsHelper.FromDoubles<T>(filled)));
     }
 
     /// <summary>

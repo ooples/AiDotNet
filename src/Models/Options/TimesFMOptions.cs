@@ -227,14 +227,13 @@ public class TimesFMOptions<T> : TimeSeriesFoundationModelOptions, IConfiguratio
     public bool UsePretrainedWeights { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the maximum context length for TimesFM 2.5.
+    /// Gets or sets the most recent time steps the model reads at most.
     /// </summary>
-    /// <value>Defaults to 16384. TimesFM 2.5 supports up to 16K time steps.</value>
+    /// <value>Defaults to 16384, the limit of TimesFM 2.5.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> TimesFM 2.5 extends the context window from 512 to 16,384
-    /// time steps, allowing the model to leverage much longer historical data for improved
-    /// predictions on data with long-term dependencies.
-    /// </para>
+    /// <para>When it is below <see cref="ContextLength"/>, only the last MaxContextLength steps of a context are read, and
+    /// it must be divisible by <see cref="PatchLength"/>.</para>
+    /// <para><b>For Beginners:</b> A longer history costs more time and memory. This caps it: older values are ignored.</para>
     /// </remarks>
     public int MaxContextLength { get; set; } = 16384;
 
