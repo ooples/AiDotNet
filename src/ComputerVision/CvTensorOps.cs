@@ -712,6 +712,14 @@ internal static class CvTensorOps<T>
     public static Tensor<T> ConcatChannels(Tensor<T> first, Tensor<T> second)
         => Engine.TensorConcatenate(new[] { first, second }, 1);
 
+    /// <summary>Fills a parameter tensor with draws from U(-<paramref name="bound"/>, <paramref name="bound"/>), in storage order.</summary>
+    internal static void FillUniform(Tensor<T> tensor, Random random, double bound)
+    {
+        var values = new double[tensor.Length];
+        for (int i = 0; i < values.Length; i++) values[i] = ((random.NextDouble() * 2) - 1) * bound;
+        AiDotNet.Helpers.ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
+    }
+
     /// <summary>
     /// Flattens the spatial axes of an NCHW tensor into a token sequence <c>[N, H*W, C]</c>, in
     /// row-major spatial order.

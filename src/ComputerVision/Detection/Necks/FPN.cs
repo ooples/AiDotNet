@@ -128,12 +128,7 @@ public class FPN<T> : NeckBase<T>
         double scale = Math.Sqrt(weightGain / fanIn);
         // Drawn from the model's initialization scope (#2201). A fixed seed of 42 here ignored the configured seed and gave every same-shape tensor identical values.
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
-
-        for (int i = 0; i < weights.Length; i++)
-        {
-            double val = random.NextDouble() * 2 * scale - scale;
-            weights[i] = NumOps.FromDouble(val);
-        }
+        CvTensorOps<T>.FillUniform(weights, random, scale);
     }
 
     /// <inheritdoc/>

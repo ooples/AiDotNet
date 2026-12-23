@@ -216,9 +216,8 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     {
         var candidates = _boxHead.Candidates(logits, deltas, proposals, _lossOptions.BoxRegressionWeights(0),
             FrameOf(imageHeight, imageWidth), confidenceThreshold);
-        var detections = SuppressAndMap(candidates.Select(c => new Detection<T>(
-                new BoundingBox<T>(NumOps.FromDouble(c.X1), NumOps.FromDouble(c.Y1), NumOps.FromDouble(c.X2), NumOps.FromDouble(c.Y2)),
-                c.Class, NumOps.FromDouble(c.Score), c.Class < ClassNames.Length ? ClassNames[c.Class] : null)).ToList(),
+        var detections = SuppressAndMap(candidates.Select(c => DetectionImageTransform.CreateDetection<T>(
+                c.X1, c.Y1, c.X2, c.Y2, c.Class, c.Score, c.Class < ClassNames.Length ? ClassNames[c.Class] : null)).ToList(),
             imageWidth, imageHeight, nmsThreshold);
         // Detectron2's detector_postprocess drops the boxes left empty.
         return _settings.Preset == RcnnPreset.Detectron2

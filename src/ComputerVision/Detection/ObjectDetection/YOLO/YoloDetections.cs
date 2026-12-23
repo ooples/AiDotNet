@@ -57,15 +57,12 @@ internal static class YoloDetections
     {
         var (left, top, right, bottom) = detection.Box.ToXYXY();
         var (x1, y1, x2, y2) = map(left, top, right, bottom);
-        return new Detection<T>(Box<T>(x1, y1, x2, y2), detection.ClassId, detection.Confidence, detection.ClassName);
+        return new Detection<T>(DetectionImageTransform.CreateBox<T>(x1, y1, x2, y2), detection.ClassId, detection.Confidence, detection.ClassName);
     }
 
     // OrderByDescending is stable, so equal scores keep the anchors' order.
     private static List<Detection<T>> Strongest<T>(List<Detection<T>> candidates)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        return candidates.OrderByDescending(d => ops.ToDouble(d.Confidence)).Take(MaxSuppressionCandidates).ToList();
-    }
+        => candidates.OrderByDescending(d => d.Confidence).Take(MaxSuppressionCandidates).ToList();
 
     private static List<Detection<T>> Candidates<T>(List<Tensor<T>> outputs, int[] strides, double confidenceThreshold,
         string[] classNames, int firstLevel, int endLevel)
@@ -99,12 +96,6 @@ internal static class YoloDetections
                 .OrderByDescending(p => p.Score).Take(maxDetections);
         return pairs.Where(p => p.Score > confidenceThreshold)
             .Select(p => head.Detection(p.Anchor, p.Class, p.Score, classNames)).ToList();
-    }
-
-    private static BoundingBox<T> Box<T>(double x1, double y1, double x2, double y2)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        return new BoundingBox<T>(ops.FromDouble(x1), ops.FromDouble(y1), ops.FromDouble(x2), ops.FromDouble(y2));
     }
 
     /// <summary>Loads an ultralytics checkpoint of the named model through <paramref name="load"/>.</summary>
@@ -177,7 +168,7 @@ internal static class YoloDetections
             var (level, cell) = Locate(anchor);
             int stride = _strides[level];
             double x = (cell % _widths[level]) + 0.5, y = (cell / _widths[level]) + 0.5;
-            var box = Box<T>((x - Distance(level, cell, 0)) * stride, (y - Distance(level, cell, 1)) * stride,
+            var box = DetectionImageTransform.CreateBox<T>((x - Distance(level, cell, 0)) * stride, (y - Distance(level, cell, 1)) * stride,
                 (x + Distance(level, cell, 2)) * stride, (y + Distance(level, cell, 3)) * stride);
             return new Detection<T>(box, cls, MathHelper.GetNumericOperations<T>().FromDouble(score),
                 cls < classNames.Length ? classNames[cls] : null);

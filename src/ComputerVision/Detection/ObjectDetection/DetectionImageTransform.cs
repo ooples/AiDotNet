@@ -1,4 +1,6 @@
+using AiDotNet.Augmentation.Image;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ComputerVision.Detection.ObjectDetection;
 
@@ -201,6 +203,17 @@ internal readonly struct DetectionImageTransform
         return (Clip((x1 - Left) / gainX, _imageWidth), Clip((y1 - Top) / gainY, _imageHeight),
             Clip((x2 - Left) / gainX, _imageWidth), Clip((y2 - Top) / gainY, _imageHeight));
     }
+
+    /// <summary>A box in the model's numeric type.</summary>
+    internal static BoundingBox<T> CreateBox<T>(double x1, double y1, double x2, double y2)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        return new BoundingBox<T>(ops.FromDouble(x1), ops.FromDouble(y1), ops.FromDouble(x2), ops.FromDouble(y2));
+    }
+
+    /// <summary>A scored box in the model's numeric type.</summary>
+    internal static Detection<T> CreateDetection<T>(double x1, double y1, double x2, double y2, int classId, double score, string? className = null)
+        => new(CreateBox<T>(x1, y1, x2, y2), classId, MathHelper.GetNumericOperations<T>().FromDouble(score), className);
 
     private static double Clip(double value, int size) => Math.Min(Math.Max(value, 0.0), size);
 }

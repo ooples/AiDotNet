@@ -43,7 +43,7 @@ internal sealed class DetrLinear<T> : CvParameterModule<T>
     {
         var random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         double bound = Math.Sqrt(6.0 / (InFeatures + (fanOut > 0 ? fanOut : OutFeatures)));
-        for (int i = 0; i < Weight.Length; i++) Weight[i] = _numOps.FromDouble(((random.NextDouble() * 2) - 1) * bound);
+        CvTensorOps<T>.FillUniform(Weight, random, bound);
         Bias.Fill(_numOps.Zero);
     }
 

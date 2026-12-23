@@ -555,7 +555,7 @@ public abstract partial class ObjectDetectorBase<T> : VisionTaskModelBase<T>
         {
             var (left, top, right, bottom) = d.Box.ToXYXY();
             var (x1, y1, x2, y2) = transform.ToImage(left, top, right, bottom);
-            return new Detection<T>(new BoundingBox<T>(NumOps.FromDouble(x1), NumOps.FromDouble(y1), NumOps.FromDouble(x2), NumOps.FromDouble(y2)),
+            return new Detection<T>(DetectionImageTransform.CreateBox<T>(x1, y1, x2, y2),
                 d.ClassId, d.Confidence, d.ClassName);
         }).ToList();
     }

@@ -196,9 +196,8 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         double confidence = Options.HasConfidenceThreshold ? NumOps.ToDouble(Options.ConfidenceThreshold) : published.Confidence;
         var candidates = _boxHead.Candidates(logits.Contiguous().Cast<double>().ToArray(), deltas.Contiguous().Cast<double>().ToArray(),
             proposals, _lossOptions.BoxRegressionWeights(0), frame, confidence);
-        var detections = _nms.ApplyClassAware(candidates.Select(c => new Detection<T>(
-            new BoundingBox<T>(NumOps.FromDouble(c.X1), NumOps.FromDouble(c.Y1), NumOps.FromDouble(c.X2), NumOps.FromDouble(c.Y2)),
-            c.Class, NumOps.FromDouble(c.Score))).ToList(), NumOps.ToDouble(Options.NmsThreshold)).Take(Options.MaxDetections).ToList();
+        var detections = _nms.ApplyClassAware(candidates.Select(c => DetectionImageTransform.CreateDetection<T>(
+            c.X1, c.Y1, c.X2, c.Y2, c.Class, c.Score)).ToList(), NumOps.ToDouble(Options.NmsThreshold)).Take(Options.MaxDetections).ToList();
 
         return new InstanceSegmentationResult<T>
         {
@@ -225,6 +224,7 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         var probabilities = Engine.Sigmoid(chosen).Contiguous().Cast<double>().ToArray();
 
         int position = 0;
+        double threshold = NumOps.ToDouble(Options.MaskThreshold);
         foreach (var detection in detections)
         {
             int index = position++;
@@ -236,8 +236,8 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
                 ? SampleMask(probabilities, index * side * side, side, x1, y1, x2, y2, imageHeight, imageWidth)
                 : PasteMask(probabilities, index * side * side, side, x1, y1, x2, y2, imageHeight, imageWidth);
             instances.Add(new InstanceMask<T>(
-                new BoundingBox<T>(NumOps.FromDouble(x1), NumOps.FromDouble(y1), NumOps.FromDouble(x2), NumOps.FromDouble(y2)),
-                new Tensor<double>(Cut(mask, NumOps.ToDouble(Options.MaskThreshold), _settings.BinaryMasks), new[] { imageHeight, imageWidth }).Cast<T>(),
+                DetectionImageTransform.CreateBox<T>(x1, y1, x2, y2),
+                new Tensor<double>(Cut(mask, threshold, _settings.BinaryMasks), new[] { imageHeight, imageWidth }).Cast<T>(),
                 detection.ClassId, detection.Confidence));
         }
         return instances;
