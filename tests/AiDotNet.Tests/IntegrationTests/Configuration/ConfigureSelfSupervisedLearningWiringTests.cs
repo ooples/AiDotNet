@@ -163,16 +163,14 @@ public class ConfigureSelfSupervisedLearningWiringTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ConfigureSSL_SingleArgOverload_DoesNotRunPretrainStage()
+    public async Task ConfigureSSL_SingleArgOverload_WithoutTensorInputs_FailsTheBuild()
     {
-        // The single-argument Action<SelfSupervisedLearningConfig<T>> overload is the legacy
-        // configuration-only API: SSL settings get stored on the result via the
-        // result-side adapter, but BuildAsync does NOT run any pretraining stage
-        // because there is no typed pretrainAction to invoke.
+        // With a method but no pretrainAction, BuildAsync runs the built-in pretraining, which needs tensor inputs.
+        // For this matrix model it cannot run, and the build says so instead of returning a model without it.
         var (x, y) = BuildDataset();
         int sentinel = 0;
 
-        await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+        await Assert.ThrowsAsync<NotSupportedException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new RidgeRegression<double>())
             .ConfigureSelfSupervisedLearning(cfg =>
@@ -180,11 +178,9 @@ public class ConfigureSelfSupervisedLearningWiringTests
                 cfg.Method = new StubSSLMethod();
                 sentinel++; // configurator gets called
             })
-            .BuildAsync();
+            .BuildAsync());
 
         Assert.Equal(1, sentinel); // the SelfSupervisedLearningConfig configurator runs at ConfigureSelfSupervisedLearning call time
-        // No further hook is invoked during BuildAsync — there's no recorded
-        // pretrainAction. We assert "no exception thrown" implicitly above.
     }
 
     /// <summary>
