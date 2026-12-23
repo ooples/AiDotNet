@@ -54,8 +54,14 @@ internal static class OptionSensitivityFixtureSetup
         return string.Empty;
     }
 
+    private static bool IsMedicalSam2VolumeOption(string option) => option is "OfficialMaskDecoderLearningRate" or "OfficialMemoryLearningRate";
+
+    private static bool IsMedicalSam2RecipeOption(string option) => IsMedicalSam2VolumeOption(option)
+        || option is "TrainingRecipe" or "OfficialImageLearningRate" or "OfficialPositiveWeight";
+
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
-        => network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+        => network is AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T> && IsMedicalSam2RecipeOption(option) ? "medical-sam2-" + option
+            : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
             : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
                 ? "music-structure-front-end"
@@ -1660,6 +1666,22 @@ internal static class OptionSensitivityFixtureSetup
 
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
+        if (network is AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T> medical && IsMedicalSam2RecipeOption(option))
+        {
+            // Two images or slices with a structure to learn. An untrained network may see no object, where SAM 2 blanks the
+            // mask and nothing trains, so its object score starts high.
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            var head = medical.Network.ObjectHead;
+            head[head.Length - 1].GetBiases()[0] = ops.FromDouble(10);
+            int height = input.Shape[input.Rank - 2], width = input.Shape[input.Rank - 1], pixels = height * width;
+            var pictures = SineRamp<T>(2 * 3 * pixels, 0.017, 0.3, 0.5);
+            var masks = new Tensor<T>(new[] { 2, height, width }, new AiDotNet.Tensors.LinearAlgebra.Vector<T>(Enumerable.Range(0, 2 * pixels)
+                .Select(i => (Row: i % pixels / width, Column: i % width)).Select(p => p.Row >= height / 4 && p.Row < height / 2
+                    && p.Column >= width / 4 && p.Column < width / 2 ? ops.One : ops.Zero).ToArray()));
+            if (IsMedicalSam2VolumeOption(option)) medical.TrainOnVolume(Shaped(pictures, new[] { 3, 2, height, width }), masks);
+            else medical.Train(Shaped(pictures, new[] { 2, 3, height, width }), masks);
+            return true;
+        }
         if (network is AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier<T> lid && option == "FeatureProjectionDropout")
         {
             // The projection dropout acts before SpecAugment's time masks (10-frame spans, at least two). The fixture's
@@ -2383,6 +2405,22 @@ internal static class OptionSensitivityFixtureSetup
             // per-language sizes place the Mandarin/English boundary.
             codeSwitching.MandarinCharVocabSize = 6;
             codeSwitching.EnglishBpeVocabSize = 8;
+        }
+        if (options is AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options recipe && IsMedicalSam2RecipeOption(option))
+        {
+            // The official recipe rejects the paper's settings the fixture shortens, so those go back to their defaults.
+            var paper = new AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options();
+            (recipe.LearningRate, recipe.ImageEncoderLearningRate, recipe.LayerDecay) = (paper.LearningRate, paper.ImageEncoderLearningRate, paper.LayerDecay);
+            (recipe.WeightDecay, recipe.MaxGradientNorm, recipe.CorrectionPoints) = (paper.WeightDecay, paper.MaxGradientNorm, paper.CorrectionPoints);
+            (recipe.TrainingSteps, recipe.WarmupSteps) = (paper.TrainingSteps, paper.WarmupSteps);
+            (recipe.MaskFocalWeight, recipe.MaskDiceWeight, recipe.IouLossWeight) = (paper.MaskFocalWeight, paper.MaskDiceWeight, paper.IouLossWeight);
+            (recipe.OcclusionLossWeight, recipe.FocalGamma, recipe.FocalAlpha) = (paper.OcclusionLossWeight, paper.FocalGamma, paper.FocalAlpha);
+            if (option != "TrainingRecipe")
+            {
+                recipe.TrainingRecipe = AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe.OfficialCode;
+                (recipe.OfficialImageLearningRate, recipe.OfficialMaskDecoderLearningRate) = (1e-3, 1e-3);
+                (recipe.OfficialMemoryLearningRate, recipe.OfficialPositiveWeight) = (1e-3, 2.0);
+            }
         }
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.ISam2Settings)
         {

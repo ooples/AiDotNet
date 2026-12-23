@@ -28275,6 +28275,23 @@ AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Momentum.get -> dou
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Momentum.set -> void
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.WeightDecay.get -> double
 AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.WeightDecay.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.BiasLearningRateMultiplier.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.BiasLearningRateMultiplier.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenDropoutRate.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenDropoutRate.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenInitialDeviation.get -> double?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.HiddenInitialDeviation.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRateDecayFactor.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRateDecayFactor.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRateDecayInterval.get -> int?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.LearningRateDecayInterval.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.MaxIterations.get -> int?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.OutputInitialDeviation.get -> double?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.OutputInitialDeviation.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.OutputLearningRateMultiplier.get -> double
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.OutputLearningRateMultiplier.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Validate() -> void
 AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>
 AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.DomainAdversarialNeuralNetworkOptions() -> void
 AiDotNet.Models.Options.DomainAdversarialNeuralNetworkOptions<T>.LambdaScheduleGamma.get -> double

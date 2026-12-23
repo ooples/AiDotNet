@@ -36,15 +36,19 @@ public class DeepCoralModelDoneTests
 
         var first = Trained(f, 1);
         var weights = Weights(first);
-        // The momentum buffer starts empty, so the first update is exactly -rate * gradient.
-        var gradients = before.Zip(weights, (w, updated) => (w - updated) / rate).ToArray();
+        // The momentum buffer starts empty, so the first update is exactly -rate * gradient, at each tensor's own rate.
+        double last = Number(f, "config", "output_learning_rate_multiplier"), bias = Number(f, "config", "bias_learning_rate_multiplier");
+        int hidden = (int)Number(f, "config", "hidden_units"), hiddenWeights = x.Columns * hidden, outputs = before.Length - hiddenWeights - hidden;
+        int outputWeights = outputs * hidden / (hidden + 1);
+        double Rate(int i) => rate * (i < hiddenWeights ? 1 : i < hiddenWeights + hidden ? bias : i < hiddenWeights + hidden + outputWeights ? last : last * bias);
+        var gradients = before.Select((w, i) => (w - weights[i]) / Rate(i)).ToArray();
         double alignment = first.ComputeCoralLoss(x, target);
         double loss = CrossEntropy(first.PredictProbabilities(x), y) + Number(f, "config", "adaptation_weight") * alignment;
 
         var evidence = new ModelDoneEvidence(GetType(), typeof(DeepCoralClassifier<>), ModelDonePoint.TrainingStep, ModelReferenceKind.Paper, Fixture);
         evidence.Compare("gradients", Values(f, "first_gradients"), gradients);
         evidence.Compare("weights", Values(f, "weights_after_first_step"), weights);
-        evidence.Compare("weights", Values(f, "weights_after_last_step"), Weights(Trained(f, (int)Number(f, "config", "steps"))));
+        evidence.Compare("weights", Values(f, "weights_after_last_step"), Weights(Trained(f, (int)Number(f, "config", "max_iterations"))));
         evidence.Compare("loss", new[] { Number(f, "loss_after_first_step") }, new[] { loss });
         evidence.Compare("loss", new[] { Number(f, "coral_after_first_step") }, new[] { alignment });
         evidence.Complete();
@@ -56,10 +60,45 @@ public class DeepCoralModelDoneTests
         await Task.Yield();
         var f = Reference();
         var (_, _, target) = Data(f);
-        var probabilities = Trained(f, (int)Number(f, "config", "steps")).PredictProbabilities(target);
+        var probabilities = Trained(f, (int)Number(f, "config", "max_iterations")).PredictProbabilities(target);
         var evidence = new ModelDoneEvidence(GetType(), typeof(DeepCoralClassifier<>), ModelDonePoint.Output, ModelReferenceKind.Paper, Fixture);
         evidence.Compare("output", Flat(Rows(f, "target_probabilities")), Flat(probabilities));
         evidence.Complete();
+    }
+
+    /// <summary>The defaults are the settings in the authors' solver and trainval files.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Defaults_AreTheAuthorsSettings()
+    {
+        await Task.Yield();
+        var options = new DeepCoralClassifierOptions<double>();
+        var official = Assert.IsType<JObject>(Token(Reference(), "official"));
+        Assert.Equal(12, official.Count);
+        foreach (var setting in official.Properties())
+        {
+            var option = typeof(DeepCoralClassifierOptions<double>).GetProperty(setting.Name);
+            Assert.NotNull(option);
+            Assert.Equal(setting.Value.Value<double>(), Convert.ToDouble(option.GetValue(options), System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        Assert.True(options.Epochs >= options.MaxIterations, "The default number of epochs must not end the training before the authors' iterations.");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Weights_StartAsTheAuthorsFillersDrawThem()
+    {
+        await Task.Yield();
+        var (x, y, _) = Data(Reference());
+        ModelDoneEvidence.Start(GetType(), typeof(DeepCoralClassifier<>), Fixture,
+            seed =>
+            {
+                // Fit draws the weights, so one update at a rate too small to move them shows the start.
+                var model = new DeepCoralClassifier<double>(new DeepCoralClassifierOptions<double> { Seed = seed, MaxIterations = 1, LearningRate = 1e-300 });
+                model.Train(x, y);
+                return Tensors(model);
+            },
+            tags => new[] { "hidden.weight", "hidden.bias", "output.weight", "output.bias" }
+                .Select(name => new Tensor<double>(tags(name).Shape.ToArray(), tags(name).ToVector())).ToList());
     }
 
     [Fact(Timeout = 120000)]
@@ -131,20 +170,29 @@ public class DeepCoralModelDoneTests
             Momentum = Number(f, "config", "momentum"),
             WeightDecay = Number(f, "config", "weight_decay"),
             AdaptationWeight = Number(f, "config", "adaptation_weight"),
-            Epochs = steps,
-            BatchSize = x.Rows,
+            MaxIterations = steps,
+            BatchSize = (int)Number(f, "config", "batch_size"),
+            HiddenDropoutRate = Number(f, "config", "hidden_dropout_rate"),
+            HiddenInitialDeviation = Number(f, "config", "hidden_initial_deviation"),
+            OutputInitialDeviation = Number(f, "config", "output_initial_deviation"),
+            OutputLearningRateMultiplier = Number(f, "config", "output_learning_rate_multiplier"),
+            BiasLearningRateMultiplier = Number(f, "config", "bias_learning_rate_multiplier"),
+            LearningRateDecayFactor = Number(f, "config", "learning_rate_decay_factor"),
+            LearningRateDecayInterval = (int)Number(f, "config", "learning_rate_decay_interval"),
         });
         model.TrainWithTargetDomain(x, y, target);
         return model;
     }
 
     /// <summary>Hidden weights, hidden biases, output weights and output biases, in the fixture's order.</summary>
-    private static double[] Weights(DeepCoralClassifier<double> model) =>
-        new[] { "_hiddenWeights", "_hiddenBias", "_outputWeights", "_outputBias" }.SelectMany(name =>
+    private static IReadOnlyList<Tensor<double>> Tensors(DeepCoralClassifier<double> model) =>
+        new[] { "_hiddenWeights", "_hiddenBias", "_outputWeights", "_outputBias" }.Select(name =>
         {
             var field = typeof(DomainAdaptationClassifierBase<double>).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            return Assert.IsType<Tensor<double>>(field?.GetValue(model)).ToArray();
-        }).ToArray();
+            return Assert.IsType<Tensor<double>>(field?.GetValue(model));
+        }).ToList();
+
+    private static double[] Weights(DeepCoralClassifier<double> model) => Tensors(model).SelectMany(t => t.ToArray()).ToArray();
 
     private static double CrossEntropy(Matrix<double> probabilities, Vector<double> labels) =>
         -Enumerable.Range(0, labels.Length).Average(i => Math.Log(probabilities[i, (int)labels[i]]));

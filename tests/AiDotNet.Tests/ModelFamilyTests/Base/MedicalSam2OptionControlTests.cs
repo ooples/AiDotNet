@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -103,5 +104,24 @@ public class MedicalSam2OptionControlTests
         Assert.Equal(OptionSensitivityOutcome.Sensitive, Measure("ConfidenceThreshold").Outcome);
         Assert.Equal(OptionSensitivityOutcome.Sensitive, Measure("MemoryResampling").Outcome);
         Assert.Equal(OptionSensitivityOutcome.Sensitive, Measure("ModelDimension").Outcome);
+    }
+
+    [Theory]
+    [InlineData("TrainingRecipe")]
+    [InlineData("OfficialImageLearningRate")]
+    [InlineData("OfficialPositiveWeight")]
+    [InlineData("OfficialMaskDecoderLearningRate")]
+    [InlineData("OfficialMemoryLearningRate")]
+    public void RecipeOptions_ChangeTheTraining(string option)
+    {
+        using var shell = Create();
+        var input = Input();
+        var report = OptionSensitivityHarness.Measure(typeof(MedicalSam2OptionControlTests), option, new OptionSensitivityProbe<INeuralNetworkModel<double>>(
+            Create,
+            model => OptionSensitivityHarness.Fingerprint(model.GetParameterChunks().SelectMany(chunk => chunk.ToArray()), OptionSensitivityHarness.Fingerprint(model.Predict(input).ToArray())),
+            train: model => Assert.True(OptionSensitivityFixtureSetup.TryTrainOption(model, input, option)),
+            prepareOptions: options => OptionSensitivityFixtureSetup.PrepareOptions(options, option),
+            controlGroup: OptionSensitivityFixtureSetup.ControlGroup(shell, option)));
+        Assert.True(report.Outcome == OptionSensitivityOutcome.Sensitive, report.Detail);
     }
 }

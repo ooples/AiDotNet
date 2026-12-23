@@ -24,6 +24,18 @@ public enum MedicalSAM2TrainingRecipe
 
     /// <summary>The training code the authors published: cross-entropy with the structure's pixels weighted, and plain Adam
     /// at a fixed rate, without weight decay or clipping.</summary>
+    /// <remarks>
+    /// <para>
+    /// It also changes how image sets are segmented, because the authors validate as they train: pixels stay in 0..1 instead
+    /// of being normalized with ImageNet's mean and deviation, each image attends to memories drawn from the bank, and an
+    /// image without a prompt gets no padding point. Volumes are normalized with both recipes.
+    /// </para>
+    /// <para>
+    /// One difference from the published scripts is deliberate. For image sets they pass a click as (row, column), while
+    /// SAM 2's prompt encoder reads (x, y), so their click lands mirrored across the image's diagonal. Here a click is
+    /// (x, y) and lands where it is placed. Results differ from the scripts for every click off the diagonal.
+    /// </para>
+    /// </remarks>
     OfficialCode = 1,
 }
 

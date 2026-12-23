@@ -179,6 +179,12 @@ public class DomainAdaptationTrainingContractTests
     [InlineData("WeightDecay")]
     [InlineData("Momentum")]
     [InlineData("AdaptationWeight")]
+    [InlineData("HiddenDropoutRate")]
+    [InlineData("HiddenInitialDeviation")]
+    [InlineData("OutputInitialDeviation")]
+    [InlineData("OutputLearningRateMultiplier")]
+    [InlineData("BiasLearningRateMultiplier")]
+    [InlineData("LearningRateDecayFactor")]
     public void NonFiniteTrainingOptions_AreRejectedBeforeTraining(string option)
     {
         static void Corrupt(DeepCoralClassifierOptions<double> options, string name)
@@ -188,6 +194,12 @@ public class DomainAdaptationTrainingContractTests
                 case "LearningRate": options.LearningRate = double.NaN; break;
                 case "WeightDecay": options.WeightDecay = double.NaN; break;
                 case "Momentum": options.Momentum = double.NaN; break;
+                case "HiddenDropoutRate": options.HiddenDropoutRate = double.NaN; break;
+                case "HiddenInitialDeviation": options.HiddenInitialDeviation = double.NaN; break;
+                case "OutputInitialDeviation": options.OutputInitialDeviation = double.NaN; break;
+                case "OutputLearningRateMultiplier": options.OutputLearningRateMultiplier = double.NaN; break;
+                case "BiasLearningRateMultiplier": options.BiasLearningRateMultiplier = double.NaN; break;
+                case "LearningRateDecayFactor": options.LearningRateDecayFactor = double.NaN; break;
                 default: options.AdaptationWeight = double.PositiveInfinity; break;
             }
         }
@@ -204,6 +216,75 @@ public class DomainAdaptationTrainingContractTests
         var (x, y, target) = Data();
         Assert.Throws<InvalidOperationException>(() => model.TrainWithTargetDomain(x, y, target));
         Assert.False(model.IsDomainAdapted);
+    }
+
+    /// <summary>The settings the three classifiers share act on each of them.</summary>
+    [Theory]
+    [InlineData("MaxIterations")]
+    [InlineData("HiddenDropoutRate")]
+    [InlineData("HiddenInitialDeviation")]
+    [InlineData("OutputInitialDeviation")]
+    [InlineData("OutputLearningRateMultiplier")]
+    [InlineData("BiasLearningRateMultiplier")]
+    [InlineData("LearningRateDecayFactor")]
+    [InlineData("LearningRateDecayInterval")]
+    public void SharedTrainingOptions_ChangeEveryClassifier(string option)
+    {
+        void Set(DomainAdaptationClassifierOptions<double> options, bool changed)
+        {
+            (options.Seed, options.Epochs, options.BatchSize, options.LearningRate) = (3, 4, 8, 0.05);
+            (options.LearningRateDecayFactor, options.LearningRateDecayInterval) = (0.5, 2);
+            (options.MaxIterations, options.HiddenDropoutRate) = (null, 0);
+            (options.HiddenInitialDeviation, options.OutputInitialDeviation) = (null, null);
+            (options.OutputLearningRateMultiplier, options.BiasLearningRateMultiplier) = (1, 1);
+            if (!changed) return;
+            switch (option)
+            {
+                case "MaxIterations": options.MaxIterations = 3; break;
+                case "HiddenDropoutRate": options.HiddenDropoutRate = 0.5; break;
+                case "HiddenInitialDeviation": options.HiddenInitialDeviation = 0.2; break;
+                case "OutputInitialDeviation": options.OutputInitialDeviation = 0.2; break;
+                case "OutputLearningRateMultiplier": options.OutputLearningRateMultiplier = 3; break;
+                case "BiasLearningRateMultiplier": options.BiasLearningRateMultiplier = 3; break;
+                case "LearningRateDecayFactor": options.LearningRateDecayFactor = 0.25; break;
+                case "LearningRateDecayInterval": options.LearningRateDecayInterval = 3; break;
+                default: throw new ArgumentOutOfRangeException(nameof(option), option, "Unknown option.");
+            }
+        }
+
+        var (x, y, target) = Data();
+        double[] Trained(int classifier, bool changed)
+        {
+            DomainAdaptationClassifierBase<double> model;
+            if (classifier == 0) { var o = new DeepCoralClassifierOptions<double>(); Set(o, changed); model = new DeepCoralClassifier<double>(o); }
+            else if (classifier == 1) { var o = new DeepAdaptationNetworkOptions<double>(); Set(o, changed); model = new DeepAdaptationNetwork<double>(o); }
+            else { var o = new DomainAdversarialNeuralNetworkOptions<double>(); Set(o, changed); model = new DomainAdversarialNeuralNetwork<double>(o); }
+            model.TrainWithTargetDomain(x, y, target);
+            return Flatten(model.PredictProbabilities(x));
+        }
+
+        for (int classifier = 0; classifier < 3; classifier++)
+        {
+            Assert.Equal(Trained(classifier, false), Trained(classifier, false));
+            Assert.NotEqual(Trained(classifier, false), Trained(classifier, true));
+        }
+    }
+
+    [Fact]
+    public void Validate_RejectsHalfALearningRateDecayAndEmptyIntervals()
+    {
+        new DeepCoralClassifierOptions<double>().Validate();
+        new DeepAdaptationNetworkOptions<double> { LearningRateDecayFactor = 0.5, LearningRateDecayInterval = 10 }.Validate();
+        foreach (var bad in new DomainAdaptationClassifierOptions<double>[]
+        {
+            new DeepAdaptationNetworkOptions<double> { LearningRateDecayFactor = 0.5 },
+            new DomainAdversarialNeuralNetworkOptions<double> { LearningRateDecayInterval = 10 },
+            new DeepCoralClassifierOptions<double> { LearningRateDecayInterval = 0 },
+            new DeepCoralClassifierOptions<double> { MaxIterations = 0 },
+        })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(bad.Validate);
+        }
     }
 
     [Fact]
@@ -312,6 +393,14 @@ public class DeepCoralClassifierTests : ClassificationModelTestBase
             LearningRate = 0.01,
             Momentum = 0.9,
             WeightDecay = 5e-4,
+            MaxIterations = null,
+            HiddenDropoutRate = 0,
+            HiddenInitialDeviation = null,
+            OutputInitialDeviation = null,
+            OutputLearningRateMultiplier = 1,
+            BiasLearningRateMultiplier = 1,
+            LearningRateDecayFactor = 1,
+            LearningRateDecayInterval = null,
             Seed = 0,
         });
 
@@ -323,11 +412,19 @@ public class DeepCoralClassifierTests : ClassificationModelTestBase
     [Trait("Category", "ModelDone")]
     [InlineData("AdaptationWeight")]
     [InlineData("BatchSize")]
+    [InlineData("BiasLearningRateMultiplier")]
     [InlineData("ClassWeights")]
     [InlineData("Epochs")]
+    [InlineData("HiddenDropoutRate")]
+    [InlineData("HiddenInitialDeviation")]
     [InlineData("HiddenUnits")]
     [InlineData("LearningRate")]
+    [InlineData("LearningRateDecayFactor")]
+    [InlineData("LearningRateDecayInterval")]
+    [InlineData("MaxIterations")]
     [InlineData("Momentum")]
+    [InlineData("OutputInitialDeviation")]
+    [InlineData("OutputLearningRateMultiplier")]
     [InlineData("Seed")]
     [InlineData("UseClassWeights")]
     [InlineData("WeightDecay")]

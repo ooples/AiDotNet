@@ -141,10 +141,11 @@ public partial class DomainAdversarialNeuralNetwork<T> : DomainAdaptationClassif
 
         // The domain regressor itself descends the domain loss (Algorithm 1 scales its step by lambda).
         T step = NumOps.FromDouble(learningRate * lambda);
+        T biasStep = NumOps.FromDouble(learningRate * lambda * AdaptationOptions.BiasLearningRateMultiplier);
         var weightsGrad = engine.TensorMatMul(engine.TensorTranspose(hidden), logitGrad);
         var biasGrad = engine.ReduceSum(logitGrad, new[] { 0 }, false);
         _domainWeights = engine.TensorSubtract(domainWeights, engine.TensorMultiplyScalar(weightsGrad, step));
-        _domainBias = engine.TensorSubtract(domainBias, engine.TensorMultiplyScalar(biasGrad, step));
+        _domainBias = engine.TensorSubtract(domainBias, engine.TensorMultiplyScalar(biasGrad, biasStep));
 
         int hiddenUnits = sourceHidden.Shape[1];
         var sourceGrad = engine.TensorSlice(hiddenGrad, new[] { 0, 0 }, new[] { sourceRows, hiddenUnits });

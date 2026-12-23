@@ -1,6 +1,7 @@
 using AiDotNet.AnomalyDetection;
 using AiDotNet.Attributes;
 using AiDotNet.Classification;
+using AiDotNet.Extensions;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.TransferLearning.DomainAdaptation;
@@ -91,20 +92,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
     {
         // Rejected here as well as in Fit: a configuration no training run could accept fails where it is made,
         // instead of on the first call to Train. Fit re-checks because the options object stays mutable.
-        if (options.HiddenUnits <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "HiddenUnits must be positive.");
-        if (options.Epochs <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "Epochs must be positive.");
-        if (options.BatchSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "BatchSize must be positive.");
-        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
-            throw new ArgumentOutOfRangeException(nameof(options), "LearningRate must be a positive, finite number.");
-        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
-            throw new ArgumentOutOfRangeException(nameof(options), "WeightDecay must be a non-negative, finite number.");
-        if (!(options.Momentum >= 0 && options.Momentum < 1))
-            throw new ArgumentOutOfRangeException(nameof(options), "Momentum must be in [0, 1).");
-        if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
-            throw new ArgumentOutOfRangeException(nameof(options), "AdaptationWeight must be a non-negative, finite number.");
+        options.Validate();
         if (options.TaskType is ClassificationTaskType.MultiLabel or ClassificationTaskType.Ordinal)
             throw new NotSupportedException(
                 $"{options.TaskType} classification is not supported: these classifiers predict one class per row " +
@@ -272,6 +260,25 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         return new Tensor<double>(new[] { fanIn, fanOut }, new Vector<double>(values)).Cast<T>();
     }
 
+    /// <summary>A layer's starting weights: normal with the given standard deviation, or Glorot's uniform ones.</summary>
+    private static Tensor<T> InitialWeights(int fanIn, int fanOut, double? deviation, Random random)
+    {
+        if (deviation is not { } scale) return GlorotUniform(fanIn, fanOut, random);
+        var values = new double[fanIn * fanOut];
+        for (int i = 0; i < values.Length; i++) values[i] = random.NextGaussian(0.0, scale);
+        return new Tensor<double>(new[] { fanIn, fanOut }, new Vector<double>(values)).Cast<T>();
+    }
+
+    /// <summary>Dropout's factors for one batch: 0 for a dropped feature, 1 / (1 - rate) for a kept one.</summary>
+    private static Tensor<T>? DropoutMask(int rows, int features, double rate, Random random)
+    {
+        if (rate == 0) return null;
+        double kept = 1.0 / (1.0 - rate);
+        var values = new double[rows * features];
+        for (int i = 0; i < values.Length; i++) values[i] = random.NextDouble() < rate ? 0.0 : kept;
+        return new Tensor<double>(new[] { rows, features }, new Vector<double>(values)).Cast<T>();
+    }
+
     private Tensor<T> ToInputTensor(Matrix<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -283,6 +290,13 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
 
     private (Tensor<T> PreActivation, Tensor<T> Hidden, Tensor<T> Output) Forward(Tensor<T> input)
     {
+        var (pre, _, hidden, output) = Forward(input, null);
+        return (pre, hidden, output);
+    }
+
+    // Activation is the nonlinearity's result and Hidden what the last layer reads: the same unless features are dropped.
+    private (Tensor<T> PreActivation, Tensor<T> Activation, Tensor<T> Hidden, Tensor<T> Output) Forward(Tensor<T> input, Tensor<T>? dropout)
+    {
         var hiddenWeights = _hiddenWeights ?? throw new InvalidOperationException("Model has not been trained.");
         var hiddenBias = _hiddenBias ?? throw new InvalidOperationException("Model has not been trained.");
         var outputWeights = _outputWeights ?? throw new InvalidOperationException("Model has not been trained.");
@@ -290,9 +304,10 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         var engine = Engine;
         int rows = input.Shape[0];
         var pre = engine.TensorAdd(engine.TensorMatMul(input, hiddenWeights), AnomalyTensorOps.BroadcastRow(hiddenBias, rows));
-        var hidden = ActivateHidden(pre);
+        var activation = ActivateHidden(pre);
+        var hidden = dropout is null ? activation : engine.TensorMultiply(activation, dropout);
         var output = engine.TensorAdd(engine.TensorMatMul(hidden, outputWeights), AnomalyTensorOps.BroadcastRow(outputBias, rows));
-        return (pre, hidden, output);
+        return (pre, activation, hidden, output);
     }
 
     private void Fit(Matrix<T> x, Vector<T> y, Matrix<T>? target)
@@ -308,19 +323,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                 nameof(target));
 
         var options = AdaptationOptions;
-        if (options.HiddenUnits <= 0) throw new InvalidOperationException("HiddenUnits must be positive.");
-        if (options.Epochs <= 0) throw new InvalidOperationException("Epochs must be positive.");
-        if (options.BatchSize <= 0) throw new InvalidOperationException("BatchSize must be positive.");
-        // Written as negated comparisons so NaN fails them too: a NaN rate or decay would otherwise flow into every
-        // parameter update and replace the learned state with NaN.
-        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
-            throw new InvalidOperationException("LearningRate must be a positive, finite number.");
-        if (!(options.WeightDecay >= 0) || double.IsInfinity(options.WeightDecay))
-            throw new InvalidOperationException("WeightDecay must be a non-negative, finite number.");
-        if (!(options.Momentum >= 0 && options.Momentum < 1))
-            throw new InvalidOperationException("Momentum must be in [0, 1).");
-        if (!(options.AdaptationWeight >= 0) || double.IsInfinity(options.AdaptationWeight))
-            throw new InvalidOperationException("AdaptationWeight must be a non-negative, finite number.");
+        if (options.Problem() is { } problem) throw new InvalidOperationException(problem);
 
         // Fitting is not a step of the caller's training loop: the fitted classifier outlives the call, and an engine
         // result rented from the caller's TensorArena would be reissued after Reset/Dispose (as AnomalyDetectorBase
@@ -337,9 +340,9 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
             : RandomHelper.CreateSecureRandom();
 
         int hiddenUnits = options.HiddenUnits;
-        _hiddenWeights = GlorotUniform(NumFeatures, hiddenUnits, random);
+        _hiddenWeights = InitialWeights(NumFeatures, hiddenUnits, options.HiddenInitialDeviation, random);
         _hiddenBias = new Tensor<T>(new[] { hiddenUnits });
-        _outputWeights = GlorotUniform(hiddenUnits, NumClasses, random);
+        _outputWeights = InitialWeights(hiddenUnits, NumClasses, options.OutputInitialDeviation, random);
         _outputBias = new Tensor<T>(new[] { NumClasses });
 
         bool adapt = target is not null && target.Rows > 0 && options.AdaptationWeight > 0;
@@ -388,24 +391,28 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         int batchSize = Math.Min(options.BatchSize, sourceCount);
         int batchesPerEpoch = (sourceCount + batchSize - 1) / batchSize;
         long totalSteps = (long)batchesPerEpoch * options.Epochs;
+        if (options.MaxIterations is { } limit) totalSteps = Math.Min(totalSteps, limit);
         long step = 0;
         int[] targetOrder = targetData is not null ? Shuffle(targetData.Shape[0], random) : Array.Empty<int>();
         int targetCursor = 0;
 
-        for (int epoch = 0; epoch < options.Epochs; epoch++)
+        for (int epoch = 0; epoch < options.Epochs && step < totalSteps; epoch++)
         {
             var order = Shuffle(sourceCount, random);
-            for (int start = 0; start < sourceCount; start += batchSize)
+            for (int start = 0; start < sourceCount && step < totalSteps; start += batchSize)
             {
                 int count = Math.Min(batchSize, sourceCount - start);
                 var rows = new int[count];
                 Array.Copy(order, start, rows, 0, count);
                 double progress = (double)step / totalSteps;
                 double learningRate = LearningRateAt(progress);
+                if (options.LearningRateDecayInterval is { } interval)
+                    learningRate *= Math.Pow(options.LearningRateDecayFactor, step / interval);
 
                 var sourceInput = AnomalyTensorOps.SelectRows(sourceData, rows);
                 var sourceTargets = AnomalyTensorOps.SelectRows(oneHot, rows);
-                var (sourcePre, sourceHidden, sourceOutput) = Forward(sourceInput);
+                var sourceDropout = DropoutMask(count, hiddenUnits, options.HiddenDropoutRate, random);
+                var (sourcePre, sourceActivation, sourceHidden, sourceOutput) = Forward(sourceInput, sourceDropout);
 
                 // Softmax cross-entropy averaged over the source batch: d/dlogits = (p - y) / n.
                 var sourceOutputGrad = engine.TensorDivideScalar(
@@ -417,7 +424,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     sourceOutputGrad = ScaleRows(sourceOutputGrad, SelectWeights(rowWeights, rows));
                 }
                 Tensor<T>? sourceHiddenExtra = null;
-                Tensor<T>? targetInput = null, targetPre = null, targetHidden = null;
+                Tensor<T>? targetInput = null, targetPre = null, targetActivation = null, targetHidden = null, targetDropout = null;
                 Tensor<T>? targetOutputGrad = null, targetHiddenGrad = null;
 
                 if (targetData is not null)
@@ -425,7 +432,8 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                     var targetRows = NextTargetRows(ref targetOrder, ref targetCursor, count, random);
                     targetInput = AnomalyTensorOps.SelectRows(targetData, targetRows);
                     Tensor<T> targetOutput;
-                    (targetPre, targetHidden, targetOutput) = Forward(targetInput);
+                    targetDropout = DropoutMask(count, hiddenUnits, options.HiddenDropoutRate, random);
+                    (targetPre, targetActivation, targetHidden, targetOutput) = Forward(targetInput, targetDropout);
                     var alignment = ComputeAlignmentGradients(sourceHidden, sourceOutput, targetHidden, targetOutput, progress, learningRate);
                     if (alignment.SourceOutput is not null) sourceOutputGrad = engine.TensorAdd(sourceOutputGrad, alignment.SourceOutput);
                     sourceHiddenExtra = alignment.SourceHidden;
@@ -440,11 +448,12 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
 
                 var sourceHiddenGrad = engine.TensorMatMul(sourceOutputGrad, outputWeightsT);
                 if (sourceHiddenExtra is not null) sourceHiddenGrad = engine.TensorAdd(sourceHiddenGrad, sourceHiddenExtra);
-                var sourcePreGrad = engine.TensorMultiply(sourceHiddenGrad, ActivateHiddenDerivative(sourcePre, sourceHidden));
+                if (sourceDropout is not null) sourceHiddenGrad = engine.TensorMultiply(sourceHiddenGrad, sourceDropout);
+                var sourcePreGrad = engine.TensorMultiply(sourceHiddenGrad, ActivateHiddenDerivative(sourcePre, sourceActivation));
                 var hiddenWeightsGrad = engine.TensorMatMul(engine.TensorTranspose(sourceInput), sourcePreGrad);
                 var hiddenBiasGrad = engine.ReduceSum(sourcePreGrad, new[] { 0 }, false);
 
-                if (targetInput is not null && targetPre is not null && targetHidden is not null)
+                if (targetInput is not null && targetPre is not null && targetActivation is not null && targetHidden is not null)
                 {
                     Tensor<T>? targetHiddenTotal = targetHiddenGrad;
                     if (targetOutputGrad is not null)
@@ -458,7 +467,8 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
 
                     if (targetHiddenTotal is not null)
                     {
-                        var targetPreGrad = engine.TensorMultiply(targetHiddenTotal, ActivateHiddenDerivative(targetPre, targetHidden));
+                        if (targetDropout is not null) targetHiddenTotal = engine.TensorMultiply(targetHiddenTotal, targetDropout);
+                        var targetPreGrad = engine.TensorMultiply(targetHiddenTotal, ActivateHiddenDerivative(targetPre, targetActivation));
                         hiddenWeightsGrad = engine.TensorAdd(hiddenWeightsGrad,
                             engine.TensorMatMul(engine.TensorTranspose(targetInput), targetPreGrad));
                         hiddenBiasGrad = engine.TensorAdd(hiddenBiasGrad, engine.ReduceSum(targetPreGrad, new[] { 0 }, false));
@@ -471,13 +481,17 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
                 outputWeightsGrad = engine.TensorAdd(outputWeightsGrad, engine.TensorMultiplyScalar(outputWeights, weightDecay));
 
                 T momentum = NumOps.FromDouble(options.Momentum);
+                double outputLearningRate = learningRate * options.OutputLearningRateMultiplier;
                 T rate = NumOps.FromDouble(learningRate);
+                T biasRate = NumOps.FromDouble(learningRate * options.BiasLearningRateMultiplier);
+                T outputRate = NumOps.FromDouble(outputLearningRate);
+                T outputBiasRate = NumOps.FromDouble(outputLearningRate * options.BiasLearningRateMultiplier);
                 _hiddenWeights = Step(hiddenWeights, hiddenWeightsGrad, ref hiddenWeightsVelocity, momentum, rate);
                 _hiddenBias = Step(_hiddenBias ?? throw new InvalidOperationException("Weights not initialized."),
-                    hiddenBiasGrad, ref hiddenBiasVelocity, momentum, rate);
-                _outputWeights = Step(outputWeights, outputWeightsGrad, ref outputWeightsVelocity, momentum, rate);
+                    hiddenBiasGrad, ref hiddenBiasVelocity, momentum, biasRate);
+                _outputWeights = Step(outputWeights, outputWeightsGrad, ref outputWeightsVelocity, momentum, outputRate);
                 _outputBias = Step(_outputBias ?? throw new InvalidOperationException("Weights not initialized."),
-                    outputBiasGrad, ref outputBiasVelocity, momentum, rate);
+                    outputBiasGrad, ref outputBiasVelocity, momentum, outputBiasRate);
                 step++;
             }
 
