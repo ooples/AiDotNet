@@ -137,9 +137,14 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = stored["decoding"] == result["decoding"] and stored["parameters"] == result["parameters"] and all(
-        abs(x - y) < 1e-10 for a, b in zip(stored["cases"], result["cases"]) for key in ("logits", "losses", "trained", "windows")
-        for x, y in zip(a[key], b[key]))
+    arrays = ("logits", "losses", "trained", "windows")
+
+    def structure(fixture):
+        return [{k: len(v) if k in arrays else v for k, v in c.items()} for c in fixture["cases"]]
+
+    same = stored["decoding"] == result["decoding"] and stored["parameters"] == result["parameters"] \
+        and structure(stored) == structure(result) and all(
+            abs(x - y) < 1e-10 for a, b in zip(stored["cases"], result["cases"]) for key in arrays for x, y in zip(a[key], b[key]))
     print("fixture matches" if same else "fixture differs")
     sys.exit(0 if same else 1)
 

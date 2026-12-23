@@ -3,11 +3,13 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Audio.SpeechRecognition;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -142,6 +144,42 @@ public class Wav2Vec2ModelPaperTests
         var result = model.Transcribe(Recording(1, 56000));
         Assert.Equal(model.Decode(logits).Text, result.Text);
         Assert.Equal(3.5, result.DurationSeconds, 9);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AWindowWithoutLength_IsRefused()
+    {
+        await Task.Yield();
+        Assert.Throws<ArgumentException>(() => Create(change: o => o.MaxAudioLengthSeconds = 0));
+        Wav2Vec2ModelOptions? kept = null;
+        using var model = Create(change: o => kept = o);
+        Assert.NotNull(kept);
+        kept.MaxAudioLengthSeconds = 0;
+        Assert.Throws<InvalidOperationException>(() => model.Transcribe(Recording(1, 3200)));
+    }
+
+    /// <summary>fairseq's require_same_masks: the utterances of a batch have as many masked frames, and channels, as each other.</summary>
+    [Fact]
+    public void Masks_CoverAsMuchOfEveryUtterance()
+    {
+        var network = new Wav2Vec2CtcStack<double>(AiDotNetEngine.Current, new Wav2Vec2ModelOptions
+        {
+            HiddenDim = 16, NumTransformerLayers = 1, NumHeads = 2, FfDim = 32, PositionalConvGroups = 4, MaskFeatureProbability = 0.5,
+        }.ToConfiguration(), 32, 1).Network;
+        var random = new Random(5);
+        bool overlapped = false;
+        for (int draw = 0; draw < 20; draw++)
+        {
+            var frames = network.DrawMask(4, 200, 0.5, random);
+            var frameCounts = Enumerable.Range(0, 4).Select(b => Enumerable.Range(0, 200).Count(t => frames[b, t])).ToArray();
+            var channelCounts = network.DrawFeatureMask(4, 768, random).Select(row => row.Count(m => m)).ToArray();
+            Assert.Single(frameCounts.Distinct());
+            Assert.Single(channelCounts.Distinct());
+            Assert.InRange(frameCounts[0], 1, 110);
+            Assert.InRange(channelCounts[0], 1, 7 * 64);
+            overlapped |= channelCounts[0] % 64 != 0;
+        }
+        Assert.True(overlapped);
     }
 
     [Fact]

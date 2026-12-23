@@ -95,6 +95,7 @@ public class Wav2Vec2ModelOptions : AudioNeuralNetworkOptions
     public void Validate()
     {
         ValidateCore();
+        if (MaxAudioLengthSeconds < 1) throw new ArgumentException("MaxAudioLengthSeconds must be at least 1.");
         foreach (var (name, rate) in new[] { (nameof(FinalDropout), FinalDropout), (nameof(HiddenDropout), HiddenDropout), (nameof(AttentionDropout), AttentionDropout),
             (nameof(ActivationDropout), ActivationDropout), (nameof(LayerDrop), LayerDrop) })
             if (!(rate >= 0 && rate < 1)) throw new ArgumentException($"{name} must be in [0, 1).");

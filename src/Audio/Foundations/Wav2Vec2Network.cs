@@ -264,12 +264,9 @@ internal sealed class Wav2Vec2Network<T>
             var kept = AiDotNet.Training.CompiledStepRandom<T>.Draw(new[] { batch, 1, width }, keep =>
             {
                 var span = keep.AsWritableSpan();
+                var rows = DrawFeatureMask(batch, width, random);
                 for (int b = 0; b < batch; b++)
-                {
-                    int spans = (int)(c.MaskFeatureProbability * width / c.MaskFeatureLength + random.NextDouble());
-                    var row = DrawSpans(width, spans, c.MaskFeatureLength, random);
-                    for (int i = 0; i < width; i++) span[(b * width) + i] = row[i] ? NumOps.Zero : NumOps.One;
-                }
+                    for (int i = 0; i < width; i++) span[(b * width) + i] = rows[b][i] ? NumOps.Zero : NumOps.One;
             });
             hidden = _engine.TensorMultiply(hidden, _engine.TensorTile(kept, new[] { 1, hidden.Shape[1], 1 }));
         }
@@ -523,19 +520,53 @@ internal sealed class Wav2Vec2Network<T>
     /// <summary>
     /// Span time masks as fairseq's <c>compute_mask_indices</c> draws them (static lengths, <c>idc_select_ver</c> 1): per
     /// utterance ⌊p·L/M + U(0, 1)⌋ spans of M frames (at least <see cref="Wav2Vec2Configuration.MaskTimeMinMasks"/>), starts
-    /// drawn without replacement, and never every frame (see <see cref="DrawSpans"/>).
+    /// drawn without replacement, and never every frame (see <see cref="DrawSpans"/>). Every utterance of the batch ends
+    /// with the same number of masked frames (see <see cref="EqualizeMasks"/>).
     /// </summary>
     public bool[,] DrawMask(int batch, int length, double probability, Random random)
     {
         var c = Configuration;
-        var mask = new bool[batch, length];
+        var rows = new bool[batch][];
         for (int b = 0; b < batch; b++)
         {
             int spans = Math.Max(c.MaskTimeMinMasks, (int)(probability * length / c.MaskTimeLength + random.NextDouble()));
-            var row = DrawSpans(length, spans, c.MaskTimeLength, random);
-            for (int t = 0; t < length; t++) mask[b, t] = row[t];
+            rows[b] = DrawSpans(length, spans, c.MaskTimeLength, random);
         }
+        EqualizeMasks(rows, random);
+        var mask = new bool[batch, length];
+        for (int b = 0; b < batch; b++)
+            for (int t = 0; t < length; t++) mask[b, t] = rows[b][t];
         return mask;
+    }
+
+    /// <summary>fairseq's channel masks: one draw of the number of spans for the batch, spans of
+    /// <see cref="Wav2Vec2Configuration.MaskFeatureLength"/> channels per utterance, and the same number of masked channels
+    /// in every utterance.</summary>
+    internal bool[][] DrawFeatureMask(int batch, int width, Random random)
+    {
+        var c = Configuration;
+        int spans = (int)(c.MaskFeatureProbability * width / c.MaskFeatureLength + random.NextDouble());
+        var rows = new bool[batch][];
+        for (int b = 0; b < batch; b++) rows[b] = DrawSpans(width, spans, c.MaskFeatureLength, random);
+        EqualizeMasks(rows, random);
+        return rows;
+    }
+
+    /// <summary>fairseq's <c>require_same_masks</c> (its default): each row keeps a random choice of its masked positions,
+    /// as many as the row with the fewest has.</summary>
+    private static void EqualizeMasks(bool[][] rows, Random random)
+    {
+        var masked = rows.Select(row => Enumerable.Range(0, row.Length).Where(i => row[i]).ToList()).ToArray();
+        int fewest = masked.Min(positions => positions.Count);
+        for (int b = 0; b < rows.Length; b++)
+        {
+            while (masked[b].Count > fewest)
+            {
+                int k = random.Next(masked[b].Count);
+                rows[b][masked[b][k]] = false;
+                masked[b].RemoveAt(k);
+            }
+        }
     }
 
     /// <summary>

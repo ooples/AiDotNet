@@ -487,6 +487,8 @@ public partial class Wav2Vec2Model<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     // rescale_stride, with a stride of a sixth of the window at each side).
     internal Tensor<T> WindowedLogits(Tensor<T> waveform)
     {
+        if (_options.MaxAudioLengthSeconds < 1)
+            throw new InvalidOperationException("MaxAudioLengthSeconds must be at least 1: a recording is read in windows of that length.");
         int step = FrameStep, length = waveform.Length;
         int window = (int)Math.Round((double)_options.MaxAudioLengthSeconds * NetworkSampleRate / step) * step;
         if (length <= window) return Frames(waveform);
