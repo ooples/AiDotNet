@@ -280,7 +280,8 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         TSMixerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentNullException(nameof(onnxModelPath));
@@ -315,8 +316,10 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+        // The official run.py trains with plain Adam and no gradient clipping.
+        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            { InitialLearningRate = _options.LearningRate, EnableGradientClipping = false });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
     }
 
@@ -338,7 +341,8 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         TSMixerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         var opts = options ?? new TSMixerOptions<T>();
         var errors = opts.Validate();
@@ -366,8 +370,10 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+        // The official run.py trains with plain Adam and no gradient clipping.
+        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            { InitialLearningRate = _options.LearningRate, EnableGradientClipping = false });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();

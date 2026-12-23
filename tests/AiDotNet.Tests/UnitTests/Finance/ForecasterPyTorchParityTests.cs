@@ -59,7 +59,7 @@ public class ForecasterPyTorchParityTests
             .ToLookup(parts => parts[0], parts => parts.Skip(1).Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray());
     }
 
-    private static ForecastingModelBase<double> Model(string name, IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
+    private static ForecastingModelBase<double> Model(string name, IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer)
     {
         var architecture = new NeuralNetworkArchitecture<double>(
             inputType: InputType.TwoDimensional, taskType: NeuralNetworkTaskType.Regression,
@@ -115,6 +115,25 @@ public class ForecasterPyTorchParityTests
         Assert.Equal(expected.Count, actual.Count);
         for (int i = 0; i < expected.Count; i++)
             Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-8, $"{what}[{i}]: PyTorch {expected[i]:R}, AiDotNet {actual[i]:R}");
+    }
+
+    /// <summary>
+    /// The network never clips on top of the optimizer, and the default optimizer follows each official recipe: 0 is no
+    /// clipping, and 10 stands in for GluonTS's bound of 10 on every element.
+    /// </summary>
+    [Theory]
+    [InlineData("patchtst", 0)]
+    [InlineData("tsmixer", 0)]
+    [InlineData("wavenet", 10)]
+    [InlineData("deepstate", 10)]
+    [InlineData("tft", 0.01)]
+    public void DefaultOptimizer_ClipsAsTheOfficialRecipe(string name, double norm)
+    {
+        var model = Model(name, null);
+
+        Assert.Equal(0.0, model.MaxGradNormValue);
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(model.TrainingOptimizer);
+        Assert.Equal(norm, optimizer.TapeStepGradientClipNorm);
     }
 
     [Theory]

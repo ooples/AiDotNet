@@ -225,7 +225,8 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         TemporalFusionTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -244,9 +245,10 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
+        // The official code clips at norm 0.01 with this learning rate and dropout (its electricity settings).
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate, MaxGradientNorm = 0.01 });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.LookbackWindow;
@@ -285,7 +287,8 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         TemporalFusionTransformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         options ??= new TemporalFusionTransformerOptions<T>();
         ValidateOptions(options);
@@ -299,9 +302,10 @@ public partial class TFT<T> : ForecastingModelBase<T>, ITrainingObjectiveProvide
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
+        // The official code clips at norm 0.01 with this learning rate and dropout (its electricity settings).
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate, MaxGradientNorm = 0.01 });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.LookbackWindow;

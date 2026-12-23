@@ -213,7 +213,8 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         WaveNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -232,9 +233,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
+        // GluonTS's trainer limits every gradient element to 10. A norm of 10 keeps that bound and compiled training.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate, MaxGradientNorm = 10 });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -278,7 +280,8 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         WaveNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        // No clipping by the network: the optimizer's options alone decide, so a caller's own optimizer keeps its setting.
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         options ??= new WaveNetOptions<T>();
         _options = options;
@@ -292,9 +295,10 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
+        // GluonTS's trainer limits every gradient element to 10. A norm of 10 keeps that bound and compiled training.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate, MaxGradientNorm = 10 });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
