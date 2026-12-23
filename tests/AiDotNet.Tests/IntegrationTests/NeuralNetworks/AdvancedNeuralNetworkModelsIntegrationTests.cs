@@ -1280,7 +1280,7 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
         var output = network.Predict(input);
 
         // Assert
-        Assert.NotNull(output);
+        Assert.Equal(new[] { 10 }, output.Shape.ToArray());
     }
 
     [Trait("Category", "ModelFamilyDuplicate")]

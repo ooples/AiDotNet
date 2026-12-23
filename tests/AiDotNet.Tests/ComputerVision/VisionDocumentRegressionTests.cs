@@ -223,7 +223,7 @@ public class VisionDocumentRegressionTests
     }
 
     [Fact(Timeout = 300000)]
-    public async System.Threading.Tasks.Task CapsuleNetwork_Predict_DecoderReadsOnlyTheLongestDigitCapsule()
+    public async System.Threading.Tasks.Task CapsuleNetwork_Reconstruct_DecoderReadsOnlyTheLongestDigitCapsule()
     {
         await System.Threading.Tasks.Task.Yield();
         // Sabour et al. 2017, Sec. 4.1: the reconstruction network reads the digit capsules with every capsule but the
@@ -233,7 +233,7 @@ public class VisionDocumentRegressionTests
         var rng = new Random(9);
         var x = new Tensor<double>(new[] { 1, 1, 28, 28 });
         for (int i = 0; i < x.Length; i++) x[i] = rng.NextDouble();
-        var predicted = net.Predict(x);
+        var predicted = net.Reconstruct(x);
 
         Tensor<double> h = x;
         for (int k = 0; k < 3; k++) h = net.Layers[k].Forward(h);

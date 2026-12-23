@@ -950,7 +950,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.BigGAN<T>",
             "global::AiDotNet.NeuralNetworks.Blip2NeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.BlipNeuralNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.CapsuleNetwork<T>",
             "global::AiDotNet.NeuralNetworks.ClipNeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.ColBERT<T>",
             "global::AiDotNet.NeuralNetworks.ConditionalGAN<T>",

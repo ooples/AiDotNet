@@ -5,6 +5,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Initialization;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.PhysicsInformed.NeuralOperators;
 
 namespace AiDotNet.Helpers;
@@ -1614,57 +1615,71 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultCapsuleNetworkLayers(architecture, new CapsuleNetworkOptions());
+
+    /// <summary>The capsule network's layers for the given settings; a decoder comes last if the settings ask for one.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultCapsuleNetworkLayers(NeuralNetworkArchitecture<T> architecture, CapsuleNetworkOptions options)
     {
         if (architecture.CalculatedInputSize == 0)
         {
             throw new InvalidOperationException("The Capsule Network must have a valid input size.");
         }
 
-        int inputDepth = architecture.InputDepth;
+        int inputDepth = Math.Max(1, architecture.InputDepth);
         int inputHeight = architecture.InputHeight;
         int inputWidth = architecture.InputWidth;
+        int gridHeight = PrimaryCapsuleGrid(inputHeight, options);
+        int gridWidth = PrimaryCapsuleGrid(inputWidth, options);
+        if (gridHeight < 1 || gridWidth < 1)
+        {
+            throw new ArgumentException(
+                $"A {inputHeight}x{inputWidth} image is too small for a kernel of {options.ConvolutionKernelSize} followed by one of {options.PrimaryCapsuleKernelSize}. Use larger images or smaller kernels.",
+                nameof(architecture));
+        }
 
-        // Add initial convolutional layer — lazy weight init defers the kernel
-        // tensor (9×9×inputDepth×256 = ~150 KB per input channel) to first Forward().
-        // CapsuleNetwork tests repeatedly instantiate this at production defaults.
         yield return new ConvolutionalLayer<T>(
-            outputDepth: 256,
-            kernelSize: 9,
+            outputDepth: options.ConvolutionFilters,
+            kernelSize: options.ConvolutionKernelSize,
             stride: 1,
             padding: 0,
             activationFunction: new ReLUActivation<T>(),
-            initializationStrategy: InitializationStrategies<T>.Lazy
+            initializationStrategy: new Initialization.TruncatedNormalInitializationStrategy<T>(0.05, bias: 0.1)
         );
 
-        // Add PrimaryCapsules layer
         yield return new PrimaryCapsuleLayer<T>(
-            inputChannels: 256,
-            capsuleChannels: 32,
-            capsuleDimension: 8,
-            kernelSize: 9,
-            stride: 2,
+            inputChannels: options.ConvolutionFilters,
+            capsuleChannels: options.PrimaryCapsuleChannels,
+            capsuleDimension: options.PrimaryCapsuleDimension,
+            kernelSize: options.PrimaryCapsuleKernelSize,
+            stride: options.PrimaryCapsuleStride,
             scalarActivation: new SquashActivation<T>()
         );
 
-        // Add DigitCapsules layer (final capsule layer)
         int numClasses = architecture.OutputSize;
         yield return new DigitCapsuleLayer<T>(
-            inputCapsules: 32 * 6 * 6,
-            inputCapsuleDimension: 8,
+            inputCapsules: options.PrimaryCapsuleChannels * gridHeight * gridWidth,
+            inputCapsuleDimension: options.PrimaryCapsuleDimension,
             numClasses: numClasses,
-            outputCapsuleDimension: 16,
-            routingIterations: 3
+            outputCapsuleDimension: options.ClassCapsuleDimension,
+            routingIterations: options.RoutingIterations
         );
 
-        // Add Reconstruction layer (optional, for regularization)
+        if (!options.UseReconstruction) yield break;
+
         yield return new ReconstructionLayer<T>(
-            inputDimension: numClasses * 16,  // numClasses * capsuleDimension
-            hidden1Dimension: 512,
-            hidden2Dimension: 1024,
+            inputDimension: numClasses * options.ClassCapsuleDimension,
+            hidden1Dimension: options.DecoderFirstHiddenSize,
+            hidden2Dimension: options.DecoderSecondHiddenSize,
             outputDimension: inputHeight * inputWidth * inputDepth,
             hiddenActivation: new ReLUActivation<T>(),
             outputActivation: new SigmoidActivation<T>()
         );
+    }
+
+    private static int PrimaryCapsuleGrid(int size, CapsuleNetworkOptions options)
+    {
+        int left = size - options.ConvolutionKernelSize + 1 - options.PrimaryCapsuleKernelSize;
+        return left < 0 ? 0 : left / options.PrimaryCapsuleStride + 1;
     }
 
     /// <summary>
