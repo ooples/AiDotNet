@@ -71,7 +71,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.Deserialize(modelData);
         }
         // After the model is deserialized: the loss-attribution report measures it.
-        AttachDiagnostics(result);
+        AttachDiagnostics(result, trained: false);
 
         // Automatically reattach Graph RAG components if they were configured on this builder
         // Graph RAG components cannot be serialized (file handles, WAL, etc.), so we reattach

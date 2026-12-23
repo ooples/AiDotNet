@@ -73,6 +73,13 @@ internal static class LinearGaussianStateSpaceEm
             "The Kalman filter cannot run with the starting state-space matrices: an innovation covariance is not positive definite.");
     }
 
+    /// <summary>
+    /// The smoothed state at every observation for fixed matrices, or null when an innovation covariance is not positive
+    /// definite.
+    /// </summary>
+    internal static double[][]? SmoothStates(double[][] y, double[] mean0, double[,] a, double[,] h, double[,] q, double[,] r) =>
+        Smooth(y, mean0, a, h, q, r)?.States.Skip(1).ToArray();
+
     private sealed class Pass
     {
         internal double LogLikelihood { get; set; }
