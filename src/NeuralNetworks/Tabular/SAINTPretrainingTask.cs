@@ -68,14 +68,14 @@ internal sealed class SAINTPretrainingTask<T>
     }
 
     /// <summary>One epoch in random order, as the data of <see cref="Loss"/>.</summary>
-    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows)
+    internal IEnumerable<IReadOnlyList<Tensor<T>>> Batches(Tensor<T> rows, int batchSize)
     {
         int count = rows.Shape[0], width = rows.Shape[1];
         var table = rows.Contiguous().Cast<double>().ToArray();
         var order = Permutation(count);
-        for (int start = 0; start < count; start += _options.PretrainingBatchSize)
+        for (int start = 0; start < count; start += batchSize)
         {
-            int size = Math.Min(_options.PretrainingBatchSize, count - start);
+            int size = Math.Min(batchSize, count - start);
             var original = new double[size * width];
             for (int row = 0; row < size; row++) Array.Copy(table, order[start + row] * width, original, row * width, width);
             // CutMix: some cells come from the same column of another row.
