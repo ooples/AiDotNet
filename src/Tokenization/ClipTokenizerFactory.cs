@@ -104,7 +104,15 @@ public static class ClipTokenizerFactory
         if (!File.Exists(mergesPath))
             throw new FileNotFoundException($"Merges file not found: {mergesPath}");
 
-        return HuggingFace.HuggingFaceTokenizerLoader.LoadClipTokenizer(vocabPath, mergesPath);
+        // Read as a published CLIP folder is, whatever the two files are called, so that a saved model holds the same files.
+        var files = TokenizerFiles.Of(new Dictionary<string, byte[]>
+        {
+            ["vocab.json"] = File.ReadAllBytes(vocabPath),
+            ["merges.txt"] = File.ReadAllBytes(mergesPath),
+            ["tokenizer_config.json"] = System.Text.Encoding.UTF8.GetBytes("{\"tokenizer_class\": \"CLIPTokenizer\"}"),
+        });
+        return HuggingFace.HuggingFaceTokenizerLoader.Load(files) as BpeTokenizer
+            ?? throw new InvalidOperationException("The CLIP vocabulary was not read as byte-pair encoding.");
     }
 
     /// <summary>

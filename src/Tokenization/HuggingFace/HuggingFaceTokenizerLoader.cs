@@ -121,7 +121,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 }
                 else if (tokenizerClass.Contains("clip"))
                 {
-                    return LoadClipTokenizer(vocabPath, mergesPath, decoderAddedTokens);
+                    return LoadClipTokenizer(files, vocabFile, decoderAddedTokens);
                 }
 
                 return LoadBpeTokenizer(
@@ -167,8 +167,8 @@ namespace AiDotNet.Tokenization.HuggingFace
         /// lower-cased text in Unicode form C, byte-level BPE whose words end in <c>&lt;/w&gt;</c>, and the start and end
         /// tokens around the sequence. A vocabulary without that marker is read as plain BPE.
         /// </summary>
-        internal static BpeTokenizer LoadClipTokenizer(
-            string vocabPath, string mergesPath, List<(int Id, string Content, bool Special)>? addedTokens = null)
+        private static BpeTokenizer LoadClipTokenizer(
+            TokenizerFiles files, string vocabFile, List<(int Id, string Content, bool Special)>? addedTokens)
         {
             var specialTokens = SpecialTokens.Clip();
             var pipeline = new BpePipelineOptions
@@ -183,7 +183,7 @@ namespace AiDotNet.Tokenization.HuggingFace
                 PostProcessorPrefix = new[] { specialTokens.BosToken },
                 PostProcessorSuffix = new[] { specialTokens.EosToken },
             };
-            return LoadBpeTokenizer(vocabPath, mergesPath, specialTokens, "clip", false, addedTokens, pipeline, ClipTokenizerFactory.ClipPattern);
+            return LoadBpeTokenizer(files, vocabFile, specialTokens, "clip", false, addedTokens, pipeline, ClipTokenizerFactory.ClipPattern);
         }
 
         /// <summary>

@@ -43,10 +43,19 @@ internal sealed class TokenizerFiles
         if (_compressed.TryGetValue(name, out var kept)) return Decompress(kept);
         if (!Exists(name)) throw new FileNotFoundException($"{name} not found: {Describe(name)}", Describe(name));
         var bytes = File.ReadAllBytes(Describe(name));
+        _compressed[name] = Compress(bytes);
+        return bytes;
+    }
+
+    /// <summary>Files that are already in memory, by the names a published folder gives them.</summary>
+    public static TokenizerFiles Of(IReadOnlyDictionary<string, byte[]> contents) =>
+        new(contents.ToDictionary(pair => pair.Key, pair => Compress(pair.Value), StringComparer.Ordinal));
+
+    private static byte[] Compress(byte[] bytes)
+    {
         using var target = new MemoryStream();
         using (var gzip = new GZipStream(target, CompressionLevel.Fastest, leaveOpen: true)) gzip.Write(bytes, 0, bytes.Length);
-        _compressed[name] = target.ToArray();
-        return bytes;
+        return target.ToArray();
     }
 
     /// <summary>The file as text, UTF-8 unless it starts with another byte order mark.</summary>
