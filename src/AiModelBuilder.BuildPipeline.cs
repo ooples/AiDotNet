@@ -2505,6 +2505,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
         searched.Reset();
         searched.SetModel(model);
+        if (searched is OptimizerBase<T, TInput, TOutput> own
+            && configured is OptimizerBase<T, TInput, TOutput> { DataParallel: { } processes })
+        {
+            processes.Connect(own);
+        }
+
         return searched;
     }
 
@@ -4626,13 +4632,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         void TrainSharedBatch(DistributedTraining.DataParallelRun<T, TInput, TOutput> shared, Tensor<T> x, Tensor<T> y)
         {
-            if (effectiveOpt is null || neuralNetwork is not NeuralNetworks.NeuralNetworkBase<T> network
-                || !shared.TryNetworkStep(network, x, y, effectiveOpt, out _))
+            if (effectiveOpt is null || neuralNetwork is not NeuralNetworks.NeuralNetworkBase<T> network)
             {
                 throw new NotSupportedException(
-                    $"{neuralNetwork.GetType().Name} trains with its own logic, which cannot be divided between processes " +
-                    "together with mixed precision or memory settings. Remove those settings, or train in one process.");
+                    $"{neuralNetwork.GetType().Name} cannot be trained on several processes together with mixed precision " +
+                    "or memory settings. Remove those settings, or train in one process.");
             }
+
+            shared.NetworkStep(network, x, y, effectiveOpt);
         }
     }
 
@@ -5063,7 +5070,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         RejectUnappliedDistributedSettings();
-        var processes = _federatedLearningOptions is null ? ResolveInMemoryProcesses() : null;
+        var processes = _inMemoryProcesses;
         RejectInMemoryTrainersOnMultipleProcesses(processes);
         (x, y) = ShareInMemoryRows(processes, x, y);
 
@@ -5900,6 +5907,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 });
         }
 
+        ShareStartingWeights(processes, model);
         KeepUntrainedModelForFolds();
 
         // ============================================================================
@@ -5960,21 +5968,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 #pragma warning restore CS8604
 
-                    // Return validation MSE as objective (minimizing)
-                    if (trialResult.ValidationResult.ErrorStats is not null)
-                    {
-                        return Score(trialResult.ValidationResult.ErrorStats.MSE);
-                    }
-
-                    // Fallback to training loss if validation unavailable
-                    if (trialResult.TrainingResult.ErrorStats is not null)
-                    {
-                        return Score(trialResult.TrainingResult.ErrorStats.MSE);
-                    }
-
-                    // Return maximum value for failed trials to penalize them heavily
-                    // when minimizing (zero would incorrectly indicate perfect performance)
-                    return Score(numOps.MaxValue);
+                    // The validation error, or the training error without validation rows. Neither is a failed trial.
+                    return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
                 }
 
                 // Run hyperparameter optimization
@@ -5982,10 +5977,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // all actual training happens inside ObjectiveFunction -> trialOptimizer.Optimize,
                 // which is already arena-scoped above. An outer arena here would only redundantly
                 // enclose the per-trial arena.
-                hyperparameterOptimizationResult = _hyperparameterOptimizer.Optimize(
-                    ObjectiveFunction,
-                    _hyperparameterSearchSpace,
-                    _hyperparameterTrials);
+                hyperparameterOptimizationResult = RunSearch(
+                    _hyperparameterOptimizer, _hyperparameterSearchSpace, processes, ObjectiveFunction);
                 if (negates) hyperparameterOptimizationResult = WithNegatedScores(hyperparameterOptimizationResult);
 
                 // Extract best trial information
@@ -6026,7 +6019,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     finalOptimizer.SetModel(model);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (processes is null)
             {
                 // Hyperparameter optimization is optional - log warning and continue
                 if (_trainingMonitor is not null && monitorSessionId is not null)
@@ -6687,12 +6680,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the same helper after its loop. Optimizer metrics on optimizationResult stay pre-stage.
         optimizationResult.BestSolution = await RunConfiguredPostTrainingStagesAsync(
             optimizationResult.BestSolution, cancellationToken).ConfigureAwait(false);
-        ShareTrainedModel(processes, optimizationResult.BestSolution, trainedTogether: sharedTraining is not null);
 
         // Adversarial training (EnableAdversarialTraining) is the last training stage: it fits the defended model on
         // the training split as the model sees it (after data preparation, preprocessing and augmentation), never on
         // the validation or test rows, so the result predicts through the defended model.
         optimizationResult.BestSolution = ApplyConfiguredAdversarialDefense(optimizationResult.BestSolution, XTrain, yTrain);
+        ShareTrainedModel(processes, optimizationResult.BestSolution, trainedTogether: sharedTraining is not null);
+        sharedTraining?.Dispose();
 
         var trainingEndTime = DateTime.UtcNow;
         var trainingDuration = trainingEndTime - trainingStartTime;

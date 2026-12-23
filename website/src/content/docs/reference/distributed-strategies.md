@@ -16,8 +16,27 @@ Train across multiple workers through the facade with `ConfigureDistributedTrain
 |:---------|:------------|:---------|
 | `DistributedStrategy.DDP` | Distributed Data Parallel — replicate the model, all-reduce gradients | The model fits on one device (covers ~90% of cases) |
 | `DistributedStrategy.FSDP` | Fully Sharded Data Parallel — shard parameters across workers | The model is too large for one device |
+| `DistributedStrategy.ZeRO1`, `ZeRO2` | Divide the optimizer state (and, for ZeRO2, the gradients) between the workers | Optimizer state is what fills the memory |
 | `DistributedStrategy.ZeRO3` | ZeRO Stage 3 — full sharding (FSDP terminology) | You prefer ZeRO terminology |
-| `DistributedStrategy.PipelineParallel` | Split the model into stages across devices | Very deep models |
+| `DistributedStrategy.Hybrid` | Trains data-parallel in the builder | Setups that already name this strategy |
+
+`PipelineParallel` and `TensorParallel` are refused by `BuildAsync` in this version, because they do not train correctly yet.
+
+---
+
+## Your Data
+
+**In memory** (`DataLoaders.FromTensors`, `FromMatrixVector` and similar): `BatchSize` counts the rows per worker, so N workers train like one with a batch N times as large.
+
+- If every worker loads the same rows in the same order, each trains on its share of them.
+- If every worker loads different rows, they are joined first, and each worker trains on its share of all rows. Every worker then holds the rows of all others in memory.
+- If only some workers load the same rows, or they load them in another order, the build stops with an error.
+
+**Streaming**: each worker reads its own part, and rows are not sent to other workers. Use a streaming loader when data must stay where it is or does not fit in memory.
+
+Several workers can train in-memory data only on models with the standard training step. A network with its own learning rule, objective or `Train` is refused with an error; train it with one worker.
+
+If one worker fails while training in-memory data, the others stop with an error that names it and its cause.
 
 ---
 

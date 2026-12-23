@@ -10,9 +10,12 @@ using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing.DataPreparation;
+using AiDotNet.Regularization;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.IntegrationTests.MetaLearning;
+using AiDotNet.Training;
 using Xunit;
 
 namespace AiDotNet.Tests.IntegrationTests.DistributedTraining;
@@ -73,9 +76,9 @@ public class InMemoryDistributedTrainingTests : IDisposable
     }
 
     private static GradientBasedOptimizerBase<double, TIn, TOut> Optimizer<TIn, TOut>(
-        string name, IFullModel<double, TIn, TOut> model, int processes)
+        string name, IFullModel<double, TIn, TOut> model, int processes, int globalBatch = GlobalBatch)
     {
-        int batch = GlobalBatch / processes;
+        int batch = globalBatch / processes;
         switch (name)
         {
             case "Adam":
@@ -105,6 +108,10 @@ public class InMemoryDistributedTrainingTests : IDisposable
                 throw new ArgumentOutOfRangeException(nameof(name), name, null);
         }
     }
+
+    private static GradientBasedOptimizerOptions<double, TIn, TOut> Options<TIn, TOut>(
+        GradientBasedOptimizerBase<double, TIn, TOut> optimizer) =>
+        Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, TIn, TOut>>(optimizer.GetOptions());
 
     private sealed record Trained(double[] Weights, int Iterations, string? Note);
 
@@ -153,7 +160,9 @@ public class InMemoryDistributedTrainingTests : IDisposable
     private static void AssertSameWeights(double[] expected, double[] actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 8);
+
+        // The difference itself: equal rounded values would fail for two numbers just either side of a rounding step.
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(Math.Abs(expected[i] - actual[i]), 0, 5e-9);
     }
 
     [Theory(Timeout = 300000)]
@@ -261,6 +270,119 @@ public class InMemoryDistributedTrainingTests : IDisposable
                 () => TrainAsync("Adam", Network(), x, y, processes, backend));
         });
         Assert.All(errors, error => Assert.Contains("Rows per process", error.Message));
+    }
+
+    // Every batch holds the whole training set, so the two paths take the same steps whatever order they read it in.
+    [Theory(Timeout = 300000)]
+    [InlineData("Adam", 1)]
+    [InlineData("Adam", 2)]
+    [InlineData("Clipping", 1)]
+    [InlineData("Clipping", 2)]
+    public async Task InMemoryTraining_EqualsStreamingTheSameRows(string optimizer, int streamingProcesses)
+    {
+        const int Steps = 4; // The optimizers train four epochs of one batch each.
+        var (x, y) = Tensors(AllRows);
+        var (trainX, trainY, _, _, _, _) = DataSplitter.Split<double, Tensor<double>, Tensor<double>>(
+            x, y, trainRatio: 0.7, validationRatio: 0.15, shuffle: true);
+        int rows = trainX.Shape[0];
+        Assert.Equal(0, rows % 2);
+
+        async Task<double[]> TrainAsyncOn(int processes, bool streaming)
+        {
+            var weights = await OnProcessesAsync(processes, async (_, backend) =>
+            {
+                var network = Network();
+                var configured = Optimizer(optimizer, network, processes, rows);
+
+                // In memory the momentum follows the score after every epoch; a stream has no epoch scores.
+                Options(configured).UseAdaptiveMomentum = false;
+                IAiModelBuilder<double, Tensor<double>, Tensor<double>> builder =
+                    new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                        .ConfigureModel(network)
+                        .ConfigureOptimizer(configured)
+                        .ConfigureRegularization(new NoRegularization<double, Tensor<double>, Tensor<double>>());
+                builder = streaming
+                    ? builder.ConfigureDataLoader(
+                        new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
+                            sampleCount: rows,
+                            sampleReader: (row, _) => Task.FromResult(
+                                (new Tensor<double>(Enumerable.Range(0, 3).Select(j => trainX[row, j]).ToArray(), new[] { 3 }),
+                                 new Tensor<double>(new[] { trainY[row, 0] }, new[] { 1 }))),
+                            batchSize: rows / processes, prefetchCount: 1, numWorkers: 1),
+                        new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { Seed = 5, MaxSteps = Steps })
+                    : builder.ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y));
+                if (processes > 1) builder = builder.ConfigureDistributedTraining(backend);
+
+                var result = await builder.BuildAsync();
+                return Assert.IsAssignableFrom<IParameterizable<double, Tensor<double>, Tensor<double>>>(result.Model)
+                    .GetParameters().ToArray();
+            });
+            return weights[0];
+        }
+
+        double[] inMemory = await TrainAsyncOn(2, streaming: false);
+
+        Assert.NotEqual(Network().GetParameters().ToArray(), inMemory);
+        AssertSameWeights(await TrainAsyncOn(streamingProcesses, streaming: true), inMemory);
+    }
+
+    // By-value clipping takes the exchange of whole gradients in place of the network's own step.
+    [Theory(Timeout = 120000)]
+    [InlineData("rule", false)]
+    [InlineData("rule", true)]
+    [InlineData("objective", false)]
+    [InlineData("objective", true)]
+    [InlineData("Train", false)]
+    [InlineData("Train", true)]
+    public async Task ANetworkWithATrainingStepOfItsOwn_IsRefusedOnEveryProcess(string step, bool clipByValue)
+    {
+        var errors = await OnProcessesAsync(2, async (_, backend) =>
+        {
+            var (x, y) = Tensors(AllRows);
+            var architecture = new NeuralNetworkArchitecture<double>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 3, outputSize: 1);
+            FeedForwardNeuralNetwork<double> network = step switch
+            {
+                "rule" => new NetworkWithRule(architecture),
+                "objective" => new NetworkWithObjective(architecture),
+                _ => new NetworkWithTrain(architecture),
+            };
+            var optimizer = Optimizer("Adam", network, 2);
+            Options(optimizer).EnableGradientClipping = clipByValue;
+            Options(optimizer).GradientClippingMethod = GradientClippingMethod.ByValue;
+            return await Assert.ThrowsAsync<NotSupportedException>(() =>
+                new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(network)
+                    .ConfigureOptimizer(optimizer)
+                    .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+                    .ConfigureDistributedTraining(backend)
+                    .BuildAsync());
+        });
+        Assert.All(errors, error => Assert.Contains("cannot be divided between processes", error.Message));
+    }
+
+    private sealed class NetworkWithRule : FeedForwardNeuralNetwork<double>
+    {
+        public NetworkWithRule(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        protected override bool TryApplyLearningRule(Tensor<double> input, Tensor<double> target) => true;
+    }
+
+    private sealed class NetworkWithObjective : FeedForwardNeuralNetwork<double>
+    {
+        public NetworkWithObjective(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        protected override IReadOnlyList<TrainingObjective<double>>? DefineTrainingObjectives(
+            Tensor<double> input, Tensor<double> target) => Array.Empty<TrainingObjective<double>>();
+    }
+
+    private sealed class NetworkWithTrain : FeedForwardNeuralNetwork<double>
+    {
+        public NetworkWithTrain(NeuralNetworkArchitecture<double> architecture) : base(architecture) { }
+
+        public override void Train(Tensor<double> input, Tensor<double> expectedOutput)
+        {
+        }
     }
 
     [Theory(Timeout = 120000)]

@@ -1602,20 +1602,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // DATA LOADER PATH - check if data loader is configured and provides input/output data
         if (_dataLoader is IInputOutputDataLoader<T, TInput, TOutput> inputOutputLoader)
         {
-            // Load data if not already loaded
-            if (!_dataLoader.IsLoaded)
+            result = await BuildOnAllProcessesAsync(async () =>
             {
-                await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
-            }
+                // Load data if not already loaded
+                if (!_dataLoader.IsLoaded)
+                {
+                    await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
+                }
 
-            cancellationToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
 
-            // Get features and labels from the typed loader
-            var features = inputOutputLoader.Features;
-            var labels = inputOutputLoader.Labels;
+                // Get features and labels from the typed loader
+                var features = inputOutputLoader.Features;
+                var labels = inputOutputLoader.Labels;
 
-            // Delegate to the internal supervised training method
-            result = await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                // Delegate to the internal supervised training method
+                return await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+            }).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }

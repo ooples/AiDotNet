@@ -2780,11 +2780,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             GradientOptions.EnableGradientClipping = effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
             using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
-            string? networkDeclineReason;
-            bool stepped = DataParallel is { } processes
-                ? processes.TryNetworkStep(network, xTensor, yTensor, self, out networkDeclineReason)
-                : network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out networkDeclineReason);
-            if (!stepped)
+            if (DataParallel is { } processes)
+                processes.NetworkStep(network, xTensor, yTensor, self);
+            else if (!network.TryTrainStepWithOptimizer(xTensor, yTensor, self, out string? networkDeclineReason))
                 return Decline(networkDeclineReason ?? "network " + network.GetType().Name + " declined the model step");
         }
         finally

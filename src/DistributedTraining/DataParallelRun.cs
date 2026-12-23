@@ -1,9 +1,9 @@
-using System.Runtime.ExceptionServices;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 
 namespace AiDotNet.DistributedTraining;
 
@@ -33,9 +33,12 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly DistributedTapeCoordinator<T> _coordinator;
+    private readonly DistributedStrategy _strategy;
+    private readonly IShardingConfiguration<T>? _configuration;
+    private DistributedTapeCoordinator<T> _coordinator;
     private NeuralNetworkBase<T>? _attachedNetwork;
-    private NeuralNetworkBase<T>? _objectiveCheckedNetwork;
+    private NeuralNetworkBase<T>? _checkedNetwork;
+    private readonly List<OptimizerBase<T, TInput, TOutput>> _optimizers = new();
     private int _shuffleSeed;
     private int _trainingRows;
     private object _fit = new();
@@ -46,6 +49,8 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         DistributedStrategy strategy,
         IShardingConfiguration<T>? configuration)
     {
+        _strategy = strategy;
+        _configuration = configuration;
         _coordinator = new DistributedTapeCoordinator<T>(backend, strategy, configuration);
         Backend = backend;
     }
@@ -55,6 +60,13 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
 
     /// <summary>The number of processes.</summary>
     public int WorldSize => Backend.WorldSize;
+
+    /// <summary>Lets <paramref name="optimizer"/> train with the other processes until this run is disposed.</summary>
+    public void Connect(OptimizerBase<T, TInput, TOutput> optimizer)
+    {
+        optimizer.DataParallel = this;
+        _optimizers.Add(optimizer);
+    }
 
     /// <summary>The rows one step covers over all processes when each process takes <paramref name="batchSize"/>.</summary>
     public int GlobalBatchSize(int batchSize, int trainingRows)
@@ -75,6 +87,10 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
                 $"There are {rows} training rows for {WorldSize} processes; every process needs at least one.");
         }
 
+        // A run starts without the gradients and optimizer shards of an earlier one, which may have stopped halfway.
+        Detach();
+        _coordinator.Dispose();
+        _coordinator = new DistributedTapeCoordinator<T>(Backend, _strategy, _configuration);
         _trainingRows = rows;
         _fit = new object();
         _shuffleSeed = CollectiveValues<T>.BroadcastInt(
@@ -83,7 +99,6 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         if (model is NeuralNetworkBase<T> network)
         {
             SizeLazyLayers(model, network, trainingInput);
-            _coordinator.ResetParameterSync();
             RequireSameCount(network.CollectTrainableParameters().Sum(parameter => (long)parameter.Length), model);
             _coordinator.EnsureInitialParametersSynchronized(
                 network.CollectTrainableParameters(), network.InvalidateLayerWeightCaches);
@@ -113,32 +128,14 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
     /// <summary>
     /// Takes the network's own step on this process's share of the batch, with the gradients averaged over all processes.
     /// </summary>
-    /// <returns>False, having exchanged nothing, when the network trains with its own logic.</returns>
-    public bool TryNetworkStep(
+    /// <exception cref="NotSupportedException">The network has a training step of its own.</exception>
+    public void NetworkStep(
         NeuralNetworkBase<T> network,
         Tensor<T> batchInput,
         Tensor<T> batchTarget,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
-        out string? declineReason)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (!network.HasStandardTrainingStep())
-        {
-            declineReason = "network " + network.GetType().Name + " overrides Train with its own training logic";
-            return false;
-        }
-
-        // Every process looks at the whole batch, so all of them reach the same answer.
-        if (!ReferenceEquals(_objectiveCheckedNetwork, network))
-        {
-            if (network.DeclaresTrainingObjectives(batchInput, batchTarget))
-            {
-                throw new NotSupportedException(
-                    $"{network.GetType().Name} trains on an objective of its own, which cannot be divided between " +
-                    "processes yet. Train it in one process.");
-            }
-
-            _objectiveCheckedNetwork = network;
-        }
+        RequireStandardStep(network, batchInput, batchTarget);
 
         if (!ReferenceEquals(_attachedNetwork, network))
         {
@@ -156,8 +153,21 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         using var trainingSet = NeuralNetworkBase<T>.ScopeTrainingSetExamples(
             ShareOf(_trainingRows).Length, _fit, NeuralNetworkBase<T>.TrainingSetInput);
         network.TrainWithTapeAccumulated(microBatches, optimizer: optimizer);
-        declineReason = null;
-        return true;
+    }
+
+    // A learning rule without a gradient, or an objective the exchanged gradient does not come from, would silently be
+    // replaced by the plain loss. Every process looks at the whole batch, so all of them reach the same answer.
+    private void RequireStandardStep(NeuralNetworkBase<T> network, Tensor<T> batchInput, Tensor<T> batchTarget)
+    {
+        if (ReferenceEquals(_checkedNetwork, network)) return;
+        if (network.DescribeOwnTrainingStep(batchInput, batchTarget) is { } own)
+        {
+            throw new NotSupportedException(
+                $"{network.GetType().Name} {own}, which cannot be divided between processes yet. " +
+                "Train it in one process.");
+        }
+
+        _checkedNetwork = network;
     }
 
     /// <summary>
@@ -179,6 +189,8 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         int rows = InputHelper<T, TInput>.GetBatchSize(batchInput);
         int[] share = ShareOf(rows);
         var network = model as NeuralNetworkBase<T>;
+        if (network is not null && batchInput is Tensor<T> wholeInput && batchTarget is Tensor<T> wholeTarget)
+            RequireStandardStep(network, wholeInput, wholeTarget);
         double weight = 0.0;
         Vector<T>? local = null;
         if (share.Length > 0)
@@ -224,6 +236,12 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
+        foreach (var optimizer in _optimizers)
+        {
+            if (ReferenceEquals(optimizer.DataParallel, this)) optimizer.DataParallel = null;
+        }
+
+        _optimizers.Clear();
         Detach();
         _coordinator.Dispose();
     }
@@ -245,26 +263,16 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
     {
         if (!Any(network.HasLazyUninitializedLayers())) return;
 
-        // A failure on one process is shared before anyone throws; the others would wait in the next exchange otherwise.
-        Exception? failure = null;
         bool wasTraining = network.IsTrainingMode;
         try
         {
             network.SetTrainingMode(false);
             model.Predict(InputHelper<T, TInput>.GetBatch(trainingInput, new[] { 0 }));
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            failure = ex;
-        }
         finally
         {
             network.SetTrainingMode(wasTraining);
         }
-
-        if (!Any(failure is not null)) return;
-        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
-        throw new InvalidOperationException("Another process could not size the network's layers; its error names the cause.");
     }
 
     private void RequireSameCount(long count, IFullModel<T, TInput, TOutput> model)

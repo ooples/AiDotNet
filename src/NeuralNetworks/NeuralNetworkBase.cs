@@ -22131,14 +22131,32 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     // The optimizer of the step TryTrainStepWithOptimizer is taking, which outranks every configured one; null otherwise.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _externalStepOptimizer;
 
-    /// <summary>Whether <c>Train</c> is the standard step, which data-parallel training can divide between processes.</summary>
-    internal bool HasStandardTrainingStep() => HasGenericTrain();
-
     /// <summary>
-    /// Whether this network trains on objectives it declares for the batch (<see cref="DefineTrainingObjectives"/>)
-    /// rather than on its prediction and the target.
+    /// How this network trains when that is not the standard step on its prediction and the target, or null when it is.
+    /// Only the standard step's gradient can be averaged between processes.
     /// </summary>
-    internal bool DeclaresTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    internal string? DescribeOwnTrainingStep(Tensor<T> input, Tensor<T> target)
+    {
+        if (!HasGenericTrain()) return "overrides Train with its own training logic";
+        if (HasLearningRule()) return "trains with a learning rule of its own";
+        return DeclaresTrainingObjectives(input, target) ? "trains on an objective of its own" : null;
+    }
+
+    private bool HasLearningRule()
+    {
+        const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        for (Type? type = GetType(); type is not null && type != typeof(NeuralNetworkBase<T>); type = type.BaseType)
+        {
+            if (type.GetMethod(nameof(TryApplyLearningRule), Declared, null, [typeof(Tensor<T>), typeof(Tensor<T>)], null) is not null)
+                return true;
+        }
+
+        return false;
+    }
+
+    // Whether this network trains on objectives it declares for the batch (DefineTrainingObjectives).
+    private bool DeclaresTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);

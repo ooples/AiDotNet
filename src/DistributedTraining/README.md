@@ -82,12 +82,26 @@ var distributedModel = model.AsDistributed(config);
 
 ```csharp
 var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-    .ConfigureModel(model.AsDistributed(backend))
-    .ConfigureOptimizer(optimizer.AsDistributed(backend))
+    .ConfigureModel(model)
+    .ConfigureOptimizer(optimizer)
+    .ConfigureDistributedTraining(backend, DistributedStrategy.DDP)
     .Build(xTrain, yTrain);
 
 var predictions = result.Predict(xTest);
 ```
+
+Pass the plain model and optimizer: the builder does the wrapping itself and refuses ones that are already wrapped.
+
+- `BatchSize` counts the rows per process, so N processes train like one with a batch N times as large.
+- If every process loads the same rows in the same order, each trains on its share of them. If every process loads
+  different rows, they are joined first, and every process then holds the rows of all others in memory. Any mixture is an
+  error. Use a streaming loader for data that must stay apart.
+- Several processes can train in-memory data only on models with the standard training step. A network with its own learning
+  rule, objective or `Train` is refused with an error; train it in one process.
+- If one process fails while training in-memory data, the others stop with an error that names it and its cause.
+- `PipelineParallel`, `TensorParallel`, `AutoSyncGradients = false`, `EnableGradientCompression`,
+  `MinimumParameterGroupSize`, the CPU offload settings and `ShardingConfiguration.LearningRate` are refused by the builder
+  in this version, because they would train a different model or have no effect.
 
 ## Architecture
 

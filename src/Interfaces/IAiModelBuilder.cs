@@ -853,9 +853,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// var backend = new NCCLCommunicationBackend&lt;double&gt;();
     /// var config = new ShardingConfiguration&lt;double&gt;(backend)
     /// {
-    ///     AutoSyncGradients = true,
-    ///     MinimumParameterGroupSize = 2048,
-    ///     EnableGradientCompression = true
+    ///     GradientBucketSizeBytes = 50 * 1024 * 1024
     /// };
     /// var result = builder
     ///     .ConfigureDistributedTraining(
@@ -864,6 +862,20 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     ///         configuration: config)  // Full control over all options
     ///     .Build(xTrain, yTrain);
     /// </code>
+    /// </para>
+    /// <para>
+    /// <b>Your data:</b> with in-memory data, <c>BatchSize</c> counts the rows per process, so N processes train like one
+    /// with a batch N times as large. If every process loads the same rows in the same order, each trains on its share. If
+    /// every process loads different rows, they are joined first, and every process then holds the rows of all others. Any
+    /// mixture is an error. Use a streaming loader for data that must stay apart; it sends no rows to other processes.
+    /// </para>
+    /// <para>
+    /// <b>Not supported yet:</b> the build throws a <see cref="NotSupportedException"/> for the strategies
+    /// <c>PipelineParallel</c> and <c>TensorParallel</c>, for <c>AutoSyncGradients = false</c>, and for settings of
+    /// <paramref name="configuration"/> that would have no effect: gradient compression, the minimum parameter group size,
+    /// CPU offload and the learning rate, which belongs on the optimizer.
+    /// With in-memory data on several processes it also throws for a network with its own learning rule, objective or
+    /// <c>Train</c>.
     /// </para>
     /// </remarks>
     /// <param name="backend">Communication backend. If null, uses InMemoryCommunicationBackend.</param>

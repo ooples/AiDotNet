@@ -329,10 +329,17 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
         CachedFullParameters = null;
     }
 
+    /// <summary>
+    /// Whether <see cref="LocalShard"/> is the whole model on every process, as when only the optimizer state or the
+    /// gradients are divided. Gathering such shards would put the copies of all processes after each other.
+    /// </summary>
+    private protected virtual bool HoldsAllParameters => false;
+
     /// <inheritdoc/>
     public virtual Vector<T> GatherFullParameters()
     {
         EnsureShardingInitialized();
+        if (HoldsAllParameters) return LocalShard.Clone();
 
         // Use cached version if available
         if (CachedFullParameters != null)

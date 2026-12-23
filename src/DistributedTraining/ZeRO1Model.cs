@@ -104,6 +104,9 @@ public partial class ZeRO1Model<T, TInput, TOutput> : ShardedModelBase<T, TInput
     }
 
     /// <inheritdoc/>
+    private protected override bool HoldsAllParameters => true;
+
+    /// <inheritdoc/>
     public override void SynchronizeGradients()
     {
         EnsureShardingInitialized();

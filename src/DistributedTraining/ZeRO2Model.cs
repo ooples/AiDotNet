@@ -131,6 +131,9 @@ public partial class ZeRO2Model<T, TInput, TOutput> : ShardedModelBase<T, TInput
         CachedFullParameters = null;
     }
 
+    /// <inheritdoc/>
+    private protected override bool HoldsAllParameters => true;
+
     /// <summary>
     /// Synchronizes gradients using ReduceScatter - each process gets its shard of reduced gradients.
     /// </summary>

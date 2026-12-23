@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -18,13 +17,37 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     internal string? InMemoryDistributionNote { get; private set; }
 
-    /// <summary>The backend of an in-memory build on several processes, or <c>null</c> when it trains in one.</summary>
-    private ICommunicationBackend<T>? ResolveInMemoryProcesses()
+    /// <summary>The processes of the running in-memory build, or <c>null</c> when it trains in one.</summary>
+    private FailureSharingBackend<T>? _inMemoryProcesses;
+
+    /// <summary>
+    /// Runs an in-memory build. With several processes, an error in one ends the build in all of them.
+    /// </summary>
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildOnAllProcessesAsync(
+        Func<Task<AiModelResult<T, TInput, TOutput>>> build)
     {
-        var backend = ResolveStreamingDistributedBackend();
-        if (backend is null) return null;
-        if (!backend.IsInitialized) backend.Initialize();
-        return backend.WorldSize > 1 ? backend : null;
+        var backend = _federatedLearningOptions is null ? ResolveStreamingDistributedBackend() : null;
+        if (backend is { IsInitialized: false }) backend.Initialize();
+        if (backend is null || backend.WorldSize <= 1) return await build().ConfigureAwait(false);
+
+        var processes = new FailureSharingBackend<T>(backend);
+        _inMemoryProcesses = processes;
+        try
+        {
+            var result = await build().ConfigureAwait(false);
+            processes.Check();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            processes.ReportFailure(ex);
+            throw;
+        }
+        finally
+        {
+            _inMemoryProcesses = null;
+            processes.Shutdown();
+        }
     }
 
     /// <summary>
@@ -33,8 +56,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <exception cref="NotSupportedException">One or more such settings.</exception>
     private void RejectUnappliedDistributedSettings()
     {
-        if (_distributedBackend is null && _distributedConfiguration is null) return;
-
         var refused = new List<string>();
         if (_distributedStrategy is DistributedStrategy.PipelineParallel or DistributedStrategy.TensorParallel)
         {
@@ -108,6 +129,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             refused.Add($"{nameof(ConfigureKnowledgeDistillation)}: use a streaming data loader, which supports it for " +
                 "neural networks.");
+        }
+
+        if (_uncertaintyQuantificationOptions is { Enabled: true, Method: UncertaintyQuantificationMethod.DeepEnsemble })
+        {
+            refused.Add($"{nameof(UncertaintyQuantificationMethod)}.{nameof(UncertaintyQuantificationMethod.DeepEnsemble)}: " +
+                "each process would train other members.");
         }
 
         if (_continualLearningEnabled) refused.Add(nameof(ConfigureContinualLearning));
@@ -274,8 +301,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         ConfigureStochasticStreams(processes, null);
         var run = new DataParallelRun<T, TInput, TOutput>(processes, _distributedStrategy, _distributedConfiguration);
-        gradient.DataParallel = run;
+        run.Connect(gradient);
         return run;
+    }
+
+    /// <summary>
+    /// Gives every process process 0's starting weights before copies of the untrained model are made. A model without
+    /// weights yet gets them from process 0 when its training starts.
+    /// </summary>
+    private static void ShareStartingWeights(ICommunicationBackend<T>? processes, IFullModel<T, TInput, TOutput> model)
+    {
+        if (processes is null) return;
+        var parameterizable = InterfaceGuard.TryParameterizable(model);
+        Vector<T> weights = parameterizable?.GetParameters() ?? new Vector<T>(0);
+        if (!CollectiveValues<T>.AllEqual(processes, weights.Length) || weights.Length == 0
+            || CollectiveValues<T>.AllEqual(processes, CollectiveValues<T>.Fingerprint(weights.AsSpan())))
+        {
+            return;
+        }
+
+        Vector<T> first = processes.Broadcast(weights, root: 0);
+        if (processes.Rank != 0) parameterizable?.SetParameters(first);
     }
 
     /// <summary>
@@ -298,37 +344,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return;
         }
 
-        Exception? failure = null;
-        byte[]? state = null;
         using var internalCopy = ModelPersistenceGuard.InternalOperation();
-        try
-        {
-            if (processes.Rank == 0) state = model.Serialize();
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            failure = ex;
-        }
-
-        ThrowIfAnyFailed(processes, failure);
-        byte[] first = BroadcastByteArray(processes, state, root: 0);
-        try
-        {
-            if (processes.Rank != 0) model.Deserialize(first);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            failure = ex;
-        }
-
-        ThrowIfAnyFailed(processes, failure);
-    }
-
-    private static void ThrowIfAnyFailed(ICommunicationBackend<T> processes, Exception? failure)
-    {
-        if (!CollectiveValues<T>.Any(processes, failure is not null)) return;
-        if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
-        throw new InvalidOperationException("Another process failed; its error names the cause.");
+        byte[] first = BroadcastByteArray(processes, processes.Rank == 0 ? model.Serialize() : null, root: 0);
+        if (processes.Rank != 0) model.Deserialize(first);
     }
 
     /// <summary>The trained model as the sharded model of the configured strategy.</summary>
