@@ -434,7 +434,7 @@ internal sealed partial class BigGanGeneratorBody<T> : LayerBase<T>, IShapeContr
         _chunk = BigGanArchitecture.NoiseChunk(latentSize, _stages, hierarchicalLatent);
         int[] widths = BigGanArchitecture.GeneratorWidths(_stages);
         int conditionSize = classEmbeddingDim + (hierarchicalLatent ? _chunk : 0);
-        var start = ImageTranslationArchitecture.Initialization<T>(initialization, BigGanArchitecture.NormalDeviation);
+        var start = BigGanArchitecture.Initialization<T>(initialization);
 
         SpectralMapLayer<T> Map(SpectralMapKind kind, int inputs, int outputs, int kernel, bool useBias = true, bool normalize = true)
         {
@@ -577,7 +577,7 @@ internal sealed partial class BigGanDiscriminatorBody<T> : LayerBase<T>, IShapeC
 
         var (widths, downsample) = BigGanArchitecture.DiscriminatorBlocks(BigGanArchitecture.Stages(imageHeight, imageWidth));
         _downsample = downsample;
-        var start = ImageTranslationArchitecture.Initialization<T>(initialization, BigGanArchitecture.NormalDeviation);
+        var start = BigGanArchitecture.Initialization<T>(initialization);
 
         SpectralMapLayer<T> Map(SpectralMapKind kind, int inputs, int outputs, int kernel, bool useBias = true)
         {
@@ -689,8 +689,9 @@ internal sealed partial class BigGanDiscriminatorBody<T> : LayerBase<T>, IShapeC
 /// <summary>The width tables of BigGAN-PyTorch's <c>G_arch</c> and <c>D_arch</c>, in multiples of the base width.</summary>
 internal static class BigGanArchitecture
 {
-    /// <summary>The deviation of the "N02" initialization.</summary>
-    internal const double NormalDeviation = 0.02;
+    /// <summary>The authors' starting weights: orthogonal, Glorot's or He's without a gain, or normal with deviation 0.02.</summary>
+    internal static IInitializationStrategy<T> Initialization<T>(ImageTranslationInitialization kind)
+        => ImageTranslationArchitecture.Initialization<T>(kind, kind == ImageTranslationInitialization.Normal ? 0.02 : 1.0);
 
     /// <summary>How often the images are halved until the shorter side has 4 to 7 pixels.</summary>
     internal static int Stages(int height, int width)

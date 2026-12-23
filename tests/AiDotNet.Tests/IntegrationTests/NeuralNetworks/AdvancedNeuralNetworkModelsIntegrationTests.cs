@@ -2362,41 +2362,12 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task BigGAN_Predict_ProducesOutput()
     {
-        // Arrange - BigGAN uses ThreeDimensional input for image generation
-        var generatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 64);
-
-        var discriminatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 1);
-
-        var biggan = new BigGAN<float>(
-            generatorArchitecture,
-            discriminatorArchitecture,
-            options: new BigGANOptions
-            {
-                LatentSize = 16,
-                NumClasses = 10,
-                ClassEmbeddingDim = 8,
-                ImageChannels = 1,
-                ImageHeight = 8,
-                ImageWidth = 8,
-                GeneratorChannels = 8,
-                DiscriminatorChannels = 8,
-            });
+        // Arrange
+        var biggan = new BigGAN<float>(new BigGANOptions
+        {
+            LatentSize = 16, NumClasses = 10, ClassEmbeddingDim = 8, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8,
+            GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         // BigGAN expects 2D latent code [batch, latent_size]
         var noiseInput = CreateRandomTensor([1, 16]);
@@ -2414,39 +2385,12 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     {
         await Task.Yield();
 
-        // Arrange - BigGAN uses ThreeDimensional input for image generation
-        var generatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 64);
-
-        var discriminatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 1);
-
-        var biggan = new BigGAN<float>(
-            generatorArchitecture,
-            discriminatorArchitecture,
-            options: new BigGANOptions
-            {
-                LatentSize = 16,
-                NumClasses = 10,
-                ClassEmbeddingDim = 8,
-                ImageChannels = 1,
-                ImageHeight = 8,
-                ImageWidth = 8,
-            });
+        // Arrange
+        var biggan = new BigGAN<float>(new BigGANOptions
+        {
+            LatentSize = 16, NumClasses = 10, ClassEmbeddingDim = 8, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8,
+            GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         // Act
         int parameterCount = (int)biggan.ParameterCount;
@@ -2634,37 +2578,11 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ProgressiveGAN_Predict_ProducesOutput()
     {
-        // Arrange - ProgressiveGAN uses ThreeDimensional input for image generation
-        var generatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 64);
-
-        var discriminatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 1);
-
-        var progressiveGan = new ProgressiveGAN<float>(
-            generatorArchitecture,
-            discriminatorArchitecture,
-            options: new ProgressiveGANOptions
-            {
-                LatentSize = 16,
-                ImageChannels = 1,
-                MaxResolutionLevel = 2, // 16x16 max
-                GeneratorChannels = 8,
-            });
+        // Arrange
+        var progressiveGan = new ProgressiveGAN<float>(new ProgressiveGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, MaxResolutionLevel = 2, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         var noiseInput = CreateRandomTensor([16]);
 
@@ -2679,37 +2597,11 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task ProgressiveGAN_GetParameterCount_ReturnsPositiveValue()
     {
-        // Arrange - ProgressiveGAN uses ThreeDimensional input for image generation
-        var generatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.Generative,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 64);
-
-        var discriminatorArchitecture = new NeuralNetworkArchitecture<float>(
-            InputType.ThreeDimensional,
-            NeuralNetworkTaskType.BinaryClassification,
-            NetworkComplexity.Simple,
-            inputSize: 64,
-            inputHeight: 8,
-            inputWidth: 8,
-            inputDepth: 1,
-            outputSize: 1);
-
-        var progressiveGan = new ProgressiveGAN<float>(
-            generatorArchitecture,
-            discriminatorArchitecture,
-            options: new ProgressiveGANOptions
-            {
-                LatentSize = 16,
-                ImageChannels = 1,
-                MaxResolutionLevel = 2,
-                GeneratorChannels = 8,
-            });
+        // Arrange
+        var progressiveGan = new ProgressiveGAN<float>(new ProgressiveGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, MaxResolutionLevel = 2, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
 
         // Act
         int parameterCount = (int)progressiveGan.ParameterCount;

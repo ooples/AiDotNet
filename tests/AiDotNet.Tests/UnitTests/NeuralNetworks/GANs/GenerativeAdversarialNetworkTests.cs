@@ -871,21 +871,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task BigGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-
-        // Act - use OneDimensional input type to avoid height/width validation in base class
-        var biggan = new BigGAN<double>(
-            generatorArchitecture: genArch,
-            discriminatorArchitecture: discArch,
-            options: new BigGANOptions
-            {
-                LatentSize = 128,
-                NumClasses = 100,
-                ImageChannels = 3,
-                ImageHeight = 32,
-                ImageWidth = 32,
-            });
+        var biggan = new BigGAN<double>(new BigGANOptions { LatentSize = 128, NumClasses = 100, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 8, DiscriminatorChannels = 8 });
 
         // Assert
         Assert.NotNull(biggan);
@@ -897,9 +883,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task BigGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-        var biggan = new BigGAN<double>(genArch, discArch, new BigGANOptions { LatentSize = 128, NumClasses = 100, ClassEmbeddingDim = 128, ImageChannels = 3, ImageHeight = 32, ImageWidth = 32 });
+        var biggan = new BigGAN<double>(new BigGANOptions { LatentSize = 128, NumClasses = 100, ImageHeight = 32, ImageWidth = 32, GeneratorChannels = 8, DiscriminatorChannels = 8 });
 
         // Act
         var metadata = biggan.GetModelMetadata();
@@ -916,14 +900,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task ProgressiveGAN_Constructor_WithValidParameters_InitializesCorrectly()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-
-        // Act
-        var proggan = new ProgressiveGAN<double>(
-            generatorArchitecture: genArch,
-            discriminatorArchitecture: discArch,
-            options: new ProgressiveGANOptions { LatentSize = 512, ImageChannels = 3 });
+        var proggan = new ProgressiveGAN<double>(new ProgressiveGANOptions { MaxResolutionLevel = 3, GeneratorChannels = 16, DiscriminatorChannels = 16 });
 
         // Assert
         Assert.NotNull(proggan);
@@ -935,9 +912,7 @@ public class GenerativeAdversarialNetworkTests
     public async Task ProgressiveGAN_GetModelMetadata_ReturnsValidMetadata()
     {
         // Arrange
-        var genArch = CreateThreeDimensionalGeneratorArchitecture();
-        var discArch = CreateThreeDimensionalDiscriminatorArchitecture();
-        var proggan = new ProgressiveGAN<double>(genArch, discArch, new ProgressiveGANOptions { LatentSize = 512, ImageChannels = 3 });
+        var proggan = new ProgressiveGAN<double>(new ProgressiveGANOptions { MaxResolutionLevel = 3, GeneratorChannels = 16, DiscriminatorChannels = 16 });
 
         // Act
         var metadata = proggan.GetModelMetadata();

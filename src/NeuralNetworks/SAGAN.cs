@@ -131,11 +131,15 @@ public partial class SAGAN<T> : GenerativeAdversarialNetwork<T>
             // the moment the deep Conv/BN/LeakyReLU stack saturates the sigmoid — the
             // "parameters did not change after training" failure mode.
             lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>(),
-            options: null,
+            options: new GenerativeAdversarialNetworkOptions
+            {
+                MaxGradNorm = (options ??= new SAGANOptions()).MaxGradNorm,
+                DiscriminatorSteps = options.CriticIterations,
+            },
             defaultGeneratorOptimizerOptions: CreateAdamOptimizerOptions(0.0001, 0.0, 0.9),
             defaultDiscriminatorOptimizerOptions: CreateAdamOptimizerOptions(0.0004, 0.0, 0.9))
     {
-        _options = options ?? new SAGANOptions();
+        _options = options;
         _options.Validate();
         Options = _options;
         _latentSize = latentSize;
