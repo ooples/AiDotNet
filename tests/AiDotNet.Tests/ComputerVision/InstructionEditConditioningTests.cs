@@ -140,6 +140,8 @@ public class InstructionEditConditioningTests
         var options = SmartOptions(8);
         // No example drops its instruction, so every step reaches the language path.
         options.ConditionDropoutProbability = 0;
+        // Four patches: attention to a single one is 1 whatever its query and key are, so those could not learn.
+        options.ImageSize = 28;
         var model = new SmartEdit<double>(options: options, seed: 3);
         PerturbUNet(model.NoisePredictor);
         // The weights are allocated at first use.
@@ -158,7 +160,9 @@ public class InstructionEditConditioningTests
         Assert.NotEqual(denoiser, model.NoisePredictor.GetParameters().ToArray());
         var after = Values(network.TrainableLayers);
         Assert.Equal(trainable.Length, after.Length);
-        for (int i = 0; i < after.Length; i++) Assert.NotEqual(trainable[i], after[i]);
+        string[] names = network.TrainableLayers.Where(layer => layer.GetParameters().Length > 0)
+            .Select((layer, i) => $"{i}: {layer.GetType().Name} with {layer.GetParameters().Length} weights").ToArray();
+        Assert.Empty(names.Where((_, i) => trainable[i].SequenceEqual(after[i])));
     }
 
     // A word-level vocabulary distinct from the byte ids: "1" and "2" are their own tokens, everything else unknown.

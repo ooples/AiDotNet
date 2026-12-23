@@ -46,12 +46,13 @@ def compute(repo):
     from model.two_way_transformer import PositionEmbeddingRandom, TwoWayTransformer
 
     torch.set_default_dtype(torch.float64)
+    # CLIP and LLaMA use "sdpa": the same attention, but their "eager" code rounds the softmax to float32.
     torch.manual_seed(3)
     clip = CLIPVisionModel(CLIPVisionConfig(hidden_size=VISION, intermediate_size=32, num_hidden_layers=2, num_attention_heads=2,
-                                            image_size=28, patch_size=14, attn_implementation="eager"))
+                                            image_size=28, patch_size=14, attn_implementation="sdpa"))
     llama = LlamaForCausalLM(LlamaConfig(vocab_size=VOCABULARY + 3 + IMAGE_TOKENS, hidden_size=HIDDEN, intermediate_size=24,
                                          num_hidden_layers=2, num_attention_heads=2, num_key_value_heads=2, rms_norm_eps=1e-6,
-                                         tie_word_embeddings=False, attn_implementation="eager"))
+                                         tie_word_embeddings=False, attn_implementation="sdpa"))
     projector = torch.nn.Linear(VISION, HIDDEN)
     config = BertConfig(hidden_size=QUERY, num_hidden_layers=3, num_attention_heads=2, intermediate_size=4 * QUERY,
                         attn_implementation="eager")

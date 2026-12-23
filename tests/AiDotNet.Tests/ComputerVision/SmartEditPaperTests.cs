@@ -41,6 +41,9 @@ public class SmartEditPaperTests
 
     private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
+    // The weights and the image are single-precision numbers, written with the nine digits that identify each one.
+    private static double[] Singles(JsonElement e) => e.EnumerateArray().Select(v => (double)(float)v.GetDouble()).ToArray();
+
     private static void AssertClose(double[] expected, double[] actual, double tolerance, string what)
     {
         Assert.Equal(expected.Length, actual.Length);
@@ -79,12 +82,12 @@ public class SmartEditPaperTests
         network.Load(AiDotNet.ModelLoading.TorchTensorSource.From((name, shape) =>
         {
             read.Add(name);
-            return Values(state.GetProperty(name));
+            return Singles(state.GetProperty(name));
         }));
         // Every published tensor has a place.
         Assert.Empty(state.EnumerateObject().Select(p => p.Name).Where(name => !read.Contains(name)));
 
-        var image = new Tensor<double>(Values(k.GetProperty("image")), new[] { 1, 3, 28, 28 });
+        var image = new Tensor<double>(Singles(k.GetProperty("image")), new[] { 1, 3, 28, 28 });
         var features = network.ImageFeatures(image);
         AssertClose(Values(k.GetProperty("features")), features.ToArray(), 1e-8, "image features");
 
@@ -110,7 +113,7 @@ public class SmartEditPaperTests
         double[] Gradient(int length, double[] weights) => gradients.Single(pair => pair.Key.Length == length
             && pair.Key.ToArray().Zip(weights, (a, b) => Math.Abs(a - b)).All(difference => difference < 1e-7)).Value.ToArray();
         var expected = k.GetProperty("gradients");
-        double[] Stored(string name) => Values(state.GetProperty(name));
+        double[] Stored(string name) => Singles(state.GetProperty(name));
         const string query = "model.layers.0.self_attn.q_proj.lora_";
         AssertClose(Transposed(Values(expected.GetProperty("lora_a")), 2, 16), Gradient(32, Transposed(Stored(query + "A.weight"), 2, 16)), 1e-6, "LoRA A");
         AssertClose(Transposed(Values(expected.GetProperty("lora_b")), 16, 2), Gradient(32, Transposed(Stored(query + "B.weight"), 16, 2)), 1e-6, "LoRA B");
