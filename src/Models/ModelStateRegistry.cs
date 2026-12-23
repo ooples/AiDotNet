@@ -977,11 +977,7 @@ public sealed class ModelStateRegistry<T>
     {
         if (random is null) { writer.Write(false); return; }
         writer.Write(true);
-        WriteRandomObject(
-            writer,
-            random,
-            depth: 0,
-            new HashSet<object>(RandomStateReferenceComparer.Instance));
+        AiDotNet.Serialization.RandomGeneratorState.Write(writer, random);
     }
 
     private static void ReadRandomState(
@@ -1010,7 +1006,7 @@ public sealed class ModelStateRegistry<T>
         {
             if (set is not null)
             {
-                set(ReadRandomIntoNewInstance(reader, name));
+                set(AiDotNet.Serialization.RandomGeneratorState.ReadNew(reader, name));
                 return;
             }
 
@@ -1019,7 +1015,7 @@ public sealed class ModelStateRegistry<T>
                 + "left the destination generator null.");
         }
 
-        ReadRandomObject(reader, random, name, depth: 0);
+        AiDotNet.Serialization.RandomGeneratorState.Read(reader, random, name);
     }
 
     /// <summary>
@@ -1027,7 +1023,7 @@ public sealed class ModelStateRegistry<T>
     /// </summary>
     /// <remarks>
     /// The copy is the state this registry writes, read back into a fresh generator, so a copy serializes exactly as
-    /// its source does and the two then draw the same numbers independently. Copying the object graph field by
+    /// its source does and the two then draw the same numbers independently. Copying the object field by
     /// field is not enough: a <see cref="RandomHelper"/> generator wraps an implementation whose seed table is two
     /// references deep, and a shallow copy keeps sharing it. Independent of <typeparamref name="T"/>.
     /// </remarks>
@@ -1070,289 +1066,6 @@ public sealed class ModelStateRegistry<T>
             using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: false);
             ReadRandomState(reader, random, set: null, "continuation");
         };
-    }
-
-    private static Random ReadRandomIntoNewInstance(BinaryReader reader, string name)
-    {
-        if (!reader.BaseStream.CanSeek)
-        {
-            throw new InvalidDataException(
-                $"State '{name}' cannot materialize a random generator from a non-seekable stream.");
-        }
-
-        long payloadStart = reader.BaseStream.Position;
-        var candidates = new Func<Random>[]
-        {
-            static () => RandomHelper.CreateSeededRandom(0),
-            static () => RandomHelper.CreateSecureRandom()
-        };
-        var failures = new List<string>(candidates.Length);
-
-        foreach (Func<Random> create in candidates)
-        {
-            reader.BaseStream.Position = payloadStart;
-            Random candidate = create();
-            try
-            {
-                ReadRandomObject(reader, candidate, name, depth: 0);
-                return candidate;
-            }
-            catch (InvalidDataException ex)
-            {
-                failures.Add($"{candidate.GetType().FullName}: {ex.Message}");
-            }
-        }
-
-        reader.BaseStream.Position = payloadStart;
-        throw new InvalidDataException(
-            $"State '{name}' does not match a random implementation produced by RandomHelper: "
-            + string.Join(" | ", failures));
-    }
-
-    private static void WriteRandomObject(
-        BinaryWriter writer,
-        object value,
-        int depth,
-        HashSet<object> ancestors)
-    {
-        if (depth > 32)
-            throw new InvalidOperationException("Random-generator state exceeded the maximum object depth.");
-        if (!ancestors.Add(value))
-            throw new InvalidOperationException("Random-generator state contains an unmarked reference cycle.");
-
-        try
-        {
-            Type runtimeType = value.GetType();
-            writer.Write(runtimeType.FullName ?? runtimeType.Name);
-            FieldInfo[] fields = GetRandomStateFields(runtimeType);
-            writer.Write(fields.Length);
-            foreach (FieldInfo field in fields)
-            {
-                writer.Write(field.DeclaringType?.FullName ?? string.Empty);
-                writer.Write(field.Name);
-                WriteRandomValue(
-                    writer, field.FieldType, field.GetValue(value), depth + 1, ancestors);
-            }
-        }
-        finally
-        {
-            ancestors.Remove(value);
-        }
-    }
-
-    private static object? ReadRandomObject(
-        BinaryReader reader,
-        object destination,
-        string stateName,
-        int depth)
-    {
-        if (depth > 32)
-            throw new InvalidDataException($"State '{stateName}' exceeded the maximum random-state depth.");
-
-        Type runtimeType = destination.GetType();
-        string savedType = reader.ReadString();
-        if (!string.Equals(savedType, runtimeType.FullName, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException(
-                $"State '{stateName}' saved random runtime type '{savedType}', but this runtime "
-                + $"constructed '{runtimeType.FullName}'.");
-        }
-
-        FieldInfo[] fields = GetRandomStateFields(runtimeType);
-        int fieldCount = reader.ReadInt32();
-        if (fieldCount != fields.Length)
-        {
-            throw new InvalidDataException(
-                $"State '{stateName}' saved {fieldCount} fields for '{savedType}', but this runtime "
-                + $"exposes {fields.Length}.");
-        }
-
-        foreach (FieldInfo expected in fields)
-        {
-            string declaringType = reader.ReadString();
-            string fieldName = reader.ReadString();
-            if (!string.Equals(declaringType, expected.DeclaringType?.FullName, StringComparison.Ordinal)
-                || !string.Equals(fieldName, expected.Name, StringComparison.Ordinal))
-            {
-                throw new InvalidDataException(
-                    $"State '{stateName}' expected random field "
-                    + $"'{expected.DeclaringType?.FullName}.{expected.Name}', but the payload contains "
-                    + $"'{declaringType}.{fieldName}'.");
-            }
-
-            object? current = expected.GetValue(destination);
-            object? restored = ReadRandomValue(
-                reader, expected.FieldType, current, stateName, depth + 1);
-            if (expected.FieldType.IsValueType || !ReferenceEquals(current, restored))
-                expected.SetValue(destination, restored);
-        }
-
-        return destination;
-    }
-
-    private static void WriteRandomValue(
-        BinaryWriter writer,
-        Type declaredType,
-        object? value,
-        int depth,
-        HashSet<object> ancestors)
-    {
-        if (!declaredType.IsValueType)
-        {
-            writer.Write(value is not null);
-            if (value is null) return;
-
-            if (declaredType != typeof(string))
-            {
-                bool referencesAncestor = ancestors.Contains(value);
-                writer.Write(referencesAncestor);
-                if (referencesAncestor) return;
-            }
-        }
-
-        // A reference-typed null returned above; a value-typed field cannot hold null.
-        if (value is null)
-            throw new InvalidDataException($"Random-generator state holds null for the value type {declaredType}.");
-
-        if (declaredType.IsEnum)
-        {
-            Type underlyingType = Enum.GetUnderlyingType(declaredType);
-            object underlyingValue = Convert.ChangeType(
-                value, underlyingType, System.Globalization.CultureInfo.InvariantCulture);
-            WriteRandomValue(writer, underlyingType, underlyingValue, depth, ancestors);
-            return;
-        }
-
-        if (declaredType == typeof(bool)) { writer.Write((bool)value); return; }
-        if (declaredType == typeof(byte)) { writer.Write((byte)value); return; }
-        if (declaredType == typeof(sbyte)) { writer.Write((sbyte)value); return; }
-        if (declaredType == typeof(short)) { writer.Write((short)value); return; }
-        if (declaredType == typeof(ushort)) { writer.Write((ushort)value); return; }
-        if (declaredType == typeof(int)) { writer.Write((int)value); return; }
-        if (declaredType == typeof(uint)) { writer.Write((uint)value); return; }
-        if (declaredType == typeof(long)) { writer.Write((long)value); return; }
-        if (declaredType == typeof(ulong)) { writer.Write((ulong)value); return; }
-        if (declaredType == typeof(float)) { writer.Write((float)value); return; }
-        if (declaredType == typeof(double)) { writer.Write((double)value); return; }
-        if (declaredType == typeof(decimal)) { writer.Write((decimal)value); return; }
-        if (declaredType == typeof(char)) { writer.Write((char)value); return; }
-        if (declaredType == typeof(string)) { writer.Write((string)value); return; }
-        if (declaredType == typeof(IntPtr)) { writer.Write(((IntPtr)value).ToInt64()); return; }
-        if (declaredType == typeof(UIntPtr)) { writer.Write(((UIntPtr)value).ToUInt64()); return; }
-
-        if (declaredType.IsArray)
-        {
-            var array = (Array)value;
-            if (array.Rank != 1)
-                throw new NotSupportedException("Random-generator state supports only rank-one arrays.");
-            writer.Write(array.Length);
-            Type elementType = (declaredType.GetElementType() ?? throw new InvalidOperationException("declaredType.GetElementType() is null where it is required."));
-            for (int index = 0; index < array.Length; index++)
-                WriteRandomValue(
-                    writer, (elementType ?? throw new InvalidOperationException("elementType is null where it is required.")), array.GetValue(index), depth + 1, ancestors);
-            return;
-        }
-
-        if (value is null)
-            throw new InvalidOperationException($"Random state value '{declaredType.FullName}' was null.");
-        WriteRandomObject(writer, value, depth + 1, ancestors);
-    }
-
-    private static object? ReadRandomValue(
-        BinaryReader reader,
-        Type declaredType,
-        object? current,
-        string stateName,
-        int depth)
-    {
-        if (!declaredType.IsValueType)
-        {
-            if (!reader.ReadBoolean()) return null;
-            if (declaredType != typeof(string) && reader.ReadBoolean())
-            {
-                if (current is null)
-                {
-                    throw new InvalidDataException(
-                        $"State '{stateName}' contains a random-state back-reference for "
-                        + $"'{declaredType.FullName}', but the constructor left it null.");
-                }
-                return current;
-            }
-        }
-
-        if (declaredType.IsEnum)
-        {
-            Type underlyingType = Enum.GetUnderlyingType(declaredType);
-            object? underlyingValue = ReadRandomValue(
-                reader, underlyingType, null, stateName, depth);
-            return Enum.ToObject(declaredType, (underlyingValue ?? throw new InvalidOperationException("underlyingValue is null where it is required.")));
-        }
-        if (declaredType == typeof(bool)) return reader.ReadBoolean();
-        if (declaredType == typeof(byte)) return reader.ReadByte();
-        if (declaredType == typeof(sbyte)) return reader.ReadSByte();
-        if (declaredType == typeof(short)) return reader.ReadInt16();
-        if (declaredType == typeof(ushort)) return reader.ReadUInt16();
-        if (declaredType == typeof(int)) return reader.ReadInt32();
-        if (declaredType == typeof(uint)) return reader.ReadUInt32();
-        if (declaredType == typeof(long)) return reader.ReadInt64();
-        if (declaredType == typeof(ulong)) return reader.ReadUInt64();
-        if (declaredType == typeof(float)) return reader.ReadSingle();
-        if (declaredType == typeof(double)) return reader.ReadDouble();
-        if (declaredType == typeof(decimal)) return reader.ReadDecimal();
-        if (declaredType == typeof(char)) return reader.ReadChar();
-        if (declaredType == typeof(string)) return reader.ReadString();
-        if (declaredType == typeof(IntPtr)) return new IntPtr(reader.ReadInt64());
-        if (declaredType == typeof(UIntPtr)) return new UIntPtr(reader.ReadUInt64());
-
-        if (declaredType.IsArray)
-        {
-            int length = reader.ReadInt32();
-            if (length < 0 || length > 1_000_000)
-                throw new InvalidDataException(
-                    $"State '{stateName}' contains invalid random-state array length {length}.");
-            Type elementType = (declaredType.GetElementType() ?? throw new InvalidOperationException("declaredType.GetElementType() is null where it is required."));
-            Array array = (current as Array) is { Rank: 1 } existing && existing.Length == length
-                ? existing
-                : Array.CreateInstance((elementType ?? throw new InvalidOperationException("elementType is null where it is required.")), length);
-            for (int index = 0; index < length; index++)
-                array.SetValue(ReadRandomValue(
-                    reader, (elementType ?? throw new InvalidOperationException("elementType is null where it is required.")), array.GetValue(index), stateName, depth + 1), index);
-            return array;
-        }
-
-        if (current is null)
-        {
-            throw new InvalidDataException(
-                $"State '{stateName}' cannot restore random field '{declaredType.FullName}' because "
-                + "the constructor left its destination null.");
-        }
-        return ReadRandomObject(reader, current, stateName, depth + 1);
-    }
-
-    private static FieldInfo[] GetRandomStateFields(Type type)
-    {
-        var fields = new List<FieldInfo>();
-        for (Type? current = type; current is not null && current != typeof(object); current = current.BaseType)
-        {
-            fields.AddRange(current.GetFields(
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic
-                | BindingFlags.DeclaredOnly).Where(field => !field.IsStatic));
-        }
-
-        return fields
-            .OrderBy(field => field.DeclaringType?.FullName, StringComparer.Ordinal)
-            .ThenBy(field => field.MetadataToken)
-            .ToArray();
-    }
-
-    private sealed class RandomStateReferenceComparer : IEqualityComparer<object>
-    {
-        internal static readonly RandomStateReferenceComparer Instance = new();
-
-        public new bool Equals(object? left, object? right) => ReferenceEquals(left, right);
-
-        public int GetHashCode(object value)
-            => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
     }
 
     private static void WriteObjectState<TState>(BinaryWriter writer, TState? value)
