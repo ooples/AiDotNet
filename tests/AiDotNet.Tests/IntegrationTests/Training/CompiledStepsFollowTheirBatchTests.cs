@@ -296,6 +296,116 @@ public sealed class CompiledStepsFollowTheirBatchTests
         Assert.True(Largest(eager, compiled) < 1e-9, $"compiled and uncompiled weights differ by {Largest(eager, compiled):G3}");
     }
 
+    private static readonly Dictionary<string, (Func<List<ILayer<double>>> Layers, int[] Input, int[] Output)> Kinds = new(StringComparer.Ordinal)
+    {
+        ["embedding"] = (() => new() { new EmbeddingLayer<double>(Outputs, Features), Hidden(), Readout() }, new[] { Rows }, new[] { Rows, Outputs }),
+        ["embedding, layer normalization"] = (() => new()
+        {
+            new EmbeddingLayer<double>(Outputs, Features), new LayerNormalizationLayer<double>(), Hidden(), Readout(),
+        }, new[] { Rows }, new[] { Rows, Outputs }),
+        ["embedding, transformer"] = (() => new()
+        {
+            new EmbeddingLayer<double>(Outputs, 8), new TransformerEncoderLayer<double>(2, 12), Readout(),
+        }, new[] { 2, 3 }, new[] { 2, 3, Outputs }),
+        ["dense"] = (() => new() { Hidden(), Readout() }, new[] { Rows, Features }, new[] { Rows, Outputs }),
+        ["batch normalization"] = (() => new() { Hidden(), new BatchNormalizationLayer<double>(), Readout() },
+            new[] { Rows, Features }, new[] { Rows, Outputs }),
+        ["convolution"] = (() => new() { new ConvolutionalLayer<double>(3, 3, 1, 1), new FlattenLayer<double>(), Readout() },
+            new[] { 2, 1, 4, 4 }, new[] { 2, Outputs }),
+        ["recurrent"] = (() => new() { new LSTMLayer<double>(6), Readout() }, new[] { 2, 3, Features }, new[] { 2, 3, Outputs }),
+        ["attention"] = (() => new() { new MultiHeadAttentionLayer<double>(2, 4), Readout() }, new[] { 2, 3, 8 }, new[] { 2, 3, Outputs }),
+    };
+
+    public static IEnumerable<object[]> NetworkKinds() => Kinds.Keys.Select(kind => new object[] { kind });
+
+    private static DenseLayer<double> Hidden() => new(7, activationFunction: new TanhActivation<double>());
+
+    private static DenseLayer<double> Readout() => new(Outputs, activationFunction: new IdentityActivation<double>());
+
+    /// <summary>
+    /// The step that records the plan has to be the uncompiled one too. Up to 0.237 it wasn't for networks that start
+    /// with an embedding: every later step was right, so only the first one, from equal weights, shows it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(NetworkKinds))]
+    public void FirstCompiledStep_IsTheUncompiledOne(string kind)
+    {
+        var (layers, inputShape, outputShape) = Kinds[kind];
+        bool tokens = kind.StartsWith("embedding", StringComparison.Ordinal);
+        (double[] Start, double[] End) Step(bool compiled)
+        {
+            var type = inputShape.Length == 4 ? InputType.ThreeDimensional : inputShape.Length == 3 ? InputType.TwoDimensional : InputType.OneDimensional;
+            var architecture = type switch
+            {
+                InputType.ThreeDimensional => new NeuralNetworkArchitecture<double>(type, NeuralNetworkTaskType.Regression,
+                    inputHeight: inputShape[2], inputWidth: inputShape[3], inputDepth: inputShape[1], outputSize: Outputs, layers: layers()),
+                InputType.TwoDimensional => new NeuralNetworkArchitecture<double>(type, NeuralNetworkTaskType.Regression,
+                    inputHeight: inputShape[1], inputWidth: inputShape[2], outputSize: Outputs, layers: layers()),
+                _ => new NeuralNetworkArchitecture<double>(type, NeuralNetworkTaskType.Regression,
+                    inputSize: inputShape[inputShape.Length - 1], outputSize: Outputs, layers: layers()),
+            };
+            var network = Network(new MeanSquaredErrorLoss<double>(), compiled, architecture);
+            var input = Fill(inputShape, i => tokens ? (i * i + 1) % Outputs : Math.Sin(1.7 * i + 0.3));
+            network.Predict(input);
+            var start = network.GetParameters().ToArray();
+            network.Train(input, Fill(outputShape, i => Math.Cos(0.8 * i)));
+            Assert.Equal(compiled, network.FusedSession.IsCommitted);
+            return (start, network.GetParameters().ToArray());
+        }
+
+        var eager = Step(compiled: false);
+        var compiledStep = Step(compiled: true);
+        Assert.Equal(eager.Start, compiledStep.Start);
+        Assert.True(Largest(eager.Start, eager.End) > 1e-6, "the step did not move the weights");
+        double tolerance = 1e-9 * Math.Max(1.0, eager.End.Max(Math.Abs));
+        Assert.True(Largest(eager.End, compiledStep.End) <= tolerance,
+            $"{kind}: the first compiled step differs from the uncompiled one by {Largest(eager.End, compiledStep.End):G3}");
+    }
+
+    /// <summary>
+    /// A loss that isn't zero has to move the weights. One that scores its values off the tape reports a loss and trains nothing.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Losses))]
+    public void OneStep_MovesTheWeights(string lossName)
+    {
+        var type = LossTypes().Single(t => t.FullName == lossName).MakeGenericType(typeof(double));
+        var cases = OwnSetups.TryGetValue(type.Name, out var setups)
+            ? setups.Select(setup => (setup.Name, Run: (Func<bool, (double Loss, double Moved)>)(compiled => OneStep(
+                SetupNetwork(setup.Loss(), setup, compiled), Input(0, setup.Samples), setup.Target(0))))).ToArray()
+            : Enum.GetValues(typeof(Layout)).Cast<Layout>().Select(layout => (Name: layout.ToString(),
+                Run: (Func<bool, (double Loss, double Moved)>)(compiled => OneStep(
+                    Network(CreateLoss(type), compiled), Input(0), Target(layout, 0))))).ToArray();
+        int trained = 0;
+        foreach (var (name, run) in cases)
+        {
+            (double Loss, double Moved) eager;
+            try
+            {
+                eager = run(false);
+            }
+            catch (Exception refusal) when (setups is null && refusal is not OutOfMemoryException)
+            {
+                continue;   // This loss does not take targets of this layout.
+            }
+
+            if (double.IsNaN(eager.Loss) || double.IsInfinity(eager.Loss) || eager.Loss == 0.0) continue;
+            trained++;
+            Assert.True(eager.Moved > 0.0, $"{type.Name} with {name} targets: the loss is {eager.Loss:G4}, but no weight changed");
+            Assert.True(run(true).Moved > 0.0, $"{type.Name} with {name} targets: no weight changed in the compiled step");
+        }
+
+        Assert.True(trained > 0, $"{type.Name} never had a loss other than zero, so nothing checked it.");
+    }
+
+    private static (double Loss, double Moved) OneStep(Probe network, Tensor<double> input, Tensor<double> target)
+    {
+        network.Predict(input);
+        var start = network.GetParameters().ToArray();
+        network.Train(input, target);
+        return (network.GetLastLoss(), Largest(start, network.GetParameters().ToArray()));
+    }
+
     /// <summary>Networks that start from token ids took other compiled steps than uncompiled ones up to 0.237.</summary>
     [Theory]
     [InlineData(false, false)]
@@ -382,7 +492,7 @@ public sealed class CompiledStepsFollowTheirBatchTests
         return network.GetParameters().ToArray();
     }
 
-    private static double[] Train(LossFunctionBase<double> loss, Setup setup, bool compiled, bool accumulated, bool repeatFirstTargets)
+    private static Probe SetupNetwork(LossFunctionBase<double> loss, Setup setup, bool compiled)
     {
         var layers = new List<ILayer<double>>
         {
@@ -391,7 +501,12 @@ public sealed class CompiledStepsFollowTheirBatchTests
             new DenseLayer<double>(setup.Width, activationFunction: new IdentityActivation<double>()),
         };
         if (setup.OutputShape.Length > 0) layers.Add(new ReshapeLayer<double>(setup.OutputShape));
-        var network = Network(loss, compiled, Features, setup.Width, layers);
+        return Network(loss, compiled, Features, setup.Width, layers);
+    }
+
+    private static double[] Train(LossFunctionBase<double> loss, Setup setup, bool compiled, bool accumulated, bool repeatFirstTargets)
+    {
+        var network = SetupNetwork(loss, setup, compiled);
         var batches = Enumerable.Range(0, Batches)
             .Select(b => (Input: Input(b, setup.Samples), Target: setup.Target(repeatFirstTargets ? 0 : b))).ToList();
         network.Predict(batches[0].Input);
@@ -443,6 +558,10 @@ public sealed class CompiledStepsFollowTheirBatchTests
         });
 
     private static Probe Network(LossFunctionBase<double> loss, bool compiled, int inputSize, int outputSize, List<ILayer<double>> layers)
+        => Network(loss, compiled, new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: inputSize, outputSize: outputSize, layers: layers));
+
+    private static Probe Network(LossFunctionBase<double> loss, bool compiled, NeuralNetworkArchitecture<double> architecture)
     {
         var optimizer = new StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
             new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -451,8 +570,7 @@ public sealed class CompiledStepsFollowTheirBatchTests
                 UseAdaptiveLearningRate = false,
                 EnableGradientClipping = false,
             });
-        var network = new Probe(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
-            NeuralNetworkTaskType.Regression, inputSize: inputSize, outputSize: outputSize, layers: layers), optimizer, loss, compiled);
+        var network = new Probe(architecture, optimizer, loss, compiled);
         network.SetBaseTrainOptimizer(optimizer);
         return network;
     }
