@@ -1404,7 +1404,6 @@ internal static class DefectBaselines
             "global::AiDotNet.TextToSpeech.MultiModal.SpiritLM<T>",
             "global::AiDotNet.TextToSpeech.MultiModal.StepAudio<T>",
             "global::AiDotNet.TextToSpeech.MultiModal.WhisperSpeech<T>",
-            "global::AiDotNet.TextToSpeech.Vocoders.WaveNet<T>",
             "global::AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>",
             "global::AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T>",
             "global::AiDotNet.TextToSpeech.VoiceCloning.OpenVoice<T>",

@@ -26,26 +26,16 @@ virtual AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.RequiresRetainedGenerat
 override AiDotNet.TextToSpeech.Vocoders.UnivNet<T>.RequiresRetainedGeneration.get -> bool
 *REMOVED*override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.TimeSeries.ARIMAXModel<T>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-override AiDotNet.TextToSpeech.Vocoders.VocosOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.VocosOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.Vocos<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
-override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.HiFiGAN<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
-override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveRNN<T>.TrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
 override AiDotNet.TextToSpeech.Vocoders.WaveRNN<T>.EvaluationAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HopSize.set -> void
-override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.PriorGrad<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
@@ -358,6 +348,14 @@ AiDotNet.TextToSpeech.Latest.KaniTTSOptions.LearningRate.set -> void
 AiDotNet.TextToSpeech.Latest.KaniTTSOptions.LearningRate.get -> double
 AiDotNet.TextToSpeech.Latest.KaniTTSOptions.WeightDecay.get -> double
 AiDotNet.TextToSpeech.Latest.KaniTTSOptions.WeightDecay.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.NumDiffusionSteps.get -> int
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.NumDiffusionSteps.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.ResblockKernelSizes.get -> int[]!
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.ResblockKernelSizes.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleInitialChannels.get -> int
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleInitialChannels.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleRates.get -> int[]!
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleRates.set -> void
 *REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleKernelSizes.get -> int[]!
 *REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleKernelSizes.set -> void
 *REMOVED*AiDotNet.Autodiff.Testing.NumericalGradient<T>
@@ -6442,7 +6440,6 @@ override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.TrainingObjective(AiDotNet.T
 override AiDotNet.TextToSpeech.StyleEmotion.StyleTTS<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.Synthesize(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mel, System.Random! random) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.CreatePaperOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleChannelDivisor.get -> int
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.NoiseDim.get -> int
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.NoiseDim.set -> void
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.ChannelSize.get -> int
@@ -30280,3 +30277,67 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.get -> double
+AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.set -> void
+AiDotNet.TextToSpeech.Vocoders.APNetOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.APNetOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.SnakeBeta.get -> bool
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.SnakeBeta.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterPrior.get -> bool
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterPrior.set -> void
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterSubBands.get -> bool
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterSubBands.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.ResidualOutputKernelSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.ResidualOutputKernelSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.ResidualOutputKernelSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.ResidualOutputKernelSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.ParallelWaveGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ParallelWaveGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.MelChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.MelChannels.set -> void
+virtual AiDotNet.TextToSpeech.Vocoders.VocoderOptions.HopSize.get -> int
+virtual AiDotNet.TextToSpeech.Vocoders.VocoderOptions.HopSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.FftSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.FftSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.MultiBandResolutionDiscriminators.get -> bool
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.MultiBandResolutionDiscriminators.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.AverageFeatureLayers.get -> bool
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.AverageFeatureLayers.set -> void

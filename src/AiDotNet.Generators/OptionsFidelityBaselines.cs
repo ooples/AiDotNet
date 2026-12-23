@@ -38,7 +38,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.DecoderLearningRate",
             "AiDotNet.TextToSpeech.MultiModal.GLM4VoiceOptions.SpeechTokenizerLearningRate",
             "AiDotNet.TextToSpeech.MultiModal.SpiritLMOptions.TextVocabulary",
-            "AiDotNet.TextToSpeech.Vocoders.VocoderOptions.NumDiffusionSteps",
             "AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.RoPETheta",
             "AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.VocoderChannels",
             "AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1BOptions.VocoderUpsampleFactor",
