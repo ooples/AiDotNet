@@ -1007,14 +1007,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // graduated after its kMaX loss, Predict and clone fixes (its entry below has the re-timing). The three
         // entries that remain (METER, MedSAM2, LISA) were not reported by those runs, so nothing measures them yet.
         // HeavyTimeoutScalingExecutorTests.GraduatedGeneratedClasses_CarryNoHeavyTimeoutTrait pins the list.
-        // KimiVL / KimiVLThinking (Kimi-VL, Moonshot 2025): 16B-parameter Mixture-of-Experts VLM (2B active) at its paper
-        // defaults (MoonViT encoder + MoE reasoning LM). Verified locally on the CI-matched serial J-M
-        // shard: it OOM-crashes the 16 GB testhost during the warm-up forward at DenseLayer.EnsureInitialized,
-        // which aborts the whole run and marks every following J-M class failed (pure collateral). Float
-        // cannot save it — 16B weights are ~64 GB even at fp32 — so it runs in the nightly HeavyTimeout lane
-        // at full paper scale. The model defaults stay 16B and fully user-customizable; only the default-gate test defers.
-        // KimiVLThinking is the same 16B MoE backbone with a reasoning head — same OOM profile, same deferral.
-        // Graduated to the PR gate (#1622); see the note at the top of this set.
         // TrOCR at paper scale: greedy decoding re-runs the whole decoder stack over the growing sequence at every
         // step (no KV cache), and random weights rarely emit end-of-sequence, so every Predict decodes to
         // MaxSequenceLength. Even ParameterCount_IsPositive, which predicts once to size the lazy layers, timed out
@@ -12202,6 +12194,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "DecoderFfnDim = 64, NumDecoderLayers = 2, RotarySections = new[] { 2, 1, 1 }, VocabSize = 32, " +
                     "MaxSequenceLength = 256, MinPixels = 196, MaxPixels = 1568 })";
             }
+            else if (model.ClassName is "KimiVL" or "KimiVLThinking" && model.TypeParameterCount == 1)
+            {
+                // The published topology with small widths: 7 px patches, one plain layer and one with experts.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
+                    "inputHeight: 28, inputWidth: 56, inputDepth: 3, outputSize: 32), " +
+                    $"new AiDotNet.VisionLanguage.Reasoning.{model.ClassName}Options {{ PatchSize = 7, VisionDim = 16, VisionNumHeads = 2, " +
+                    "VisionFfnDim = 32, NumVisionLayers = 2, PositionTableSize = 4, DecoderDim = 32, DecoderNumHeads = 4, DecoderFfnDim = 64, " +
+                    "NumDecoderLayers = 2, KeyValueRank = 8, PositionFreeHeadDim = 4, RotaryHeadDim = 4, ValueHeadDim = 8, NumExperts = 4, " +
+                    "NumSharedExperts = 1, ExpertFfnDim = 16, NumExpertsPerToken = 2, VocabSize = 32, MaxSequenceLength = 256, MaxVisualTokens = 8 })";
+            }
             else if (model.ClassName == "LLaVANeXT" && model.TypeParameterCount == 1)
             {
                 // The published topology with small widths: tiles of 28 px in 7 px patches, an image of two tiles.
@@ -13278,35 +13282,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumVisionLayers = 1, NumQFormerLayers = 1, NumDecoderLayers = 1, " +
                     "NumHeads = 2, NumQFormerHeads = 2, NumQueryTokens = 4, MaxVisualTokens = 4, " +
                     "VocabSize = 64, MaxSequenceLength = 8, MaxGenerationLength = 8, DropoutRate = 0.0 })";
-            }
-            else if ((model.ClassName == "KimiVL" || model.ClassName == "KimiVLThinking")
-                     && typeName.StartsWith("AiDotNet.VisionLanguage.Reasoning.", System.StringComparison.Ordinal))
-            {
-                // Kimi-VL and Kimi-VL-Thinking are 16B-total / 2B-active MoE VLMs: a 1024-wide
-                // 24-layer MoonViT feeding a 4096-wide 28-layer / 32-head decoder over 384px images
-                // with a 128k vocabulary, plus 128K long-context and (for Thinking) a 4096-token
-                // reasoning chain. Both throw OutOfMemoryException in their generated forward probe
-                // on a 16 GB runner.
-                // Preserve the complete MoonViT -> resampler -> MoE-decoder topology at CI-smoke
-                // scale through the public options; 32px / sqrt(4 tokens) gives a legal 16px patch
-                // for ComputePatchSize(). The long-context / long-thinking switches are turned off
-                // because they size buffers independently of the dims above. Production defaults are
-                // unchanged.
-                string kimiOptionsType = model.ClassName == "KimiVL"
-                    ? "AiDotNet.VisionLanguage.Reasoning.KimiVLOptions"
-                    : "AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions";
-                string kimiLongContextFlag = model.ClassName == "KimiVL"
-                    ? "EnableLongContext = false"
-                    : "EnableLongThinking = false";
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
-                    $"new {kimiOptionsType} {{ ImageSize = 32, " +
-                    "VisionDim = 32, DecoderDim = 32, ProjectionDim = 32, NumVisionLayers = 1, " +
-                    "NumDecoderLayers = 1, NumHeads = 2, MaxVisualTokens = 4, VocabSize = 64, " +
-                    "MaxSequenceLength = 8, MaxGenerationLength = 8, " +
-                    $"{kimiLongContextFlag}, DropoutRate = 0.0 }})";
             }
             else if (model.ClassName == "Llama32Vision"
                      && typeName.StartsWith("AiDotNet.VisionLanguage.InstructionTuned.", System.StringComparison.Ordinal))
@@ -15516,7 +15491,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 2, 3, 32, 32 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4 };");
             }
-            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B")
+            else if (model.ClassName is "LLaVANeXT" or "Qwen2VL" or "QVQ72B" or "KimiVL" or "KimiVLThinking")
             {
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3, 28, 56 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");

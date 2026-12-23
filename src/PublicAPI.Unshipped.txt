@@ -32465,3 +32465,82 @@ override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(
 *REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 *REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingUnavailableReason.get -> string?
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.ReasoningApproach.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.ReasonWithChainOfThought(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ActiveParameters.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ActiveParameters.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.EnableLongContext.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.EnableLongContext.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.TotalParameters.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.TotalParameters.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.EmbeddingDimension.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.EncodeImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.LanguageModelName.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.MaxGenerationLength.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.ReasoningApproach.get -> string!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.ReasonWithChainOfThought(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.ActiveParameters.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.ActiveParameters.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.EnableLongThinking.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.EnableLongThinking.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.TotalParameters.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Reasoning.KimiVLThinkingOptions.TotalParameters.set -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVL<T>.TrainingUnavailableReason.get -> string?
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.PostprocessOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! output) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.PreprocessImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.TrainingUnavailableReason.get -> string?
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.VisionNumHeads.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.VisionNumHeads.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.VisionFfnDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.VisionFfnDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PatchSize.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PatchSize.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.SpatialMergeSize.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.SpatialMergeSize.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PositionTableSize.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PositionTableSize.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.DecoderNumHeads.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.DecoderNumHeads.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.DecoderFfnDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.DecoderFfnDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.RoPETheta.get -> double
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.RoPETheta.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.KeyValueRank.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.KeyValueRank.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PositionFreeHeadDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.PositionFreeHeadDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.RotaryHeadDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.RotaryHeadDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ValueHeadDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ValueHeadDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumExperts.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumExperts.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumSharedExperts.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumSharedExperts.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ExpertFfnDim.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ExpertFfnDim.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumExpertsPerToken.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumExpertsPerToken.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ExpertOutputScale.get -> double
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.ExpertOutputScale.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumDenseLayers.get -> int
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.NumDenseLayers.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.Reasoning.KimiVLOptions.Tokenizer.set -> void

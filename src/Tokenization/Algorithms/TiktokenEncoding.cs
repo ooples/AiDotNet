@@ -26,6 +26,11 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <summary>FireRedTTS's (<c>whisper_tokenizer.get_encoding</c>): GPT-2's with <c>\[[A-Z]+\]|\[[a-z]+\]|[\x{4e00}-\x{9df5}]</c>
         /// after the contractions, so a bracketed tag is one piece and a CJK character starting a piece stands alone.</summary>
         FireRed,
+
+        /// <summary>Moonshot AI's (Kimi): a run of Han characters is one piece, other words are split where capitals follow small
+        /// letters (<c>[^\r\n\p{L}\p{N}]?</c>, capitals, small letters, and a contraction after them), and numbers, symbols and
+        /// white space are split as cl100k splits them.</summary>
+        Moonshot,
     }
 
     /// <summary>
@@ -111,6 +116,32 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <summary>The number of ids: the ranks, then the special tokens.</summary>
         public int VocabularySize => _bytesById.Length + _specials.Count;
 
+        /// <summary>The token of an id as text: a special token as it is, any other with GPT-2's character for each byte.</summary>
+        internal string TokenOf(int id) =>
+            id >= 0 && id < _bytesById.Length ? string.Concat(_bytesById[id].Select(c => ByteCharacters[c]))
+            : _specialById.TryGetValue(id, out var special) ? special
+            : throw new ArgumentOutOfRangeException(nameof(id), id, $"Token ids run 0 … {VocabularySize - 1}.");
+
+        /// <summary>Every <see cref="TokenOf"/> and its id.</summary>
+        internal Dictionary<string, int> Tokens()
+        {
+            var tokens = new Dictionary<string, int>(VocabularySize, StringComparer.Ordinal);
+            for (int id = 0; id < VocabularySize; id++) tokens[TokenOf(id)] = id;
+            return tokens;
+        }
+
+        // GPT-2's bytes_to_unicode: printable Latin-1 characters stand for themselves, the other bytes for those from U+0100.
+        private static readonly char[] ByteCharacters = BuildByteCharacters();
+
+        private static char[] BuildByteCharacters()
+        {
+            var characters = new char[256];
+            int next = 256;
+            for (int b = 0; b < 256; b++)
+                characters[b] = b is (>= 33 and <= 126) or (>= 161 and <= 172) or (>= 174) ? (char)b : (char)next++;
+            return characters;
+        }
+
         /// <summary>The special tokens and their ids.</summary>
         public IReadOnlyDictionary<string, int> SpecialTokens => _specials;
 
@@ -171,6 +202,7 @@ namespace AiDotNet.Tokenization.Algorithms
             {
                 int length = _pattern == TiktokenPattern.Cl100k ? Cl100kTokenLength(text, position, text.Length)
                     : _pattern == TiktokenPattern.Fish ? FishTokenLength(text, position, text.Length)
+                    : _pattern == TiktokenPattern.Moonshot ? MoonshotTokenLength(text, position, text.Length)
                     : PreTokenLength(text, position, text.Length, _pattern == TiktokenPattern.FireRed);
                 pieces.Add(text.Substring(position, length));
                 position += length;
@@ -185,6 +217,7 @@ namespace AiDotNet.Tokenization.Algorithms
             {
                 int length = _pattern == TiktokenPattern.Cl100k ? Cl100kTokenLength(text, position, end)
                     : _pattern == TiktokenPattern.Fish ? FishTokenLength(text, position, end)
+                    : _pattern == TiktokenPattern.Moonshot ? MoonshotTokenLength(text, position, end)
                     : PreTokenLength(text, position, end, _pattern == TiktokenPattern.FireRed);
                 var utf8 = Encoding.UTF8.GetBytes(text.Substring(position, length));
                 string piece = ToKey(utf8, 0, utf8.Length);
@@ -381,8 +414,14 @@ namespace AiDotNet.Tokenization.Algorithms
             if (kind == Kind.Letter) return RunEnd(text, position, end, Kind.Letter) - position;
             if (kind != Kind.Number && !IsNewline(text[position]) && position + width < end && KindAt(text, position + width, out _) == Kind.Letter)
                 return RunEnd(text, position + width, end, Kind.Letter) - position;
+            return NumberSymbolOrSpaceLength(text, position, end);
+        }
+
+        // cl100k's alternatives after the words, which Moonshot's pattern shares.
+        private static int NumberSymbolOrSpaceLength(string text, int position, int end)
+        {
             // \p{N}{1,3}
-            if (kind == Kind.Number)
+            if (KindAt(text, position, out _) == Kind.Number)
             {
                 int index = position;
                 for (int n = 0; n < 3 && index < end && KindAt(text, index, out int w) == Kind.Number; n++) index += w;
@@ -403,6 +442,90 @@ namespace AiDotNet.Tokenization.Algorithms
             // \s+(?!\S) | \s+
             int run = spaceEnd - position;
             return spaceEnd == end || run == 1 ? run : run - 1;
+        }
+
+        // The Unicode script Han, first and last of each range.
+        private static readonly (int First, int Last)[] Han =
+        {
+            (0x2E80, 0x2E99), (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5), (0x3005, 0x3005), (0x3007, 0x3007), (0x3021, 0x3029),
+            (0x3038, 0x303B), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFA6D), (0xFA70, 0xFAD9), (0x16FE2, 0x16FE3),
+            (0x16FF0, 0x16FF1), (0x20000, 0x2A6DF), (0x2A700, 0x2B739), (0x2B740, 0x2B81D), (0x2B820, 0x2CEA1),
+            (0x2CEB0, 0x2EBE0), (0x2EBF0, 0x2EE5D), (0x2F800, 0x2FA1D), (0x30000, 0x3134A), (0x31350, 0x323AF),
+        };
+
+        private static bool IsHan(string text, int index, int width)
+        {
+            int point = width == 2 ? char.ConvertToUtf32(text[index], text[index + 1]) : text[index];
+            return point >= Han[0].First && Han.Any(range => point >= range.First && point <= range.Last);
+        }
+
+        /// <summary>The length of Moonshot's pattern match at <paramref name="position"/>, its alternatives in order.</summary>
+        private static int MoonshotTokenLength(string text, int position, int end)
+        {
+            // Whether the character belongs to a word's capitals, to its small letters, or (without case, and marks) to both.
+            (bool Upper, bool Lower) Case(int index, out int width)
+            {
+                KindAt(text, index, out width);
+                if (IsHan(text, index, width)) return (false, false);
+                return CharUnicodeInfo.GetUnicodeCategory(text, index) switch
+                {
+                    UnicodeCategory.UppercaseLetter or UnicodeCategory.TitlecaseLetter => (true, false),
+                    UnicodeCategory.LowercaseLetter => (false, true),
+                    UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark
+                        or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark => (true, true),
+                    _ => (false, false),
+                };
+            }
+            int LowerEnd(int index)
+            {
+                while (index < end && Case(index, out int width).Lower) index += width;
+                return index;
+            }
+            // The end of a word at `from`: capitals* small+ when it has small letters or characters without case, which then
+            // end it even when more capitals follow; and with `small` false, capitals+ small*. -1 when there is none.
+            int WordEnd(int from, bool small)
+            {
+                int index = from, last = -1;
+                while (index < end)
+                {
+                    var (upper, lower) = Case(index, out int width);
+                    if (!upper) break;
+                    index += width;
+                    if (lower) last = index;
+                }
+                if (!small) return index > from ? LowerEnd(index) : -1;
+                int lowerEnd = LowerEnd(index);
+                return lowerEnd > index ? lowerEnd : last;
+            }
+            // (?i:'s|'t|'re|'ve|'m|'ll|'d)? : without case, the long s is an s.
+            int WithContraction(int at)
+            {
+                if (at + 1 >= end || text[at] != '\'') return at;
+                char a = char.ToLowerInvariant(text[at + 1]);
+                if (a is 's' or 't' or 'm' or 'd' or '\u017F') return at + 2;
+                if (at + 2 >= end) return at;
+                char b = char.ToLowerInvariant(text[at + 2]);
+                return (a == 'r' && b == 'e') || (a == 'v' && b == 'e') || (a == 'l' && b == 'l') ? at + 3 : at;
+            }
+
+            var kind = KindAt(text, position, out int first);
+            // [\p{Han}]+
+            int han = position;
+            while (han < end)
+            {
+                KindAt(text, han, out int width);
+                if (!IsHan(text, han, width)) break;
+                han += width;
+            }
+            if (han > position) return han - position;
+            bool prefixed = kind is not (Kind.Letter or Kind.Number) && !IsNewline(text[position]);
+            foreach (bool small in new[] { true, false })
+            {
+                int word = prefixed ? WordEnd(position + first, small) : -1;
+                if (word < 0) word = WordEnd(position, small);
+                if (word >= 0) return WithContraction(word) - position;
+            }
+            return NumberSymbolOrSpaceLength(text, position, end);
         }
     }
 }

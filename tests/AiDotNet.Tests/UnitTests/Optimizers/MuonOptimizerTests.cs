@@ -204,6 +204,26 @@ public class MuonOptimizerTests
                 Assert.Equal(w[i, j] * (1.0 - 0.1 * 0.5), updated[i, j], 9);
     }
 
+    /// <summary>A parameter that holds one matrix per expert steps as those matrices do on their own.</summary>
+    [Fact]
+    public void StackedMatrices_StepLikeSeparateParameters()
+    {
+        MuonOptimizer<double, Tensor<double>, Tensor<double>> Create(bool stacked) => new(null,
+            new MuonOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.1, WeightDecay = 0.1, UseAdaptiveLearningRate = false,
+                StackedMatrices = stacked ? _ => (3, 4, 6) : null,
+            });
+        Tensor<double> weights = RandomMatrix(12, 6, 3), gradients = RandomMatrix(12, 6, 4);
+        var bank = StepOn(Create(true), new Tensor<double>(weights.ToArray(), new[] { 1, 72 }), new Tensor<double>(gradients.ToArray(), new[] { 1, 72 })).ToArray();
+        for (int i = 0; i < 3; i++)
+        {
+            Tensor<double> Part(Tensor<double> all) => new(all.ToArray().Skip(24 * i).Take(24).ToArray(), new[] { 4, 6 });
+            var expected = StepOn(Create(false), Part(weights), Part(gradients)).ToArray();
+            for (int j = 0; j < 24; j++) Assert.Equal(expected[j], bank[24 * i + j], 12);
+        }
+    }
+
     [Fact]
     public void Options_Validate_RejectsOutOfRangeValues()
     {

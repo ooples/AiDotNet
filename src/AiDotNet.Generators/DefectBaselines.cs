@@ -1597,8 +1597,6 @@ internal static class DefectBaselines
             "global::AiDotNet.VisionLanguage.Medical.MedFlamingo<T>",
             "global::AiDotNet.VisionLanguage.Medical.PathVLM<T>",
             "global::AiDotNet.VisionLanguage.Medical.RadFM<T>",
-            "global::AiDotNet.VisionLanguage.Reasoning.KimiVL<T>",
-            "global::AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.LLaVACoT<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.SkyworkR1V2<T>",
             "global::AiDotNet.VisionLanguage.Reasoning.SkyworkR1V<T>",

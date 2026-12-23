@@ -76,6 +76,11 @@ namespace AiDotNet.Tokenization.HuggingFace
                 return LoadSentencePieceModel(files, LlamaSentencePieceModelFile);
             }
 
+            if (files.Exists(TiktokenTokenizer.ModelFile) && files.Exists("tokenizer_config.json"))
+            {
+                return TiktokenTokenizer.Load(files);
+            }
+
             // Determine which vocab file exists (BERT uses vocab.txt, GPT uses vocab.json)
             var vocabFile = files.Exists("vocab.json") ? "vocab.json" : "vocab.txt";
 
@@ -532,7 +537,7 @@ namespace AiDotNet.Tokenization.HuggingFace
 
             var filesToDownload = new[]
             {
-                "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, LlamaSentencePieceModelFile,
+                "tokenizer.json", "tokenizer_config.json", SentencePieceModelFile, LlamaSentencePieceModelFile, TiktokenTokenizer.ModelFile,
                 "vocab.json", "vocab.txt", "merges.txt"
             };
 
@@ -549,8 +554,8 @@ namespace AiDotNet.Tokenization.HuggingFace
         }
 
         /// <summary>
-        /// Whether <paramref name="directory"/> holds a tokenizer that needs no further file: a <c>tokenizer.json</c>
-        /// or a SentencePiece model, each with its <c>tokenizer_config.json</c>.
+        /// Whether <paramref name="directory"/> holds a tokenizer that needs no further file: a <c>tokenizer.json</c>,
+        /// a SentencePiece model or a tiktoken model, each with its <c>tokenizer_config.json</c>.
         /// </summary>
         internal static bool HasCompleteTokenizer(string directory)
         {
@@ -560,6 +565,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             // merges.txt sits next to it (otherwise the BPE files are read, and must be present).
             return File.Exists(Path.Combine(directory, "tokenizer.json"))
                 || File.Exists(Path.Combine(directory, SentencePieceModelFile))
+                || File.Exists(Path.Combine(directory, TiktokenTokenizer.ModelFile))
                 || (File.Exists(Path.Combine(directory, LlamaSentencePieceModelFile))
                     && !File.Exists(Path.Combine(directory, "vocab.json"))
                     && !File.Exists(Path.Combine(directory, "merges.txt")));

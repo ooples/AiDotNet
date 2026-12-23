@@ -16,9 +16,6 @@ namespace AiDotNet.VisionLanguage.InstructionTuned;
 /// </summary>
 internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
 {
-    // The most attention scores computed at once; more patches are read in several blocks of queries.
-    private const long ScoresAtOnce = 1L << 26;
-
     private readonly IEngine _engine;
     private readonly Qwen2VLOptions _options;
 
@@ -135,53 +132,27 @@ internal sealed class Qwen2VLNetwork<T> : ILayerAliasOwner<T>
         return _merger2.Forward(ActivationHelper.ExactGelu(_merger1.Forward(joined), _engine));
     }
 
-    private Tensor<T> Attention(Block block, Tensor<T> x, Tensor<T> cos, Tensor<T> sin)
-    {
-        int n = x.Shape[0], heads = _options.VisionNumHeads, size = _options.VisionDim / heads;
-        var split = _engine.TensorPermute(_engine.Reshape(block.QueryKeyValue.Forward(x), new[] { n, 3, heads, size }), new[] { 1, 2, 0, 3 });
-        Tensor<T> Part(int index) => _engine.Reshape(_engine.TensorNarrow(split, 0, index, 1), new[] { heads, n, size });
-        Tensor<T> Turn(Tensor<T> t)
-        {
-            var first = _engine.TensorNarrow(t, 2, 0, size / 2);
-            var second = _engine.TensorNarrow(t, 2, size / 2, size / 2);
-            var turned = _engine.TensorConcatenate(new[] { _engine.TensorNegate(second), first }, 2);
-            return _engine.TensorAdd(_engine.TensorMultiply(t, _engine.TensorBroadcastTo(cos, t.Shape.ToArray())),
-                _engine.TensorMultiply(turned, _engine.TensorBroadcastTo(sin, t.Shape.ToArray())));
-        }
-        var query = _engine.TensorMultiplyScalar(Turn(Part(0)), Number(1.0 / Math.Sqrt(size)));
-        var key = _engine.TensorPermute(Turn(Part(1)), new[] { 0, 2, 1 });
-        var value = Part(2);
-        int step = (int)Math.Max(1, Math.Min(n, ScoresAtOnce / ((long)heads * n)));
-        var parts = new List<Tensor<T>>();
-        for (int at = 0; at < n; at += step)
-        {
-            var asked = step >= n ? query : _engine.TensorNarrow(query, 1, at, Math.Min(step, n - at));
-            parts.Add(_engine.BatchMatMul(_engine.Softmax(_engine.BatchMatMul(asked, key), axis: 2), value));
-        }
-        var context = parts.Count == 1 ? parts[0] : _engine.TensorConcatenate(parts.ToArray(), 1);
-        return block.Output.Forward(_engine.Reshape(_engine.TensorPermute(context, new[] { 1, 0, 2 }), new[] { n, _options.VisionDim }));
-    }
+    private Tensor<T> Attention(Block block, Tensor<T> x, Tensor<T> cos, Tensor<T> sin) => block.Output.Forward(
+        RotaryVisionAttention<T>.Run(_engine, block.QueryKeyValue.Forward(x), _options.VisionNumHeads, cos, sin, neighbours: false));
 
-    // Cosines and sines [1, patches, head width] of each patch: a quarter of the angles from its row, a quarter from its
-    // column, and both again; patches in the order Patches gives them.
+    // Cosines and sines [1, patches, head width / 2] of each patch: half of the angles from its row, half from its column; patches in the order Patches gives them.
     private (Tensor<T> Cos, Tensor<T> Sin) Rotary(int rows, int columns)
     {
-        int size = _options.VisionDim / _options.VisionNumHeads, quarter = size / 4, m = _options.SpatialMergeSize;
-        var cos = new double[rows * columns * size];
-        var sin = new double[rows * columns * size];
+        int size = _options.VisionDim / _options.VisionNumHeads, half = size / 2, quarter = size / 4, m = _options.SpatialMergeSize;
+        var cos = new double[rows * columns * half];
+        var sin = new double[rows * columns * half];
         int at = 0;
         for (int blockRow = 0; blockRow < rows; blockRow += m)
             for (int blockColumn = 0; blockColumn < columns; blockColumn += m)
                 for (int row = blockRow; row < blockRow + m; row++)
-                    for (int column = blockColumn; column < blockColumn + m; column++, at += size)
-                        for (int i = 0; i < size; i++)
+                    for (int column = blockColumn; column < blockColumn + m; column++, at += half)
+                        for (int i = 0; i < half; i++)
                         {
-                            int k = i % (2 * quarter);
-                            double angle = (k < quarter ? row : column) * Math.Pow(10000, -(double)(k % quarter) / quarter);
+                            double angle = (i < quarter ? row : column) * Math.Pow(10000, -(double)(i % quarter) / quarter);
                             cos[at + i] = Math.Cos(angle);
                             sin[at + i] = Math.Sin(angle);
                         }
-        var shape = new[] { 1, rows * columns, size };
+        var shape = new[] { 1, rows * columns, half };
         return (new Tensor<double>(cos, shape).Cast<T>(), new Tensor<double>(sin, shape).Cast<T>());
     }
 

@@ -240,12 +240,16 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             if (!SparseEmbeddingOptimizerHelpers.TryGetEffectiveGradient(context, param, Engine, out var grad))
                 continue;
 
-            if ((adamOnly is null || !adamOnly.Contains(param)) && ShouldOrthogonalizeShape(param.Shape))
+            var stacked = _options.StackedMatrices?.Invoke(param);
+            bool orthogonalize = stacked is { } bank
+                ? ShouldOrthogonalizeShape(new[] { bank.Rows, bank.Columns })
+                : ShouldOrthogonalizeShape(param.Shape);
+            if ((adamOnly is null || !adamOnly.Contains(param)) && orthogonalize)
             {
                 var mom = _tapeMuonMomentum.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 using var scope = TensorScope.Begin();
                 var g = grad._shape.SequenceEqual(param._shape) ? grad : Engine.Reshape(grad, param._shape);
-                ApplyMuonMatrixUpdateInPlace(param, g, mom, lr, wd, hasWd);
+                ApplyMuonMatrixUpdateInPlace(param, g, mom, lr, wd, hasWd, stacked);
             }
             else
             {
@@ -283,11 +287,12 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
         Tensor<T> momentumState,
         double lr,
         double wd,
-        bool hasWd)
+        bool hasWd,
+        (int Count, int Rows, int Columns)? stacked)
     {
         var engine = Engine;
-        int m = param.Shape[0];
-        int n = param.Length / m;
+        int m = stacked?.Rows ?? param.Shape[0];
+        int n = stacked?.Columns ?? param.Length / m;
 
         T mu = NumOps.FromDouble(_options.Momentum);
 
@@ -300,11 +305,21 @@ public class MuonOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBase<T, T
             ? engine.TensorAdd(grad, engine.TensorMultiplyScalar(momentumState, mu))
             : momentumState;
 
-        var u2D = u.Rank == 2 ? u : engine.Reshape(u, [m, n]);
-        var ortho = OrthogonalizeNewtonSchulz(
-            engine, u2D, _options.NewtonSchulzSteps,
+        Tensor<T> Orthogonalized(Tensor<T> matrix) => OrthogonalizeNewtonSchulz(
+            engine, matrix, _options.NewtonSchulzSteps,
             _options.NewtonSchulzA, _options.NewtonSchulzB, _options.NewtonSchulzC, _options.Epsilon);
-        if (param.Rank != 2)
+        Tensor<T> ortho;
+        if (stacked is { } bank)
+        {
+            var rows = engine.Reshape(u, [bank.Count * m, n]);
+            ortho = engine.TensorConcatenate(Enumerable.Range(0, bank.Count)
+                .Select(i => Orthogonalized(engine.TensorNarrow(rows, 0, i * m, m))).ToArray(), 0);
+        }
+        else
+        {
+            ortho = Orthogonalized(u.Rank == 2 ? u : engine.Reshape(u, [m, n]));
+        }
+        if (param.Rank != 2 || stacked is not null)
         {
             ortho = engine.Reshape(ortho, param._shape);
         }

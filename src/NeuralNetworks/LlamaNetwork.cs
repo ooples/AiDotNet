@@ -170,8 +170,14 @@ internal sealed record LlamaConfiguration
     /// <summary>OPT's dropout on each block's output before the residual sum, active in training.</summary>
     public double ResidualDropout { get; init; }
 
+    /// <summary>DeepSeek's latent attention in place of LLaMA's; null for none.</summary>
+    public LlamaLatentAttention? LatentAttention { get; init; }
+
+    /// <summary>DeepSeek-V3's routed experts in place of the feed-forward block of the later layers; null for none.</summary>
+    public LlamaExperts? Experts { get; init; }
+
     /// <summary>The rotary dimensions of each head.</summary>
-    internal int RotaryDim => (int)(ResolvedHeadDim * PartialRotaryFactor);
+    internal int RotaryDim => LatentAttention?.RotaryHeadDim ?? (int)(ResolvedHeadDim * PartialRotaryFactor);
 
     /// <summary>The resolved head width.</summary>
     internal int ResolvedHeadDim => HeadDim > 0 ? HeadDim : Hidden / Heads;
@@ -195,7 +201,7 @@ internal sealed class LlamaCache<T>
 /// </summary>
 /// <remarks>Parameter names follow the Hugging Face checkpoints (<c>model.embed_tokens</c>, <c>model.layers.{i}.*</c>,
 /// <c>model.norm</c>, <c>lm_head</c>).</remarks>
-internal sealed class LlamaNetwork<T>
+internal sealed partial class LlamaNetwork<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
@@ -236,6 +242,12 @@ internal sealed class LlamaNetwork<T>
         public Lora? UpLora { get; init; }
         public Lora? DownLora { get; init; }
 
+        /// <summary>The norm of the keys' and values' narrow vector, null without <see cref="LlamaConfiguration.LatentAttention"/>.</summary>
+        public BiasFreeLinearLayer<T>? LatentNorm { get; init; }
+
+        /// <summary>The routed experts, null in a layer without them.</summary>
+        public ExpertBank? Experts { get; init; }
+
         /// <summary>Every LoRA branch of the layer.</summary>
         /// <summary>The fused query-key-value adapter of <see cref="LlamaConfiguration.FusedLora"/>; its B rows are the
         /// query's, then the key's, then the value's.</summary>
@@ -256,7 +268,8 @@ internal sealed class LlamaNetwork<T>
         if (double.IsNaN(c.AttentionDropout) || double.IsInfinity(c.AttentionDropout)
             || c.AttentionDropout < 0 || c.AttentionDropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(configuration), "AttentionDropout must be finite and in [0, 1).");
-        if ((c.HeadDim <= 0 && c.Hidden % c.Heads != 0) || c.Heads % c.KeyValueHeads != 0)
+        ValidateDeepSeek(c);
+        if ((c.HeadDim <= 0 && c.LatentAttention is null && c.Hidden % c.Heads != 0) || c.Heads % c.KeyValueHeads != 0)
             throw new ArgumentException("The width must divide by the heads, and the heads by the key-value heads.", nameof(configuration));
         if (c.LearnedPositions < 0) throw new ArgumentOutOfRangeException(nameof(configuration), "LearnedPositions is 0 (none) or positive.");
         if (c.LearnedPositions > 0 && (c.SqrtAlibi || c.RotarySections is not null))
@@ -264,7 +277,7 @@ internal sealed class LlamaNetwork<T>
         if (!(c.ResidualDropout is >= 0 and < 1)) throw new ArgumentOutOfRangeException(nameof(configuration), "ResidualDropout must be in [0, 1).");
         if (c.ReluFeedForward && (c.LoraTargets & LlamaLoraTargets.Gate) != 0 && c.LoraRank > 0)
             throw new ArgumentException("A ReLU feed-forward block has no gate to adapt.", nameof(configuration));
-        if (!c.SqrtAlibi && c.LearnedPositions == 0 && (c.RotaryDim % 2 != 0 || c.RotaryDim <= 0 || c.RotaryDim > c.ResolvedHeadDim))
+        if (!c.SqrtAlibi && c.LearnedPositions == 0 && (c.RotaryDim % 2 != 0 || c.RotaryDim <= 0 || (c.LatentAttention is null && c.RotaryDim > c.ResolvedHeadDim)))
             throw new ArgumentException("Rotary embeddings need an even number of the head's dimensions.", nameof(configuration));
         if ((c.LongRopeShortFactors is not null && c.LongRopeShortFactors.Length != c.RotaryDim / 2)
             || (c.LongRopeLongFactors is not null && c.LongRopeLongFactors.Length != c.RotaryDim / 2))
@@ -304,6 +317,11 @@ internal sealed class LlamaNetwork<T>
             throw new ArgumentException("A fused gate_up adapter covers the gate and up projections together.", nameof(configuration));
         for (int i = 0; i < c.Layers; i++)
         {
+            if (c.LatentAttention is { } latent)
+            {
+                Layers.Add(DeepSeekLayer(c, latent, i, Linear));
+                continue;
+            }
             var input = Values(c.Hidden);
             var inputBias = c.LayerNorm ? Values(c.Hidden) : null;
             var query = Linear(c.Hidden, qd);
@@ -498,12 +516,12 @@ internal sealed class LlamaNetwork<T>
         return _engine.TensorAdd(_engine.TensorMultiply(_engine.TensorMultiply(centred, _engine.TensorBroadcastTo(inverse, shape)), w), b);
     }
 
-    private Tensor<T> RmsNorm(BiasFreeLinearLayer<T> weight, Tensor<T> x)
+    private Tensor<T> RmsNorm(BiasFreeLinearLayer<T> weight, Tensor<T> x, double? epsilon = null)
     {
         var shape = x._shape;
         int rank = shape.Length;
         var meanSquare = _engine.ReduceMean(_engine.TensorMultiply(x, x), new[] { rank - 1 }, true);
-        var inverse = _engine.TensorPower(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
+        var inverse = _engine.TensorPower(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(epsilon ?? Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
         var w = _engine.Reshape(Value(weight), Enumerable.Repeat(1, rank - 1).Concat(new[] { shape[rank - 1] }).ToArray());
         return _engine.TensorMultiply(_engine.TensorMultiply(x, _engine.TensorBroadcastTo(inverse, shape)), _engine.TensorBroadcastTo(w, shape));
     }
@@ -664,6 +682,7 @@ internal sealed class LlamaNetwork<T>
     private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T> cos, Tensor<T> sin, Tensor<T> bias, LlamaCache<T>? cache, int index)
     {
         var c = Configuration;
+        if (c.LatentAttention is { } latent) return RunDeepSeek(layer, latent, x, cos, sin, bias, cache, index);
         int b = x.Shape[0], l = x.Shape[1], hd = c.ResolvedHeadDim, groups = c.Heads / c.KeyValueHeads;
         var normed = Norm(layer.InputNorm, layer.InputNormBias, x);
         // A projection of `input` plus peft's LoRA update: W x + (alpha / r) B A dropout(x).
@@ -793,6 +812,11 @@ internal sealed class LlamaNetwork<T>
         {
             var layer = Layers[i];
             string n = $"{prefix}layers.{i}";
+            if (c.LatentAttention is { } latent)
+            {
+                LoadDeepSeekLayer(layer, latent, source, n);
+                continue;
+            }
             Vector(layer.InputNorm, $"{n}.input_layernorm.weight", new[] { h });
             Linear(layer.Query, $"{n}.self_attn.q_proj.weight", h, qd);
             Linear(layer.Key, $"{n}.self_attn.k_proj.weight", h, kv);
@@ -872,13 +896,14 @@ internal sealed class LlamaNetwork<T>
         // Generated run by run straight into the layers, in the order the reference draws them.
         return AiDotNet.ModelLoading.TorchTensorSource.Generated((name, shape, offset, values) =>
         {
-            // lora_B and the projections' biases start at zero.
-            if (name.EndsWith("lora_B.weight", StringComparison.Ordinal) || name.EndsWith(".bias", StringComparison.Ordinal))
+            // lora_B, the projections' biases and the routers' balancing biases start at zero.
+            if (name.EndsWith("lora_B.weight", StringComparison.Ordinal) || name.EndsWith("bias", StringComparison.Ordinal))
             {
                 values.Clear();
                 return;
             }
-            if (name.EndsWith("lora_A.weight", StringComparison.Ordinal))
+            // lora_A and DeepSeek-V3's router (MoEGate.reset_parameters).
+            if (name.EndsWith("lora_A.weight", StringComparison.Ordinal) || name.EndsWith(".mlp.gate.weight", StringComparison.Ordinal))
             {
                 double bound = 1.0 / Math.Sqrt(shape[1]);
                 for (int i = 0; i < values.Length; i++) values[i] = bound * (2 * random.NextDouble() - 1);

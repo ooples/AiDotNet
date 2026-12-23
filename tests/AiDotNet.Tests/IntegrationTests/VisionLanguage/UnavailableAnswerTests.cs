@@ -23,7 +23,7 @@ public class UnavailableAnswerTests
         "Document.DocPedia", "Document.MPLUGDocOwl", "Document.MPLUGDocOwl15", "Document.MPLUGDocOwl2", "Document.Surya",
         "Document.TextMonkey", "Document.UReader",
         "Medical.DragonflyMed", "Medical.LLaVAMed", "Medical.MedFlamingo", "Medical.PathVLM", "Medical.RadFM",
-        "Reasoning.KimiVL", "Reasoning.KimiVLThinking", "Reasoning.LLaVACoT", "Reasoning.SkyworkR1V",
+        "Reasoning.LLaVACoT", "Reasoning.SkyworkR1V",
         "Reasoning.SkyworkR1V2",
         "RemoteSensing.GeoChat", "RemoteSensing.RSGPT", "RemoteSensing.SkyEyeGPT",
         "Robotics.GR00TN1", "Robotics.Helix", "Robotics.Octo", "Robotics.PaLME", "Robotics.PiZero", "Robotics.RT2",

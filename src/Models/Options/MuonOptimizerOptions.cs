@@ -68,6 +68,7 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
         AuxiliaryBeta2 = other.AuxiliaryBeta2;
         Epsilon = other.Epsilon;
         MaxOrthogonalizedVocabDim = other.MaxOrthogonalizedVocabDim;
+        StackedMatrices = other.StackedMatrices;
     }
 
     /// <summary>
@@ -141,6 +142,13 @@ public class MuonOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// Matrices exceeding this threshold (such as large token embedding or vocabulary readout tables) are routed through auxiliary AdamW (default <c>8192</c>).
     /// </summary>
     public int MaxOrthogonalizedVocabDim { get; set; } = 8192;
+
+    /// <summary>
+    /// The matrices a parameter holds one after the other, as (count, rows, columns), or null for a parameter that is one
+    /// matrix. A model that keeps the experts of a mixture in one tensor sets it, so that each expert's matrix is
+    /// orthogonalized on its own, as separate parameters would be.
+    /// </summary>
+    internal Func<Tensor<T>, (int Count, int Rows, int Columns)?>? StackedMatrices { get; set; }
 
     /// <summary>
     /// Validates all option values and throws when any setting is out of range.

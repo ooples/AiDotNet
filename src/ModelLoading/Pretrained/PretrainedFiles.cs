@@ -35,7 +35,7 @@ internal sealed class PretrainedFiles
 
     private static readonly string[] TokenizerFiles =
     {
-        "tokenizer.json", "tokenizer_config.json", "spiece.model", "tokenizer.model", "vocab.json", "vocab.txt", "merges.txt",
+        "tokenizer.json", "tokenizer_config.json", "spiece.model", "tokenizer.model", "tiktoken.model", "vocab.json", "vocab.txt", "merges.txt",
     };
 
     private readonly PretrainedSource _source;
