@@ -30,6 +30,10 @@ public class ResNetBackboneOptions : DetectionBackboneOptions
     /// <summary>Whether a bottleneck block strides in its first 1x1 convolution (Detectron2) instead of its 3x3.</summary>
     internal bool DownsampleInFirstConvolution { get; set; }
 
+    /// <summary>detectron2's FrozenBatchNorm2d in place of BatchNorm (fixed affine and statistics, never trained), as
+    /// the Mask2Former-family R50 configurations use. Internal: set by the networks that embed this backbone.</summary>
+    internal bool FrozenBatchNorm { get; set; }
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working backbone.
     /// </summary>
