@@ -194,10 +194,15 @@ internal static class OpenVocabOps
     /// </summary>
     internal static Tensor<T> OneHotBinaryCrossEntropy<T>(Tensor<T> logits, Tensor<T> labels, int? ignoreIndex)
     {
+        var target = OneHot(labels, logits.Shape[1], ignoreIndex);
+        return BinaryCrossEntropy(logits, target);
+    }
+
+    /// <summary>The mean binary cross-entropy of <c>[B, K, h, w]</c> logits, resized to the one-hot target's size.</summary>
+    internal static Tensor<T> BinaryCrossEntropy<T>(Tensor<T> logits, Tensor<T> target)
+    {
         var engine = AiDotNetEngine.Current;
-        int b = logits.Shape[0], k = logits.Shape[1], h = labels.Shape[1], w = labels.Shape[2];
-        var x = Resize(logits, h, w);
-        var target = OneHot(labels, k, ignoreIndex);
+        var x = Resize(logits, target.Shape[2], target.Shape[3]);
         // softplus(x) - x * y, the numerically stable BCE with logits.
         var loss = engine.TensorSubtract(engine.Softplus(x), engine.TensorMultiply(x, target));
         return engine.ReduceMean(loss, new[] { 0, 1, 2, 3 }, false);
@@ -452,13 +457,22 @@ internal sealed class OpenVocabularyPaperLoss<T> : LossFunctionBase<T>
         if (target is null) throw new ArgumentNullException(nameof(target));
         var engine = Engine;
         var batched = predicted.Rank == 4 ? predicted : engine.Reshape(predicted, new[] { 1 }.Concat(predicted.Shape.ToArray()).ToArray());
-        var labels = OpenVocabOps.ClassIndexMap(target, batched.Shape[0], NumClasses);
-        if (!OutputsScores) return OpenVocabOps.OneHotBinaryCrossEntropy(batched, labels, IgnoreIndex);
-        var p = OpenVocabOps.Resize(batched, labels.Shape[1], labels.Shape[2]);
-        var oneHot = OpenVocabOps.OneHot(labels, NumClasses, IgnoreIndex);
+        // The labels are read on the host, so a compiled plan has to read them again from every batch's target. The
+        // functions below hold plain numbers only: a plan is refused when it holds an object it cannot compare.
+        if (target.Rank < 2) throw new ArgumentException("The target must be a class-index map or class scores.", nameof(target));
+        int batch = batched.Shape[0], classes = NumClasses;
+        int? ignoreIndex = IgnoreIndex;
+        var shape = new[] { batch, classes, target.Shape[target.Rank - 2], target.Shape[target.Rank - 1] };
+        var oneHot = Training.CompiledStepHostValue<T>.Compute("OneHotLabels", new[] { target }, shape,
+            (values, result) => OpenVocabOps.OneHot(OpenVocabOps.ClassIndexMap(values[0], batch, classes), classes, ignoreIndex)
+                .AsSpan().CopyTo(result.AsWritableSpan()));
+        if (!OutputsScores) return OpenVocabOps.BinaryCrossEntropy(batched, oneHot);
+        var p = OpenVocabOps.Resize(batched, shape[2], shape[3]);
         var error = engine.TensorSubtract(p, oneHot);
         // An ignored pixel has no target: its scores are left out rather than pulled to zero.
-        var valid = OpenVocabOps.ValidPixels(labels, NumClasses, IgnoreIndex);
+        var valid = Training.CompiledStepHostValue<T>.Compute("ValidPixels", new[] { target }, shape,
+            (values, result) => OpenVocabOps.ValidPixels(OpenVocabOps.ClassIndexMap(values[0], batch, classes), classes, ignoreIndex)
+                .AsSpan().CopyTo(result.AsWritableSpan()));
         var squared = engine.TensorMultiply(engine.TensorMultiply(error, error), valid);
         return engine.ReduceMean(squared, new[] { 0, 1, 2, 3 }, false);
     }

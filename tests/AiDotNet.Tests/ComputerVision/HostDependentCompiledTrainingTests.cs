@@ -13,6 +13,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Portfolio;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -39,7 +40,8 @@ public class HostDependentCompiledTrainingTests
     private const double UpdateTolerance = 1e-5;
     private const double LossTolerance = 1e-9;
 
-    private sealed record Run(double[] Losses, double[][] Parameters, long FusedSteps, string Miss);
+    private sealed record Run(double[] Losses, double[][] Parameters, long FusedSteps, string Miss,
+        long CompiledMicroBatches, string? AccumulationMiss);
 
     private sealed record Case(Func<NeuralNetworkBase<double>> Build, Action<NeuralNetworkBase<double>, int> Train);
 
@@ -132,9 +134,19 @@ public class HostDependentCompiledTrainingTests
 
     private static DeterministicTextEncoder<double> Text() => new(8);
 
+    // Compare the gradient of the objective directly. Plain SGD also compiles in double on
+    // the published Tensors runtime, which only provides a float kernel for momentum SGD.
+    private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> FixedSgd(double rate)
+        => new(null, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = rate,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
+        });
+
     private static Case Of(string model) => model switch
     {
-        "PIDNet" => Segmenter(() => new PIDNet<double>(Architecture(64, 4), options: new PIDNetOptions { NumClasses = 4 }), 64, 4),
+        "PIDNet" => Segmenter(() => new PIDNet<double>(Architecture(64, 4), optimizer: FixedSgd(0.001), options: new PIDNetOptions { NumClasses = 4 }), 64, 4),
         "SAN" => Segmenter(() => new SAN<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.San(4)), 32, 4),
         "CATSeg" => Segmenter(() => new CATSeg<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.CatSeg(4)), 32, 4),
         "SED" => Segmenter(() => new SED<double>(Architecture(32, 4), Text(), options: OpenVocabularyTinyOptions.Sed(4)), 32, 4),
@@ -146,7 +158,7 @@ public class HostDependentCompiledTrainingTests
         }), 64, 3, oneHot: true),
         "BiomedParse" => Segmenter(() => new BiomedParse<double>(Architecture(64, 3), options: new BiomedParseOptions
         {
-            NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
+            DropRate = 0, Seed = 42, NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
             DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
         }), 64, 3, oneHot: true),
         "OpenVocabSAM" => Segmenter(() => new OpenVocabSAM<double>(Architecture(64, 3), Text(), options: new OpenVocabSAMOptions
@@ -170,14 +182,14 @@ public class HostDependentCompiledTrainingTests
             EncoderDim = 32, EncoderDepth = 1, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 0 }, BoxShift = 4,
         })),
         "FastSAM" => Yolo(a => new FastSAM<double>(a, options: new FastSAMOptions { ModelSize = FastSAMModelSize.S }), 1, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv8Seg" => Yolo(a => new YOLOv8Seg<double>(a, options: new YOLOv8SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv9Seg" => Yolo(a => new YOLOv9Seg<double>(a, options: new YOLOv9SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLO11Seg" => Yolo(a => new YOLO11Seg<double>(a, options: new YOLO11SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
-        "YOLOv12Seg" => Yolo(a => new YOLOv12Seg<double>(a, options: new YOLOv12SegOptions { NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv8Seg" => Yolo(a => new YOLOv8Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv8SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv9Seg" => Yolo(a => new YOLOv9Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv9SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLO11Seg" => Yolo(a => new YOLO11Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLO11SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLOv12Seg" => Yolo(a => new YOLOv12Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLOv12SegOptions { Seed = 42, NumClasses = 4 }), 4, (m, x, t) => m.TrainInstances(x, t)),
         // An epoch per step moves the one-to-many weight on every step too.
-        "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, options: new YOLO26SegOptions { NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
+        "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, optimizer: FixedSgd(1e-5), options: new YOLO26SegOptions { Seed = 42, NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
         "SignatureInformedTransformer" => new Case(
-            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 }),
+            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12, DropoutRate = 0, Seed = 42 }),
             (m, step) => m.Train(Prices(step, 12, 4), new Tensor<double>(Enumerable.Range(0, 4).Select(a => Math.Cos(a + 2.0 * step)).ToArray(), new[] { 4 }))),
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No training case."),
     };
@@ -191,8 +203,18 @@ public class HostDependentCompiledTrainingTests
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
             using var network = model.Build();
+            if (network is SignatureInformedTransformer<double>)
+            {
+                // Resolve the attention stack's input shape before snapshotting either set of weights.
+                network.Predict(Prices(0, 12, 4));
+                network.SetBaseTrainOptimizer(FixedSgd(0.001));
+            }
             if (initial is null) initial = network.GetParameters().ToArray();
-            else network.SetParameters(new Vector<double>(initial));
+            else
+            {
+                network.SetParameters(new Vector<double>((double[])initial.Clone()));
+                Assert.Equal(initial, network.GetParameters().ToArray());
+            }
             var losses = new double[Steps];
             var parameters = new double[Steps][];
             for (int step = 0; step < Steps; step++)
@@ -205,7 +227,8 @@ public class HostDependentCompiledTrainingTests
 
             bool custom = network.CustomFusedStepCount + network.CustomEagerStepCount + network.CustomOutsidePlanStepCount > 0;
             return new Run(losses, parameters, custom ? network.CustomFusedStepCount : CompiledTapeTrainingStep<double>.GetFusedStepCount(),
-                network.LastObjectiveMissReason ?? CompiledTapeTrainingStep<double>.GetLastFallbackException()?.ToString() ?? "none recorded");
+                network.LastObjectiveMissReason ?? CompiledTapeTrainingStep<double>.GetLastFallbackException()?.ToString() ?? "none recorded",
+                network.CompiledAccumulationMicroBatches, network.LastCompiledAccumulationMiss);
         }
         finally
         {
@@ -247,29 +270,74 @@ public class HostDependentCompiledTrainingTests
         Assert.Equal(0, eager.FusedSteps);
         Assert.True(compiled.FusedSteps == Steps,
             $"{model} ran {compiled.FusedSteps} of {Steps} steps on a compiled plan; last miss: {compiled.Miss}");
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+    }
+
+    /// <summary>
+    /// Accumulated micro-batches score the model's output with its loss function rather than through its own step.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData("CATSeg")]
+    [InlineData("MaskAdapter")]
+    public async Task CompiledAccumulation_MatchesEagerOnEveryBatch(string model)
+    {
+        await Task.Yield();
+        var ordinary = Of(model);
+        var accumulated = ordinary with
+        {
+            // Make the parameter delta proportional to the accumulated gradient. AdamW's
+            // normalization magnifies roundoff near zero and is covered by the ordinary steps.
+            Build = () =>
+            {
+                var network = ordinary.Build();
+                network.SetBaseTrainOptimizer(FixedSgd(0.01));
+                return network;
+            },
+            Train = (m, step) => m.TrainWithTapeAccumulated(new[]
+            {
+                (Image(step, 32), Labels(step, 32, 4)), (Image((step + 1) % Steps, 32), Labels((step + 1) % Steps, 32, 4)),
+            }),
+        };
+        double[]? initial = null;
+        var eager = Train(accumulated, compile: false, ref initial);
+        var compiled = Train(accumulated, compile: true, ref initial);
+        double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
+        Assert.Equal(0L, eager.CompiledMicroBatches);
+        Assert.True(compiled.CompiledMicroBatches == 2 * Steps,
+            $"{model} compiled {compiled.CompiledMicroBatches} of {2 * Steps} micro-batches. Last miss: {compiled.AccumulationMiss}");
+        RequireSameTraining(model, start, eager.Losses, eager.Parameters, compiled.Losses, compiled.Parameters);
+    }
+
+    private static void RequireSameTraining(string model, double[] start, IReadOnlyList<double> eagerLosses,
+        IReadOnlyList<double[]> eagerParameters, IReadOnlyList<double> compiledLosses, IReadOnlyList<double[]> compiledParameters)
+    {
         for (int step = 0; step < Steps; step++)
         {
-            Assert.False(double.IsNaN(eager.Losses[step]) || double.IsInfinity(eager.Losses[step]), $"{model} step {step}: the loss is not finite.");
-            double lossScale = Math.Max(1.0, Math.Abs(eager.Losses[step]));
+            Assert.False(double.IsNaN(eagerLosses[step]) || double.IsInfinity(eagerLosses[step]), $"{model} step {step}: the loss is not finite.");
+            double lossScale = Math.Max(1.0, Math.Abs(eagerLosses[step]));
             // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
             double tolerance = step == 0 ? LossTolerance : UpdateTolerance;
-            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= tolerance * lossScale,
-                $"{model} step {step}: compiled loss {compiled.Losses[step]:R}, eager {eager.Losses[step]:R}");
+            Assert.True(Math.Abs(compiledLosses[step] - eagerLosses[step]) <= tolerance * lossScale,
+                $"{model} step {step}: compiled loss {compiledLosses[step]:R}, eager {eagerLosses[step]:R}");
 
-            double[] eagerFrom = step == 0 ? start : eager.Parameters[step - 1];
-            double[] compiledFrom = step == 0 ? start : compiled.Parameters[step - 1];
-            double[] eagerTo = eager.Parameters[step], compiledTo = compiled.Parameters[step];
+            double[] eagerFrom = step == 0 ? start : eagerParameters[step - 1];
+            double[] compiledFrom = step == 0 ? start : compiledParameters[step - 1];
+            double[] eagerTo = eagerParameters[step], compiledTo = compiledParameters[step];
+            Assert.Equal(start.Length, eagerTo.Length);
             Assert.Equal(eagerTo.Length, compiledTo.Length);
             double scale = 0, worst = 0;
+            int index = 0;
             for (int i = 0; i < eagerTo.Length; i++)
             {
                 double update = eagerTo[i] - eagerFrom[i];
                 scale = Math.Max(scale, Math.Abs(update));
-                worst = Math.Max(worst, Math.Abs(compiledTo[i] - compiledFrom[i] - update));
+                double difference = Math.Abs(compiledTo[i] - compiledFrom[i] - update);
+                if (difference > worst) index = i;
+                worst = Math.Max(worst, difference);
             }
             Assert.True(scale > 0, $"{model} step {step} did not move the parameters.");
             Assert.True(worst <= UpdateTolerance * scale,
-                $"{model} step {step}: the compiled update differs from the eager one by {worst:G6} (update scale {scale:G6}).");
+                $"{model} step {step}, parameter {index}: the compiled update differs from the eager one by {worst:G6} (update scale {scale:G6}).");
         }
     }
 

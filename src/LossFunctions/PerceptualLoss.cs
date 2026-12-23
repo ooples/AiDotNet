@@ -157,13 +157,30 @@ public partial class PerceptualLoss<T> : LossFunctionBase<T>
                 "Feature extractor network not set. Call SetFeatureExtractorNetwork() before training.");
 
         // Extract features from predicted (tape-tracked) and target (detached)
-        var predFeatures = _featureExtractorNetwork.Predict(predicted);
-        var targetFeatures = Engine.StopGradient(_featureExtractorNetwork.Predict(target));
+        var predFeatures = Features(_featureExtractorNetwork, predicted);
+        var targetFeatures = Engine.StopGradient(Features(_featureExtractorNetwork, target));
 
         // MSE between feature representations
         var diff = Engine.TensorSubtract(predFeatures, targetFeatures);
         var sq = Engine.TensorMultiply(diff, diff);
         var allAxes = Enumerable.Range(0, sq.Shape.Length).ToArray();
         return Engine.ReduceMean(sq, allAxes, keepDims: false);
+    }
+
+    // Predict records nothing, so the loss gave the trained network no gradient at all. The training forward is on the
+    // tape; in evaluation mode it computes the same features, without dropout or updates of running statistics.
+    private static Tensor<T> Features(INeuralNetwork<T> network, Tensor<T> images)
+    {
+        if (network is not NeuralNetworks.NeuralNetworkBase<T> recorded) return network.Predict(images);
+        bool wasTraining = recorded.IsTrainingMode;
+        try
+        {
+            if (wasTraining) recorded.SetTrainingMode(false);
+            return recorded.ForwardForTraining(images);
+        }
+        finally
+        {
+            if (wasTraining) recorded.SetTrainingMode(true);
+        }
     }
 }
