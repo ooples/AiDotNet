@@ -30494,3 +30494,23 @@ AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularizat
 AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL1Regularization.set -> void
 AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.get -> double
 AiDotNet.Models.Options.ZeroInflatedRegressionOptions.ZeroInflationL2Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL1Regularization.get -> double
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL1Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL2Regularization.get -> double?
+AiDotNet.Models.Options.DeepHitOptions<T>.OutputL2Regularization.set -> void
+AiDotNet.Models.Options.DeepHitOptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.DeepHitOptions<T>.ValidationFraction.set -> void
+AiDotNet.Models.Options.DeepSurvOptions<T>.L1Regularization.get -> double
+AiDotNet.Models.Options.DeepSurvOptions<T>.L1Regularization.set -> void
+AiDotNet.Models.Options.DeepSurvOptions<T>.ValidationFraction.get -> double
+AiDotNet.Models.Options.DeepSurvOptions<T>.ValidationFraction.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepHitOptions<T>.Seed.set -> void
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.DeepSurvOptions<T>.Seed.set -> void
+override AiDotNet.Regression.DeepHit<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.DeepSurv<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DeepHit<T>.DeepHit(AiDotNet.Models.Options.DeepHitOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.DeepSurv<T>.DeepSurv(AiDotNet.Models.Options.DeepSurvOptions<T>? options = null) -> void

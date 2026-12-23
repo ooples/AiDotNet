@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Engines;
@@ -896,5 +898,143 @@ internal static class SurvivalNetworkOps
         }
 
         return (concordant, discordant);
+    }
+
+    /// <summary>
+    /// Adds the gradient of an L1 penalty, strength * sign(weight), to a weight gradient.
+    /// </summary>
+    public static Matrix<T> AddL1<T>(Matrix<T> gradient, Matrix<T> weights, double strength)
+    {
+        if (strength == 0.0) return gradient;
+
+        var engine = AiDotNetEngine.Current;
+        T scale = MathHelper.GetNumericOperations<T>().FromDouble(strength);
+        return engine.TensorAdd(Tensor<T>.FromMatrix(gradient),
+            engine.TensorMultiplyScalar(engine.TensorSign(Tensor<T>.FromMatrix(weights)), scale)).ToMatrix();
+    }
+
+    /// <summary>
+    /// Refuses a held-out share below 0, or of 1 and more.
+    /// </summary>
+    public static void RequireValidationFraction(double fraction)
+    {
+        if (!(fraction >= 0.0 && fraction < 1.0))
+        {
+            throw new ArgumentOutOfRangeException("ValidationFraction", fraction, "ValidationFraction must be at least 0 and below 1.");
+        }
+    }
+
+    /// <summary>
+    /// Splits the row numbers into those to train on and those that early stopping watches.
+    /// </summary>
+    /// <param name="events">The events: 0 for censored.</param>
+    /// <param name="fraction">The share of the events, and of the censored rows, to hold out. 0 draws no random number.</param>
+    /// <param name="random">The model's random generator.</param>
+    public static (int[] Training, int[] HeldOut) HoldOut<T>(Vector<T> events, double fraction, Random random)
+    {
+        var all = Enumerable.Range(0, events.Length).ToArray();
+        if (fraction == 0.0) return (all, Array.Empty<int>());
+
+        double[] codes = Tensor<T>.FromVector(events).Cast<double>().ToArray();
+        int[] Draw(IEnumerable<int> rows)
+        {
+            var shuffled = rows.OrderBy(_ => random.Next()).ToArray();
+            return shuffled.Take((int)Math.Round(fraction * shuffled.Length, MidpointRounding.AwayFromZero)).ToArray();
+        }
+
+        int[] heldEvents = Draw(all.Where(row => codes[row] != 0.0));
+        var heldOut = heldEvents.Concat(Draw(all.Where(row => codes[row] == 0.0))).OrderBy(row => row).ToArray();
+        var held = new HashSet<int>(heldOut);
+        var training = all.Where(row => !held.Contains(row)).ToArray();
+        if (heldEvents.Length == 0 || !training.Any(row => codes[row] != 0.0))
+        {
+            throw new ArgumentException(
+                $"ValidationFraction {fraction} leaves no event in the {(heldEvents.Length == 0 ? "held-out" : "training")} rows. " +
+                "Use another share, or 0 to stop on the training loss.");
+        }
+
+        return (training, heldOut);
+    }
+
+    private const double BatchNormEpsilon = 1e-5;
+    private const double BatchNormMomentum = 0.9;
+
+    /// <summary>
+    /// Batch normalization (Ioffe and Szegedy 2015) of an [n, width] batch: gamma * (z - mean) / sqrt(variance + 1e-5) + beta.
+    /// </summary>
+    /// <param name="values">The layer's outputs before the activation.</param>
+    /// <param name="n">The number of rows.</param>
+    /// <param name="gamma">The learned scale per unit.</param>
+    /// <param name="beta">The learned shift per unit.</param>
+    /// <param name="runningMean">The running mean, used when not training and moved towards the batch's when training.</param>
+    /// <param name="runningVariance">The running variance, treated the same way.</param>
+    /// <param name="training">Whether to normalize with the batch's own statistics.</param>
+    /// <returns>The normalized values and the statistics that were used.</returns>
+    public static (Tensor<T> Output, Vector<T> Mean, Vector<T> Variance) BatchNormalize<T>(Tensor<T> values, int n,
+        Vector<T> gamma, Vector<T> beta, Vector<T> runningMean, Vector<T> runningVariance, bool training)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        Vector<T> mean = runningMean, variance = runningVariance;
+        if (training)
+        {
+            mean = engine.ReduceMean(values, new[] { 0 }, keepDims: false).ToVector();
+            variance = engine.ReduceMean(engine.TensorSquare(engine.TensorSubtract(values, BroadcastRow(mean, n))),
+                new[] { 0 }, keepDims: false).ToVector();
+            // Written into the existing storage: the fields that hold it stay bound to the same vectors.
+            void Move(Vector<T> running, Vector<T> batch) =>
+                engine.Add(engine.Multiply(running, numOps.FromDouble(BatchNormMomentum)),
+                    engine.Multiply(batch, numOps.FromDouble(1.0 - BatchNormMomentum))).AsSpan().CopyTo(running.AsWritableSpan());
+            Move(runningMean, mean);
+            Move(runningVariance, variance);
+        }
+
+        var output = engine.TensorAdd(
+            engine.TensorMultiply(Standardize(values, n, mean, variance), BroadcastRow(gamma, n)), BroadcastRow(beta, n));
+        return (output, mean, variance);
+    }
+
+    /// <summary>
+    /// The gradients of <see cref="BatchNormalize"/> in training: the batch's mean and variance depend on every row.
+    /// </summary>
+    /// <param name="values">The values that were normalized.</param>
+    /// <param name="n">The number of rows.</param>
+    /// <param name="outputDelta">d(loss)/d(output).</param>
+    /// <param name="gamma">The learned scale per unit.</param>
+    /// <param name="mean">The batch's mean.</param>
+    /// <param name="variance">The batch's variance.</param>
+    /// <returns>d(loss)/d(gamma), d(loss)/d(beta) and d(loss)/d(values).</returns>
+    public static (Vector<T> GammaGradient, Vector<T> BetaGradient, Tensor<T> InputDelta) BatchNormBackward<T>(Tensor<T> values,
+        int n, Tensor<T> outputDelta, Vector<T> gamma, Vector<T> mean, Vector<T> variance)
+    {
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        T count = numOps.FromDouble(n);
+        Vector<T> Total(Tensor<T> rows) => engine.ReduceSum(rows, new[] { 0 }, keepDims: false).ToVector();
+
+        var standardized = Standardize(values, n, mean, variance);
+        var gammaGradient = Total(engine.TensorMultiply(outputDelta, standardized));
+        var betaGradient = Total(outputDelta);
+
+        // dL/dz = 1 / (n std) * (n d - sum(d) - zhat * sum(d * zhat)) with d = dL/dzhat
+        var d = engine.TensorMultiply(outputDelta, BroadcastRow(gamma, n));
+        var inner = engine.TensorSubtract(
+            engine.TensorSubtract(engine.TensorMultiplyScalar(d, count), BroadcastRow(Total(d), n)),
+            engine.TensorMultiply(standardized, BroadcastRow(Total(engine.TensorMultiply(d, standardized)), n)));
+        var scale = engine.Reciprocal(engine.Multiply(StandardDeviation(variance), count));
+        return (gammaGradient, betaGradient, engine.TensorMultiply(inner, BroadcastRow(scale, n)));
+    }
+
+    private static Vector<T> StandardDeviation<T>(Vector<T> variance)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.Sqrt(engine.Add(variance,
+            engine.Fill(variance.Length, MathHelper.GetNumericOperations<T>().FromDouble(BatchNormEpsilon))));
+    }
+
+    private static Tensor<T> Standardize<T>(Tensor<T> values, int n, Vector<T> mean, Vector<T> variance)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorDivide(engine.TensorSubtract(values, BroadcastRow(mean, n)), BroadcastRow(StandardDeviation(variance), n));
     }
 }

@@ -104,6 +104,22 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     private int _numFeatures;
 
     /// <summary>
+    /// The batch-normalization scale of every hidden layer, in <see cref="FlattenParameters"/> order: the shared layers,
+    /// then each cause's. Empty when <see cref="DeepHitOptions{T}.UseBatchNormalization"/> is false.
+    /// </summary>
+    private List<Vector<T>> _bnGamma = new List<Vector<T>>();
+
+    /// <summary>The batch-normalization shift of every hidden layer, in the same order.</summary>
+    private List<Vector<T>> _bnBeta = new List<Vector<T>>();
+
+    /// <summary>The running means that predictions normalize with, in the same order.</summary>
+    private List<Vector<T>> _bnRunningMean = new List<Vector<T>>();
+
+    /// <summary>The running variances that predictions normalize with, in the same order.</summary>
+    private List<Vector<T>> _bnRunningVariance = new List<Vector<T>>();
+
+
+    /// <summary>
     /// Per-feature training mean, used to standardize inputs before the shared trunk.
     /// </summary>
     private Vector<T>? _featureMean;
@@ -147,6 +163,9 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly DeepHitOptions<T> _options;
 
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
     /// <summary>
     /// Random number generator.
     /// </summary>
@@ -159,11 +178,18 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// Initializes a new instance of DeepHit.
     /// </summary>
     /// <param name="options">Configuration options.</param>
-    /// <param name="regularization">Optional regularization.</param>
-    public DeepHit(DeepHitOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+    public DeepHit(DeepHitOptions<T>? options = null)
         : base(null)
     {
         _options = options ?? new DeepHitOptions<T>();
+        AiDotNet.TreeBoosting.AdditiveShapes.RequireStrength(_options.L2Regularization, nameof(_options.L2Regularization));
+        AiDotNet.TreeBoosting.AdditiveShapes.RequireStrength(_options.OutputL1Regularization, nameof(_options.OutputL1Regularization));
+        if (_options.OutputL2Regularization is double outputL2)
+        {
+            AiDotNet.TreeBoosting.AdditiveShapes.RequireStrength(outputL2, nameof(_options.OutputL2Regularization));
+        }
+
+        SurvivalNetworkOps.RequireValidationFraction(_options.ValidationFraction);
         _sharedWeights = [];
         _sharedBiases = [];
         _causeWeights = [];
@@ -268,8 +294,8 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Expected event time per subject, on the same scale as the training times.</returns>
     /// <remarks>
     /// The model was trained against observed times, so the general regression interface returns a time,
-    /// keeping <c>Predict</c> on the scale of the <c>y</c> passed to <c>Train</c>. The expectation is taken
-    /// over the predicted joint distribution of cause and time bin. <see cref="PredictPMF"/>,
+    /// keeping <c>Predict</c> on the scale of the <c>y</c> passed to <c>Train</c>. It is
+    /// <see cref="PredictExpectedTime"/>, in which having no event counts too. <see cref="PredictPMF"/>,
     /// <see cref="PredictCIF"/> and <see cref="PredictSurvival"/> expose the full distribution.
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
@@ -327,10 +353,14 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Predicts expected time to event.
+    /// Predicts the expected time without the event, up to the end of the training data.
     /// </summary>
     /// <param name="input">Input feature matrix.</param>
-    /// <returns>Vector of expected event times.</returns>
+    /// <returns>Vector of expected times; a longer time means a lower risk.</returns>
+    /// <remarks>
+    /// A subject that has no event by the end of the training data counts with that end: the restricted mean survival time.
+    /// The network says nothing about later times, so the result never lies beyond the end.
+    /// </remarks>
     public Vector<T> PredictExpectedTime(Matrix<T> input)
     {
         int n = input.Rows;
@@ -340,11 +370,11 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         var weighted = Engine.TensorMatMul(mass, new Tensor<T>(new[] { centers.Length, 1 }, centers)).Reshape(n);
         var totalProb = Engine.ReduceSum(mass, new[] { 1 }, keepDims: false);
 
-        // Normalize by total probability (may be < 1 for censored observations)
-        return Engine.TensorWhere(
-            Engine.TensorGreaterThan(totalProb, NumOps.Zero),
-            Engine.TensorDivide(weighted, totalProb),
-            Tensor<T>.CreateDefault(new[] { n }, centers[centers.Length - 1])).ToVector();
+        // The rest of the probability is that of having no event by the end of the training data. Dividing by totalProb
+        // instead would give the time of those who do have one, and rank subjects without regard to how many that is.
+        T last = _timeBinEdges is Vector<T> edges ? edges[edges.Length - 1] : centers[centers.Length - 1];
+        return Engine.TensorAdd(weighted,
+            Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, totalProb), last)).ToVector();
     }
 
     /// <summary>
@@ -388,8 +418,18 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="times">Observed times.</param>
     /// <param name="events">Event indicators.</param>
     /// <returns>C-index between 0 and 1 (0.5 = random, 1 = perfect).</returns>
+    /// <remarks>
+    /// Subjects are ranked by their expected event time. With <see cref="DeepHitOptions{T}.EvaluationHorizons"/> it is the
+    /// time-dependent index of Lee et al. (2018) instead, averaged over those times: at each, subjects are ranked by their
+    /// probability of an event up to then, and only events up to then count.
+    /// </remarks>
     public double ComputeCIndex(Matrix<T> x, Vector<T> times, Vector<T> events)
     {
+        if (_options.EvaluationHorizons is { Length: > 0 } horizons)
+        {
+            return ComputeCIndex(x, times, events, horizons);
+        }
+
         // DeepHit predicts expected time - lower expected time = higher risk
         var expectedTimes = PredictExpectedTime(x);
         var (concordant, discordant) = SurvivalNetworkOps.ConcordanceCounts(
@@ -397,6 +437,29 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 
         int total = concordant + discordant;
         return total > 0 ? (double)concordant / total : 0.5;
+    }
+
+    private double ComputeCIndex(Matrix<T> x, Vector<T> times, Vector<T> events, double[] horizons)
+    {
+        T[] limits = ConversionsHelper.FromDoubles<T>(horizons);
+        var survival = Tensor<T>.FromMatrix(PredictSurvival(x, new Vector<T>(limits)));
+        var timeTensor = Tensor<T>.FromVector(times);
+        var eventTensor = Tensor<T>.FromVector(events);
+        double sum = 0.0;
+        int counted = 0;
+        for (int h = 0; h < horizons.Length; h++)
+        {
+            var upToHorizon = Engine.TensorLessEqual(
+                timeTensor, Tensor<T>.CreateDefault(new[] { times.Length }, limits[h]));
+            var (concordant, discordant) = SurvivalNetworkOps.ConcordanceCounts(
+                times, Engine.TensorMultiply(eventTensor, upToHorizon).ToVector(),
+                Engine.TensorSliceAxis(survival, 1, h).Contiguous().ToVector(), higherScoreFailsFirst: false);
+            if (concordant + discordant == 0) continue;
+            sum += (double)concordant / (concordant + discordant);
+            counted++;
+        }
+
+        return counted > 0 ? sum / counted : 0.5;
     }
 
     /// <summary>
@@ -557,6 +620,21 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         _causeBiases = [];
         _outputWeights = [];
         _outputBiases = [];
+        _bnGamma = new List<Vector<T>>();
+        _bnBeta = new List<Vector<T>>();
+        _bnRunningMean = new List<Vector<T>>();
+        _bnRunningVariance = new List<Vector<T>>();
+        if (_options.UseBatchNormalization)
+        {
+            int hiddenLayers = _options.NumSharedLayers + (_options.NumRisks * _options.NumCauseLayers);
+            for (int layer = 0; layer < hiddenLayers; layer++)
+            {
+                _bnGamma.Add(Vector<T>.CreateDefault(_options.HiddenLayerSize, NumOps.One));
+                _bnBeta.Add(new Vector<T>(_options.HiddenLayerSize));
+                _bnRunningMean.Add(new Vector<T>(_options.HiddenLayerSize));
+                _bnRunningVariance.Add(Vector<T>.CreateDefault(_options.HiddenLayerSize, NumOps.One));
+            }
+        }
 
         // Shared sub-network
         int inputSize = _numFeatures;
@@ -618,16 +696,27 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private sealed class LayerCache
     {
-        public LayerCache(Tensor<T> input, Tensor<T> preActivation, Tensor<T>? dropoutMask, bool hasActivation)
+        public LayerCache(Tensor<T> input, Tensor<T> linear, Tensor<T> activated, Tensor<T>? dropoutMask, bool hasActivation,
+            (int Layer, Vector<T> Mean, Vector<T> Variance)? batchNorm)
         {
             Input = input;
-            PreActivation = preActivation;
+            Linear = linear;
+            Activated = activated;
+            BatchNorm = batchNorm;
             DropoutMask = dropoutMask;
             HasActivation = hasActivation;
         }
 
         public Tensor<T> Input { get; }
-        public Tensor<T> PreActivation { get; }
+
+        /// <summary>The linear map's output.</summary>
+        public Tensor<T> Linear { get; }
+
+        /// <summary>The activation's output, before any batch normalization.</summary>
+        public Tensor<T> Activated { get; }
+
+        /// <summary>Which batch normalization ran and its statistics, or null.</summary>
+        public (int Layer, Vector<T> Mean, Vector<T> Variance)? BatchNorm { get; }
 
         /// <summary>The inverted-dropout mask, or null when no unit was dropped.</summary>
         public Tensor<T>? DropoutMask { get; }
@@ -682,7 +771,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         var cache = new DeepHitForwardCache();
         T dropoutRate = NumOps.FromDouble(_options.DropoutRate);
         T keepScale = NumOps.Divide(NumOps.One, NumOps.Subtract(NumOps.One, dropoutRate));
-        var dropout = new DropoutSettings(training && _options.DropoutRate > 0, dropoutRate, keepScale);
+        var dropout = new DropoutSettings(training && _options.DropoutRate > 0, dropoutRate, keepScale, training);
 
         var current = SurvivalNetworkOps.StandardizedRows(x, indices, _numFeatures, _featureMean, _featureStd);
 
@@ -690,12 +779,12 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         for (int layer = 0; layer < _sharedWeights.Count; layer++)
         {
             current = ApplyLayer(current, n, _sharedWeights[layer], _sharedBiases[layer],
-                applyActivation: true, dropout, cache.Shared);
+                applyActivation: true, dropout, cache.Shared, layer);
         }
 
         var sharedOutput = current;
         var logits = new Tensor<T>[_options.NumRisks];
-        var noDropout = new DropoutSettings(false, dropoutRate, keepScale);
+        var noDropout = new DropoutSettings(false, dropoutRate, keepScale, training);
 
         for (int k = 0; k < _options.NumRisks; k++)
         {
@@ -705,7 +794,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
             for (int layer = 0; layer < _causeWeights[k].Count; layer++)
             {
                 current = ApplyLayer(current, n, _causeWeights[k][layer], _causeBiases[k][layer],
-                    applyActivation: true, dropout, causeCaches);
+                    applyActivation: true, dropout, causeCaches, _sharedWeights.Count + (k * _causeWeights[k].Count) + layer);
             }
 
             cache.Cause.Add(causeCaches);
@@ -727,13 +816,16 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </summary>
     private readonly struct DropoutSettings
     {
-        public DropoutSettings(bool enabled, T rate, T keepScale)
+        public DropoutSettings(bool enabled, T rate, T keepScale, bool training)
         {
+            Training = training;
             Enabled = enabled;
             Rate = rate;
             KeepScale = keepScale;
         }
 
+        /// <summary>Whether the pass trains: batch normalization then uses the batch's own statistics.</summary>
+        public bool Training { get; }
         public bool Enabled { get; }
         public T Rate { get; }
         public T KeepScale { get; }
@@ -749,10 +841,18 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// needs no rescaling of its own.
     /// </remarks>
     private Tensor<T> ApplyLayer(Tensor<T> input, int n, Matrix<T> weights, Vector<T> biases,
-        bool applyActivation, DropoutSettings dropout, List<LayerCache> caches)
+        bool applyActivation, DropoutSettings dropout, List<LayerCache> caches, int normalization = -1)
     {
-        var preActivation = SurvivalNetworkOps.Linear(input, n, weights, biases);
-        var output = applyActivation ? _options.Activation.Activate(preActivation) : preActivation;
+        var linear = SurvivalNetworkOps.Linear(input, n, weights, biases);
+        var activated = applyActivation ? _options.Activation.Activate(linear) : linear;
+        var output = activated;
+        (int Layer, Vector<T> Mean, Vector<T> Variance)? batchNorm = null;
+        if (normalization >= 0 && normalization < _bnGamma.Count)
+        {
+            (output, var mean, var variance) = SurvivalNetworkOps.BatchNormalize(activated, n, _bnGamma[normalization],
+                _bnBeta[normalization], _bnRunningMean[normalization], _bnRunningVariance[normalization], dropout.Training);
+            batchNorm = (normalization, mean, variance);
+        }
 
         Tensor<T>? mask = null;
         if (applyActivation && dropout.Enabled)
@@ -761,7 +861,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
             output = Engine.TensorMultiply(output, mask);
         }
 
-        caches.Add(new LayerCache(input, preActivation, mask, applyActivation));
+        caches.Add(new LayerCache(input, linear, activated, mask, applyActivation, batchNorm));
         return output;
     }
 
@@ -771,15 +871,22 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="cache">What the layer recorded on the way forward.</param>
     /// <param name="delta">d(loss)/d(layer output), [batch, out].</param>
     /// <param name="weights">The layer's weight matrix.</param>
+    /// <param name="normGradients">Receives the gradients of the layer's batch-normalization scale and shift.</param>
     /// <returns>d(loss)/d(weights), d(loss)/d(biases) and d(loss)/d(layer input).</returns>
     private (Matrix<T> WeightGradient, Vector<T> BiasGradient, Tensor<T> InputDelta) BackwardLayer(
-        LayerCache cache, Tensor<T> delta, Matrix<T> weights)
+        LayerCache cache, Tensor<T> delta, Matrix<T> weights, (Vector<T>[] Gamma, Vector<T>[] Beta) normGradients)
     {
-        // Back through dropout, then the activation.
+        // Back through dropout, batch normalization, then the activation.
         var d = cache.DropoutMask is null ? delta : Engine.TensorMultiply(delta, cache.DropoutMask);
+        if (cache.BatchNorm is { } norm)
+        {
+            (normGradients.Gamma[norm.Layer], normGradients.Beta[norm.Layer], d) = SurvivalNetworkOps.BatchNormBackward(
+                cache.Activated, cache.Activated.Shape[0], d, _bnGamma[norm.Layer], norm.Mean, norm.Variance);
+        }
+
         if (cache.HasActivation)
         {
-            d = Engine.TensorMultiply(d, _options.Activation.Derivative(cache.PreActivation));
+            d = Engine.TensorMultiply(d, _options.Activation.Derivative(cache.Linear));
         }
 
         return SurvivalNetworkOps.LinearBackward(cache.Input, d, weights);
@@ -1024,11 +1131,14 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     private void FitNetwork(Matrix<T> x, Vector<T> timeBins, Vector<T> eventCodes)
     {
-        int n = x.Rows;
+        var (order, heldOut) = SurvivalNetworkOps.HoldOut(eventCodes, _options.ValidationFraction, _random);
+        int n = order.Length;
         int batchSize = Math.Max(1, Math.Min(_options.BatchSize, n));
         var (weights, biases) = FlattenParameters();
         var (mW, mB) = AllocateLike(weights, biases);
         var (vW, vB) = AllocateLike(weights, biases);
+        List<Vector<T>> Moments() => _bnGamma.Select(values => new Vector<T>(values.Length)).ToList();
+        List<Vector<T>> mGamma = Moments(), vGamma = Moments(), mBeta = Moments(), vBeta = Moments();
         int adamStep = 0;
         var binTensor = Tensor<T>.FromVector(timeBins);
         var codeTensor = Tensor<T>.FromVector(eventCodes);
@@ -1036,17 +1146,22 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         T bestLoss = NumOps.MaxValue;
         int epochsWithoutImprovement = 0;
         var bestWeights = SaveWeights();
-
-        var order = Enumerable.Range(0, n).ToArray();
+        List<Vector<T>> Capture(List<Vector<T>> values, List<Vector<T>>? snapshot = null) =>
+            AiDotNet.Training.HostStateCheckpoint<T>.Capture(values, snapshot);
+        List<Vector<T>> bestGamma = Capture(_bnGamma), bestBeta = Capture(_bnBeta),
+            bestMean = Capture(_bnRunningMean), bestVariance = Capture(_bnRunningVariance);
 
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
         {
             order = ShuffleArray(order);
             var batchLosses = new List<T>();
 
-            for (int start = 0; start < n; start += batchSize)
+            int count;
+            for (int start = 0; start < n; start += count)
             {
-                int count = Math.Min(batchSize, n - start);
+                count = Math.Min(batchSize, n - start);
+                // One row has no batch statistics, so a last batch of one joins the batch before it.
+                if (_options.UseBatchNormalization && n - start - count == 1) count++;
                 var batchIndices = new int[count];
                 Array.Copy(order, start, batchIndices, 0, count);
                 var selector = new Tensor<int>(batchIndices, new[] { count });
@@ -1057,10 +1172,16 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
                     Engine.TensorIndexSelect(binTensor, selector, 0).ToVector(),
                     Engine.TensorIndexSelect(codeTensor, selector, 0).ToVector());
 
-                var (gradW, gradB) = Backpropagate(cache, logitGradients, count, weights.Count);
+                var (gradW, gradB, gradGamma, gradBeta) = Backpropagate(cache, logitGradients, count, weights.Count);
 
                 adamStep++;
                 ApplyAdam(weights, biases, gradW, gradB, mW, mB, vW, vB, adamStep);
+                var coefficients = new SurvivalNetworkOps.AdamCoefficients<T>(_options.LearningRate, _options.L2Regularization, adamStep);
+                for (int layer = 0; layer < _bnGamma.Count; layer++)
+                {
+                    SurvivalNetworkOps.AdamStep(_bnGamma[layer], gradGamma[layer], mGamma[layer], vGamma[layer], coefficients, applyL2: false);
+                    SurvivalNetworkOps.AdamStep(_bnBeta[layer], gradBeta[layer], mBeta[layer], vBeta[layer], coefficients, applyL2: false);
+                }
 
                 batchLosses.Add(loss);
             }
@@ -1070,13 +1191,19 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
                 continue;
             }
 
-            T meanLoss = Engine.Mean(new Vector<T>(batchLosses));
+            T meanLoss = heldOut.Length > 0
+                ? HeldOutLoss(x, heldOut, binTensor, codeTensor)
+                : Engine.Mean(new Vector<T>(batchLosses));
 
             if (IsImprovement(meanLoss, bestLoss))
             {
                 bestLoss = meanLoss;
                 epochsWithoutImprovement = 0;
                 bestWeights = SaveWeights(bestWeights);
+                bestGamma = Capture(_bnGamma, bestGamma);
+                bestBeta = Capture(_bnBeta, bestBeta);
+                bestMean = Capture(_bnRunningMean, bestMean);
+                bestVariance = Capture(_bnRunningVariance, bestVariance);
             }
             else
             {
@@ -1091,6 +1218,31 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 
         // Keep the best epoch, not the last one.
         RestoreWeights(bestWeights);
+        _bnGamma = bestGamma;
+        _bnBeta = bestBeta;
+        _bnRunningMean = bestMean;
+        _bnRunningVariance = bestVariance;
+    }
+
+    /// <summary>
+    /// The loss on the held-out rows, without dropout and in batches as in training: the ranking term compares pairs.
+    /// </summary>
+    private T HeldOutLoss(Matrix<T> x, int[] rows, Tensor<T> timeBins, Tensor<T> eventCodes)
+    {
+        int batchSize = Math.Max(1, _options.BatchSize);
+        double total = 0.0;
+        for (int start = 0; start < rows.Length; start += batchSize)
+        {
+            int[] batch = rows.Skip(start).Take(batchSize).ToArray();
+            var selector = new Tensor<int>(batch, new[] { batch.Length });
+            var (loss, _) = ComputeLossAndGradients(
+                ForwardPass(x, batch, training: false).Pmf,
+                Engine.TensorIndexSelect(timeBins, selector, 0).ToVector(),
+                Engine.TensorIndexSelect(eventCodes, selector, 0).ToVector());
+            total += NumOps.ToDouble(loss) * batch.Length;
+        }
+
+        return NumOps.FromDouble(total / rows.Length);
     }
 
     /// <summary>
@@ -1108,14 +1260,15 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <param name="logitGradients">d(loss)/d(logit), [n, NumRisks * bins].</param>
     /// <param name="n">Batch size.</param>
     /// <param name="parameterCount">Number of layers in <see cref="FlattenParameters"/> order.</param>
-    /// <returns>Weight and bias gradients in <see cref="FlattenParameters"/> order.</returns>
+    /// <returns>Weight, bias and batch-normalization gradients in <see cref="FlattenParameters"/> order.</returns>
     /// <remarks>
     /// The shared trunk feeds every cause branch, so its delta is the SUM of what each branch sends back.
     /// Overwriting rather than summing there would train the trunk on one cause only.
     /// </remarks>
-    private (List<Matrix<T>> Weights, List<Vector<T>> Biases) Backpropagate(
+    private (List<Matrix<T>> Weights, List<Vector<T>> Biases, Vector<T>[] Gamma, Vector<T>[] Beta) Backpropagate(
         DeepHitForwardCache cache, Tensor<T> logitGradients, int n, int parameterCount)
     {
+        var normGradients = (Gamma: new Vector<T>[_bnGamma.Count], Beta: new Vector<T>[_bnGamma.Count]);
         int sharedCount = _sharedWeights.Count;
         int causeLayersPerRisk = _options.NumRisks > 0 ? _causeWeights[0].Count : 0;
         int bins = NumTimeBins;
@@ -1132,7 +1285,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 
             int outputParamIndex = sharedCount + _options.NumRisks * causeLayersPerRisk + k;
             var (outputWeightGradient, outputBiasGradient, outputDelta) =
-                BackwardLayer(cache.Output[k], delta, _outputWeights[k]);
+                BackwardLayer(cache.Output[k], delta, _outputWeights[k], normGradients);
             weightGradients[outputParamIndex] = outputWeightGradient;
             biasGradients[outputParamIndex] = outputBiasGradient;
             delta = outputDelta;
@@ -1141,7 +1294,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
             {
                 int paramIndex = sharedCount + k * causeLayersPerRisk + layer;
                 var (weightGradient, biasGradient, inputDelta) =
-                    BackwardLayer(cache.Cause[k][layer], delta, _causeWeights[k][layer]);
+                    BackwardLayer(cache.Cause[k][layer], delta, _causeWeights[k][layer], normGradients);
                 weightGradients[paramIndex] = weightGradient;
                 biasGradients[paramIndex] = biasGradient;
                 delta = inputDelta;
@@ -1156,14 +1309,14 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
             for (int layer = sharedCount - 1; layer >= 0; layer--)
             {
                 var (weightGradient, biasGradient, inputDelta) =
-                    BackwardLayer(cache.Shared[layer], trunkDelta, _sharedWeights[layer]);
+                    BackwardLayer(cache.Shared[layer], trunkDelta, _sharedWeights[layer], normGradients);
                 weightGradients[layer] = weightGradient;
                 biasGradients[layer] = biasGradient;
                 trunkDelta = inputDelta;
             }
         }
 
-        return (weightGradients.ToList(), biasGradients.ToList());
+        return (weightGradients.ToList(), biasGradients.ToList(), normGradients.Gamma, normGradients.Beta);
     }
 
     /// <summary>
@@ -1179,10 +1332,18 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     {
         var coefficients = new SurvivalNetworkOps.AdamCoefficients<T>(
             _options.LearningRate, _options.L2Regularization, step);
+        var outputCoefficients = _options.OutputL2Regularization is double outputL2
+            ? new SurvivalNetworkOps.AdamCoefficients<T>(_options.LearningRate, outputL2, step)
+            : coefficients;
+        int firstOutput = weights.Count - _outputWeights.Count;
 
         for (int p = 0; p < weights.Count; p++)
         {
-            SurvivalNetworkOps.AdamStep(weights[p], gradWeights[p], mW[p], vW[p], coefficients, applyL2: true);
+            bool isOutput = p >= firstOutput;
+            var gradient = isOutput
+                ? SurvivalNetworkOps.AddL1(gradWeights[p], weights[p], _options.OutputL1Regularization)
+                : gradWeights[p];
+            SurvivalNetworkOps.AdamStep(weights[p], gradient, mW[p], vW[p], isOutput ? outputCoefficients : coefficients, applyL2: true);
             SurvivalNetworkOps.AdamStep(biases[p], gradBiases[p], mB[p], vB[p], coefficients, applyL2: false);
         }
     }

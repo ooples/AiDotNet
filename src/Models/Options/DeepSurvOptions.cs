@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Interfaces;
 
@@ -25,7 +26,7 @@ namespace AiDotNet.Models.Options;
 /// of the event happening sooner.
 /// </para>
 /// </remarks>
-public class DeepSurvOptions<T>
+public class DeepSurvOptions<T> : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of hidden layers.
@@ -67,7 +68,21 @@ public class DeepSurvOptions<T>
     /// Gets or sets the L2 regularization strength.
     /// </summary>
     /// <value>Default is 0.001.</value>
+    /// <remarks>
+    /// The loss grows by half this number times the sum of the squared weights of all layers, without the biases. The
+    /// authors' code has no half, so its <c>L2_reg</c> is half of this value, and it covers the output layer only.
+    /// </remarks>
     public double L2Regularization { get; set; } = 0.001;
+
+    /// <summary>
+    /// Gets or sets the L1 regularization strength.
+    /// </summary>
+    /// <value>Default is 0.</value>
+    /// <remarks>
+    /// The loss grows by this number times the sum of the absolute weights of all layers, without the biases. The authors'
+    /// code covers the output layer only. Training with Adam makes unneeded weights small, but not exactly 0.
+    /// </remarks>
+    public double L1Regularization { get; set; }
 
     /// <summary>
     /// Gets or sets the activation function for hidden layers.
@@ -79,16 +94,29 @@ public class DeepSurvOptions<T>
     /// Gets or sets whether to use batch normalization.
     /// </summary>
     /// <value>Default is true.</value>
+    [PaperDefault(true, Source = "Katzman et al. 2018, Methods: hidden layers with batch normalization")]
     public bool UseBatchNormalization { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets the patience for early stopping.
     /// </summary>
     /// <value>Default is 10. Set to null to disable early stopping.</value>
     public int? EarlyStoppingPatience { get; set; } = 10;
+
+    /// <summary>
+    /// Gets or sets the share of the training rows that early stopping watches instead of training on them.
+    /// </summary>
+    /// <value>Default is 0: no rows are held out, and training stops when the training loss no longer falls.</value>
+    /// <remarks>
+    /// <para>
+    /// At least 0 and below 1. The held-out rows are drawn at random, with events and censored rows in the same proportion
+    /// as in the training data, and must contain an event. The network keeps the weights of the epoch with the lowest loss
+    /// on them, as in pycox and in the code of Katzman et al. (2018), where the caller supplies those rows.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> A network can learn its training rows by heart. Rows it never trains on show when that starts.
+    /// The price is that it learns from fewer rows, which can cost more than it gains on small data sets.
+    /// </para>
+    /// </remarks>
+    public double ValidationFraction { get; set; }
 }
