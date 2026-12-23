@@ -205,6 +205,36 @@ public class UsedSeedTests : IDisposable
         Assert.Equal(expected, loaded.Transform(rows).ToArray());
     }
 
+    [Fact]
+    public void AVisionLanguageModel_BuildsItsPromptEmbeddingFromItsSeedToo()
+    {
+        // The prompt embedding is created on first use, after the constructor.
+        double[] Parameters(int seed)
+        {
+            using var model = new AiDotNet.VisionLanguage.Generative.BLIP3<double>(
+                new NeuralNetworkArchitecture<double>(
+                    inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Generative,
+                    inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 32)
+                {
+                    RandomSeed = seed,
+                },
+                new AiDotNet.VisionLanguage.Generative.BLIP3Options
+                {
+                    ImageSize = 28, VisionDim = 32, QFormerDim = 32, DecoderDim = 32, NumVisionLayers = 1, NumQFormerLayers = 1,
+                    NumDecoderLayers = 1, NumHeads = 4, NumQFormerHeads = 4, NumQueryTokens = 4, VocabSize = 64,
+                    MaxSequenceLength = 8, MaxGenerationLength = 8, DropoutRate = 0.0,
+                });
+            model.Predict(new Tensor<double>(new[] { 3, 28, 28 }));
+            return model.GetParameters().ToArray();
+        }
+
+        double[] first = Parameters(5);
+
+        Assert.Equal(first, Parameters(5));
+        // The embedding holds the last parameters.
+        Assert.NotEqual(first.Skip(first.Length - 32), Parameters(6).Skip(first.Length - 32));
+    }
+
     private static UNetNoisePredictor<double> Predictor() => new(
         inputChannels: 2, outputChannels: 2, baseChannels: 8, channelMultipliers: new[] { 1 }, numResBlocks: 1,
         attentionResolutions: Array.Empty<int>(), contextDim: 0, numHeads: 2, inputHeight: 8);
