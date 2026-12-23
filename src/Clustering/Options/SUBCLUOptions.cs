@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -23,7 +24,7 @@ public class SUBCLUOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets the epsilon radius for DBSCAN density computation.
     /// </summary>
-    /// <value>The neighborhood radius. Default is 0.5.</value>
+    /// <value>The neighborhood radius, in the units of the data. Default is 0.5.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> This defines what "close" means:
     /// - Smaller epsilon: Only very nearby points are neighbors (tighter clusters)
@@ -52,6 +53,7 @@ public class SUBCLUOptions<T> : ClusteringOptions<T>
     /// <value>
     /// Maximum dimensions. Default is 0 (explore all possible subspaces).
     /// </value>
+    [PaperDefault(0, Source = "Kailing, Kriegel and Kroeger 2004: subspaces grow until none has clusters")]
     public int MaxSubspaceDimensions { get; set; } = 0;
 
     /// <summary>

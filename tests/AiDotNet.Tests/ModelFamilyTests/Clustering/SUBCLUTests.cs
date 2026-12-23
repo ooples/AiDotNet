@@ -9,31 +9,22 @@ namespace AiDotNet.Tests.ModelFamilyTests.Clustering;
 public class SUBCLUTests : ClusteringModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new SUBCLU<double>(new AiDotNet.Clustering.Options.SUBCLUOptions<double>
-        {
-            Epsilon = 0.5, // After normalization, data has std=1, clusters well-separated
-            MinPoints = 3
-        });
+        => CreateModelForScaledData(1);
 
-    // For single-cluster data: after SUBCLU's internal normalization to unit variance,
-    // the 90 points span [-3,+3] in each dimension. Epsilon=0.5 is too small for 3D
-    // nearest-neighbor distances (~1.7 expected). Use a larger epsilon so all points
-    // are density-connected.
+    // The centers are 10 apart in every column, with rows within about 1 of them.
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModelForScaledData(double scale)
+        => new SUBCLU<double>(new AiDotNet.Clustering.Options.SUBCLUOptions<double> { Epsilon = 5 * scale, MinPoints = 3 });
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateSingleClusterModel()
-        => new SUBCLU<double>(new AiDotNet.Clustering.Options.SUBCLUOptions<double>
-        {
-            Epsilon = 2.0,
-            MinPoints = 3
-        });
+        => new SUBCLU<double>(new AiDotNet.Clustering.Options.SUBCLUOptions<double> { Epsilon = 2.0, MinPoints = 3 });
 
     // SUBCLU uses fixed epsilon — not scale-invariant by design
     protected override bool HasFlatParameters => false;
 
     // No reference library implements SUBCLU (see ClusteringReferenceCoverage.Exemptions), so this is checked
     // against a hand-computed case. A is four points within 0.1 of (0, 0), B four within 0.1 of (10, 10), and P is
-    // (0.05, 10.05): next to A in feature 0 and next to B in feature 1. After standardization (std about 5 per
-    // feature) points of one group are under 0.03 apart and different groups at least 1.9 apart, in every subspace
-    // where they differ, so with Epsilon 0.5 and MinPoints 3 DBSCAN finds exactly: in feature 0 A+P and B; in
+    // (0.05, 10.05): next to A in feature 0 and next to B in feature 1. Points of one group are under 0.2 apart and
+    // different groups at least 9.8 apart, in every subspace where they differ, so with Epsilon 0.5 and MinPoints 3 DBSCAN finds exactly: in feature 0 A+P and B; in
     // feature 1 A and B+P; in both features A and B, with P noise. A point takes its deepest cluster, so A and B
     // are labelled by their 2-D clusters and P by its 1-D cluster in feature 0.
     [Fact]

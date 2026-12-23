@@ -23,6 +23,11 @@ namespace AiDotNet.Clustering.Subspace;
 /// 3. Use Apriori principle to find dense k-D units
 /// 4. Merge connected dense units into clusters
 /// </para>
+/// <para>
+/// A row's label is its cluster in the space of all columns (or of <see cref="CLIQUEOptions{T}.MaxSubspaceDimensions"/>
+/// columns, if that is set), and -1 without one. The clusters of smaller subspaces can overlap, so a row can be in several:
+/// <see cref="SubspaceClusters"/> has all of them.
+/// </para>
 /// <para><b>For Beginners:</b> CLIQUE solves "the curse of dimensionality":
 ///
 /// Problem: In high-dimensional data, distances become meaningless,
@@ -85,10 +90,14 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The CLIQUE configuration options.</param>
     public CLIQUE(CLIQUEOptions<T>? options = null)
-        : base(options ??= new CLIQUEOptions<T>())
+        : base(options ?? new CLIQUEOptions<T>())
     {
-        _options = options;
+        _options = (CLIQUEOptions<T>)Options;
+        OptionsGiven = options is not null;
     }
+
+    /// <inheritdoc/>
+    private protected override string OptionsNeededAfterLoading => "NumIntervals";
 
     /// <summary>
     /// Gets the discovered subspace clusters.
@@ -125,28 +134,24 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         var cells = CellIndices(x);
 
         // Compute density threshold as absolute count
+        // A unit is dense if its fraction of the rows is above the threshold, as in the paper.
         int densityThreshold = _options.MinPoints > 0
             ? _options.MinPoints
-            : Math.Max(1, (int)(n * _options.DensityThreshold));
+            : (int)Math.Floor(n * _options.DensityThreshold * (1 + 1e-12)) + 1;
 
-        // Find dense 1-D units
-        var denseUnits = FindDenseUnits1D(cells, n, d, densityThreshold);
-
-        // Find dense k-D units using Apriori principle
+        // Find dense units with one more dimension at a time, only where every part with one dimension less has dense units
+        // (the Apriori principle)
         int maxDim = _options.MaxSubspaceDimensions > 0
             ? Math.Min(_options.MaxSubspaceDimensions, d)
             : d;
-
-        var allDenseUnits = new List<DenseUnit>(denseUnits);
-        var currentLevelUnits = denseUnits;
-
-        for (int k = 2; k <= maxDim && currentLevelUnits.Count > 0; k++)
+        var allDenseUnits = new List<DenseUnit>();
+        var level = Enumerable.Range(0, d)
+            .Select(column => DenseUnits(cells, n, d, new[] { column }, new int[n], densityThreshold))
+            .Where(subspace => subspace.Units.Count > 0).ToList();
+        for (int k = 1; level.Count > 0; k++)
         {
-            var nextLevelUnits = FindDenseUnitsKD(cells, n, d, currentLevelUnits, k, densityThreshold);
-            if (nextLevelUnits.Count == 0) break;
-
-            allDenseUnits.AddRange(nextLevelUnits);
-            currentLevelUnits = nextLevelUnits;
+            allDenseUnits.AddRange(level.SelectMany(subspace => subspace.Units));
+            level = k < maxDim ? NextLevel(cells, n, d, level, densityThreshold) : new List<Subspace>();
         }
 
         // Group dense units into clusters
@@ -157,12 +162,14 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         // lower-dimensional subspaces stay in SubspaceClusters: they may overlap, so they cannot be one label per point.
         _labelDimensions = maxDim;
         var labelClusters = LabelClusters();
-        _clusterLabels = Enumerable.Range(0, labelClusters.Count).ToArray();
-        var labelIds = AssignLabels(n, labelClusters, _clusterLabels);
-        Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
+        var labelIds = AssignLabels(n, labelClusters, Enumerable.Range(0, labelClusters.Count).ToArray());
 
-        // Count unique clusters
-        NumClusters = labelIds.Where(label => label >= 0).Distinct().Count();
+        // A cluster whose rows all have another one labels nothing, and gets no number
+        var used = labelIds.Where(label => label >= 0).Distinct().OrderBy(label => label).ToArray();
+        _clusterLabels = Enumerable.Range(0, labelClusters.Count).Select(cluster => Math.Max(-1, Array.BinarySearch(used, cluster))).ToArray();
+        for (int i = 0; i < n; i++) labelIds[i] = labelIds[i] < 0 ? -1 : _clusterLabels[labelIds[i]];
+        Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
+        NumClusters = used.Length;
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -178,10 +185,6 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
-
-        // Return stored labels for in-sample prediction (preserves merge results)
-        if (Labels is not null && ReferenceEquals(x, TrainingDataRef))
-            return new Vector<T>(Labels);
 
         if (_subspaceClustersInternal is null || _subspaceClustersInternal.Count == 0)
         {
@@ -199,216 +202,150 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         var cells = CellIndices(x);
+        var labels = Enumerable.Repeat(-1, n).ToArray();
 
-        // Initialize as noise
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            labels[i] = -1;
-        }
-
-        // The clusters that label points, in the order the fit labelled with them
-        var sortedClusters = LabelClusters();
-        var clusterLabels = _clusterLabels ?? Enumerable.Range(0, sortedClusters.Count).ToArray();
-
-        // For each new point, check if it falls within any cluster's dense units
-        for (int i = 0; i < n; i++)
-        {
-            for (int c = 0; c < sortedClusters.Count; c++)
+        // Each dense unit's cluster, per subspace, with the clusters in the order in which the fit labelled with them
+        var clusters = LabelClusters();
+        var subspaces = Enumerable.Range(0, clusters.Count).Where(c => _clusterLabels is null || _clusterLabels[c] >= 0)
+            .GroupBy(c => string.Join(",", clusters[c].Dimensions)).Select(group =>
             {
-                var cluster = sortedClusters[c];
-                // Check if the point falls within any dense unit of this cluster
-                bool inCluster = false;
-
-                foreach (var denseUnit in cluster.DenseUnits)
+                var units = new Dictionary<int[], int>(CellComparer.Instance);
+                foreach (int cluster in group)
                 {
-                    if (InUnit(cells, i, d, denseUnit.Dimensions, denseUnit.Cells))
-                    {
-                        inCluster = true;
-                        break;
-                    }
+                    foreach (var unit in clusters[cluster].DenseUnits) units[unit.Cells] = cluster;
                 }
 
-                if (inCluster)
-                {
-                    labels[i] = clusterLabels[c];
-                    break;
-                }
+                return (clusters[group.First()].Dimensions, Units: units);
+            }).ToArray();
+        for (int i = 0; i < n; i++)
+        {
+            int first = int.MaxValue;
+            foreach (var (dimensions, units) in subspaces)
+            {
+                if (units.TryGetValue(dimensions.Select(column => cells[i * d + column]).ToArray(), out int cluster)) first = Math.Min(first, cluster);
             }
+
+            if (first < int.MaxValue) labels[i] = _clusterLabels is null ? first : _clusterLabels[first];
         }
 
         return ClusteringTensorOps.FromIntArray<T>(labels);
     }
 
-    /// <summary>True when point <paramref name="row"/> lies in the given cell of every listed dimension.</summary>
-    private static bool InUnit(int[] cells, int row, int d, int[] dimensions, int[] unitCells)
-    {
-        for (int j = 0; j < dimensions.Length; j++)
-        {
-            if (cells[row * d + dimensions[j]] != unitCells[j])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
     private void ComputeBounds(Matrix<T> x)
     {
-        var data = Tensor<T>.FromMatrix(x);
-        var minBounds = Engine.TensorAmin(data, new[] { 0 }, false);
-        var maxBounds = Engine.ReduceMax(data, new[] { 0 }, false);
-        var range = Engine.TensorSubtract(maxBounds, minBounds);
+        int d = x.Columns;
+        var rows = HostDoubles.Of(x);
+        var least = Enumerable.Repeat(double.PositiveInfinity, d).ToArray();
+        var most = Enumerable.Repeat(double.NegativeInfinity, d).ToArray();
+        for (int at = 0; at < rows.Length; at++)
+        {
+            least[at % d] = Math.Min(least[at % d], rows[at]);
+            most[at % d] = Math.Max(most[at % d], rows[at]);
+        }
+
+        _minBounds = HostDoubles.ToVector<T>(least);
+        _maxBounds = HostDoubles.ToVector<T>(most);
 
         // Width of one interval per dimension (1 for constant dimensions)
-        var widths = Engine.TensorWhere(
-            Engine.TensorGreaterThan(range, NumOps.Zero),
-            Engine.TensorDivideScalar(range, NumOps.FromDouble(_options.NumIntervals)),
-            Engine.TensorOnesLike(range));
-
-        _minBounds = minBounds.ToVector();
-        _maxBounds = maxBounds.ToVector();
-        _intervalWidths = widths.ToVector();
+        _intervalWidths = HostDoubles.ToVector<T>(least.Zip(most, (low, high) => high > low ? (high - low) / _options.NumIntervals : 1).ToArray());
     }
 
     /// <summary>
-    /// Grid cell of every value, row-major [n * d]: floor((value - min) / width) clamped to [0, NumIntervals - 1].
+    /// Grid cell of every value, row-major [n * d]: floor((value - min) / width), with the largest training value in the last
+    /// cell. A value outside the range of the training rows is in no cell (-1).
     /// </summary>
     private int[] CellIndices(Matrix<T> x)
     {
-        int n = x.Rows;
         int d = x.Columns;
-        var shape = new[] { n, d };
-        var offsets = Engine.TensorSubtract(
-            Tensor<T>.FromMatrix(x), Engine.TensorBroadcastTo(Tensor<T>.FromVector(_minBounds, new[] { 1, d }), shape));
-        var scaled = Engine.TensorDivide(
-            offsets, Engine.TensorBroadcastTo(Tensor<T>.FromVector(_intervalWidths, new[] { 1, d }), shape));
-        var cells = Engine.TensorClamp(Engine.TensorFloor(scaled), NumOps.Zero, NumOps.FromDouble(_options.NumIntervals - 1));
-        return ClusteringTensorOps.ToIntArray(Engine.Reshape(cells, new[] { n * d }).ToVector());
+        var rows = HostDoubles.Of(x);
+        double[] least = HostDoubles.Of(_minBounds), most = HostDoubles.Of(_maxBounds);
+        var cells = new int[rows.Length];
+        for (int at = 0; at < rows.Length; at++)
+        {
+            double low = least[at % d], high = most[at % d], value = rows[at];
+            cells[at] = !(value >= low && value <= high) ? -1
+                : high > low ? Math.Min((int)((value - low) / ((high - low) / _options.NumIntervals)), _options.NumIntervals - 1) : 0;
+        }
+
+        return cells;
     }
 
-    private List<DenseUnit> FindDenseUnits1D(int[] cells, int n, int d, int densityThreshold)
+    /// <summary>The dense units of one subspace, and the number of the unit that each row is in (-1 for none).</summary>
+    private sealed class Subspace
     {
-        var denseUnits = new List<DenseUnit>();
-
-        for (int dim = 0; dim < d; dim++)
+        public Subspace(int[] dimensions, List<DenseUnit> units, int[] unitOf)
         {
-            // Count points in each cell
-            var cellCounts = new int[_options.NumIntervals];
-            var cellPoints = new List<int>[_options.NumIntervals];
+            Dimensions = dimensions;
+            Units = units;
+            UnitOf = unitOf;
+        }
 
-            for (int i = 0; i < _options.NumIntervals; i++)
-            {
-                cellPoints[i] = new List<int>();
-            }
+        public int[] Dimensions { get; }
 
-            for (int i = 0; i < n; i++)
-            {
-                int cell = cells[i * d + dim];
-                cellCounts[cell]++;
-                cellPoints[cell].Add(i);
-            }
+        public List<DenseUnit> Units { get; }
 
-            // Create dense units
-            for (int cell = 0; cell < _options.NumIntervals; cell++)
+        public int[] UnitOf { get; }
+    }
+
+    // Splits the units of the subspace without its last column by the cells of that column. parent has each row's unit there.
+    private Subspace DenseUnits(int[] cells, int n, int d, int[] dimensions, int[] parent, int densityThreshold)
+    {
+        int column = dimensions[dimensions.Length - 1];
+        var members = new Dictionary<long, List<int>>();
+        for (int row = 0; row < n; row++)
+        {
+            if (parent[row] < 0) continue;
+            long key = (long)parent[row] * _options.NumIntervals + cells[row * d + column];
+            if (!members.TryGetValue(key, out var rows)) members[key] = rows = new List<int>();
+            rows.Add(row);
+        }
+
+        var units = new List<DenseUnit>();
+        var unitOf = Enumerable.Repeat(-1, n).ToArray();
+        foreach (var unit in members.Where(unit => unit.Value.Count >= densityThreshold).OrderBy(unit => unit.Key))
+        {
+            foreach (int row in unit.Value) unitOf[row] = units.Count;
+            units.Add(new DenseUnit
             {
-                if (cellCounts[cell] >= densityThreshold)
+                Dimensions = dimensions, Points = unit.Value, Count = unit.Value.Count,
+                Cells = dimensions.Select(dimension => cells[unit.Value[0] * d + dimension]).ToArray()
+            });
+        }
+
+        return new Subspace(dimensions, units, unitOf);
+    }
+
+    private List<Subspace> NextLevel(int[] cells, int n, int d, List<Subspace> level, int densityThreshold)
+    {
+        static string Key(IEnumerable<int> dimensions) => string.Join(",", dimensions);
+        var known = new HashSet<string>(level.Select(subspace => Key(subspace.Dimensions)));
+        var next = new List<Subspace>();
+        foreach (var group in level.GroupBy(subspace => Key(subspace.Dimensions.Take(subspace.Dimensions.Length - 1))))
+        {
+            // The columns of a subspace are in ascending order, so each larger one comes from exactly one pair.
+            var members = group.OrderBy(subspace => subspace.Dimensions[subspace.Dimensions.Length - 1]).ToArray();
+            for (int i = 0; i < members.Length; i++)
+            {
+                for (int j = i + 1; j < members.Length; j++)
                 {
-                    denseUnits.Add(new DenseUnit
-                    {
-                        Dimensions = new[] { dim },
-                        Cells = new[] { cell },
-                        Points = cellPoints[cell].ToList(),
-                        Count = cellCounts[cell]
-                    });
+                    var joined = members[i].Dimensions.Concat(members[j].Dimensions.Skip(members[j].Dimensions.Length - 1)).ToArray();
+                    if (!joined.All(left => known.Contains(Key(joined.Where(column => column != left))))) continue;
+                    var subspace = DenseUnits(cells, n, d, joined, members[i].UnitOf, densityThreshold);
+                    if (subspace.Units.Count > 0) next.Add(subspace);
                 }
             }
         }
 
-        return denseUnits;
+        return next;
     }
 
-    private List<DenseUnit> FindDenseUnitsKD(int[] cells, int n, int d, List<DenseUnit> previousLevel, int k, int densityThreshold)
+    private sealed class CellComparer : IEqualityComparer<int[]>
     {
-        var candidates = GenerateCandidates(previousLevel, k);
-        var denseUnits = new List<DenseUnit>();
+        public static readonly CellComparer Instance = new();
 
-        foreach (var candidate in candidates)
-        {
-            // Count points in this k-D cell
-            var points = new List<int>();
+        public bool Equals(int[]? x, int[]? y) => x is null || y is null ? ReferenceEquals(x, y) : x.SequenceEqual(y);
 
-            for (int i = 0; i < n; i++)
-            {
-                if (InUnit(cells, i, d, candidate.Dimensions, candidate.Cells))
-                {
-                    points.Add(i);
-                }
-            }
-
-            if (points.Count >= densityThreshold)
-            {
-                candidate.Points = points;
-                candidate.Count = points.Count;
-                denseUnits.Add(candidate);
-            }
-        }
-
-        return denseUnits;
-    }
-
-    private List<DenseUnit> GenerateCandidates(List<DenseUnit> previousLevel, int k)
-    {
-        var candidates = new List<DenseUnit>();
-        var seen = new HashSet<string>();
-
-        for (int i = 0; i < previousLevel.Count; i++)
-        {
-            for (int j = i + 1; j < previousLevel.Count; j++)
-            {
-                var unit1 = previousLevel[i];
-                var unit2 = previousLevel[j];
-
-                // Check if they share k-2 dimensions
-                var mergedDims = unit1.Dimensions.Union(unit2.Dimensions).OrderBy(x => x).ToArray();
-
-                if (mergedDims.Length == k)
-                {
-                    // Generate the cell indices for merged dimensions
-                    var cells = new int[k];
-                    for (int m = 0; m < k; m++)
-                    {
-                        int dim = mergedDims[m];
-                        int idx1 = Array.IndexOf(unit1.Dimensions, dim);
-                        int idx2 = Array.IndexOf(unit2.Dimensions, dim);
-
-                        if (idx1 >= 0)
-                        {
-                            cells[m] = unit1.Cells[idx1];
-                        }
-                        else if (idx2 >= 0)
-                        {
-                            cells[m] = unit2.Cells[idx2];
-                        }
-                    }
-
-                    // Avoid duplicates
-                    string key = string.Join(",", mergedDims) + "|" + string.Join(",", cells);
-                    if (!seen.Contains(key))
-                    {
-                        seen.Add(key);
-                        candidates.Add(new DenseUnit
-                        {
-                            Dimensions = mergedDims,
-                            Cells = cells
-                        });
-                    }
-                }
-            }
-        }
-
-        return candidates;
+        public int GetHashCode(int[] cells) => cells.Aggregate(17, (hash, cell) => unchecked(hash * 31 + cell));
     }
 
     private List<SubspaceClusterInternal> MergeIntoSubspaceClusters(List<DenseUnit> denseUnits)
@@ -427,6 +364,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
             // Connect adjacent dense units
             var visited = new bool[unitsInSubspace.Count];
+            var unitAt = new Dictionary<int[], int>(CellComparer.Instance);
+            for (int i = 0; i < unitsInSubspace.Count; i++) unitAt[unitsInSubspace[i].Cells] = i;
 
             for (int i = 0; i < unitsInSubspace.Count; i++)
             {
@@ -456,15 +395,20 @@ public partial class CLIQUE<T> : ClusteringBase<T>
                         cluster.Points.Add(pt);
                     }
 
-                    // Find adjacent units
-                    for (int j = 0; j < unitsInSubspace.Count; j++)
+                    // Units are connected if they share a face: one cell apart in exactly one dimension
+                    var cells = (int[])unit.Cells.Clone();
+                    for (int column = 0; column < cells.Length; column++)
                     {
-                        if (visited[j]) continue;
-
-                        if (AreAdjacent(unit, unitsInSubspace[j]))
+                        foreach (int step in new[] { -1, 1 })
                         {
-                            visited[j] = true;
-                            queue.Enqueue(j);
+                            cells[column] += step;
+                            if (unitAt.TryGetValue(cells, out int j) && !visited[j])
+                            {
+                                visited[j] = true;
+                                queue.Enqueue(j);
+                            }
+
+                            cells[column] -= step;
                         }
                     }
                 }
@@ -474,25 +418,6 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         }
 
         return clusters;
-    }
-
-    private bool AreAdjacent(DenseUnit unit1, DenseUnit unit2)
-    {
-        // Two units are adjacent if they differ by at most 1 in exactly one dimension
-        if (!unit1.Dimensions.SequenceEqual(unit2.Dimensions))
-        {
-            return false;
-        }
-
-        int diffCount = 0;
-        for (int i = 0; i < unit1.Cells.Length; i++)
-        {
-            int diff = Math.Abs(unit1.Cells[i] - unit2.Cells[i]);
-            if (diff > 1) return false;
-            if (diff == 1) diffCount++;
-        }
-
-        return diffCount == 1;
     }
 
     /// <summary>The clusters that label points: those of the deepest space searched, in order of discovery.</summary>
@@ -535,9 +460,18 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
     private void ValidateInputData(Matrix<T> x)
     {
-        if (x.Rows == 0 || x.Columns == 0)
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Input data cannot be empty.");
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
+        if (_options.NumIntervals < 1) throw new ArgumentException($"NumIntervals must be at least 1, not {_options.NumIntervals}.");
+        if (_options.MinPoints < 0) throw new ArgumentException($"MinPoints must be 0 (use DensityThreshold) or more, not {_options.MinPoints}.");
+        if (_options.MinPoints == 0 && !(_options.DensityThreshold >= 0 && _options.DensityThreshold < 1))
         {
-            throw new ArgumentException("Input data cannot be empty.");
+            throw new ArgumentException($"DensityThreshold must be at least 0 and below 1, not {_options.DensityThreshold}.");
+        }
+
+        if (_options.MaxSubspaceDimensions < 0)
+        {
+            throw new ArgumentException($"MaxSubspaceDimensions must be 0 (no limit) or more, not {_options.MaxSubspaceDimensions}.");
         }
     }
 

@@ -1,0 +1,209 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Clustering.Base;
+using AiDotNet.Clustering.DistanceMetrics;
+using AiDotNet.Clustering.Interfaces;
+using AiDotNet.Clustering.Options;
+using AiDotNet.Clustering.Subspace;
+using AiDotNet.Models.Results;
+using AiDotNet.Tensors.LinearAlgebra;
+using Newtonsoft.Json.Linq;
+using Xunit;
+using static AiDotNet.Tests.IntegrationTests.Clustering.ClassicalUnsupervisedReference;
+
+namespace AiDotNet.Tests.IntegrationTests.Clustering;
+
+/// <summary>
+/// CLIQUE against pyclustering 0.10.1.2, and SUBCLU against scikit-learn's DBSCAN run in every subspace.
+/// </summary>
+public class SubspaceClusteringReferenceTests
+{
+    public static IEnumerable<object[]> CliqueCases => ClassicalUnsupervisedReference.Names("clique");
+
+    public static IEnumerable<object[]> SubcluCases => ClassicalUnsupervisedReference.Names("subclu");
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(CliqueCases))]
+    public async Task Clique_MatchesPyclustering(string name)
+    {
+        await Task.Yield();
+        AssertClique<double>(name);
+        AssertClique<float>(name);
+    }
+
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(SubcluCases))]
+    public async Task Subclu_MatchesDbscanInEverySubspace(string name)
+    {
+        await Task.Yield();
+        AssertSubclu<double>(name);
+        AssertSubclu<float>(name);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Clique_FindsAClusterThatExistsOnlyInSomeColumns()
+    {
+        await Task.Yield();
+        // 60 of 100 rows are together in columns 0 and 2, and spread out in column 1.
+        var random = new Random(5);
+        var data = new Matrix<double>(100, 3);
+        for (int i = 0; i < 100; i++)
+        {
+            for (int c = 0; c < 3; c++) data[i, c] = 10 * random.NextDouble();
+            if (i < 60) (data[i, 0], data[i, 2]) = (3.1 + 0.8 * random.NextDouble(), 7.1 + 0.8 * random.NextDouble());
+        }
+
+        (data[98, 0], data[98, 2], data[99, 0], data[99, 2]) = (0, 0, 10, 10); // the grid covers 0 to 10
+        var model = new CLIQUE<double>(new CLIQUEOptions<double> { DensityThreshold = 0.3 });
+        model.Train(data);
+        var clusters = model.SubspaceClusters ?? throw new InvalidOperationException("no clusters");
+        var largest = Assert.Single(clusters, cluster => cluster.Dimensionality == 2);
+        Assert.Equal(new[] { 0, 2 }, largest.Dimensions);
+        Assert.True(Enumerable.Range(0, 60).All(largest.Points.Contains));
+        Assert.DoesNotContain(clusters, cluster => cluster.Dimensions.Contains(1));
+        Assert.All(Labels(model.Labels), label => Assert.Equal(-1, label)); // no cluster in all three columns
+
+        // With the clusters of two columns as labels.
+        var pairs = new CLIQUE<double>(new CLIQUEOptions<double> { DensityThreshold = 0.3, MaxSubspaceDimensions = 2 });
+        pairs.Train(data);
+        Assert.Equal(1, pairs.NumClusters);
+        Assert.True(Enumerable.Range(0, 60).All(i => Labels(pairs.Labels)[i] == 0));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Clique_Labels_HaveNoGaps_WhenClustersOfSmallerSubspacesOverlap()
+    {
+        await Task.Yield();
+        for (int seed = 0; seed < 20; seed++)
+        {
+            var random = new Random(seed);
+            var data = new Matrix<double>(60, 3);
+            for (int i = 0; i < 60; i++)
+            {
+                for (int c = 0; c < 3; c++) data[i, c] = random.NextDouble();
+            }
+
+            var model = new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 5, MinPoints = 4, MaxSubspaceDimensions = 2 });
+            model.Train(data);
+            var used = Labels(model.Labels).Where(label => label >= 0).Distinct().OrderBy(label => label).ToArray();
+            Assert.Equal(Enumerable.Range(0, model.NumClusters), used);
+            Assert.Equal(Labels(model.Labels), Labels(model.Predict(data)));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Clique_ThresholdIsAFractionOfTheRows_AndRowsOutsideTheGridAreNoise()
+    {
+        await Task.Yield();
+        // 95 rows: 9 of them are 9.5 percent, which is not above 10 percent.
+        var data = new Matrix<double>(95, 1);
+        for (int i = 0; i < 95; i++) data[i, 0] = i < 9 ? 0 : i < 20 ? 5 : 10 + i;
+        var model = new CLIQUE<double>(new CLIQUEOptions<double> { NumIntervals = 100 });
+        model.Train(data);
+        Assert.Equal(1, model.NumClusters);
+        Assert.Equal(new[] { -1, 0, -1, -1 }, Labels(model.Predict(new Matrix<double>(new[,] { { 0.0 }, { 5 }, { -3 }, { 1e9 } }))));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SavedLoadedAndCloned_PredictTheSame()
+    {
+        await Task.Yield();
+        void Keeps(ClusteringBase<double> model, ClusteringBase<double> loaded, JToken reference)
+        {
+            var data = Matrix<double>(reference, "data");
+            model.Train(data, new Vector<double>(data.Rows));
+            loaded.Deserialize(model.Serialize());
+            Assert.Equal(Integers(reference, "labels").Count(label => label >= 0), Labels(model.Labels).Count(label => label >= 0));
+            Assert.Equal(Labels(model.Labels), Labels(model.Predict(data)));
+            Assert.Equal(model.Predict(data).ToArray(), loaded.Predict(data).ToArray());
+            Assert.Equal(model.Predict(data).ToArray(), model.DeepCopy().Predict(data).ToArray());
+        }
+
+        Keeps(new CLIQUE<double>(new CLIQUEOptions<double> { MinPoints = 4 }), new CLIQUE<double>(), Case("clique", "defaults"));
+        Keeps(new SUBCLU<double>(), new SUBCLU<double>(), Case("subclu", "defaults"));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task BuiltSavedAndLoaded_PredictsTheSame()
+    {
+        await Task.Yield();
+        var reference = Case("subclu", "defaults");
+        var data = Matrix<double>(reference, "data");
+        var result = new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(new SUBCLU<double>()).Build(data);
+        var loaded = new AiModelResult<double, Matrix<double>, Vector<double>>();
+        loaded.Deserialize(result.Serialize());
+        Assert.Equal(Integers(reference, "labels"), Labels(result.Predict(data)));
+        Assert.Equal(result.Predict(data).ToArray(), loaded.Predict(data).ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task InvalidSettingsAndData_AreRejected()
+    {
+        await Task.Yield();
+        var data = Matrix<double>(Case("subclu", "defaults"), "data");
+        var withNaN = data.Clone();
+        withNaN[3, 1] = double.NaN;
+        void Rejects(ClusteringBase<double> model, Matrix<double>? x = null)
+            => Assert.ThrowsAny<ArgumentException>(() => model.Train(x ?? data, new Vector<double>((x ?? data).Rows)));
+
+        Rejects(new CLIQUE<double>(new() { NumIntervals = 0 }));
+        Rejects(new CLIQUE<double>(new() { DensityThreshold = 1 }));
+        Rejects(new CLIQUE<double>(new() { DensityThreshold = double.NaN }));
+        Rejects(new CLIQUE<double>(new() { MinPoints = -1 }));
+        Rejects(new CLIQUE<double>(new() { MaxSubspaceDimensions = -1 }));
+        Rejects(new CLIQUE<double>(new() { DistanceMetric = new ManhattanDistance<double>() })); // it would have no effect
+        Rejects(new CLIQUE<double>(), withNaN);
+        Rejects(new SUBCLU<double>(new() { Epsilon = 0 }));
+        Rejects(new SUBCLU<double>(new() { MinPoints = 0 }));
+        Rejects(new SUBCLU<double>(new() { MinClusterSize = 0 }));
+        Rejects(new SUBCLU<double>(new() { MaxSubspaceDimensions = -1 }));
+        Rejects(new SUBCLU<double>(new() { DistanceMetric = new CosineDistance<double>() })); // it can shrink with more columns
+        Rejects(new SUBCLU<double>(), withNaN);
+    }
+
+    private static void AssertClique<T>(string name)
+    {
+        var reference = Case("clique", name);
+        var data = Matrix<T>(reference, "data");
+        var model = new CLIQUE<T>(new CLIQUEOptions<T> { NumIntervals = Integer(reference, "intervals"), MinPoints = Integer(reference, "sparse") + 1 });
+        model.Train(data, new Vector<T>(data.Rows));
+
+        // pyclustering numbers its clusters in another order.
+        var expected = Integers(reference, "labels");
+        var actual = Labels(model.Labels);
+        Assert.Equal(ByFirstAppearance(expected), ByFirstAppearance(actual));
+        Assert.Equal(actual, Labels(model.Predict(data)));
+    }
+
+    private static int[] ByFirstAppearance(int[] labels)
+    {
+        var order = labels.Where(label => label >= 0).Distinct().ToList();
+        return labels.Select(label => label < 0 ? -1 : order.IndexOf(label)).ToArray();
+    }
+
+    private static void AssertSubclu<T>(string name)
+    {
+        var reference = Case("subclu", name);
+        var data = Matrix<T>(reference, "data");
+        IDistanceMetric<T>? metric = Field(reference, "metric").Value<string>() switch
+        {
+            "manhattan" => new ManhattanDistance<T>(),
+            "chebyshev" => new ChebyshevDistance<T>(),
+            _ => null
+        };
+        var model = new SUBCLU<T>(new SUBCLUOptions<T>
+        {
+            Epsilon = Number(reference, "epsilon"), MinPoints = Integer(reference, "minPoints"),
+            MaxSubspaceDimensions = Integer(reference, "most"), DistanceMetric = metric
+        });
+        model.Train(data, new Vector<T>(data.Rows));
+        Assert.Equal(Integers(reference, "labels"), Labels(model.Labels));
+        Assert.Equal(Integers(reference, "labels"), Labels(model.Predict(data)));
+        Assert.Equal(
+            ((JArray)Field(reference, "clusters")).Select(cluster => string.Join(",", Integers(cluster, "columns")) + ":" + string.Join(",", Integers(cluster, "rows"))),
+            (model.SubspaceClusters ?? throw new InvalidOperationException("no clusters")).Select(cluster =>
+                string.Join(",", cluster.Dimensions) + ":" + string.Join(",", cluster.Points.OrderBy(row => row))));
+    }
+}

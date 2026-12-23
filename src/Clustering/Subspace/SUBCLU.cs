@@ -1,3 +1,5 @@
+using AiDotNet.Clustering.DistanceMetrics;
+using AiDotNet.Clustering.Density;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Options;
@@ -38,8 +40,12 @@ namespace AiDotNet.Clustering.Subspace;
 ///
 /// This makes SUBCLU much faster than brute-force subspace search.
 /// </para>
-/// <para><b>Privacy:</b> a saved file contains all training rows (standardized if the model does that), because the rule for new rows compares
-/// with them. Do not share the file if the data is private.</para>
+/// <para>
+/// The rows are used in their own units, so scale the columns first if they are not comparable. The metric can be
+/// Euclidean, Manhattan, Chebyshev or Minkowski: step 4 needs distances that never shrink when a column is added.
+/// </para>
+/// <para><b>Privacy:</b> a saved file contains the training rows in the dense parts of the clusters (the core points), because
+/// the rule for new rows compares with them. Do not share the file if the data is private.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -63,16 +69,14 @@ namespace AiDotNet.Clustering.Subspace;
 public partial class SUBCLU<T> : ClusteringBase<T>
 {
     private readonly SUBCLUOptions<T> _options;
-    private Vector<T>? _normMeans;
-    private Vector<T>? _normStds;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
-    private protected override bool UsesDistanceMetric => false;
     private List<SubspaceClusterInfo>? _subspaceClusterInfos;
     [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _trainingData;
+    [AiDotNet.Attributes.RequiredState] // files without it are from versions that standardized the rows
+    private Matrix<T>? _coreRows;
 
     /// <summary>The point label of each subspace cluster (indexed by ClusterId), or -1 for one that labels no point.</summary>
     private int[]? _clusterLabels;
@@ -111,140 +115,99 @@ public partial class SUBCLU<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        ValidateInputData(x);
-
-        int n = x.Rows;
-        int d = x.Columns;
+        ValidateFit(x);
+        int n = x.Rows, d = x.Columns;
         NumFeatures = d;
 
-        // Normalize features to zero-mean unit-variance for scale-invariant epsilon.
-        // Without normalization, epsilon is scale-dependent.
-        var xNorm = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
-
-        // Store normalization parameters for prediction consistency
-        _normMeans = featureMeans;
-        _normStds = featureStds;
-        x = xNorm;
-
-        // Store the normalized training data so Predict distance comparisons
-        // use the same scale as the clustered data
-        _trainingData = xNorm.Clone();
-
-        _subspaceClusterInfos = new List<SubspaceClusterInfo>();
-
-        // Find 1-D dense clusters (with their core points)
-        var oneDClusters = new Dictionary<int, List<HashSet<int>>>();
-        var oneDCorePoints = new Dictionary<int, List<HashSet<int>>>();
-
-        for (int dim = 0; dim < d; dim++)
+        // Kailing, Kriegel and Kroeger (2004): the clusters of a subspace lie in the clusters of each subspace with one column
+        // less, so a subspace is searched only if all of those have clusters, and only in the rows of the smallest of them.
+        var found = new List<SubspaceClusterInfo>();
+        int most = _options.MaxSubspaceDimensions > 0 ? Math.Min(_options.MaxSubspaceDimensions, d) : d;
+        var level = new Dictionary<string, (int[] Dimensions, int[] Rows)>();
+        var candidates = Enumerable.Range(0, d).Select(c => (Dimensions: new[] { c }, Rows: Enumerable.Range(0, n).ToArray())).ToList();
+        for (int size = 1; size <= most && candidates.Count > 0; size++)
         {
-            var within = WithinEpsilon(x, new[] { dim });
-            var clusters = RunDBSCAN1D(x, dim, within);
-            if (clusters.Count > 0)
+            level = new Dictionary<string, (int[] Dimensions, int[] Rows)>();
+            foreach (var (dimensions, rows) in candidates)
             {
-                oneDClusters[dim] = clusters;
-                oneDCorePoints[dim] = clusters.Select(cluster => IdentifyCorePoints(within, n, cluster)).ToList();
+                var clusters = Clusters(x, dimensions, rows);
+                if (clusters.Count == 0) continue;
+                foreach (var cluster in clusters)
+                {
+                    cluster.ClusterId = found.Count;
+                    found.Add(cluster);
+                }
+
+                level[Key(dimensions)] = (dimensions, clusters.SelectMany(cluster => cluster.Points).OrderBy(row => row).ToArray());
             }
+
+            candidates = Candidates(level);
         }
 
-        // Add 1-D clusters to results
-        foreach (var kvp in oneDClusters)
+        _subspaceClusterInfos = found;
+        Labels = ClusteringTensorOps.FromIntArray<T>(AssignLabels(n, found));
+        NumClusters = (_clusterLabels ?? Array.Empty<int>()).Count(label => label >= 0);
+        ComputeClusterCenters(x);
+
+        // Only clusters that label a row take new rows.
+        var cores = found.Where(cluster => _clusterLabels?[cluster.ClusterId] >= 0).SelectMany(cluster => cluster.CorePoints)
+            .Distinct().OrderBy(row => row).ToArray();
+        _coreRows = ClusteringTensorOps.SelectRows(x, cores);
+        foreach (var cluster in found)
         {
-            int dim = kvp.Key;
-            var cores = oneDCorePoints[dim];
-            for (int c = 0; c < kvp.Value.Count; c++)
-            {
-                _subspaceClusterInfos.Add(new SubspaceClusterInfo
-                {
-                    ClusterId = _subspaceClusterInfos.Count,
-                    Dimensions = new[] { dim },
-                    Points = kvp.Value[c],
-                    CorePoints = cores[c]
-                });
-            }
+            cluster.CorePoints = _clusterLabels?[cluster.ClusterId] >= 0
+                ? cluster.CorePoints.Select(row => Array.BinarySearch(cores, row)).ToArray()
+                : Array.Empty<int>();
         }
 
-        // Generate candidates for higher dimensions
-        int maxDim = _options.MaxSubspaceDimensions > 0
-            ? Math.Min(_options.MaxSubspaceDimensions, d)
-            : d;
+        IsTrained = true;
+    }
 
-        var currentDimClusters = oneDClusters.ToDictionary(
-            kvp => new HashSet<int> { kvp.Key },
-            kvp => kvp.Value,
-            HashSet<int>.CreateSetComparer()
-        );
+    private static string Key(IEnumerable<int> dimensions) => string.Join(",", dimensions);
 
-        for (int k = 2; k <= maxDim && currentDimClusters.Count > 0; k++)
+    // Joins the subspaces that differ only in their last column and keeps those whose parts all have clusters.
+    private static List<(int[] Dimensions, int[] Rows)> Candidates(Dictionary<string, (int[] Dimensions, int[] Rows)> level)
+    {
+        var candidates = new List<(int[] Dimensions, int[] Rows)>();
+        foreach (var group in level.Values.Select(subspace => subspace.Dimensions).GroupBy(dimensions => Key(dimensions.Take(dimensions.Length - 1))))
         {
-            var nextDimClusters = new Dictionary<HashSet<int>, List<HashSet<int>>>(HashSet<int>.CreateSetComparer());
-
-            // Generate candidates by combining k-1 dimensional subspaces
-            var subspaces = currentDimClusters.Keys.ToList();
-
-            for (int i = 0; i < subspaces.Count; i++)
+            var members = group.ToArray();
+            for (int i = 0; i < members.Length; i++)
             {
-                for (int j = i + 1; j < subspaces.Count; j++)
+                for (int j = i + 1; j < members.Length; j++)
                 {
-                    var merged = new HashSet<int>(subspaces[i]);
-                    merged.UnionWith(subspaces[j]);
-
-                    if (merged.Count == k)
+                    var joined = members[i].Concat(new[] { members[j][members[j].Length - 1] }).OrderBy(column => column).ToArray();
+                    var parts = joined.Select(left => Key(joined.Where(column => column != left))).ToArray();
+                    if (parts.All(level.ContainsKey))
                     {
-                        // Check if all (k-1) subsets have clusters (Apriori pruning)
-                        bool allSubsetsHaveClusters = true;
-                        var dimList = merged.ToList();
-
-                        for (int skip = 0; skip < k && allSubsetsHaveClusters; skip++)
-                        {
-                            var subset = new HashSet<int>(dimList.Where((_, idx) => idx != skip));
-                            if (!currentDimClusters.ContainsKey(subset))
-                            {
-                                allSubsetsHaveClusters = false;
-                            }
-                        }
-
-                        if (allSubsetsHaveClusters && !nextDimClusters.ContainsKey(merged))
-                        {
-                            // Run DBSCAN on this subspace
-                            var dimsArray = merged.OrderBy(dd => dd).ToArray();
-                            var within = WithinEpsilon(x, dimsArray);
-                            var clusters = RunDBSCAN(within, n);
-                            if (clusters.Count > 0)
-                            {
-                                nextDimClusters[merged] = clusters;
-
-                                // Add to results
-                                foreach (var cluster in clusters)
-                                {
-                                    _subspaceClusterInfos.Add(new SubspaceClusterInfo
-                                    {
-                                        ClusterId = _subspaceClusterInfos.Count,
-                                        Dimensions = dimsArray,
-                                        Points = cluster,
-                                        CorePoints = IdentifyCorePoints(within, n, cluster)
-                                    });
-                                }
-                            }
-                        }
+                        candidates.Add((joined, parts.Select(part => level[part].Rows).OrderBy(rows => rows.Length).First()));
                     }
                 }
             }
-
-            currentDimClusters = nextDimClusters;
         }
 
-        // Assign labels based on highest-dimensional cluster membership
-        var labelIds = AssignLabels(n, _subspaceClusterInfos);
-        Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
+        return candidates;
+    }
 
-        // Count unique clusters
-        NumClusters = labelIds.Where(label => label >= 0).Distinct().Count();
-
-        // Compute cluster centers
-        ComputeClusterCenters(x);
-
-        IsTrained = true;
+    // DBSCAN on some columns of some rows.
+    private List<SubspaceClusterInfo> Clusters(Matrix<T> x, int[] dimensions, int[] rows)
+    {
+        var part = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(x, rows)), dimensions).ToMatrix();
+        var model = new DBSCAN<T>(new DBSCANOptions<T>
+        {
+            Epsilon = _options.Epsilon, MinPoints = _options.MinPoints, DistanceMetric = _options.DistanceMetric
+        });
+        model.Train(part, new Vector<T>(part.Rows));
+        var labels = ClusteringTensorOps.ToIntArray(model.Labels ?? throw new InvalidOperationException("DBSCAN returned no labels."));
+        var core = new HashSet<int>(model.GetCoreSampleIndices());
+        return Enumerable.Range(0, rows.Length).Where(i => labels[i] >= 0).GroupBy(i => labels[i]).OrderBy(cluster => cluster.Key)
+            .Where(cluster => cluster.Count() >= _options.MinClusterSize)
+            .Select(cluster => new SubspaceClusterInfo
+            {
+                Dimensions = dimensions,
+                Points = new HashSet<int>(cluster.Select(i => rows[i])),
+                CorePoints = cluster.Where(core.Contains).Select(i => rows[i]).ToArray()
+            }).ToList();
     }
 
     /// <inheritdoc />
@@ -253,226 +216,46 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         x = SelectedColumns(x);
         ValidateIsTrained();
         ValidatePredictInput(x);
-
-        // Normalize prediction input using the same parameters as training. Every input is standardized,
-        // including the very matrix passed to Train: the clusters live in z-score space, so skipping the
-        // transform for the training matrix compared raw values with standardized core points (issue #2971).
-        if (_normMeans is not null && _normStds is not null)
+        if (_subspaceClusterInfos is null || _coreRows is null || _clusterLabels is null)
         {
-            x = ClusteringTensorOps.Standardize(x, _normMeans, _normStds);
+            throw new InvalidOperationException("The model has no clusters. Train it first.");
         }
 
-        if (_subspaceClusterInfos is null || _subspaceClusterInfos.Count == 0 || _trainingData is null)
+        // As in training: the first cluster of the largest subspace that reaches the row, with a core point within epsilon.
+        var labels = Enumerable.Repeat(-1, x.Rows).ToArray();
+        var rows = HostDoubles.Of(x);
+        var cores = HostDoubles.Of(_coreRows);
+        int d = x.Columns;
+        foreach (var cluster in _subspaceClusterInfos.Where(c => _clusterLabels[c.ClusterId] >= 0).OrderByDescending(c => c.Dimensions.Length))
         {
-            return Engine.Fill(x.Rows, NumOps.FromDouble(-1));
-        }
-
-        return AssignLabelsForNewData(x);
-    }
-
-    private HashSet<int> IdentifyCorePoints(bool[] within, int n, HashSet<int> clusterPoints)
-    {
-        var corePoints = new HashSet<int>();
-
-        foreach (int pointIdx in clusterPoints)
-        {
-            int neighborCount = 0;
-            foreach (int otherIdx in clusterPoints)
+            int size = cluster.Dimensions.Length;
+            var distance = RowDistances.Between(_options.DistanceMetric, size);
+            var points = cluster.CorePoints.SelectMany(core => cluster.Dimensions.Select(c => cores[core * d + c])).ToArray();
+            Parallel.For(0, labels.Length, row =>
             {
-                if (within[pointIdx * n + otherIdx])
+                if (labels[row] >= 0) return;
+                var values = cluster.Dimensions.Select(c => rows[row * d + c]).ToArray();
+                for (int core = 0; core < cluster.CorePoints.Length; core++)
                 {
-                    neighborCount++;
+                    if (!(distance(values, 0, points, core * size) <= _options.Epsilon)) continue;
+                    labels[row] = _clusterLabels[cluster.ClusterId];
+                    return;
                 }
-            }
-
-            if (neighborCount >= _options.MinPoints)
-            {
-                corePoints.Add(pointIdx);
-            }
+            });
         }
 
-        return corePoints;
+        return ClusteringTensorOps.FromIntArray<T>(labels);
     }
 
-    /// <summary>
-    /// Row-major [n * n] flags: true when the Euclidean distance between two points, measured over the given
-    /// dimensions only, is at most epsilon.
-    /// </summary>
-    private bool[] WithinEpsilon(Matrix<T> x, int[] dims)
-    {
-        var subspace = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), dims).ToMatrix();
-        var distances = ClusteringTensorOps.Distances(subspace, subspace);
-        return ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.Flatten(distances), NumOps.FromDouble(_options.Epsilon));
-    }
-
-    private List<HashSet<int>> RunDBSCAN1D(Matrix<T> x, int dim, bool[] within)
-    {
-        int n = x.Rows;
-
-        // Visit points in order of value
-        // Ascending by value, ties by index: the engine argsort is not stable, and the visit order decides which
-        // cluster a border point joins
-        var ranks = ClusteringTensorOps.DenseRanks(x.GetColumn(dim));
-        var order = Enumerable.Range(0, n).OrderBy(i => ranks[i]).ThenBy(i => i).ToArray();
-
-        var visited = new bool[n];
-        var clusters = new List<HashSet<int>>();
-
-        foreach (int idx in order)
-        {
-            if (visited[idx]) continue;
-
-            // Find neighbors within epsilon
-            var neighbors = GetNeighbors(within, n, idx);
-
-            if (neighbors.Count >= _options.MinPoints)
-            {
-                // Expand cluster
-                var cluster = new HashSet<int>();
-                var queue = new Queue<int>(neighbors);
-
-                foreach (int n2 in neighbors)
-                {
-                    visited[n2] = true;
-                    cluster.Add(n2);
-                }
-
-                while (queue.Count > 0)
-                {
-                    int current = queue.Dequeue();
-                    var currentNeighbors = GetNeighbors(within, n, current);
-
-                    if (currentNeighbors.Count >= _options.MinPoints)
-                    {
-                        foreach (int neighbor in currentNeighbors)
-                        {
-                            if (!visited[neighbor])
-                            {
-                                visited[neighbor] = true;
-                                cluster.Add(neighbor);
-                                queue.Enqueue(neighbor);
-                            }
-                            else if (!cluster.Contains(neighbor))
-                            {
-                                cluster.Add(neighbor);
-                            }
-                        }
-                    }
-                }
-
-                if (cluster.Count >= _options.MinClusterSize)
-                {
-                    clusters.Add(cluster);
-                }
-            }
-        }
-
-        return clusters;
-    }
-
-    private List<HashSet<int>> RunDBSCAN(bool[] within, int n)
-    {
-        var visited = new bool[n];
-        var clusters = new List<HashSet<int>>();
-
-        for (int i = 0; i < n; i++)
-        {
-            if (visited[i]) continue;
-
-            var neighbors = GetNeighbors(within, n, i);
-
-            if (neighbors.Count >= _options.MinPoints)
-            {
-                var cluster = new HashSet<int>();
-                var queue = new Queue<int>(neighbors);
-
-                visited[i] = true;
-                cluster.Add(i);
-                foreach (int nb in neighbors)
-                {
-                    if (!visited[nb])
-                    {
-                        visited[nb] = true;
-                        cluster.Add(nb);
-                    }
-                }
-
-                while (queue.Count > 0)
-                {
-                    int current = queue.Dequeue();
-                    var currentNeighbors = GetNeighbors(within, n, current);
-
-                    if (currentNeighbors.Count >= _options.MinPoints)
-                    {
-                        foreach (int nb in currentNeighbors)
-                        {
-                            if (!visited[nb])
-                            {
-                                visited[nb] = true;
-                                cluster.Add(nb);
-                                queue.Enqueue(nb);
-                            }
-                            else if (!cluster.Contains(nb))
-                            {
-                                cluster.Add(nb);
-                            }
-                        }
-                    }
-                }
-
-                if (cluster.Count >= _options.MinClusterSize)
-                {
-                    clusters.Add(cluster);
-                }
-            }
-        }
-
-        return clusters;
-    }
-
-    private static List<int> GetNeighbors(bool[] within, int n, int pointIdx)
-    {
-        var neighbors = new List<int>();
-        int offset = pointIdx * n;
-
-        for (int i = 0; i < n; i++)
-        {
-            if (within[offset + i])
-            {
-                neighbors.Add(i);
-            }
-        }
-
-        return neighbors;
-    }
-
+    // Each row gets its first cluster in the largest subspace that has one for it.
     private int[] AssignLabels(int n, List<SubspaceClusterInfo> clusters)
     {
-        var labels = new int[n];
-
-        for (int i = 0; i < n; i++)
+        var owner = Enumerable.Repeat(-1, n).ToArray();
+        foreach (var cluster in clusters.OrderByDescending(cluster => cluster.Dimensions.Length))
         {
-            labels[i] = -1;
-        }
-
-        if (clusters.Count == 0)
-        {
-            _clusterLabels = Array.Empty<int>();
-            return labels;
-        }
-
-        // Sort clusters by dimensionality (prefer higher dimensional)
-        var sortedClusters = clusters.OrderByDescending(c => c.Dimensions.Length).ToList();
-
-        for (int i = 0; i < n; i++)
-        {
-            foreach (var cluster in sortedClusters)
+            foreach (int row in cluster.Points)
             {
-                if (cluster.Points.Contains(i))
-                {
-                    labels[i] = cluster.ClusterId;
-                    break;
-                }
+                if (owner[row] < 0) owner[row] = cluster.ClusterId;
             }
         }
 
@@ -480,67 +263,14 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         // including those that label no point
         _clusterLabels = Enumerable.Repeat(-1, clusters.Count).ToArray();
         int next = 0;
-        for (int i = 0; i < n; i++)
+        for (int row = 0; row < n; row++)
         {
-            if (labels[i] < 0) continue;
-            if (_clusterLabels[labels[i]] < 0) _clusterLabels[labels[i]] = next++;
-            labels[i] = _clusterLabels[labels[i]];
+            if (owner[row] < 0) continue;
+            if (_clusterLabels[owner[row]] < 0) _clusterLabels[owner[row]] = next++;
+            owner[row] = _clusterLabels[owner[row]];
         }
 
-        return labels;
-    }
-
-    private Vector<T> AssignLabelsForNewData(Matrix<T> x)
-    {
-        int n = x.Rows;
-        var trainingData = _trainingData ?? throw new InvalidOperationException("_trainingData is null where it is required.");
-
-        // Initialize all as noise
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            labels[i] = -1;
-        }
-
-        // Sort clusters by dimensionality (prefer higher dimensional matches)
-        var clusterInfos = _subspaceClusterInfos ?? throw new InvalidOperationException("_subspaceClusterInfos has not been initialized.");
-        var sortedClusters = clusterInfos
-            .OrderByDescending(c => c.Dimensions.Length)
-            .ToList();
-
-        // A new point is assigned to the first (highest-dimensional) cluster with a core point
-        // within epsilon in that cluster's subspace
-        foreach (var cluster in sortedClusters)
-        {
-            int label = _clusterLabels is not null && cluster.ClusterId < _clusterLabels.Length
-                ? _clusterLabels[cluster.ClusterId]
-                : -1;
-            if (cluster.CorePoints.Count == 0 || label < 0)
-            {
-                continue;
-            }
-
-            var reachable = ReachableFromCorePoints(x, trainingData, cluster);
-            for (int i = 0; i < n; i++)
-            {
-                if (labels[i] < 0 && reachable[i])
-                {
-                    labels[i] = label;
-                }
-            }
-        }
-
-        return ClusteringTensorOps.FromIntArray<T>(labels);
-    }
-
-    /// <summary>For each row of x, whether some core point of the cluster lies within epsilon in its subspace.</summary>
-    private bool[] ReachableFromCorePoints(Matrix<T> x, Matrix<T> trainingData, SubspaceClusterInfo cluster)
-    {
-        var points = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(x), cluster.Dimensions).ToMatrix();
-        var cores = ClusteringTensorOps.SelectColumns(
-            Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(trainingData, cluster.CorePoints.ToArray())), cluster.Dimensions).ToMatrix();
-        var nearest = ClusteringTensorOps.MinRows(ClusteringTensorOps.Distances(points, cores));
-        return ClusteringTensorOps.LessOrEqualFlags(nearest, NumOps.FromDouble(_options.Epsilon));
+        return owner;
     }
 
     private void ComputeClusterCenters(Matrix<T> x)
@@ -556,11 +286,22 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             x, Labels ?? throw new InvalidOperationException("Labels has not been initialized."), NumClusters, out _);
     }
 
-    private void ValidateInputData(Matrix<T> x)
+    private void ValidateFit(Matrix<T> x)
     {
-        if (x.Rows == 0 || x.Columns == 0)
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Input data cannot be empty.");
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
+        if (!(_options.Epsilon > 0)) throw new ArgumentException($"Epsilon must be above 0, not {_options.Epsilon}.");
+        if (_options.MinPoints < 1) throw new ArgumentException($"MinPoints must be at least 1, not {_options.MinPoints}.");
+        if (_options.MinClusterSize < 1) throw new ArgumentException($"MinClusterSize must be at least 1, not {_options.MinClusterSize}.");
+        if (_options.MaxSubspaceDimensions < 0)
         {
-            throw new ArgumentException("Input data cannot be empty.");
+            throw new ArgumentException($"MaxSubspaceDimensions must be 0 (no limit) or more, not {_options.MaxSubspaceDimensions}.");
+        }
+
+        if (_options.DistanceMetric is not (null or EuclideanDistance<T> or ManhattanDistance<T> or ChebyshevDistance<T> or MinkowskiDistance<T>))
+        {
+            throw new ArgumentException(
+                $"SUBCLU cannot use {_options.DistanceMetric.Name}: it needs distances that never shrink when a column is added.");
         }
     }
 
@@ -580,6 +321,6 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         public int ClusterId { get; set; }
         public int[] Dimensions { get; set; } = Array.Empty<int>();
         public HashSet<int> Points { get; set; } = new HashSet<int>();
-        public HashSet<int> CorePoints { get; set; } = new HashSet<int>();
+        public int[] CorePoints { get; set; } = Array.Empty<int>(); // rows of _coreRows after the fit
     }
 }

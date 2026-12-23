@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 namespace AiDotNet.Clustering.Options;
 
 /// <summary>
@@ -36,7 +37,7 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// Gets or sets the density threshold as a fraction of total points.
     /// </summary>
     /// <value>
-    /// Minimum fraction of points for a cell to be considered dense.
+    /// A cell is dense if more than this fraction of the points is in it.
     /// Default is 0.1 (10% of points).
     /// </value>
     /// <remarks>
@@ -75,18 +76,6 @@ public class CLIQUEOptions<T> : ClusteringOptions<T>
     /// - 0 means no limit (but exponentially slower with more features)
     /// </para>
     /// </remarks>
+    [PaperDefault(0, Source = "Agrawal et al. 1998: units grow until none is dense")]
     public int MaxSubspaceDimensions { get; set; } = 0;
-
-    /// <summary>
-    /// Gets or sets whether to prune using the Apriori principle.
-    /// </summary>
-    /// <value>When true, uses Apriori pruning for efficiency. Default is true.</value>
-    /// <remarks>
-    /// <para>
-    /// The Apriori principle: If a cell is not dense in k dimensions,
-    /// it cannot be dense in any (k+1) dimension superset.
-    /// This dramatically speeds up the algorithm.
-    /// </para>
-    /// </remarks>
-    public bool UseAprioriPruning { get; set; } = true;
 }
