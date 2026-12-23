@@ -294,6 +294,23 @@ public class ModelLoaderTests
         Assert.Contains("AIMF", ex.Message);
     }
 
+    [Theory]
+    [InlineData("ClaudeVision`1", "AnthropicChatClient")]
+    [InlineData("AiDotNet.VisionLanguage.Proprietary.GeminiVision`1[[System.Double]]", "GeminiChatClient")]
+    [InlineData("GrokVision", "OpenAIChatClient")]
+    public void ARemovedModel_IsNamedWithItsReplacement(string savedName, string replacement)
+    {
+        string? advice = RemovedModels.Advice(savedName);
+
+        Assert.Contains(replacement, advice);
+        Assert.Contains("trained again", advice);
+    }
+
+    [Theory]
+    [InlineData("StubModelSerializer")]
+    [InlineData("MyClaudeVision`1")]
+    public void AnotherUnknownModel_KeepsTheRegistrationAdvice(string savedName) => Assert.Null(RemovedModels.Advice(savedName));
+
     [Fact(Timeout = 60000)]
     public async Task LoadFromBytes_StubModel_RoundTrip()
     {

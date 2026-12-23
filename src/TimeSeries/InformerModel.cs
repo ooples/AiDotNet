@@ -90,7 +90,7 @@ public partial class InformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossFun
     private readonly List<LayerBase<T>> _layers = new();
     private readonly InformerNetwork<T> _network;
     private readonly Random _random;
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // The reference's StandardScaler, fitted on the training series (mean and population standard deviation).
