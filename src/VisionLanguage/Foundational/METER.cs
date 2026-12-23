@@ -1,7 +1,6 @@
 using AiDotNet.LearningRateSchedulers;
-using AiDotNet.Enums;
-using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
+using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -12,6 +11,7 @@ using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tokenization;
 using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.VisionLanguage.Encoders;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Foundational;
@@ -26,17 +26,34 @@ namespace AiDotNet.VisionLanguage.Foundational;
 /// It uses a CLIP ViT vision encoder and RoBERTa text encoder connected by co-attention transformer
 /// fusion layers, providing an optimized combination of architecture choices for VLP.
 /// </para>
+/// <para>The network follows the authors' code (zdou0830/METER, <c>meter_module.py</c> and <c>bert_model.py</c>):</para>
+/// <list type="bullet">
+/// <item>The image encoder is CLIP's ViT with 16-pixel patches: a bias-free patch convolution, a class token, positions
+/// learned for an <c>ImageSize / 16</c> grid (resized bicubically for other inputs), <c>ln_pre</c>, pre-norm blocks with
+/// QuickGELU, and <c>ln_post</c> on every token. METER takes the tokens, not CLIP's projection.</item>
+/// <item>The text encoder is a BERT-style encoder: word embeddings for <c>VocabSize</c> tokens, positions for
+/// <c>MaxSequenceLength</c> tokens, a LayerNorm, then post-norm blocks with exact GELU.</item>
+/// <item>Linear maps take each stream to the fusion width, where a token-type embedding marks text (0) and image
+/// (1).</item>
+/// <item>With <see cref="FusionType.CoAttention"/> (the paper's default), each of the <c>NumFusionLayers</c> layers has
+/// a <c>BertCrossLayer</c> per stream: self-attention, attention to the other stream's input to the layer, and a
+/// feed-forward block, each with Add and LayerNorm. With <see cref="FusionType.SingleStream"/> (the paper's merged
+/// attention, Sec. 3.3) the two streams are concatenated and run through <c>NumFusionLayers</c> post-norm blocks.</item>
+/// <item>A pooler (Linear and tanh on the first token) per stream; the output is the text and image pooled features
+/// concatenated, <c>[2 * FusionDim]</c>.</item>
+/// </list>
+/// <para>Predict runs an image with an empty caption. Dropout is applied after the embeddings and each output
+/// projection, as in BERT; BERT's dropout on the attention probabilities is not applied.</para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "An Empirical Study of Training End-to-End Vision-and-Language Transformers" (Dou et al., CVPR 2022)</item></list></para>
-/// <para><b>For Beginners:</b> METER is a vision-language model. Default values follow the original paper settings.</para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputType: InputType.TwoDimensional,
-///     taskType: NeuralNetworkTaskType.ImageClassification,
-///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
-/// var trainModel = new METER&lt;double&gt;(architecture, new METEROptions());
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
+///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 1536);
+/// var model = new METER&lt;float&gt;(architecture, new METEROptions());
+/// var fused = model.FuseImageText(image, "two dogs on a beach");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -52,23 +69,173 @@ namespace AiDotNet.VisionLanguage.Foundational;
     Year = 2022,
     Authors = "Dou et al."
 )]
-[PaperOptimizer(OptimizerKind.AdamW, WarmupFraction = 0.1, MinLearningRate = 0,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-5, WeightDecay = 0.01, ReferenceBatchSize = 4096,
+                WarmupFraction = 0.1, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.LinearWarmup,
                 PostWarmupDecay = LinearWarmupScheduler.DecayMode.Linear,
-                Source = "Dou et al. 2022, Sec. 4: AdamW over 100k steps, with a warm-up ratio of 10 "
-                        + "percent and the learning rate decayed linearly to 0 afterwards. No single "
-                        + "rate is declared because the paper sets different rates for the transformer "
-                        + "and the vision encoder.")]
+                Source = "Dou et al. 2022, Sec. 4 and the authors' config.py (task_mlm_itm_clip_bert): AdamW at 1e-5 with "
+                        + "weight decay 0.01, batch 4096, 100k steps, a warm-up over the first 10 percent and a linear "
+                        + "decay to 0. The paper's 5x rate for the cross-modal layers and the heads (lr_mult_cross_modal, "
+                        + "lr_mult_head) is not applied: the model trains with one rate.")]
 public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusionModel<T>
 {
+    /// <summary>The patch side of CLIP ViT-B/16, METER's best image encoder (Table 2).</summary>
+    private const int PatchSize = 16;
+
     private readonly METEROptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
+    private Network? _network;
 
-    private readonly List<ILayer<T>> _textCoAttnLayers = new List<ILayer<T>>();
+    /// <summary>A BERT attention block (<c>BertAttention</c>): attention, output projection, Add and LayerNorm.</summary>
+    internal sealed class Attention
+    {
+        internal Attention(OpenVocabLayerFactory<T> f, int width)
+        {
+            Query = f.Linear(width, width);
+            Key = f.Linear(width, width);
+            Value = f.Linear(width, width);
+            Output = f.Linear(width, width);
+            Norm = f.LayerNorm(width, 1e-12);
+        }
+
+        internal DenseLayer<T> Query { get; }
+        internal DenseLayer<T> Key { get; }
+        internal DenseLayer<T> Value { get; }
+        internal DenseLayer<T> Output { get; }
+        internal LayerNormalizationLayer<T> Norm { get; }
+
+        /// <summary><c>LayerNorm(x + dropout(W_o attention(W_q x, W_k c, W_v c)))</c>.</summary>
+        internal Tensor<T> Run(Tensor<T> x, Tensor<T> context, int heads, LayerBase<T> dropout)
+        {
+            var attended = OpenVocabOps.Attention(OpenVocabOps.Rows(Query, x), OpenVocabOps.Rows(Key, context),
+                OpenVocabOps.Rows(Value, context), heads);
+            var projected = dropout.Forward(OpenVocabOps.Rows(Output, attended));
+            return OpenVocabOps.Rows(Norm, AiDotNetEngine.Current.TensorAdd(x, projected));
+        }
+    }
+
+    /// <summary>A BERT feed-forward block (<c>BertIntermediate</c> and <c>BertOutput</c>).</summary>
+    internal sealed class FeedForward
+    {
+        internal FeedForward(OpenVocabLayerFactory<T> f, int width)
+        {
+            Intermediate = f.Linear(width, 4 * width);
+            Output = f.Linear(4 * width, width);
+            Norm = f.LayerNorm(width, 1e-12);
+        }
+
+        internal DenseLayer<T> Intermediate { get; }
+        internal DenseLayer<T> Output { get; }
+        internal LayerNormalizationLayer<T> Norm { get; }
+
+        /// <summary><c>LayerNorm(x + dropout(W_2 gelu(W_1 x)))</c>.</summary>
+        internal Tensor<T> Run(Tensor<T> x, LayerBase<T> dropout)
+        {
+            var hidden = OpenVocabOps.Gelu(OpenVocabOps.Rows(Intermediate, x));
+            var projected = dropout.Forward(OpenVocabOps.Rows(Output, hidden));
+            return OpenVocabOps.Rows(Norm, AiDotNetEngine.Current.TensorAdd(x, projected));
+        }
+    }
+
+    /// <summary>A post-norm encoder block: self-attention, then the feed-forward block.</summary>
+    internal sealed class EncoderBlock
+    {
+        internal EncoderBlock(OpenVocabLayerFactory<T> f, int width)
+        {
+            SelfAttention = new Attention(f, width);
+            FeedForward = new FeedForward(f, width);
+        }
+
+        internal Attention SelfAttention { get; }
+        internal FeedForward FeedForward { get; }
+
+        internal Tensor<T> Run(Tensor<T> x, int heads, LayerBase<T> dropout)
+            => FeedForward.Run(SelfAttention.Run(x, x, heads, dropout), dropout);
+    }
+
+    /// <summary>METER's <c>BertCrossLayer</c>: self-attention, attention to the other stream, the feed-forward block.</summary>
+    internal sealed class CrossBlock
+    {
+        internal CrossBlock(OpenVocabLayerFactory<T> f, int width)
+        {
+            SelfAttention = new Attention(f, width);
+            CrossAttention = new Attention(f, width);
+            FeedForward = new FeedForward(f, width);
+        }
+
+        internal Attention SelfAttention { get; }
+        internal Attention CrossAttention { get; }
+        internal FeedForward FeedForward { get; }
+
+        internal Tensor<T> Run(Tensor<T> x, Tensor<T> other, int heads, LayerBase<T> dropout)
+        {
+            var attended = SelfAttention.Run(x, x, heads, dropout);
+            return FeedForward.Run(CrossAttention.Run(attended, other, heads, dropout), dropout);
+        }
+    }
+
+    /// <summary>Every part of the native network, in the order its layers are registered.</summary>
+    internal sealed class Network
+    {
+        internal Network(IEngine engine, List<LayerBase<T>> layers, METEROptions o, Random random)
+        {
+            var f = new OpenVocabLayerFactory<T>(engine, layers, random);
+            var visionLayers = new List<LayerBase<T>>();
+            Vision = new ClipVisionTransformer<T>(new OpenVocabLayerFactory<T>(engine, visionLayers, random),
+                new ClipVisionTransformerConfiguration
+                {
+                    PatchSize = PatchSize, Width = o.VisionDim, Layers = o.NumVisionLayers, Heads = o.NumHeads, OutputDim = 1,
+                    PositionGrid = o.ImageSize / PatchSize,
+                });
+            // METER reads CLIP's tokens after ln_post; CLIP's projection to the joint space is not part of it.
+            foreach (var layer in visionLayers)
+                if (!ReferenceEquals(layer, Vision.Projection)) layers.Add(layer);
+
+            WordEmbeddings = f.Add(new EmbeddingLayer<T>(o.VocabSize, o.TextDim));
+            TextPositions = f.Table(o.MaxSequenceLength * o.TextDim, f.Normal(0.02));
+            TextEmbeddingNorm = f.LayerNorm(o.TextDim, 1e-12);
+            for (int i = 0; i < o.NumTextLayers; i++) TextBlocks.Add(new EncoderBlock(f, o.TextDim));
+
+            TextTransform = f.Linear(o.TextDim, o.FusionDim);
+            ImageTransform = f.Linear(o.VisionDim, o.FusionDim);
+            TokenTypes = f.Table(2 * o.FusionDim, f.Normal(0.02));
+            for (int i = 0; i < o.NumFusionLayers; i++)
+            {
+                if (o.FusionType == FusionType.CoAttention)
+                {
+                    TextFusion.Add(new CrossBlock(f, o.FusionDim));
+                    ImageFusion.Add(new CrossBlock(f, o.FusionDim));
+                }
+                else
+                {
+                    MergedFusion.Add(new EncoderBlock(f, o.FusionDim));
+                }
+            }
+
+            TextPooler = f.Linear(o.FusionDim, o.FusionDim);
+            ImagePooler = f.Linear(o.FusionDim, o.FusionDim);
+            Dropout = f.Add(new DropoutLayer<T>(o.DropoutRate));
+        }
+
+        internal ClipVisionTransformer<T> Vision { get; }
+        internal EmbeddingLayer<T> WordEmbeddings { get; }
+        internal BiasFreeLinearLayer<T> TextPositions { get; }
+        internal LayerNormalizationLayer<T> TextEmbeddingNorm { get; }
+        internal List<EncoderBlock> TextBlocks { get; } = new();
+        internal DenseLayer<T> TextTransform { get; }
+        internal DenseLayer<T> ImageTransform { get; }
+        internal BiasFreeLinearLayer<T> TokenTypes { get; }
+        internal List<CrossBlock> TextFusion { get; } = new();
+        internal List<CrossBlock> ImageFusion { get; } = new();
+        internal List<EncoderBlock> MergedFusion { get; } = new();
+        internal DenseLayer<T> TextPooler { get; }
+        internal DenseLayer<T> ImagePooler { get; }
+        internal DropoutLayer<T> Dropout { get; }
+    }
 
     public METER(
         NeuralNetworkArchitecture<T> architecture,
@@ -79,7 +246,6 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
     {
         _options = options ?? new METEROptions();
         Options = _options;
-        SyncImageSizeWithArchitecture();
         _useNativeMode = false;
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
@@ -103,11 +269,13 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
     {
         _options = options ?? new METEROptions();
         Options = _options;
-        SyncImageSizeWithArchitecture();
+        Validate(_options);
         _useNativeMode = true;
+        // The rate and decay set in the options win over the paper's; an optimizer passed in wins over both.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
+            ?? throw new InvalidOperationException("METER declares its paper recipe.");
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.FusionDim;
@@ -115,12 +283,21 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
         InitializeLayers();
     }
 
-    private void SyncImageSizeWithArchitecture()
+    private static void Validate(METEROptions o)
     {
-        int h = Architecture.InputHeight;
-        int w = Architecture.InputWidth;
-        if (h > 0 && w > 0 && h == w)
-            _options.ImageSize = h;
+        if (o.ImageSize < PatchSize || o.ImageSize % PatchSize != 0)
+            throw new ArgumentException($"ImageSize ({o.ImageSize}) must be a positive multiple of the {PatchSize}-pixel patch.", nameof(o.ImageSize));
+        if (o.NumHeads <= 0 || o.VisionDim <= 0 || o.TextDim <= 0 || o.FusionDim <= 0
+            || o.VisionDim % o.NumHeads != 0 || o.TextDim % o.NumHeads != 0 || o.FusionDim % o.NumHeads != 0)
+            throw new ArgumentException("VisionDim, TextDim and FusionDim must be positive multiples of NumHeads.", nameof(o.NumHeads));
+        if (o.NumVisionLayers < 1 || o.NumTextLayers < 0 || o.NumFusionLayers < 0)
+            throw new ArgumentException("METER needs at least one image block and no negative layer counts.", nameof(o.NumVisionLayers));
+        if (o.VocabSize < 1 || o.MaxSequenceLength < 1)
+            throw new ArgumentException("VocabSize and MaxSequenceLength must be positive.", nameof(o.VocabSize));
+        if (o.FusionType is not (FusionType.CoAttention or FusionType.SingleStream))
+            throw new ArgumentException(
+                $"METER fuses by co-attention or by merged attention (SingleStream); {o.FusionType} is not one of its designs.",
+                nameof(o.FusionType));
     }
 
     /// <inheritdoc />
@@ -129,203 +306,215 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
     int IVisualEncoder<T>.ImageChannels => 3;
     /// <inheritdoc />
     public int FusionEmbeddingDim => _options.FusionDim;
-    /// <inheritdoc />
+    /// <summary>The most text tokens the model reads.</summary>
     public int MaxSequenceLength => _options.MaxSequenceLength;
 
-    /// <inheritdoc />
+    internal Network Parts => _network ?? throw new InvalidOperationException("METER has no native network in ONNX mode.");
+
+    /// <summary>The image's class token after the image encoder and the map to the fusion width, L2-normalized.</summary>
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
         var p = PreprocessImage(image);
         if (IsOnnxMode && OnnxModel is not null)
             return L2Normalize(OnnxModel.Run(p));
-        var c = p;
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return L2Normalize(c);
+        bool batched = p.Rank == 4;
+        var x = batched ? p : WithBatch(p);
+        var tokens = ImageTokens(x);
+        int b = tokens.Shape[0], width = tokens.Shape[2];
+        var cls = Engine.Reshape(Engine.TensorSlice(tokens, new[] { 0, 0, 0 }, new[] { b, 1, width }), new[] { b, width });
+        var embedding = L2Normalize(batched ? cls : Engine.Reshape(cls, new[] { width }));
+        return embedding;
     }
 
-    /// <inheritdoc />
+    /// <summary>The pooled text and image features after fusion, concatenated: <c>[2 * FusionDim]</c>.</summary>
     public Tensor<T> FuseImageText(Tensor<T> image, string text)
     {
         ThrowIfDisposed();
         var p = PreprocessImage(image);
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
-
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Run the text stream first, then dispatch each co-attention block
-        // with both modalities so vision→text and text→vision actually
-        // attend to each other. The previous implementation walked
-        // _textCoAttnLayers single-input only, which routed every
-        // CrossAttentionLayer through its self-attention fallback
-        // (Forward(input) = ForwardCrossAttention(input, input)) — the
-        // co-attention encoder degenerated into text self-attention and
-        // visionOut was concatenated to the result without ever entering
-        // the fusion stack. Layer order inside _textCoAttnLayers matches
-        // CreateDefaultDualStreamFusionLayers in LayerHelper:
-        //   * 0..textProjEnd-1   : text pre-norm (1) + optional projection (1)
-        //   * textProjEnd..textEnd-1 : N_text × blockSize text self-attn blocks
-        //   * textEnd..end       : N_fusion × coAttnBlockSize co-attention blocks
-        // where blockSize = 5 (or 6 with dropout) and coAttnBlockSize = 7
-        // (or 8 with dropout).
-        var textState = TokenizeText(text);
-        int blockSize = _options.DropoutRate > 0 ? 6 : 5;
-        int coAttnBlockSize = _options.DropoutRate > 0 ? 8 : 7;
-        int textProjEnd = 1 + (_options.TextDim != _options.FusionDim ? 1 : 0);
-        int textEnd = textProjEnd + _options.NumTextLayers * blockSize;
-
-        // Text encoder (pre-norm + projection + N self-attn blocks).
-        for (int i = 0; i < textEnd; i++)
-            textState = _textCoAttnLayers[i].Forward(textState);
-
-        // Co-attention fusion blocks: bidirectional cross-attention between
-        // the two modality streams. Each block layout matches the factory:
-        //   [0] CrossAttention (vision → text): query=visionOut, context=textState
-        //   [1] LayerNorm                       on visionOut
-        //   [2] CrossAttention (text → vision): query=textState, context=visionOut
-        //   [3] LayerNorm                       on textState
-        //   [4] DenseLayer FFN1                 on textState
-        //   [5] DenseLayer FFN2                 on textState
-        //   [6] LayerNorm                       on textState
-        //   [7] (DropoutLayer)                  on textState (optional)
-        for (
-            int blockStart = textEnd;
-            blockStart < _textCoAttnLayers.Count;
-            blockStart += coAttnBlockSize
-        )
-        {
-            var preText = textState;
-            var preVision = visionOut;
-            var visionToText = (LayerBase<T>)_textCoAttnLayers[blockStart];
-            var textToVision = (LayerBase<T>)_textCoAttnLayers[blockStart + 2];
-            visionOut = visionToText.Forward(preVision, preText);
-            visionOut = _textCoAttnLayers[blockStart + 1].Forward(visionOut);
-            textState = textToVision.Forward(preText, preVision);
-            textState = _textCoAttnLayers[blockStart + 3].Forward(textState);
-            textState = _textCoAttnLayers[blockStart + 4].Forward(textState);
-            textState = _textCoAttnLayers[blockStart + 5].Forward(textState);
-            textState = _textCoAttnLayers[blockStart + 6].Forward(textState);
-            if (coAttnBlockSize == 8)
-                textState = _textCoAttnLayers[blockStart + 7].Forward(textState);
-        }
-
-        return visionOut.ConcatenateTensors(textState);
+        bool batched = p.Rank == 4;
+        var x = batched ? p : WithBatch(p);
+        var fused = Fuse(x, TokenIds(text, x.Shape[0])).Pooled;
+        return batched ? fused : Engine.Reshape(fused, new[] { fused.Shape[1] });
     }
 
-    /// <inheritdoc />
+    /// <summary>The cosine similarity of the pooled text and image features after fusion.</summary>
     public T ComputeMatchingScore(Tensor<T> image, string text)
     {
-        // Run the full dual-stream + co-attention fusion so the matching
-        // score reflects bidirectional attention. The previous text-only
-        // walk over _textCoAttnLayers compared the vision projection
-        // against text-self-attention output without either stream
-        // having attended to the other — similarity was driven entirely
-        // by chance overlap of the random initial projections.
         if (IsOnnxMode && OnnxModel is not null)
         {
             var imageEmb = EncodeImage(image);
-            var textTokens = TokenizeText(text);
+            var ids = Tokenize(text);
+            var textTokens = TokenIdsToTensor(ids, ids.Count);
             var textEmb = L2Normalize(OnnxModel.Run(textTokens));
             return CosineSimilarity(imageEmb, textEmb);
         }
         var fused = FuseImageText(image, text);
-        // FuseImageText concatenates [vision, text] along the last dim;
-        // matching score is the cosine similarity between the two halves.
         int lastDim = fused.Shape[^1];
         int half = lastDim / 2;
         int axis = fused.Rank - 1;
-        var visionHalf = fused.Slice(axis, 0, half);
-        var textHalf = fused.Slice(axis, half, lastDim);
-        return CosineSimilarity(L2Normalize(visionHalf), L2Normalize(textHalf));
+        var textHalf = fused.Slice(axis, 0, half);
+        var imageHalf = fused.Slice(axis, half, lastDim);
+        return CosineSimilarity(L2Normalize(imageHalf), L2Normalize(textHalf));
     }
 
-    protected override void InitializeLayers()
+    /// <summary>
+    /// The image tokens after CLIP's ViT and <c>ln_post</c>, mapped to the fusion width:
+    /// <c>[B, 1 + h w, FusionDim]</c>.
+    /// </summary>
+    private Tensor<T> ImageTokens(Tensor<T> images)
     {
-        if (!_useNativeMode)
-            return;
-        if (Architecture is DualStreamArchitecture<T> dual)
-        {
-            Layers.AddRange(dual.VisionLayers);
-            _textCoAttnLayers.AddRange(dual.TextLayers);
-            RegisterAuxiliaryEncoderStream(_textCoAttnLayers);
-            return;
-        }
-
-        int blockSize = _options.DropoutRate > 0 ? 6 : 5;
-        int visionLayerEnd =
-            1
-            + _options.NumVisionLayers * blockSize
-            + (_options.VisionDim != _options.FusionDim ? 1 : 0);
-
-        var allLayers = LayerHelper<T>.CreateDefaultDualStreamFusionLayers(
-            _options.VisionDim,
-            _options.TextDim,
-            _options.FusionDim,
-            _options.NumVisionLayers,
-            _options.NumTextLayers,
-            _options.NumCrossAttentionLayers,
-            _options.NumHeads,
-            _options.DropoutRate
-        );
-
-        // Vision input projection: the dual-stream vision encoder's MultiHeadAttention is built for VisionDim,
-        // but the preprocessed image features arrive at their native width (e.g. raw pixels), so they must be
-        // embedded to VisionDim before the first attention block. Without this, the first vision attention
-        // received the raw feature width and threw "Input embedding dimension (W) does not match weight
-        // dimension (VisionDim)". This linear patch-embedding runs first in the vision stream.
-        Layers.Add(new DenseLayer<T>(_options.VisionDim, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        int idx = 0;
-        foreach (var layer in allLayers)
-        {
-            if (idx < visionLayerEnd)
-                Layers.Add(layer);
-            else
-                _textCoAttnLayers.Add(layer);
-            idx++;
-        }
-
-        RegisterAuxiliaryEncoderStream(_textCoAttnLayers);
+        var parts = Parts;
+        var (tokens, _, _) = parts.Vision.Embed(images);
+        for (int i = 0; i < parts.Vision.Blocks.Count; i++) tokens = parts.Vision.RunBlock(i, tokens);
+        return OpenVocabOps.Rows(parts.ImageTransform, OpenVocabOps.Rows(parts.Vision.PostNorm, tokens));
     }
 
-    private Tensor<T> TokenizeText(string text)
+    /// <summary>The text tokens after the text encoder, mapped to the fusion width: <c>[B, L, FusionDim]</c>.</summary>
+    private Tensor<T> TextTokens(Tensor<T> tokenIds)
+    {
+        var parts = Parts;
+        int b = tokenIds.Shape[0], length = tokenIds.Shape[1], width = _options.TextDim;
+        var words = parts.WordEmbeddings.Forward(tokenIds);
+        var positions = Engine.TensorSlice(OpenVocabOps.Table(parts.TextPositions, _options.MaxSequenceLength, width),
+            new[] { 0, 0 }, new[] { length, width });
+        var text = OpenVocabOps.AddBroadcast(Engine.Reshape(words, new[] { b, length, width }),
+            Engine.Reshape(positions, new[] { 1, length, width }));
+        text = parts.Dropout.Forward(OpenVocabOps.Rows(parts.TextEmbeddingNorm, text));
+        foreach (var block in parts.TextBlocks) text = block.Run(text, _options.NumHeads, parts.Dropout);
+        return OpenVocabOps.Rows(parts.TextTransform, text);
+    }
+
+    /// <summary>
+    /// METER's <c>infer</c>: both encoders, the token types, the fusion layers and the poolers. Returns the pooled
+    /// features <c>[B, 2 * FusionDim]</c> (text first) and the fused text and image tokens.
+    /// </summary>
+    internal (Tensor<T> Pooled, Tensor<T> Text, Tensor<T> Image) Fuse(Tensor<T> images, Tensor<T> tokenIds)
+    {
+        var parts = Parts;
+        int width = _options.FusionDim, heads = _options.NumHeads;
+        var text = TextTokens(tokenIds);
+        var image = ImageTokens(images);
+        var types = OpenVocabOps.Table(parts.TokenTypes, 2, width);
+        text = OpenVocabOps.AddBroadcast(text, Engine.Reshape(Engine.TensorSlice(types, new[] { 0, 0 }, new[] { 1, width }), new[] { 1, 1, width }));
+        image = OpenVocabOps.AddBroadcast(image, Engine.Reshape(Engine.TensorSlice(types, new[] { 1, 0 }, new[] { 1, width }), new[] { 1, 1, width }));
+
+        if (_options.FusionType == FusionType.CoAttention)
+        {
+            for (int i = 0; i < parts.TextFusion.Count; i++)
+            {
+                // Both streams attend to the other's input to this layer.
+                var nextText = parts.TextFusion[i].Run(text, image, heads, parts.Dropout);
+                var nextImage = parts.ImageFusion[i].Run(image, text, heads, parts.Dropout);
+                text = nextText;
+                image = nextImage;
+            }
+        }
+        else if (parts.MergedFusion.Count > 0)
+        {
+            int b = text.Shape[0], textLength = text.Shape[1], imageLength = image.Shape[1];
+            var joint = Engine.TensorConcatenate(new[] { text, image }, 1);
+            foreach (var block in parts.MergedFusion) joint = block.Run(joint, heads, parts.Dropout);
+            text = Engine.TensorSlice(joint, new[] { 0, 0, 0 }, new[] { b, textLength, width });
+            image = Engine.TensorSlice(joint, new[] { 0, textLength, 0 }, new[] { b, imageLength, width });
+        }
+
+        var pooled = Engine.TensorConcatenate(new[] { Pool(parts.TextPooler, text), Pool(parts.ImagePooler, image) }, 1);
+        return (pooled, text, image);
+    }
+
+    /// <summary>The pooler: Linear and tanh on the first token, <c>[B, FusionDim]</c>.</summary>
+    private Tensor<T> Pool(DenseLayer<T> pooler, Tensor<T> tokens)
+    {
+        int b = tokens.Shape[0], width = tokens.Shape[2];
+        var first = Engine.Reshape(Engine.TensorSlice(tokens, new[] { 0, 0, 0 }, new[] { b, 1, width }), new[] { b, width });
+        return Engine.TensorTanh(OpenVocabOps.Rows(pooler, first));
+    }
+
+    /// <summary>A single <c>[C, H, W]</c> image as a batch of one.</summary>
+    private Tensor<T> WithBatch(Tensor<T> image) => Engine.Reshape(image, new[] { 1, image.Shape[0], image.Shape[1], image.Shape[2] });
+
+    private List<int> Tokenize(string text)
     {
         if (_tokenizer is null)
             throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
+        var ids = _tokenizer.Encode(text ?? string.Empty).TokenIds;
+        var kept = ids.Take(_options.MaxSequenceLength).ToList();
+        // An empty caption still has one token for the text pooler to read.
+        if (kept.Count == 0) kept.Add(0);
+        return kept;
     }
 
-    /// <inheritdoc />
+    /// <summary>The caption's token ids, repeated for each of <paramref name="batch"/> images: <c>[B, L]</c>.</summary>
+    private Tensor<T> TokenIds(string text, int batch)
+    {
+        var ids = Tokenize(text);
+        var values = new T[batch * ids.Count];
+        for (int b = 0; b < batch; b++)
+            for (int i = 0; i < ids.Count; i++) values[b * ids.Count + i] = NumOps.FromDouble(ids[i]);
+        return new Tensor<T>(new[] { batch, ids.Count }, new Vector<T>(values));
+    }
+
+    /// <summary>The pooled features of an image with an empty caption: <c>[B, 2 * FusionDim]</c>.</summary>
+    private Tensor<T> Forward(Tensor<T> input)
+    {
+        ThrowIfDisposed();
+        var p = PreprocessImage(input);
+        bool batched = p.Rank == 4;
+        var x = batched ? p : WithBatch(p);
+        var pooled = Fuse(x, TokenIds(string.Empty, x.Shape[0])).Pooled;
+        return batched ? pooled : Engine.Reshape(pooled, new[] { pooled.Shape[1] });
+    }
+
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        SetTrainingMode(false);
-        var c = PreprocessImage(input);
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
+        return Forward(input);
     }
 
-    // This forwarded to a helper the base now calls from its own
-    // GetExtraTrainableLayers, so the override restated it. Removed under AIDN082.
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!_useNativeMode) return base.ForwardForTraining(input);
+        MarkTrainingForwardOutsideOwnStep();
+        EnsureLayerRandomSeedsWired();
+        return Forward(input);
+    }
 
     /// <inheritdoc />
+    public override Tensor<T> ForwardGpu(Tensor<T> input) => _useNativeMode ? Forward(input) : base.ForwardGpu(input);
+
+    /// <inheritdoc />
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+        => _useNativeMode ? ObservedLayerActivations(input) : new Dictionary<string, Tensor<T>>();
+
+    /// <inheritdoc />
+    protected override void ResolveLazyLayerShapes()
+    {
+        // Every layer is built with its sizes.
+    }
+
+    protected override void InitializeLayers()
+    {
+        // The base constructor calls this before the options exist; the constructors call it again.
+        if (_options is null || _network is not null || !_useNativeMode)
+            return;
+        if (Architecture.Layers is { Count: > 0 })
+            throw new NotSupportedException("METER builds the paper's network; custom layers are not supported.");
+        var layers = new List<LayerBase<T>>();
+        _network = new Network(Engine, layers, _options, Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+        Layers.AddRange(layers);
+    }
+
     protected override Tensor<T> PreprocessImage(Tensor<T> image) =>
         NormalizeImage(image, _options.ImageMean, _options.ImageStd);
 
-    /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> output) => output;
 
-    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>
@@ -333,20 +522,16 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
             Name = _useNativeMode ? "METER-Native" : "METER-ONNX",
             Description =
                 "METER: An Empirical Study of Training End-to-End Vision-and-Language Transformers (Dou et al., CVPR 2022)",
-            FeatureCount = _options.FusionDim,
+            FeatureCount = 2 * _options.FusionDim,
             Complexity =
                 _options.NumVisionLayers
                 + _options.NumTextLayers
-                + _options.NumCrossAttentionLayers,
+                + _options.NumFusionLayers,
         };
         m.AdditionalInfo["Architecture"] = "METER";
         m.AdditionalInfo["FusionType"] = _options.FusionType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {
@@ -354,7 +539,6 @@ public partial class METER<T> : VisionLanguageModelBase<T>, IVisionLanguageFusio
             throw new ObjectDisposedException(GetType().FullName ?? nameof(METER<T>));
     }
 
-    /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
         if (_disposed)
