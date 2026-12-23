@@ -413,7 +413,7 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
     private Tensor<T> EncodeImage(Tensor<T> image)
     {
         var features = image;
-        int encoderEndIdx = _numEncoderBlocks + 1; // index of the encoder's final LayerNorm
+        int encoderEndIdx = _numEncoderBlocks + 2; // index of the encoder's final LayerNorm
         for (int i = 0; i <= encoderEndIdx && i < Layers.Count; i++)
         {
             features = Layers[i].Forward(features);
@@ -452,7 +452,7 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
     private Tensor<T> DecodeDepth(Tensor<T> featureMap, int inputH, int inputW)
     {
         var decoded = featureMap;
-        int decoderStartIdx = _numEncoderBlocks + 2; // first layer after the encoder LayerNorm
+        int decoderStartIdx = _numEncoderBlocks + 3; // first layer after the encoder LayerNorm
         int headIdx = Layers.Count - 1;
         for (int i = decoderStartIdx; i < headIdx; i++)
         {
@@ -534,8 +534,8 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
         }
 
         // EncodeImage / DecodeDepth split Layers positionally as
-        //   [0] = patch embed, [1 .. _numEncoderBlocks] = ViT encoder blocks,
-        //   [_numEncoderBlocks + 1] = encoder LayerNorm, [_numEncoderBlocks + 2 ..] = DPT decoder.
+        //   [0] = patch embed, [1] = learned position embedding, [2 .. _numEncoderBlocks + 1] = ViT encoder blocks,
+        //   [_numEncoderBlocks + 2] = encoder LayerNorm, [_numEncoderBlocks + 3 ..] = DPT decoder.
         // InitializeLayers also accepts a caller-supplied Architecture.Layers, which never has to
         // honor that contract. Validate it here so a reordered / custom layer list fails loudly
         // instead of silently routing the wrong layers through the encoder/decoder split.
@@ -549,13 +549,13 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
     /// </summary>
     private void ValidateLayerContract()
     {
-        int encoderLnIdx = _numEncoderBlocks + 1;
-        int minLayers = encoderLnIdx + 2; // patch embed + encoder blocks + LayerNorm + >= 1 decoder layer
+        int encoderLnIdx = _numEncoderBlocks + 2;
+        int minLayers = encoderLnIdx + 2; // patch embed + positions + encoder blocks + LayerNorm + >= 1 decoder layer
         if (Layers.Count < minLayers)
         {
             throw new InvalidOperationException(
                 $"DepthAnythingV2 requires at least {minLayers} layers in the order " +
-                $"[patch embed, {_numEncoderBlocks} encoder blocks, LayerNorm, decoder...], but got " +
+                $"[patch embed, position embedding, {_numEncoderBlocks} encoder blocks, LayerNorm, decoder...], but got " +
                 $"{Layers.Count}. The Encode/Decode split relies on this ordering.");
         }
         if (Layers[0] is not AiDotNet.NeuralNetworks.Layers.PatchEmbeddingLayer<T>)
@@ -564,7 +564,13 @@ public partial class DepthAnythingV2<T> : NeuralNetworkBase<T>
                 $"DepthAnythingV2 layer[0] must be a PatchEmbeddingLayer<T> (the ViT patch embedding), " +
                 $"but was {Layers[0].GetType().Name}.");
         }
-        for (int i = 1; i <= _numEncoderBlocks; i++)
+        if (Layers[1] is not AiDotNet.NeuralNetworks.Layers.LearnedPositionalEmbeddingLayer<T>)
+        {
+            throw new InvalidOperationException(
+                $"DepthAnythingV2 layer[1] must be a LearnedPositionalEmbeddingLayer<T> (the ViT position embedding), " +
+                $"but was {Layers[1].GetType().Name}.");
+        }
+        for (int i = 2; i <= _numEncoderBlocks + 1; i++)
         {
             if (Layers[i] is not AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>)
             {
