@@ -73,7 +73,8 @@ public class CalibratedClassifierOptions<T> : ClassifierOptions<T>
     /// <item><description>Predicting took about 5 times as long. The saved model was typically 4.4 times as large with Platt
     /// scaling and 2.4 times with isotonic regression.</description></item>
     /// </list>
-    /// <para>Beta calibration and temperature scaling were not compared.</para>
+    /// <para>So the gain with isotonic regression is in log loss and Brier score, not in calibration error. Beta calibration
+    /// and temperature scaling were not compared.</para>
     /// </remarks>
     public CalibrationEnsemble Ensemble { get; set; } = CalibrationEnsemble.Automatic;
 
