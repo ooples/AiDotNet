@@ -203,7 +203,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             PreprocessingTensorOps.TargetCorrelations(Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(target))).ToVector();
     }
 
-    private double BinomialThreshold(int n, double alpha)
+    internal static double BinomialThreshold(int n, double alpha)
     {
         // Approximate using normal approximation to binomial
         // Under null, hits ~ Binomial(n, 0.5)

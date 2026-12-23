@@ -170,6 +170,27 @@ public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
         double z = 0.5 * Math.Log((1 + r) / (1 - r));
         double testStat = Math.Abs(z) * Math.Sqrt(dof);
 
-        return StatisticalSpecialFunctions.NormalTwoSidedPValue(testStat);
+        return 2.0 * NormalCdfComplement(testStat);
+    }
+
+    private static double NormalCdfComplement(double x)
+    {
+        if (x < 0) return 1.0 - NormalCdfComplement(-x);
+
+        const double p = 0.2316419;
+        const double b1 = 0.319381530;
+        const double b2 = -0.356563782;
+        const double b3 = 1.781477937;
+        const double b4 = -1.821255978;
+        const double b5 = 1.330274429;
+
+        double t = 1.0 / (1.0 + p * x);
+        double t2 = t * t;
+        double t3 = t2 * t;
+        double t4 = t3 * t;
+        double t5 = t4 * t;
+
+        double phi = Math.Exp(-0.5 * x * x) / Math.Sqrt(2.0 * Math.PI);
+        return phi * (b1 * t + b2 * t2 + b3 * t3 + b4 * t4 + b5 * t5);
     }
 }

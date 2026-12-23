@@ -1,8 +1,12 @@
 using System;
 using System.Linq;
 using AiDotNet.Distributions;
+using AiDotNet.Evaluation.Enums;
+using AiDotNet.Evaluation.Metrics.Probabilistic;
 using AiDotNet.Evaluation.Statistics;
+using AiDotNet.Interpretability.Explainers;
 using AiDotNet.LinkFunctions;
+using AiDotNet.Preprocessing.FeatureSelection.Bioinformatics;
 using AiDotNet.Scoring;
 using Xunit;
 
@@ -44,6 +48,34 @@ public class NormalFunctionReferenceTests
         var result = new PairedTTest<double>().Test(
             Series(n, Math.Sin), Series(n, i => Math.Sin(i) + 0.2 * Math.Cos(3.0 * i) + 0.03));
         Assert.Equal(expected, result.PValue, 11);
+    }
+
+    /// <summary>The normal distribution with a population standard deviation gave 0.0008 here.</summary>
+    [Fact]
+    public void Tcav_ComparesTheScoresWithChanceByStudentsTest() =>
+        AssertRelative(0.03994196807171891, TCAVExplainer<double>.PValueAgainstChance(new[] { 0.6, 0.7, 0.5, 0.8, 0.65 }));
+
+    /// <summary>The quantile below one half came from the wrong branch: -2.0369 instead of -2.3263 at 0.01.</summary>
+    [Theory]
+    [InlineData(0.99, 38.368260629795796)] // 50 + 5 * norm.ppf(0.01)
+    [InlineData(0.05, 58.224268134757361)] // 50 + 5 * norm.ppf(0.95)
+    public void Boruta_UsesTheNormalQuantileOnBothSides(double alpha, double expected) =>
+        AssertRelative(expected, Boruta<double>.BinomialThreshold(100, alpha));
+
+    /// <summary>
+    /// The normal distribution inside the interval was 0 instead of 0.5 at 0 and 0.038 instead of 0.025 at -1.96. SciPy's
+    /// interval uses 200,000 resamples; the tolerance is 0.08 standard errors of the mean, about four times the noise of
+    /// 20,000 resamples.
+    /// </summary>
+    [Fact]
+    public void EnergyScore_BCaInterval_MatchesSciPy()
+    {
+        double[] errors = Series(40, i => Math.Exp(1.2 * Math.Sin(7.0 * i)));
+        var result = new EnergyScoreMetric<double>().ComputeWithCI(
+            errors, new double[40], ConfidenceIntervalMethod.BCaBootstrap, 0.95, 20000, 5);
+        double tolerance = 0.08 * 0.16698825902603742;
+        Assert.InRange(result.LowerBound, 1.1749795368583718 - tolerance, 1.1749795368583718 + tolerance);
+        Assert.InRange(result.UpperBound, 1.8277893670735577 - tolerance, 1.8277893670735577 + tolerance);
     }
 
     [Fact]

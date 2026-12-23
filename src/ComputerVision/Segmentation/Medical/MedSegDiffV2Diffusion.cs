@@ -300,7 +300,8 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         return new Tensor<double>(values, shape).Cast<T>();
     }
 
-    // approx_standard_normal_cdf: 0.5 (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))).
+    // approx_standard_normal_cdf: 0.5 (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))). The official MedSegDiff code (MIT) trains
+    // with this approximation, so the exact distribution would give a different loss.
     private Tensor<T> ApproximateNormalCdf(Tensor<T> x)
     {
         var cubic = _engine.TensorMultiply(_engine.TensorMultiply(x, x), x);

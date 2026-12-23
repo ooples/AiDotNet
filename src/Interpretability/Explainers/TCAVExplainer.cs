@@ -569,16 +569,7 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
         double stdDev = Math.Sqrt(variance);
 
         // Two-sided t-test against 0.5 (null hypothesis: concept doesn't matter)
-        double tStatistic = 0;
-        double pValue = 1.0;
-
-        if (stdDev > 1e-10)
-        {
-            // stdDev divides by n; the t statistic's standard error divides by n - 1.
-            double stdError = stdDev / Math.Sqrt(_numCavs - 1);
-            tStatistic = (meanScore - 0.5) / stdError;
-            pValue = 2 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(tStatistic), _numCavs - 1);
-        }
+        double pValue = PValueAgainstChance(tcavScores);
 
         bool isSignificant = pValue < _significanceLevel;
         double meanCavAccuracy = cavAccuracies.Average();
@@ -593,6 +584,19 @@ public class TCAVExplainer<T> : IGPUAcceleratedExplainer<T>
             isSignificant: isSignificant,
             cavAccuracy: meanCavAccuracy,
             cavs: cavs);
+    }
+
+    /// <summary>
+    /// The two-sided p-value of the one-sample t test that the scores' mean is one half.
+    /// </summary>
+    internal static double PValueAgainstChance(double[] scores)
+    {
+        int n = scores.Length;
+        double mean = scores.Average();
+        double deviation = Math.Sqrt(scores.Sum(score => (score - mean) * (score - mean)) / Math.Max(n - 1, 1));
+        return deviation > 1e-10
+            ? 2 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(mean - 0.5) * Math.Sqrt(n) / deviation, n - 1)
+            : 1.0;
     }
 
     /// <summary>

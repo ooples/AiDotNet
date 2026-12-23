@@ -16,3 +16,7 @@ chi = stats.friedmanchisquare(np.sin(i), np.sin(i) + 0.4 * np.cos(3.0 * i), 0.3 
 f = 19 * chi / (40 - chi)  # Iman and Davenport
 print("friedman", f, stats.f.sf(f, 2, 38))
 print("crps", [(y, y * (2 * stats.norm.cdf(y) - 1) + 2 * stats.norm.pdf(y) - 1 / np.sqrt(np.pi)) for y in (-3.0, 0.7)])
+print("tcav", stats.ttest_1samp([0.6, 0.7, 0.5, 0.8, 0.65], 0.5).pvalue)
+errors = np.exp(1.2 * np.sin(7.0 * np.arange(40)))
+interval = stats.bootstrap((errors,), np.mean, n_resamples=200000, batch=1000, method="BCa", rng=np.random.default_rng(1)).confidence_interval
+print("bca", interval, "standard error", errors.std() / np.sqrt(40))
