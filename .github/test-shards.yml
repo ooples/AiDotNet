@@ -1843,6 +1843,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.MedicalSam2OptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.NaturalSpeechOptionControlTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.Pix2StructOptionControlTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|

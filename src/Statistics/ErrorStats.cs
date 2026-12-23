@@ -229,8 +229,40 @@ public class ErrorStats<T>
     /// This lets you examine individual errors, create visualizations like histograms,
     /// or perform additional analyses beyond summary statistics.</para>
     /// </remarks>
-    private List<T> _errorList = new();
-    public List<T> ErrorList { get { EnsureFullStatsComputed(); return _errorList; } private set { _errorList = value; } }
+    /// <exception cref="InvalidOperationException">
+    /// The statistics come from a file that was saved without the training data.
+    /// </exception>
+    [JsonIgnore]
+    public List<T> ErrorList
+    {
+        get { EnsureFullStatsComputed(); return _errorList.Read(nameof(ErrorList)); }
+        private set { _errorList = SavedRows<List<T>>.Of(value); }
+    }
+    private SavedRows<List<T>> _errorList = SavedRows<List<T>>.Of(new List<T>());
+
+    // What a file holds for the list. The mark is written last, so that reading it follows reading the list.
+    [JsonProperty(nameof(ErrorList))]
+    private List<T> StoredErrorList
+    {
+        get { EnsureFullStatsComputed(); return _errorList.Stored; }
+        set { _errorList = SavedRows<List<T>>.Of(value ?? new List<T>()); }
+    }
+
+    [JsonProperty(Order = 100, DefaultValueHandling = DefaultValueHandling.Ignore)]
+    private bool ErrorListLeftOut
+    {
+        get { EnsureFullStatsComputed(); return _errorList.IsLeftOut; }
+        set { if (value) _errorList = SavedRows<List<T>>.LeftOut(new List<T>()); }
+    }
+
+    /// <summary>A copy that keeps every statistic and leaves out the list with one error per data row.</summary>
+    internal ErrorStats<T> WithoutRows()
+    {
+        EnsureFullStatsComputed();
+        var copy = (ErrorStats<T>)MemberwiseClone();
+        copy._errorList = _errorList.WithoutRows<T>(new List<T>());
+        return copy;
+    }
 
     /// <summary>
     /// Area Under the Precision-Recall Curve - Measures classification accuracy focusing on positive cases.

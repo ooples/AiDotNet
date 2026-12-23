@@ -445,9 +445,39 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     private protected double[] KernelMachineDecisions(
         Matrix<T> input, Matrix<T> train, Vector<T> trainLabels, Vector<T> alphas, Vector<T> intercepts)
     {
+        if (train.Rows == 0)
+        {
+            // No row supports any machine: every decision is its intercept.
+            return AddIntercepts(new Tensor<T>(new[] { input.Rows, intercepts.Length }), intercepts, input.Rows);
+        }
+
         var coefficients = MachineCoefficients(trainLabels, alphas);
         var sums = Engine.TensorMatMul(ComputeKernelMatrix(input, train), coefficients);
         return AddIntercepts(sums, intercepts, input.Rows);
+    }
+
+    /// <summary>
+    /// Drops the training rows whose multiplier is zero in every machine, with their labels and multipliers.
+    /// </summary>
+    /// <remarks>
+    /// They add nothing to any decision, and a saved model would pass them on. Only exact zeros go: the thresholds
+    /// that decide which rows are reported as support vectors would change the decisions.
+    /// </remarks>
+    private protected void KeepSupportingRows(ref Matrix<T>? train, ref Vector<T>? trainLabels, ref Vector<T>? alphas)
+    {
+        if (train is null || trainLabels is null || alphas is null || train.Rows == 0) return;
+
+        int rows = train.Rows;
+        int machines = alphas.Length / rows;
+        double[] multipliers = alphas.AsTensor().Contiguous().Cast<double>().ToArray();
+        int[] kept = Enumerable.Range(0, rows)
+            .Where(row => Enumerable.Range(row * machines, machines).Any(i => multipliers[i] != 0.0)).ToArray();
+        if (kept.Length == rows) return;
+
+        alphas = SelectElements(alphas,
+            kept.SelectMany(row => Enumerable.Range(row * machines, machines)).ToArray());
+        trainLabels = SelectElements(trainLabels, kept);
+        train = kept.Length == 0 ? new Matrix<T>(0, train.Columns) : train.GetRows(kept);
     }
 
     private protected static double[] AddIntercepts(Tensor<T> sums, Vector<T> intercepts, int rows)

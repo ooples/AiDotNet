@@ -30268,6 +30268,10 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.get -> bool
+AiDotNet.Clustering.Options.ClusteringOptions<T>.SaveTrainingRows.set -> void
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.get -> int
+AiDotNet.Models.Options.ModelSaveOptions.MaxRowsForDynamicTimeWarping.set -> void
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.get -> AiDotNet.LearningRateSchedulers.ILearningRateScheduler?
 AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.AttentionWeightSchedule.set -> void
 AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlyStoppingMinDelta.get -> double

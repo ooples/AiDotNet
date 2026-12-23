@@ -33,6 +33,8 @@ namespace AiDotNet.GaussianProcesses;
 /// absolute ELBO values, making them unreliable for cross-model comparison. For hyperparameter
 /// optimization, consider using the prediction accuracy on a held-out validation set instead.
 /// </para>
+/// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
+/// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.Bayesian)]

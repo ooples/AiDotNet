@@ -64,6 +64,15 @@ public class HyperparameterTrial<T>
     /// </summary>
     public Dictionary<string, object> SystemAttributes { get; set; }
 
+    /// <summary>Copies the trial with its scores converted. The copy keeps the trial's identity.</summary>
+    internal HyperparameterTrial<T> WithScores(Func<T, T> convert)
+    {
+        var copy = (HyperparameterTrial<T>)MemberwiseClone();
+        if (Status == TrialStatus.Complete && ObjectiveValue is not null) copy.ObjectiveValue = convert(ObjectiveValue);
+        copy.IntermediateValues = IntermediateValues.ToDictionary(step => step.Key, step => convert(step.Value));
+        return copy;
+    }
+
     /// <summary>
     /// Initializes a new instance of the HyperparameterTrial class.
     /// </summary>
