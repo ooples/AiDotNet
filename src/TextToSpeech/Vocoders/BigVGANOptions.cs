@@ -16,6 +16,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <para><b>For Beginners:</b> These options configure the BigVGAN model. Default values follow the original paper settings.</para>
 /// </remarks>
 [AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
+[Newtonsoft.Json.JsonConverter(typeof(SavedVocoderOptionsConverter))]
 public class BigVGANOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -143,4 +144,11 @@ public class BigVGANOptions : VocoderOptions
 
     /// <summary>Gets or sets the seed of the training draws and of the reference initialization.</summary>
     public int SamplingSeed { get; set; }
+
+    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(SnakeBeta)}={SnakeBeta}");
+
+    private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+        SnakeBeta = false;
+    }
 }

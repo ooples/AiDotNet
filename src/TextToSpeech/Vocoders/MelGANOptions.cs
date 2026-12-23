@@ -12,6 +12,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the MelGAN model. Default values follow the original paper settings.</para>
 /// </remarks>
+[Newtonsoft.Json.JsonConverter(typeof(SavedVocoderOptionsConverter))]
 public class MelGANOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -81,4 +82,11 @@ public class MelGANOptions : VocoderOptions
 
     /// <summary>Gets or sets the seed of the recording amplitude and training segment draws.</summary>
     public int SamplingSeed { get; set; }
+
+    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(ResidualOutputKernelSize)}={ResidualOutputKernelSize}");
+
+    private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+        ResidualOutputKernelSize = 3;
+    }
 }

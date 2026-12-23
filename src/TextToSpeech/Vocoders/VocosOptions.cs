@@ -19,6 +19,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// the magnitude clipped at 100.</para>
 /// <para><b>For Beginners:</b> These options configure the Vocos model. Default values follow the original paper settings.</para>
 /// </remarks>
+[Newtonsoft.Json.JsonConverter(typeof(SavedVocoderOptionsConverter))]
 public class VocosOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -116,4 +117,20 @@ public class VocosOptions : VocoderOptions
 
     /// <summary>Gets or sets the seed of the training draws and the reference initialization.</summary>
     public int SamplingSeed { get; set; }
+
+    internal override string AddedNetworkSettings => FormattableString.Invariant($"{nameof(MultiBandResolutionDiscriminators)}={MultiBandResolutionDiscriminators}");
+
+    private protected override void UseSettingsOfOlderRelease(ICollection<string> savedNames)
+    {
+        MultiBandResolutionDiscriminators = false;
+        AverageFeatureLayers = true;
+        // A model file does not hold lists, so the old defaults stand in for the ones it lacks unless the caller chose others.
+        if (savedNames.Contains(nameof(ResolutionFftSizes))) return;
+        var current = new VocosOptions();
+        if (!ResolutionFftSizes.SequenceEqual(current.ResolutionFftSizes) || !ResolutionHopSizes.SequenceEqual(current.ResolutionHopSizes)
+            || !ResolutionWindowSizes.SequenceEqual(current.ResolutionWindowSizes)) return;
+        ResolutionFftSizes = [1024, 2048, 512];
+        ResolutionHopSizes = [120, 240, 50];
+        ResolutionWindowSizes = [600, 1200, 240];
+    }
 }
