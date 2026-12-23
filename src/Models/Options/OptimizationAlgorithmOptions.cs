@@ -34,7 +34,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
         MaxIterations = other.MaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
-        BadFitPatience = other.BadFitPatience;
+        EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;
         MaximumFeatures = other.MaximumFeatures;
         UseExpressionTrees = other.UseExpressionTrees;
@@ -102,15 +102,26 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions
     /// </remarks>
     public int EarlyStoppingPatience { get; set; } = 10;
 
+    private double _earlyStoppingMinDelta;
+
     /// <summary>
-    /// Gets or sets the number of iterations to wait before adjusting parameters when the model is performing poorly.
+    /// Gets or sets how much the fitness must improve on the best so far to count as progress for early stopping.
     /// </summary>
-    /// <value>The number of iterations to wait, defaulting to 5.</value>
+    /// <value>An absolute change in the fitness score, defaulting to 0 (any improvement counts).</value>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative, NaN or infinite.</exception>
     /// <remarks>
-    /// <para><b>For Beginners:</b> If your model is performing poorly, this setting determines how long to wait
-    /// before making adjustments. It's like giving the model a few more chances before changing your approach.</para>
+    /// <para><b>For Beginners:</b> With the default, even a tiny improvement keeps training going. Set this to, say,
+    /// 0.001 to treat anything smaller as no improvement, so training stops sooner once progress has slowed to
+    /// almost nothing.</para>
     /// </remarks>
-    public int BadFitPatience { get; set; } = 5;
+    public double EarlyStoppingMinDelta
+    {
+        get => _earlyStoppingMinDelta;
+        set => _earlyStoppingMinDelta = value < 0 || double.IsNaN(value) || double.IsInfinity(value)
+            ? throw new ArgumentOutOfRangeException(nameof(EarlyStoppingMinDelta), value,
+                "EarlyStoppingMinDelta must be finite and not negative.")
+            : value;
+    }
 
     /// <summary>
     /// Gets or sets the minimum number of features to consider in the model.

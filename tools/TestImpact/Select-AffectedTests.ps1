@@ -192,6 +192,7 @@ if (-not $BuildRoot) { $BuildRoot = $Repository }
 $eventName = [string] $env:GITHUB_EVENT_NAME
 if ($env:COLLECT_COVERAGE_EVERYWHERE -eq 'true') { Write-Passthrough 'coverage-everywhere run'; return }
 if ($eventName -notin @('pull_request', 'push')) { Write-Passthrough "event '$eventName' runs the full selection"; return }
+if ($env:FULL_MATRIX -ceq 'true') { Write-Passthrough 'an earlier commit holds untested code'; return }
 if ($eventName -eq 'push' -and $env:DELTA_MODE -ceq 'Partial') { Write-Passthrough 'post-merge delta re-run'; return }
 if ($env:REQUIRES_SHARDS -ne 'true') { Write-Passthrough 'no test shards were required'; return }
 # A stacked pull request selected with another branch's map (MAP_LINEAGE_REF, Download the shard map): select-shards

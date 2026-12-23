@@ -45,4 +45,12 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// Null otherwise.
     /// </summary>
     public LossAttributionReport? LossAttributionReport { get; internal set; }
+
+    /// <summary>
+    /// Post-quantization retention attribution and residual spectral diagnostic report captured
+    /// when quantization runs with
+    /// <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRetentionDiagnostics"/>
+    /// enabled. Null otherwise.
+    /// </summary>
+    public QuantizationRetentionReport? QuantizationRetentionReport { get; internal set; }
 }

@@ -239,58 +239,14 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
     {
         // #1413 CONSOLIDATION: NN solutions go through base.UpdateSolution
         // which synthesizes a TapeStepContext and delegates to Step
-        // (one source of truth, matches PyTorch/TF/JAX). Non-NN solutions
-        // (regression, clustering, classical models) keep the legacy
-        // flat-vector path below for backward compatibility.
+        // (one source of truth, matches PyTorch/TF/JAX). Other solutions
+        // (regression, clustering, classical models) step on their joined parameters.
         if (currentSolution is AiDotNet.Interfaces.INeuralNetwork<T>)
         {
             return base.UpdateSolution(currentSolution, gradient);
         }
-        // === Vectorized Mini-Batch GD Update using IEngine (Phase B: US-GPU-015) ===
-        // params = params - learningRate * gradient
 
-        var parameters = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        var scaledGradient = (Vector<T>)Engine.Multiply(gradient, CurrentLearningRate);
-        var newCoefficients = (Vector<T>)Engine.Subtract(parameters, scaledGradient);
-
-        return InterfaceGuard.Parameterizable(currentSolution).WithParameters(newCoefficients);
-    }
-
-    /// <summary>
-    /// Reverses a Mini-Batch Gradient Descent update to recover original parameters.
-    /// </summary>
-    /// <param name="updatedParameters">Parameters after Mini-Batch GD update</param>
-    /// <param name="appliedGradients">The gradients that were applied</param>
-    /// <returns>Original parameters before the update</returns>
-    /// <remarks>
-    /// <para>
-    /// Mini-Batch Gradient Descent uses vanilla SGD update rule: params_new = params_old - lr * gradient.
-    /// The reverse is straightforward: params_old = params_new + lr * gradient.
-    /// </para>
-    /// <para><b>For Beginners:</b> This calculates where parameters were before a Mini-Batch GD update.
-    /// Since Mini-Batch GD uses simple steps (parameter minus learning_rate times gradient), reversing
-    /// just means adding back that step.
-    /// </para>
-    /// </remarks>
-    public override Vector<T> ReverseUpdate(Vector<T> updatedParameters, Vector<T> appliedGradients)
-    {
-        if (updatedParameters == null)
-            throw new ArgumentNullException(nameof(updatedParameters));
-        if (appliedGradients == null)
-            throw new ArgumentNullException(nameof(appliedGradients));
-
-        if (updatedParameters.Length != appliedGradients.Length)
-        {
-            throw new ArgumentException(
-                $"Updated parameters size ({updatedParameters.Length}) must match applied gradients size ({appliedGradients.Length})",
-                nameof(appliedGradients));
-        }
-
-        // === Vectorized Reverse Mini-Batch GD Update (Phase B: US-GPU-015) ===
-        // Reverse: original = updated + lr * gradient
-        var currentLrVec = Vector<T>.CreateDefault(appliedGradients.Length, CurrentLearningRate);
-        var gradientStep = (Vector<T>)Engine.Multiply(currentLrVec, appliedGradients);
-        return (Vector<T>)Engine.Add(updatedParameters, gradientStep);
+        return StepJoinedSolution(currentSolution, gradient);
     }
 
     /// <summary>
@@ -370,19 +326,6 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
         return $"{baseKey}_MiniBatchGD_{_options.BatchSize}_{_options.MaxEpochs}";
-    }
-
-    /// <summary>
-    /// Updates parameters on the GPU using vanilla SGD (same as SGD for parameter updates).
-    /// </summary>
-    public override void UpdateParametersGpu(IGpuBuffer parameters, IGpuBuffer gradients, int parameterCount, IDirectGpuBackend backend)
-    {
-        backend.SgdUpdate(
-            parameters,
-            gradients,
-            (float)NumOps.ToDouble(CurrentLearningRate),
-            0.0f, // No weight decay
-            parameterCount);
     }
 
     /// <inheritdoc />
