@@ -1089,7 +1089,8 @@ public abstract class ClassificationModelTestBase<T> : System.IDisposable
                     weights.ClassWeights = new Dictionary<double, double> { [0] = 3.0, [1] = 1.0 };
                 }
             },
-            controlGroup: option == "ClassWeights" ? option : null);
+            // An imbalanced training set needs a separate control from the ordinary balanced fixtures.
+            controlGroup: option is "ClassWeights" or "ClassWeightMode" ? option : null);
         OptionSensitivityHarness.AssertChangesObservableBehaviour(GetType(), option, probe);
     }
 

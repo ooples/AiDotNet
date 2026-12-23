@@ -86,12 +86,15 @@ public class NetworkModelDoneTests
         Vevo<double> Create()
         {
             var options = VevoPaperTests.Options();
-            options.MaxLength = 11;
+            // The decoding budget includes reference audio codes, reference phones and input phones.
+            options.MaxLength = 64;
             options.WarmupSteps = 0;
             options.MinNewTokens = 4;
             options.ConstrainToContentStyleTokens = true;
             var model = new Vevo<double>(Sequence(), options);
-            model.Voice = model.CreateVoice(sample.Audio!, options.SampleRate, "hi", "en");
+            // This recording already has the model's sample rate. Use VevoPaperTests' prompt phones in
+            // the fixture's 20-token vocabulary, independent of a system installation of eSpeak.
+            model.Voice = new TtsVoice<double> { ReferenceAudio = sample.Audio, ReferenceTokens = Ids(5, 1, 8) };
             return model;
         }
 
@@ -137,14 +140,23 @@ public class NetworkModelDoneTests
         Action<IFullModel<double, Tensor<double>, Tensor<double>>> step, Tensor<double> input, string test)
     {
         var untrained = Parameters(create());
-        var result = build(create());
+        var trainingModel = create();
+        var voice = (trainingModel as TtsModelBase<double>)?.Voice;
+        var result = build(trainingModel);
         var evidence = new ModelDoneEvidence(GetType(), model, ModelDonePoint.Builder, test: test);
 
         var trained = Parameters(Model(result));
         Assert.False(untrained.SequenceEqual(trained), "Building through the facade changed no parameter.");
         evidence.RequireIdentical("train", trained, Parameters(Model(build(create()))));
-        var output = result.Predict(input).ToArray();
-        evidence.RequireIdentical("predict", output, result.Predict(input).ToArray());
+        double[] Predict(AiModelResult<double, Tensor<double>, Tensor<double>> candidate)
+        {
+            // The speaker or prompt recording is inference input, supplied equally to every restored network.
+            if (Model(candidate) is TtsModelBase<double> speech) speech.Voice ??= voice;
+            return candidate.Predict(input).ToArray();
+        }
+
+        var output = Predict(result);
+        evidence.RequireIdentical("predict", output, Predict(result));
 
         string path = Path.Combine(Path.GetTempPath(), $"model-done-{Guid.NewGuid():N}.model");
         AiModelResult<double, Tensor<double>, Tensor<double>> loaded;
@@ -162,11 +174,11 @@ public class NetworkModelDoneTests
         }
 
         evidence.RequireIdentical("saveLoad", trained, Parameters(Model(loaded)));
-        evidence.RequireIdentical("saveLoad", output, loaded.Predict(input).ToArray());
+        evidence.RequireIdentical("saveLoad", output, Predict(loaded));
 
         var clone = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone());
         evidence.RequireIdentical("clone", trained, Parameters(Model(clone)));
-        evidence.RequireIdentical("clone", output, clone.Predict(input).ToArray());
+        evidence.RequireIdentical("clone", output, Predict(clone));
 
         step(Model(result));
         step(Model(loaded));
