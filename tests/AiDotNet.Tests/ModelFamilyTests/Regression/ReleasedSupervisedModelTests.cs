@@ -68,6 +68,32 @@ public class ReleasedSupervisedModelTests
         Verify<float>("OrdinalLogisticRegression", "single", 1e-6);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task AReleasedNegativeBinomialModel_SaysThatItPredictsLogarithms()
+    {
+        await Task.Yield();
+        var model = new NegativeBinomialRegression<double>();
+        var source = Assert.IsAssignableFrom<ITrainingNoticeSource>(model);
+        Assert.Empty(source.TrainingNotices);
+
+        model.Deserialize(Convert.FromBase64String(
+            Fixture.Value["models"]?["NegativeBinomialRegression"]?.Value<string>("file") ?? string.Empty));
+        Assert.Contains("logarithm", Assert.Single(source.TrainingNotices));
+
+        var x = new Matrix<double>(Rows, 2);
+        var y = new Vector<double>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            x[i, 0] = Math.Sin(i);
+            x[i, 1] = Math.Cos(2 * i);
+            y[i] = 20 + i % 7;
+        }
+
+        model.Train(x, y);
+        Assert.Empty(source.TrainingNotices);
+        Assert.All(model.Predict(x).ToArray(), count => Assert.InRange(count, 15, 30));
+    }
+
     private static void Verify<T>(string name, string group, double tolerance)
     {
         var saved = Fixture.Value[group]?[name];

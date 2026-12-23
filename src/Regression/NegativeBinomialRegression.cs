@@ -51,7 +51,7 @@ namespace AiDotNet.Regression;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
     [ResearchPaper("Generalized Linear Models", "https://doi.org/10.1007/978-1-4899-3242-6")]
-public partial class NegativeBinomialRegression<T> : RegressionBase<T>
+public partial class NegativeBinomialRegression<T> : RegressionBase<T>, ITrainingNoticeSource
 {
     /// <summary>
     /// The dispersion parameter that accounts for overdispersion in the data.
@@ -122,15 +122,27 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
 
     private T _yShift;
 
-    // Releases up to 0.237.1 predicted the linear predictor, without the inverse link; their files say nothing about it.
+    private const string ReleasedModelNotice =
+        "This negative binomial model was saved by AiDotNet 0.237.1 or earlier. As in that release, Predict returns the " +
+        "logarithm of the expected count. A newly trained model returns the expected count itself.";
+
+    // Set when a file of those releases was loaded; such a file says nothing about it.
     private bool _predictsLinearly;
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.ResetWhenAbsent("NegativeBinomialRegression._predictsLinearly", () => _predictsLinearly = true);
+        state.ResetWhenAbsent("NegativeBinomialRegression._predictsLinearly", () =>
+        {
+            _predictsLinearly = true;
+            System.Diagnostics.Trace.TraceWarning(ReleasedModelNotice);
+        });
     }
+
+    /// <summary>Says after loading a file of release 0.237.1 or earlier that its predictions are logarithms.</summary>
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
+        => _predictsLinearly ? new[] { ReleasedModelNotice } : Array.Empty<string>();
 
     public NegativeBinomialRegression(NegativeBinomialRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
         : base(options, regularization)
@@ -405,6 +417,10 @@ public partial class NegativeBinomialRegression<T> : RegressionBase<T>
     /// 
     /// For example, if predicting daily customer service calls based on day of week, staffing level, and
     /// weather conditions, the model combines these factors mathematically to estimate the expected number of calls.
+    /// </para>
+    /// <para>
+    /// A model loaded from a file of AiDotNet 0.237.1 or earlier returns the logarithm of the expected count, as that release
+    /// did. The build result's training notices and a trace warning say so. Train it again to get the expected count.
     /// </para>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> X)
