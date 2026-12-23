@@ -1,13 +1,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using AiDotNet.Validation;
-
-using AiDotNet.ReinforcementLearning.Parameters;
+using AiDotNet.Models.Parameters;
 
 namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
 
@@ -44,171 +38,85 @@ namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
     "https://doi.org/10.2307/2332286",
     Year = 1933,
     Authors = "Thompson, W. R.")]
-public partial class ThompsonSamplingAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class ThompsonSamplingAgent<T> : BanditAgentBase<T>
 {
+    private readonly double _lowest, _range;
 
-    /// <inheritdoc />
-    /// <remarks>The Beta posterior per arm, as the interleaved (success, failure) pairs the hand-written surface emitted. Interleaved rather than concatenated is load-bearing: it is this agent's serialization order.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new InterleavedCountParameterSource<T>(_successCounts, _failureCounts, _options.NumArms));
-    }
-    private ThompsonSamplingOptions<T> _options;
+    // Per arm, alpha and beta of the Beta distribution of its success probability.
+    private double[] _counts;
 
-    private Random _random;
-    private Vector<int> _successCounts;
-    private Vector<int> _failureCounts;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public ThompsonSamplingAgent()
-        : this(new ThompsonSamplingOptions<T>())
+    /// <summary>Creates an agent with default options.</summary>
+    public ThompsonSamplingAgent() : this(new ThompsonSamplingOptions<T>())
     {
     }
 
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public ThompsonSamplingAgent(ThompsonSamplingOptions<T> options) : base(options)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _random = Random;
-        // Beta(1, 1) prior: one pseudo-success and one pseudo-failure per arm.
-        _successCounts = Vector<int>.CreateDefault(_options.NumArms, 1);
-        _failureCounts = Vector<int>.CreateDefault(_options.NumArms, 1);
+        if (!(options.MaxReward > options.MinReward))
+            throw new ArgumentException("MaxReward must be above MinReward.", nameof(options));
+        if (!(options.PriorSuccesses > 0.0) || !(options.PriorFailures > 0.0))
+            throw new ArgumentException("PriorSuccesses and PriorFailures must be positive.", nameof(options));
+        (_lowest, _range) = (options.MinReward, options.MaxReward - options.MinReward);
+        _counts = Rounded(Enumerable.Range(0, 2 * Actions).Select(i => i % 2 == 0 ? options.PriorSuccesses : options.PriorFailures).ToArray());
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        int selectedArm = 0;
+    /// <inheritdoc/>
+    protected override void RegisterComponents()
+        => RegisterParameterComponent("ThompsonSamplingAgent.counts", new VectorFieldParameterSource<T>(() => ToVector(_counts), SetCounts));
 
-        if (!training)
+    private void SetCounts(Vector<T> values)
+    {
+        var counts = new double[_counts.Length];
+        StateTable<T>.CopyToDouble(values, counts);
+        if (counts.Any(count => !(count > 0.0)))
+            throw new ArgumentException("The success and failure counts of a Beta distribution must be positive.", nameof(values));
+        _counts = counts;
+    }
+
+    // Training draws every arm's success probability from its distribution and takes the highest (Thompson 1933); a
+    // prediction takes the highest mean.
+    private protected override int ChooseAction(Vector<T> state, bool training)
+    {
+        var values = new double[Actions];
+        for (int arm = 0; arm < values.Length; arm++)
         {
-            // Evaluation: exploit the arm with the highest POSTERIOR MEAN
-            // (successes / (successes + failures)). This is the deterministic greedy
-            // action a trained Thompson sampler commits to — making Predict
-            // reproducible and clone-stable. Posterior SAMPLING below is the
-            // exploration mechanism, used only while training.
-            double bestMean = double.NegativeInfinity;
-            for (int a = 0; a < _options.NumArms; a++)
+            double successes = _counts[2 * arm], failures = _counts[2 * arm + 1];
+            if (training)
             {
-                double mean = (double)_successCounts[a] / (_successCounts[a] + _failureCounts[a]);
-                if (mean > bestMean)
-                {
-                    bestMean = mean;
-                    selectedArm = a;
-                }
+                successes = Random.NextGamma(successes);
+                failures = Random.NextGamma(failures);
             }
-        }
-        else
-        {
-            // Sample from Beta(successes, failures) for each arm and pick the largest draw.
-            double maxSample = double.NegativeInfinity;
-            for (int a = 0; a < _options.NumArms; a++)
-            {
-                double sample = SampleBeta(_successCounts[a], _failureCounts[a]);
-                if (sample > maxSample)
-                {
-                    maxSample = sample;
-                    selectedArm = a;
-                }
-            }
+
+            values[arm] = successes / (successes + failures);
         }
 
-        var result = new Vector<T>(_options.NumArms);
-        result[selectedArm] = NumOps.One;
-        return result;
+        return Best(values, training);
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    // A reward between the two ends is a success with the probability it stands for (Agrawal & Goyal 2012, Algorithm 2).
+    private protected override void Learn(int arm, double reward)
     {
-        int armIndex = ArgMax(action);
-        double rewardValue = NumOps.ToDouble(reward);
-
-        // Update Beta distribution parameters
-        if (rewardValue > 0.5)  // Treat as success
-        {
-            _successCounts[armIndex]++;
-        }
-        else  // Treat as failure
-        {
-            _failureCounts[armIndex]++;
-        }
+        double share = (reward - _lowest) / _range;
+        if (!(share >= 0.0 && share <= 1.0))
+            throw new ArgumentOutOfRangeException(
+                nameof(reward), reward, $"The reward must lie between MinReward ({_lowest}) and MaxReward ({_lowest + _range}).");
+        double mean = _counts[2 * arm] / (_counts[2 * arm] + _counts[2 * arm + 1]);
+        bool success = share >= 1.0 || (share > 0.0 && Random.NextDouble() < share);
+        _counts[2 * arm + (success ? 0 : 1)]++;
+        RecordUpdate(share - mean);
     }
 
-    private double SampleBeta(int alpha, int beta)
-    {
-        // Simplified Beta sampling using Gamma distribution ratio
-        double x = SampleGamma(alpha);
-        double y = SampleGamma(beta);
-        return x / (x + y);
-    }
-
-    private double SampleGamma(int shape)
-    {
-        // Simplified Gamma sampling for integer shape parameter
-        double sum = 0.0;
-        for (int i = 0; i < shape; i++)
-        {
-            // Ensure NextDouble() never returns exactly 0 to avoid -infinity in log
-            double u = _random.NextDouble();
-            while (u == 0.0)
-            {
-                u = _random.NextDouble();
-            }
-            sum += -Math.Log(u);
-        }
-        return sum;
-    }
-
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetMetrics()
     {
-        var metrics = new Dictionary<string, T>();
-        var engine = AiDotNetEngine.Current;
-        var successes = RLTensorOps.CountsAs<T>(_successCounts);
-        var failures = RLTensorOps.CountsAs<T>(_failureCounts);
-        // Posterior mean successes / (successes + failures) per arm, formed from the integer counts (their sum
-        // overflows Half past 65504).
-        var means = new Vector<T>(0);
-        if (_options.NumArms > 0)
-        {
-            var successCounts = _successCounts.AsTensor().Cast<double>().ToVector();
-            var failureCounts = _failureCounts.AsTensor().Cast<double>().ToVector();
-            means = engine.Divide(successCounts, engine.Add(successCounts, failureCounts)).AsTensor().Cast<T>().ToVector();
-        }
-        RLTensorOps.AddIndexedMetrics(metrics, _options.NumArms,
-            ("mean_arm_", means), ("successes_arm_", successes), ("failures_arm_", failures));
+        var metrics = base.GetMetrics();
+        var successes = _counts.Where((_, i) => i % 2 == 0).ToArray();
+        var failures = _counts.Where((_, i) => i % 2 == 1).ToArray();
+        RLTensorOps.AddIndexedMetrics(metrics, Actions,
+            ("mean_arm_", ToVector(successes.Zip(failures, (s, f) => s / (s + f)).ToArray())),
+            ("successes_arm_", ToVector(successes)), ("failures_arm_", ToVector(failures)));
         return metrics;
     }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        _successCounts.Fill(1);
-        _failureCounts.Fill(1);
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    public override int FeatureCount => 1;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

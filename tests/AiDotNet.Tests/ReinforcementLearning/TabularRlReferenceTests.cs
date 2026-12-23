@@ -133,11 +133,11 @@ public class TabularRlReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
-    public void Lstd_solves_the_joint_LSTDQ_system_and_improves_on_each_Train()
+    public void Lspi_solves_the_joint_LSTDQ_system_and_improves_on_each_iteration()
     {
-        var agent = new LSTDAgent<double>(new LSTDOptions<double>
+        var agent = new LSPIAgent<double>(new LSPIOptions<double>
         {
-            FeatureSize = 3, ActionSize = 2, RegularizationParam = 0.01, DiscountFactor = Gamma
+            MaxIterations = 1, ConvergenceThreshold = 1e-300, FeatureSize = 3, ActionSize = 2, RegularizationParam = 0.01, DiscountFactor = Gamma
         });
         foreach (var t in Transitions()) agent.StoreExperience(Phi(t.s), OneHot(t.a, 2), t.r, Phi(t.s2), t.done);
 
@@ -200,10 +200,11 @@ public class TabularRlReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
-    public void QLambda_terminal_transitions_do_not_bootstrap()
+    public void NaiveQLambda_terminal_transitions_do_not_bootstrap()
     {
-        var agent = new QLambdaAgent<double>(new QLambdaOptions<double>
+        var agent = new WatkinsQLambdaAgent<double>(new WatkinsQLambdaOptions<double>
         {
+            CutTracesOnExploration = false,
             StateSize = 1, ActionSize = 2, Lambda = 0.5, LearningRate = 0.5, DiscountFactor = Gamma, Seed = 1
         });
         FeedTerminalBandit(agent.StoreExperience);
@@ -277,8 +278,9 @@ public class TabularRlReferenceTests
         vi.Train();
         Assert.Equal(1.0, vi.StateValue(SingleState), 9);
 
-        var mpi = new ModifiedPolicyIterationAgent<double>(new ModifiedPolicyIterationOptions<double>
+        var mpi = new PolicyIterationAgent<double>(new PolicyIterationOptions<double>
         {
+            MaxEvaluationIterations = 10,
             StateSize = 1, ActionSize = 2, DiscountFactor = Gamma, Theta = 1e-12
         });
         FeedTerminalBandit(mpi.StoreExperience);

@@ -1,12 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using AiDotNet.Tensors.LinearAlgebra;
-using Newtonsoft.Json;
-
-using AiDotNet.ReinforcementLearning.Parameters;
 
 namespace AiDotNet.ReinforcementLearning.Agents.TabularQLearning;
 
@@ -54,199 +48,24 @@ namespace AiDotNet.ReinforcementLearning.Agents.TabularQLearning;
     "https://www.cs.rhul.ac.uk/~chrisw/new_thesis.pdf",
     Year = 1989,
     Authors = "Watkins, C. J. C. H.")]
-public partial class TabularQLearningAgent<T> : ReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
+public partial class TabularQLearningAgent<T> : QTableAgentBase<T>
 {
-
-    /// <inheritdoc />
-    /// <remarks>The Q-table, padded to ActionSize per state and clamped to one row -- the same
-    /// flattening this agent used to write by hand.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new QTableParameterSource<T>(_qTable, _options.ActionSize));
-    }
-    private TabularQLearningOptions<T> _options;
-
-    private Dictionary<string, Dictionary<int, T>> _qTable;
-    private Random _random;
-    private double _epsilon;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public TabularQLearningAgent()
-        : this(new TabularQLearningOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Creates an agent with default options.</summary>
+    public TabularQLearningAgent() : this(new TabularQLearningOptions<T>())
     {
     }
 
-    public TabularQLearningAgent(TabularQLearningOptions<T> options)
-        : base(options)
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
+    public TabularQLearningAgent(TabularQLearningOptions<T> options) : base(options, Exploration(options), options.LearningRate)
     {
-        if (options == null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
-
-        _options = options;
-        Options = _options;
-        _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _random = Random;
-        _epsilon = _options.EpsilonStart;
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    // Q(s, a) += alpha (r + gamma max Q(s', .) - Q(s, a)) (Watkins 1989; Sutton & Barto 2018, eq. 6.8).
+    private protected override void Learn(
+        Vector<T> state, int action, double reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        string stateKey = VectorToStateKey(state);
-
-        // Epsilon-greedy exploration
-        if (training && _random.NextDouble() < _epsilon)
-        {
-            // Random action
-            int randomAction = _random.Next(_options.ActionSize);
-            var action = new Vector<T>(_options.ActionSize);
-            action[randomAction] = NumOps.One;
-            return action;
-        }
-
-        // Greedy action selection
-        int bestAction = GetBestAction(stateKey);
-        var result = new Vector<T>(_options.ActionSize);
-        result[bestAction] = NumOps.One;
-        return result;
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        string stateKey = VectorToStateKey(state);
-        string nextStateKey = VectorToStateKey(nextState);
-        int actionIndex = GetActionIndex(action);
-
-        // Ensure state exists in Q-table
-        EnsureStateExists(stateKey);
-        EnsureStateExists(nextStateKey);
-
-        // Q-Learning update: Q(s,a) ← Q(s,a) + α[r + γ max Q(s',a') - Q(s,a)]
-        T currentQ = _qTable[stateKey][actionIndex];
-        T maxNextQ = done ? NumOps.Zero : GetMaxQValue(nextStateKey);
-
-        T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ));
-        T tdError = NumOps.Subtract(target, currentQ);
-        T update = NumOps.Multiply(LearningRate, tdError);
-
-        _qTable[stateKey][actionIndex] = NumOps.Add(currentQ, update);
-
-        // Decay epsilon
-        _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
-    }
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        // Tabular Q-learning updates immediately in StoreExperience
-        // No separate training step needed
-        return NumOps.Zero;
-    }
-
-    private string VectorToStateKey(Vector<T> state)
-    {
-        // Convert state vector to string key for dictionary
-        var parts = new string[state.Length];
-        for (int i = 0; i < state.Length; i++)
-        {
-            parts[i] = NumOps.ToDouble(state[i]).ToString("F4");
-        }
-        return string.Join(",", parts);
-    }
-
-    private int GetActionIndex(Vector<T> action)
-    {
-        return RLTensorOps.FirstPositiveIndex(action, NumOps.Zero);
-    }
-
-    private void EnsureStateExists(string stateKey)
-    {
-        if (!_qTable.ContainsKey(stateKey))
-        {
-            _qTable[stateKey] = new Dictionary<int, T>();
-            for (int a = 0; a < _options.ActionSize; a++)
-            {
-                _qTable[stateKey][a] = NumOps.Zero;
-            }
-        }
-    }
-
-    private int GetBestAction(string stateKey)
-    {
-        EnsureStateExists(stateKey);
-
-        var qValues = RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
-        int bestAction = RLTensorOps.ArgMax(qValues);
-        bool allEqual = RLTensorOps.AllEqual(qValues, NumOps);
-        // Sutton & Barto §2.3 tie-break: avoid a degenerate "always action 0"
-        // policy on unvisited states.
-        if (allEqual)
-            bestAction = HashStateToAction(stateKey, _options.ActionSize);
-
-        return bestAction;
-    }
-
-    private T GetMaxQValue(string stateKey)
-    {
-        EnsureStateExists(stateKey);
-
-        return RLTensorOps.Max(RLTensorOps.Row(_qTable[stateKey], _options.ActionSize));
-    }
-
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-        };
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-
-    /// <inheritdoc />
-    public Vector<T> ComputeGradients(
-        Vector<T> input,
-        Vector<T> target,
-        ILossFunction<T>? lossFunction = null)
-    {
-        // Returned GetParameters() -- the WEIGHTS -- where this interface promises "gradients
-        // with respect to all model parameters". The length matches, so nothing downstream could
-        // detect the substitution: ApplyGradients subtracts it element-wise, and Elastic Weight
-        // Consolidation / Gradient Episodic Memory / Memory Aware Synapses build Fisher-information
-        // estimates from it. A distributed trainer averaging these across workers was averaging
-        // parameters and calling the result a gradient.
-        //
-        // This agent is tabular: it owns no network and its update is a value backup rather
-        // than a differentiable loss, so no parameter gradient exists here to return.
-        throw new NotSupportedException(
-            "TabularQLearningAgent is a tabular agent whose update is a value backup rather than a "
-            + "differentiable loss, so it has no parameter gradients for this interface "
-            + "to return. Call Train() instead.");
-    }
-
-    /// <inheritdoc />
-    public void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        // Tabular methods don't use gradients
-    }
-
-    /// <inheritdoc />
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc />
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
+        int row = Table.GetOrAdd(state);
+        MoveTowards(row, action, reward + Gamma * MaxValue(NextRow(nextState, terminated)));
     }
 }

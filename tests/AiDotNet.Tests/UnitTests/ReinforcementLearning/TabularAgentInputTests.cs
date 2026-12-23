@@ -4,6 +4,7 @@ using AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 using AiDotNet.ReinforcementLearning.Agents.NStepSARSA;
+using AiDotNet.ReinforcementLearning.Agents.TabularQLearning;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -11,7 +12,7 @@ namespace AiDotNet.Tests.UnitTests.ReinforcementLearning;
 
 /// <summary>
 /// Input handling of the agents that defer or keep experience: an invalid action is rejected before it is kept,
-/// deferred updates use the features as they were passed, and LSTD solves a large sparse action space.
+/// deferred updates use the features as they were passed, and LSPI solves a large sparse action space.
 /// </summary>
 public class TabularAgentInputTests
 {
@@ -60,9 +61,9 @@ public class TabularAgentInputTests
 
     [Fact]
     [Trait("category", "unit")]
-    public void LSTD_rejects_an_out_of_range_action_and_still_trains()
+    public void LSPI_rejects_an_out_of_range_action_and_still_trains()
     {
-        var agent = new LSTDAgent<double>(new LSTDOptions<double> { FeatureSize = 2, ActionSize = 2, DiscountFactor = 0.9 });
+        var agent = new LSPIAgent<double>(new LSPIOptions<double> { FeatureSize = 2, ActionSize = 2, DiscountFactor = 0.9 });
         Assert.Throws<ArgumentException>(() => agent.StoreExperience(V(1, 0), V(0, 0, 1), 1.0, V(0, 1), true));
 
         agent.StoreExperience(V(1, 0), V(1, 0), 1.0, V(0, 1), true);
@@ -72,11 +73,11 @@ public class TabularAgentInputTests
 
     [Fact]
     [Trait("category", "unit")]
-    public void LSTD_solves_only_the_sampled_action_blocks_of_a_large_action_space()
+    public void LSPI_solves_only_the_sampled_action_blocks_of_a_large_action_space()
     {
         // 512 x 96 joint features would need a 49,152-square matrix; one terminal sample touches one block.
         const int actions = 512, features = 96;
-        var agent = new LSTDAgent<double>(new LSTDOptions<double>
+        var agent = new LSPIAgent<double>(new LSPIOptions<double>
         {
             FeatureSize = features, ActionSize = actions, DiscountFactor = 0.9, RegularizationParam = 0.5
         });
@@ -100,10 +101,11 @@ public class TabularAgentInputTests
     [Trait("category", "unit")]
     [InlineData(false, 10.0)]
     [InlineData(true, 1.0)]
-    public void QLambda_truncated_transition_still_bootstraps(bool terminated, double expected)
+    public void NaiveQLambda_truncated_transition_still_bootstraps(bool terminated, double expected)
     {
-        var agent = new QLambdaAgent<double>(new QLambdaOptions<double>
+        var agent = new WatkinsQLambdaAgent<double>(new WatkinsQLambdaOptions<double>
         {
+            CutTracesOnExploration = false,
             StateSize = 1, ActionSize = 1, LearningRate = 1.0, DiscountFactor = 0.9, Lambda = 0.0
         });
         // Q(s=2, a=0) = 10 from a terminal transition.
@@ -144,7 +146,7 @@ public class TabularAgentInputTests
 
     /// <summary>
     /// SARSA(lambda) and Watkins's Q(lambda) key their Q-tables by the state's values, so a state of another width than
-    /// StateSize used to open a separate table entry silently; like Q(lambda), they reject it.
+    /// StateSize used to open a separate table entry silently; they reject it.
     /// </summary>
     [Fact]
     public void EligibilityTraceAgents_RejectAStateOfAnotherWidthThanStateSize()
@@ -160,5 +162,70 @@ public class TabularAgentInputTests
         Assert.Throws<ArgumentException>(() => watkins.StoreExperience(narrow, action, 1.0, narrow, true));
         Assert.Equal(2, sarsa.SelectAction(new Vector<double>(3)).Length);
         Assert.Equal(2, watkins.SelectAction(new Vector<double>(3)).Length);
+    }
+
+    /// <summary>A state is told by its numbers: 0 and -0 are one state, and so are values equal after rounding.</summary>
+    [Fact]
+    public void Table_keys_do_not_depend_on_the_sign_of_zero_or_on_the_culture()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            var agent = new TabularQLearningAgent<double>(new TabularQLearningOptions<double>
+            {
+                StateSize = 2, ActionSize = 1, LearningRate = 1.0, StateDecimals = 2,
+            });
+            agent.StoreExperience(V(0.0, 1.25), V(1), 3.0, V(0, 0), true);
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+            Assert.Equal(3.0, agent.QValue(V(-0.0, 1.2501), 0));
+            Assert.Equal(0.0, agent.QValue(V(0.0, 1.27), 0));
+            Assert.Equal(1.0, agent.GetMetrics()["states_visited"]);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+        }
+    }
+
+    [Fact]
+    public void StateDecimals_null_tells_every_value_apart()
+    {
+        var agent = new TabularQLearningAgent<double>(new TabularQLearningOptions<double>
+        {
+            StateSize = 1, ActionSize = 1, LearningRate = 1.0, StateDecimals = null,
+        });
+        agent.StoreExperience(V(1.0), V(1), 3.0, V(0), true);
+        Assert.Equal(0.0, agent.QValue(V(1.0 + 1e-12), 0));
+    }
+
+    /// <summary>Values are kept as T holds them, so a single-precision agent is the same after it is saved and loaded.</summary>
+    [Fact]
+    public void Single_precision_table_is_the_same_after_loading()
+    {
+        static TabularQLearningAgent<float> Create() => new(new TabularQLearningOptions<float> { StateSize = 1, ActionSize = 2 });
+        static Vector<float> F(params float[] values) => new(values);
+        TabularQLearningAgent<float> agent = Create(), loaded = Create();
+        void Feed(TabularQLearningAgent<float> to, int from, int until)
+        {
+            for (int i = from; i < until; i++) to.StoreExperience(F(i % 5), F(i % 2, 1 - i % 2), 0.1f * i, F((i + 1) % 5), i % 7 == 6);
+        }
+
+        Feed(agent, 0, 40);
+        loaded.Deserialize(agent.Serialize());
+        Feed(agent, 40, 80);
+        Feed(loaded, 40, 80);
+        Assert.Equal(agent.GetParameters().ToArray(), loaded.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void A_discount_factor_of_zero_is_used()
+    {
+        var agent = new TabularQLearningAgent<double>(new TabularQLearningOptions<double>
+        {
+            StateSize = 1, ActionSize = 1, LearningRate = 1.0, DiscountFactor = 0.0,
+        });
+        agent.StoreExperience(V(1), V(1), 5.0, V(2), true);
+        agent.StoreExperience(V(0), V(1), 1.0, V(1), false);
+        Assert.Equal(1.0, agent.QValue(V(0), 0));
     }
 }

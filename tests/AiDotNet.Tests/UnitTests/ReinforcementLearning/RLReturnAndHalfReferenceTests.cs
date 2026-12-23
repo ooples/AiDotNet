@@ -220,7 +220,6 @@ public class RLReturnAndHalfReferenceTests
             NSteps = 3,
             LearningRate = 0.5,
             DiscountFactor = Gamma,
-            LossFunction = new MeanSquaredErrorLoss<double>(),
         });
         agent.StoreExperience(S0, Action0, 1.0, S1, false);
         agent.StoreExperience(S1, Action0, 2.0, S2, true);
@@ -239,7 +238,6 @@ public class RLReturnAndHalfReferenceTests
             NSteps = 3,
             LearningRate = 0.5,
             DiscountFactor = Gamma,
-            LossFunction = new MeanSquaredErrorLoss<double>(),
         });
         agent.StoreExperience(S0, Action0, 1.0, S1, false);
         agent.StoreExperience(S1, Action0, 2.0, S2, true);
@@ -286,17 +284,6 @@ public class RLReturnAndHalfReferenceTests
         => new Vector<Half>(values.Select(v => HalfOps.FromDouble(v)).ToArray());
 
     private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
-
-    /// <summary>log(p + 1e-10) of a zero probability: 1e-10 is zero in Half, so the floor must be added in double.</summary>
-    [Fact]
-    public void LogWithFloor_ZeroHalfProbability_IsTheLogOfTheFloor()
-    {
-        Assert.Equal(0.0, HalfOps.ToDouble(HalfOps.FromDouble(1e-10)));
-
-        double logProb = HalfOps.ToDouble(RLTensorOps.LogWithFloor(HalfOps.Zero, 1e-10));
-
-        Assert.Equal(HalfOps.ToDouble(HalfOps.FromDouble(Math.Log(1e-10))), logProb);
-    }
 
     /// <summary>
     /// A tanh-squashed Gaussian (SAC Appendix C) at a saturated action a = 1: 1 - 1e-6 rounds to 1 in Half, so a

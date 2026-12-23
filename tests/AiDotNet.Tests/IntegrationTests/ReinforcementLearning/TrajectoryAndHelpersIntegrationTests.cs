@@ -3,7 +3,6 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
-using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.MuZero;
 using AiDotNet.ReinforcementLearning.Common;
 using Xunit;
@@ -68,24 +67,6 @@ public class TrajectoryAndHelpersIntegrationTests
         Assert.Single(node.Children);
         Assert.Equal(1, node.VisitCounts[0]);
         Assert.Equal(1, node.TotalVisits);
-    }
-
-    [Fact(Timeout = 120000)]
-    public async Task TransitionData_DefaultsAndOverrides_Work()
-    {
-        var data = new TransitionData<double>();
-
-        Assert.Equal(0.0, data.Reward);
-        Assert.Equal(0.0, data.Probability);
-        Assert.Equal(string.Empty, data.NextState);
-
-        data.NextState = "s1";
-        data.Reward = 1.0;
-        data.Probability = 0.5;
-
-        Assert.Equal("s1", data.NextState);
-        Assert.Equal(1.0, data.Reward);
-        Assert.Equal(0.5, data.Probability);
     }
 
     private static Vector<double> CreateVector(int size, double start)

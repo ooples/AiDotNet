@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Reflection;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 using AiDotNet.ReinforcementLearning.Agents.PPO;
@@ -104,17 +102,10 @@ public class PpoRolloutAndSarsaLambdaBackupTests
             agent.StoreExperience(OneHot(3, 1), right, 1.0, OneHot(3, 2), true);
         }
 
-        var qTable = (Dictionary<string, Dictionary<int, double>>)(typeof(SARSALambdaAgent<double>)
-            .GetField("_qTable", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(agent)
-            ?? throw new InvalidOperationException("_qTable not found."));
-        var keyOf = typeof(SARSALambdaAgent<double>).GetMethod("GetStateKey", BindingFlags.NonPublic | BindingFlags.Instance)
-            ?? throw new InvalidOperationException("GetStateKey not found.");
-        string Key(Vector<double> s) => (string)(keyOf.Invoke(agent, new object[] { s }) ?? string.Empty);
-
         // Sutton & Barto 6.4: Q(s1, right) -> 1, Q(s0, right) -> gamma * 1 = 0.9.
-        Assert.Equal(1.0, qTable[Key(OneHot(3, 1))][1], 1e-6);
-        Assert.Equal(0.9, qTable[Key(OneHot(3, 0))][1], 1e-6);
-        Assert.False(qTable.ContainsKey(Key(new Vector<double>(3))), "The all-zero vector is not a real state.");
+        Assert.Equal(1.0, agent.QValue(OneHot(3, 1), 1), 1e-6);
+        Assert.Equal(0.9, agent.QValue(OneHot(3, 0), 1), 1e-6);
+        Assert.Equal(2.0, agent.GetMetrics()["states_visited"]); // the terminal state has no values
     }
 
     [Fact]

@@ -6351,10 +6351,6 @@
       "sha256": "529e20f33d40c002fb8a856e7501f7709f477b2f8c717efcad20e9b024e25b61"
     },
     {
-      "path": "src/ReinforcementLearning/Agents/ModifiedPolicyIterationAgent.cs",
-      "sha256": "3bfffde1432d1424cca27c4727e8783055b7d0a8f6e89865c033c5ab3bbeab86"
-    },
-    {
       "path": "src/ReinforcementLearning/Agents/MonteCarloExploringStartsAgent.cs",
       "sha256": "d3e665a185409af627f877b00e87acc0b851339ad0b4e1a2afb2b9fe236d31b2"
     },
@@ -6375,10 +6371,6 @@
       "sha256": "e08070c048daf2a760cf2ad3dee7d33d2565333b2865ed5d73f63314411a3326"
     },
     {
-      "path": "src/ReinforcementLearning/Agents/OnPolicyMonteCarloAgent.cs",
-      "sha256": "bdca4c85c40dedf59ca6ca0b0dd3d77b6774f8d1c705cca50470f996a07af52c"
-    },
-    {
       "path": "src/ReinforcementLearning/Agents/PolicyIterationAgent.cs",
       "sha256": "585e4eabd833216a6668e476aa114d19811f4aeb8116fe3aee82080fdf6c9194"
     },
@@ -6389,10 +6381,6 @@
     {
       "path": "src/ReinforcementLearning/Agents/PrioritizedSweepingAgent.cs",
       "sha256": "f02a7e2bac407bbe96d8cef9c1a335ecc382c528fda9f6e41dfd9e9c0738de66"
-    },
-    {
-      "path": "src/ReinforcementLearning/Agents/QLambdaAgent.cs",
-      "sha256": "3a248334fa1f544eb0977b4427a07e8a8f4f3d7e505fe5b29f5818f7de65f4db"
     },
     {
       "path": "src/ReinforcementLearning/Agents/QMIXAgent.cs",

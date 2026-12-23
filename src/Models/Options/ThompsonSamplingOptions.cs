@@ -1,15 +1,21 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>Configuration options for the Thompson-sampling bandit, which picks the arm whose sampled posterior reward is highest.</summary>
-public class ThompsonSamplingOptions<T> : ReinforcementLearningOptions<T>
+/// <summary>Options of <c>ThompsonSamplingAgent</c>.</summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class ThompsonSamplingOptions<T> : BanditOptions<T>
 {
-    // A k-armed bandit needs arms: with the previous implicit default of 0 the success/failure
-    // count vectors were empty, so SelectAction indexed an empty result vector and threw. Default
-    // to a usable 10-arm bandit (overridable), matching UCBBanditOptions and GradientBanditOptions.
-    /// <summary>Number of arms (actions) the bandit chooses among.</summary>
-    public int NumArms { get; init; } = 10;
+    /// <summary>The reward that counts as a failure. Default 0.</summary>
+    public double MinReward { get; init; }
+
+    /// <summary>
+    /// The reward that counts as a success. Default 1. A reward in between counts as a success with the probability that
+    /// matches its place; one outside the two is an error.
+    /// </summary>
+    public double MaxReward { get; init; } = 1.0;
+
+    /// <summary>The number of successes every arm starts with. Default 1; 1 and 1 make every success rate equally likely.</summary>
+    public double PriorSuccesses { get; init; } = 1.0;
+
+    /// <summary>The number of failures every arm starts with. Default 1.</summary>
+    public double PriorFailures { get; init; } = 1.0;
 }

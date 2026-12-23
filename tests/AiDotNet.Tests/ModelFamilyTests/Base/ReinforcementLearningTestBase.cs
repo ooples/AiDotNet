@@ -103,6 +103,17 @@ public abstract class ReinforcementLearningTestBase<T>
     /// </remarks>
     protected virtual bool FollowsOnlineReward => true;
 
+    /// <summary>
+    /// False for an agent that values a given policy and never changes it (LSTD, Bradtke &amp; Barto 1996), so that its
+    /// actions cannot improve. What it learns is checked against reference values in its paper tests.
+    /// </summary>
+    protected virtual bool ImprovesItsPolicy => true;
+
+    /// <summary>The lowest reward the agent takes: 0 for a bandit that learns success rates, such as Thompson sampling.</summary>
+    protected virtual double LowestReward => -1.0;
+
+    private T Reward(double value) => ToT(Math.Max(LowestReward, value));
+
     private int? _resolvedStateDim;
     private int? _resolvedActionDim;
 
@@ -334,10 +345,24 @@ public abstract class ReinforcementLearningTestBase<T>
         if (model is IActionValueProvider<T> valueProvider)
         {
             var qBattery = BuildStateBattery();
-            var firstQ = valueProvider.GetActionValues(qBattery[0]);
-            bool qDiffers = false;
-            for (int i = 1; i < qBattery.Length && !qDiffers; i++)
-                qDiffers = ActionsDiffer(firstQ, valueProvider.GetActionValues(qBattery[i]));
+            bool ValuesDiffer()
+            {
+                var firstQ = valueProvider.GetActionValues(qBattery[0]);
+                for (int i = 1; i < qBattery.Length; i++)
+                    if (ActionsDiffer(firstQ, valueProvider.GetActionValues(qBattery[i]))) return true;
+                return false;
+            }
+
+            // A table or a linear function starts at zero everywhere, so it can only differ once it has learned.
+            bool qDiffers = ValuesDiffer();
+            var paid = new Vector<T>(EffectiveActionDim);
+            paid[0] = ToT(10.0);
+            for (int iter = 0; !qDiffers && iter < TrainingIterationCap; iter++)
+            {
+                model.Train(qBattery[0], paid);
+                qDiffers = ValuesDiffer();
+            }
+
             Assert.True(qDiffers,
                 "Value-based RL agent's action-values are identical across a diverse state battery — " +
                 "its Q-function ignores the input (degenerate policy).");
@@ -361,7 +386,7 @@ public abstract class ReinforcementLearningTestBase<T>
         // differently. Push battery[0] toward the first action and battery[1] toward the
         // last, training through any legitimate warm-up (e.g. DQN's replay-start) up to a
         // deterministic step cap, then re-probe the whole battery.
-        int actionLen = model.Predict(battery[0]).Length;
+        int actionLen = EffectiveActionDim;
         if (!anyDifferent && actionLen >= 2)
         {
             // Use a large reward so the reinforced action's learned value clearly exceeds
@@ -432,7 +457,7 @@ public abstract class ReinforcementLearningTestBase<T>
         // bounded budget rather than asserting after a fixed 5 steps.
         var stateA = CreateRandomState(rng);
         var stateB = CreateRandomState(rng);
-        int actionLen = Math.Max(model.Predict(stateA).Length, 2);
+        int actionLen = Math.Max(EffectiveActionDim, 2);
         var targetA = new Vector<T>(actionLen);
         var targetB = new Vector<T>(actionLen);
         targetA[0] = ToT(1.0);                 // action 0, reward 1.0
@@ -838,7 +863,7 @@ public abstract class ReinforcementLearningTestBase<T>
     /// The refusal is therefore the signal: attempt the fixture's action, and switch to redrawing
     /// only for an agent that rejects it.
     /// </remarks>
-    private static void StoreDrawnTransition(
+    private void StoreDrawnTransition(
         IRLAgent<T> agent,
         Vector<T> state,
         Vector<T> preferred,
@@ -851,7 +876,7 @@ public abstract class ReinforcementLearningTestBase<T>
         {
             try
             {
-                agent.StoreExperience(state, preferred, ToT(reward(preferred)), nextState, done);
+                agent.StoreExperience(state, preferred, Reward(reward(preferred)), nextState, done);
                 return;
             }
             catch (InvalidOperationException)
@@ -862,7 +887,7 @@ public abstract class ReinforcementLearningTestBase<T>
         }
 
         var drawn = DrawActionFor(agent, state, preferred);
-        agent.StoreExperience(state, drawn, ToT(reward(drawn)), nextState, done);
+        agent.StoreExperience(state, drawn, Reward(reward(drawn)), nextState, done);
     }
 
     /// <summary>
@@ -1216,6 +1241,7 @@ public abstract class ReinforcementLearningTestBase<T>
         Skip.IfNot(SupportsSingleAgentOnlineLoop,
             "This agent consumes joint multi-agent transitions through a different API, so the single-agent "
             + "bandit loop cannot run against it.");
+        Skip.IfNot(ImprovesItsPolicy, "This agent values a given policy; it does not choose better actions.");
 
         await Task.Yield();
         // Training spans hundreds of updates; let each update's temporary buffers be reclaimed.
@@ -1360,7 +1386,7 @@ public abstract class ReinforcementLearningTestBase<T>
                         var state = even ? stateA : stateB;
                         // The agent's own exploratory draw, so its action-provenance checks accept it.
                         var action = agent.SelectAction(state, explore: true);
-                        agent.StoreExperience(state, action, ToT(even ? 1.0 : -1.0), even ? stateB : stateA, i % 16 == 15);
+                        agent.StoreExperience(state, action, Reward(even ? 1.0 : -1.0), even ? stateB : stateA, i % 16 == 15);
                         agent.Train();
                     }
 

@@ -296,11 +296,11 @@ public class RLAgentTrainingBehaviourTests
     [InlineData(1e-12, 10)]
     public void ModifiedPolicyIteration_StopsEvaluationAtTheta(double theta, int sweeps)
     {
-        var agent = new ModifiedPolicyIterationAgent<double>(new ModifiedPolicyIterationOptions<double>
+        var agent = new PolicyIterationAgent<double>(new PolicyIterationOptions<double>
         {
             StateSize = 1,
             ActionSize = 1,
-            MaxEvaluationSweeps = 10,
+            MaxEvaluationIterations = 10, MaxPolicyImprovements = 1,
             Theta = theta,
             DiscountFactor = 0.9,
         });

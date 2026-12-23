@@ -77,4 +77,21 @@ public static class RandomExtensions
     {
         return mean + stdDev * random.NextGaussian();
     }
+
+    /// <summary>
+    /// Generates a random number from a gamma distribution with scale 1, in a number of draws that does not grow with
+    /// the shape (Marsaglia and Tsang 2000).
+    /// </summary>
+    internal static double NextGamma(this Random random, double shape)
+    {
+        if (shape < 1.0) return random.NextGamma(shape + 1.0) * Math.Pow(random.NextDouble(), 1.0 / shape);
+        double d = shape - 1.0 / 3.0, c = 1.0 / Math.Sqrt(9.0 * d);
+        while (true)
+        {
+            double x = random.NextGaussian(), v = 1.0 + c * x;
+            if (v <= 0.0) continue;
+            v = v * v * v;
+            if (Math.Log(random.NextDouble()) < 0.5 * x * x + d * (1.0 - v + Math.Log(v))) return d * v;
+        }
+    }
 }

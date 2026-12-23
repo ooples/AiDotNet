@@ -100,12 +100,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
             if (_epsilonDecay > 0.0) return Math.Max(_epsilonEnd, _epsilonStart * Math.Pow(_epsilonDecay, steps));
 
             double progress = Math.Min(1.0, steps / (double)_epsilonDecaySteps);
-            return (ExplorationDecayType)_epsilonDecayType switch
-            {
-                ExplorationDecayType.Exponential => _epsilonStart * Math.Pow(_epsilonEnd / _epsilonStart, progress),
-                ExplorationDecayType.Cosine => _epsilonEnd + 0.5 * (_epsilonStart - _epsilonEnd) * (1.0 + Math.Cos(Math.PI * progress)),
-                _ => _epsilonStart + (_epsilonEnd - _epsilonStart) * progress,
-            };
+            return ExplorationSchedule.Epsilon((ExplorationDecayType)_epsilonDecayType, _epsilonStart, _epsilonEnd, progress);
         }
     }
 
@@ -208,11 +203,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     private void SetExploration(double start, double end, int decaySteps, ExplorationDecayType type)
     {
-        if (!(start >= 0.0 && start <= 1.0) || !(end >= 0.0 && end <= start))
-            throw new ArgumentOutOfRangeException(nameof(start), $"Epsilon must fall within [0, 1]; got {start} to {end}.");
-        Positive(decaySteps, nameof(decaySteps));
-        if (type == ExplorationDecayType.Exponential && end <= 0.0)
-            throw new ArgumentOutOfRangeException(nameof(end), end, "Exponential decay needs a final epsilon above 0.");
+        ExplorationSchedule.Validate(type, start, end, decaySteps);
         (_epsilonStart, _epsilonEnd, _epsilonDecaySteps, _epsilonDecayType) = (start, end, decaySteps, (int)type);
     }
 

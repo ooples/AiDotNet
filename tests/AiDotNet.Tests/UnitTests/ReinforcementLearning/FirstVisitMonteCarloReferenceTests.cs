@@ -1,5 +1,4 @@
 using System.Linq;
-using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.MonteCarlo;
@@ -57,9 +56,7 @@ public class FirstVisitMonteCarloReferenceTests
             EpsilonStart = 0.0,
             EpsilonEnd = 0.0,
             EpsilonDecay = 1.0,
-            LearningRate = 0.1,
-            DiscountFactor = 0.9,
-            LossFunction = new MeanSquaredErrorLoss<double>()
+            DiscountFactor = 0.9
         });
 
         RunRevisitingEpisode(agent);
@@ -73,28 +70,7 @@ public class FirstVisitMonteCarloReferenceTests
         {
             StateSize = StateSize,
             ActionSize = ActionSize,
-            LearningRate = 0.1,
-            DiscountFactor = 0.9,
-            LossFunction = new MeanSquaredErrorLoss<double>()
-        });
-
-        RunRevisitingEpisode(agent);
-        AssertFirstVisitValues(agent);
-    }
-
-    [Fact]
-    public void OnPolicyMonteCarlo_UsesReturnAfterEarliestVisit()
-    {
-        var agent = new OnPolicyMonteCarloAgent<double>(new OnPolicyMonteCarloOptions<double>
-        {
-            StateSize = StateSize,
-            ActionSize = ActionSize,
-            EpsilonStart = 0.0,
-            EpsilonEnd = 0.0,
-            EpsilonDecay = 1.0,
-            LearningRate = 0.1,
-            DiscountFactor = 0.9,
-            LossFunction = new MeanSquaredErrorLoss<double>()
+            DiscountFactor = 0.9
         });
 
         RunRevisitingEpisode(agent);

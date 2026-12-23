@@ -1,21 +1,18 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for Policy Iteration agents.
-/// </summary>
+/// <summary>Options of <c>PolicyIterationAgent</c>.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class PolicyIterationOptions<T> : ReinforcementLearningOptions<T>
+public class PolicyIterationOptions<T> : EpsilonGreedyTabularOptions<T>
 {
-    /// <summary>Number of features in one observation of the environment state.</summary>
-    public int StateSize { get; init; }
-    /// <summary>Number of discrete actions, or the dimension of the action vector for a continuous action space.</summary>
-    public int ActionSize { get; init; }
-    /// <summary>Maximum number of sweeps of each policy evaluation.</summary>
-    public int MaxEvaluationIterations { get; init; } = 100;
-    /// <summary>Convergence threshold: policy evaluation stops once the largest value change in a sweep falls below it.</summary>
-    public double Theta { get; init; } = 1e-6;  // Convergence threshold
+    /// <summary>
+    /// The largest number of evaluation sweeps before the policy is improved. Default 1000. A low number, such as 10, gives
+    /// modified policy iteration (Puterman &amp; Shin 1978), which reaches the same policy with less work per improvement.
+    /// </summary>
+    public int MaxEvaluationIterations { get; init; } = 1000;
+
+    /// <summary>The largest number of policy improvements each time the agent plans. Default 1000.</summary>
+    public int MaxPolicyImprovements { get; init; } = 1000;
+
+    /// <summary>The values count as settled when none changes by this much in a sweep. Default 1e-6.</summary>
+    public double Theta { get; init; } = 1e-6;
 }

@@ -99,6 +99,10 @@ internal sealed class RLTrainingLoop<T>
             throw new InvalidOperationException(
                 "An exploration strategy replaces the agent's own exploration, so RLTrainingOptions.ExplorationSchedule would have no effect. Set one of them.");
 
+        if (exploration is not null && _ownAgent is { NeedsItsOwnExploration: true })
+            throw new NotSupportedException(
+                $"{agent.GetType().Name} learns from actions it has chosen itself, so an exploration strategy cannot choose them. Leave it unset.");
+
         if (exploration is { UsesActionValues: true })
             _actionValues = agent as IActionValueProvider<T> ?? throw new NotSupportedException(
                 $"{exploration.GetType().Name} needs the value of every action, which {agent.GetType().Name} does not provide.");

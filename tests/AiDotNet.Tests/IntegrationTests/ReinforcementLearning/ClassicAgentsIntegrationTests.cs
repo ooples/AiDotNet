@@ -1,4 +1,3 @@
-using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
@@ -36,9 +35,6 @@ public class ClassicAgentsIntegrationTests
             {
                 NumArms = ActionSize,
                 Epsilon = 0.0,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             stateSize: 1,
             actionSize: ActionSize,
@@ -51,9 +47,6 @@ public class ClassicAgentsIntegrationTests
                 NumArms = ActionSize,
                 Alpha = 0.1,
                 UseBaseline = true,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             stateSize: 1,
             actionSize: ActionSize,
@@ -65,9 +58,6 @@ public class ClassicAgentsIntegrationTests
             {
                 NumArms = ActionSize,
                 ExplorationParameter = 1.0,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             stateSize: 1,
             actionSize: ActionSize,
@@ -78,9 +68,6 @@ public class ClassicAgentsIntegrationTests
             new ThompsonSamplingAgent<double>(new ThompsonSamplingOptions<double>
             {
                 NumArms = ActionSize,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             stateSize: 1,
             actionSize: ActionSize,
@@ -101,7 +88,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -109,14 +95,15 @@ public class ClassicAgentsIntegrationTests
 
         ExerciseAgent(
             "ExpectedSARSAAgent",
-            new ExpectedSARSAAgent<double>(new ExpectedSARSAOptions<double>(StateSize, ActionSize)
+            new ExpectedSARSAAgent<double>(new ExpectedSARSAOptions<double>
             {
+                StateSize = StateSize,
+                ActionSize = ActionSize,
                 EpsilonStart = 0.0,
                 EpsilonEnd = 0.0,
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -134,7 +121,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -152,7 +138,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -169,7 +154,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -187,25 +171,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
-            }),
-            StateSize,
-            ActionSize,
-            done: true);
-
-        ExerciseAgent(
-            "QLambdaAgent",
-            new QLambdaAgent<double>(new QLambdaOptions<double>
-            {
-                StateSize = StateSize,
-                ActionSize = ActionSize,
-                Lambda = 0.5,
-                EpsilonStart = 0.0,
-                EpsilonEnd = 0.0,
-                EpsilonDecay = 1.0,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -223,7 +188,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -240,7 +204,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -258,7 +221,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -277,7 +239,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -296,7 +257,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -307,35 +267,13 @@ public class ClassicAgentsIntegrationTests
     public async Task MonteCarloAgents_RunBasicWorkflow()
     {
         ExerciseAgent(
-            "OnPolicyMonteCarloAgent",
-            new OnPolicyMonteCarloAgent<double>(new OnPolicyMonteCarloOptions<double>
-            {
-                StateSize = StateSize,
-                ActionSize = ActionSize,
-                EpsilonStart = 0.0,
-                EpsilonEnd = 0.0,
-                EpsilonDecay = 1.0,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
-            }),
-            StateSize,
-            ActionSize,
-            done: true);
-
-        ExerciseAgent(
             "OffPolicyMonteCarloAgent",
             new OffPolicyMonteCarloAgent<double>(new OffPolicyMonteCarloOptions<double>
             {
                 StateSize = StateSize,
                 ActionSize = ActionSize,
                 BehaviorEpsilon = 0.0,
-                EpsilonStart = 0.0,
-                EpsilonEnd = 0.0,
-                EpsilonDecay = 1.0,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -350,9 +288,7 @@ public class ClassicAgentsIntegrationTests
                 EpsilonStart = 0.0,
                 EpsilonEnd = 0.0,
                 EpsilonDecay = 1.0,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -367,9 +303,7 @@ public class ClassicAgentsIntegrationTests
                 EpsilonStart = 0.0,
                 EpsilonEnd = 0.0,
                 EpsilonDecay = 1.0,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -381,9 +315,7 @@ public class ClassicAgentsIntegrationTests
             {
                 StateSize = StateSize,
                 ActionSize = ActionSize,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -404,7 +336,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             FeatureSize,
             ActionSize,
@@ -421,7 +352,6 @@ public class ClassicAgentsIntegrationTests
                 EpsilonDecay = 1.0,
                 LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             FeatureSize,
             ActionSize,
@@ -434,9 +364,7 @@ public class ClassicAgentsIntegrationTests
                 FeatureSize = FeatureSize,
                 ActionSize = ActionSize,
                 RegularizationParam = 0.01,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             FeatureSize,
             ActionSize,
@@ -451,9 +379,7 @@ public class ClassicAgentsIntegrationTests
                 MaxIterations = 1,
                 ConvergenceThreshold = 1.0,
                 RegularizationParam = 0.01,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             FeatureSize,
             ActionSize,
@@ -467,9 +393,7 @@ public class ClassicAgentsIntegrationTests
                 ActionSize = ActionSize,
                 ActorLearningRate = 0.05,
                 CriticLearningRate = 0.1,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -487,9 +411,7 @@ public class ClassicAgentsIntegrationTests
                 ActionSize = ActionSize,
                 MaxIterations = 1,
                 Theta = 1.0,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -503,25 +425,7 @@ public class ClassicAgentsIntegrationTests
                 ActionSize = ActionSize,
                 MaxEvaluationIterations = 1,
                 Theta = 1.0,
-                LearningRate = LearningRate,
                 DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
-            }),
-            StateSize,
-            ActionSize,
-            done: true);
-
-        ExerciseAgent(
-            "ModifiedPolicyIterationAgent",
-            new ModifiedPolicyIterationAgent<double>(new ModifiedPolicyIterationOptions<double>
-            {
-                StateSize = StateSize,
-                ActionSize = ActionSize,
-                MaxEvaluationSweeps = 1,
-                Theta = 1.0,
-                LearningRate = LearningRate,
-                DiscountFactor = DiscountFactor,
-                LossFunction = CreateLoss()
             }),
             StateSize,
             ActionSize,
@@ -581,10 +485,5 @@ public class ClassicAgentsIntegrationTests
         }
 
         Assert.True(nonZeroCount == 1, $"{name} expected a one-hot action.");
-    }
-
-    private static MeanSquaredErrorLoss<double> CreateLoss()
-    {
-        return new MeanSquaredErrorLoss<double>();
     }
 }

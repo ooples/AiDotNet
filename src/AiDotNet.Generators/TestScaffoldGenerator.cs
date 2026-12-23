@@ -18820,8 +18820,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             //   select arms from learned per-arm statistics (preferences H(a),
             //   a Beta posterior, or ε-greedy value estimates), with no state
             //   input at all — every one lives in Agents.Bandits.
-            // - ModifiedPolicyIteration: Sutton & Barto 2018 §4.3 — tabular
-            //   DP; returns default action for unobserved states.
             // - A2C / PPO / TRPO: actor-critic policy-gradient methods. At random
             //   init with no training data the actor's policy is essentially uniform
             //   across actions, so its argmax read-out is not reliably state-varying;
@@ -18830,34 +18828,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             //   trained probe does not reliably converge within a unit-test budget.
             //   (REINFORCE — Monte-Carlo policy gradient, no critic — does converge
             //   here and stays active.)
-            // - SARSA(lambda): Sutton & Barto 2018 §12.7 — ON-policy. Its update
-            //   evaluates the action it actually took (the behaviour policy), so
-            //   the generic supervised Train(state, target) adapter cannot tell it
-            //   which action to prefer in each state; the invariant can't be driven
-            //   through this harness (the agent is still state-conditional).
             // - QMIX: Rashid et al. 2018 — MULTI-AGENT value decomposition. Its
             //   input is a structured joint observation (NumAgents x StateSize +
             //   GlobalStateSize), not a single agent's state vector, so the
             //   single-agent state-conditionality probe does not apply.
-            // - WatkinsQLambda: Watkins 1989 — tabular Q(λ). Its Q-table is
-            //   keyed by the discretized state string; EnsureStateExists
-            //   zero-initializes the Q-row of any unseen state, so the greedy
-            //   policy (GetGreedyAction → ArgMax over an all-zero row) returns
-            //   action 0 for every state not visited during training. The two
-            //   states the invariant probes are never visited by the single
-            //   preceding train step, so identical greedy actions are the
-            //   correct tabular behavior, not a degenerate policy.
             if (model.ClassName == "UCBBanditAgent"
                 || model.ClassName == "GradientBanditAgent"
                 || model.ClassName == "ThompsonSamplingAgent"
                 || model.ClassName == "EpsilonGreedyBanditAgent"
-                || model.ClassName == "ModifiedPolicyIterationAgent"
                 || model.ClassName == "A2CAgent"
                 || model.ClassName == "PPOAgent"
                 || model.ClassName == "TRPOAgent"
-                || model.ClassName == "SARSALambdaAgent"
                 || model.ClassName == "QMIXAgent"
-                || model.ClassName == "WatkinsQLambdaAgent"
                 // The finance A2C / PPO agents (and FinRL, whose default is PPO) run the same
                 // actor-critic policy-gradient algorithms as A2CAgent / PPOAgent above.
                 || model.ClassName == "FinancialA2CAgent"
@@ -18937,6 +18919,19 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 || model.ClassName == "DecisionTransformerAgent")
             {
                 sb.AppendLine("    protected override bool FollowsOnlineReward => false;");
+            }
+
+            // LSTD (Bradtke & Barto 1996) learns the values of a given policy, which it does not change.
+            if (model.ClassName == "LSTDAgent")
+            {
+                sb.AppendLine("    protected override bool FollowsOnlineReward => false;");
+                sb.AppendLine("    protected override bool ImprovesItsPolicy => false;");
+            }
+
+            // Thompson sampling with Beta priors takes rewards from 0 to 1 by default.
+            if (model.ClassName == "ThompsonSamplingAgent")
+            {
+                sb.AppendLine("    protected override double LowestReward => 0.0;");
             }
         }
         else if (family == TestFamily.Forecasting)

@@ -1,11 +1,6 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 
@@ -35,7 +30,8 @@ namespace AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 /// - During greedy sequences, you get fast multi-step learning (like Q(lambda))
 /// - When exploring, you revert to safe 1-step Q-learning
 ///
-/// Trade-off: More conservative than naive Q(lambda), but theoretically sound.
+/// Trade-off: More conservative than naive Q(lambda), but theoretically sound. For naive Q(lambda), which never cuts
+/// (Sutton &amp; Barto 1998, Section 7.6), set <see cref="WatkinsQLambdaOptions{T}.CutTracesOnExploration"/> to false.
 /// </para>
 /// </remarks>
 /// <example>
@@ -58,168 +54,61 @@ namespace AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
     "https://www.cs.rhul.ac.uk/~chrisw/new_thesis.pdf",
     Year = 1989,
     Authors = "Watkins, C. J. C. H.")]
-public partial class WatkinsQLambdaAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class WatkinsQLambdaAgent<T> : EligibilityTraceAgentBase<T>
 {
-    private WatkinsQLambdaOptions<T> _options;
+    private readonly bool _cutsTraces;
 
-    private Dictionary<string, Dictionary<int, T>> _qTable;
+    // The state the last step led to, and its action values from before that step was learned.
+    private int _nextRow = -1;
+    private double[] _nextValues = [];
 
-    /// <summary>Q(s, a) from the table, or zero for a pair the agent has not seen.</summary>
-    internal T QValue(Vector<T> state, int action) =>
-        _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
-
-    private Dictionary<string, Dictionary<int, T>> _eligibilityTraces;
-    private double _epsilon;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public WatkinsQLambdaAgent()
-        : this(new WatkinsQLambdaOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Creates an agent with default options.</summary>
+    public WatkinsQLambdaAgent() : this(new WatkinsQLambdaOptions<T>())
     {
     }
 
-    public WatkinsQLambdaAgent(WatkinsQLambdaOptions<T> options) : base(options)
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
+    public WatkinsQLambdaAgent(WatkinsQLambdaOptions<T> options)
+        : base(options, (options ?? throw new ArgumentNullException(nameof(options))).Lambda, options.TraceType)
+        => _cutsTraces = options.CutTracesOnExploration;
+
+    // Sutton & Barto (1998), Figure 7.14. Whether an action is greedy is judged by the values its state had when the step
+    // before it was learned, and equal values count as greedy.
+    private protected override void Learn(
+        Vector<T> state, int action, double reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _eligibilityTraces = new Dictionary<string, Dictionary<int, T>>();
-        _epsilon = options.EpsilonStart;
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        EnsureStateExists(state);
-        string stateKey = GetStateKey(state);
-        int selectedAction = (training && Random.NextDouble() < _epsilon) ? Random.Next(_options.ActionSize) : GetGreedyAction(stateKey);
-        var result = new Vector<T>(_options.ActionSize);
-        result[selectedAction] = NumOps.One;
-        return result;
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        // Ensure states exist BEFORE accessing Q-table
-        EnsureStateExists(state);
-        EnsureStateExists(nextState);
-
-        string stateKey = GetStateKey(state);
-        string nextStateKey = GetStateKey(nextState);
-        int actionIndex = ArgMax(action);
-        var engine = AiDotNetEngine.Current;
-
-        // Watkins's Q(lambda) (Watkins 1989; Sutton & Barto 1998, Fig. 7.14): the traces are cut when the action
-        // that FOLLOWS them is exploratory. Online, that is the incoming action a_t: if it is not greedy in s_t
-        // (ties with the maximum count as greedy), every earlier trace is zeroed BEFORE this step's TD error is
-        // backed up, so the exploratory action's error reaches only (s_t, a_t).
-        var currentRow = RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
-        bool actionIsGreedy = NumOps.GreaterThanOrEquals(_qTable[stateKey][actionIndex], RLTensorOps.Max(currentRow));
-        if (!actionIsGreedy)
+        int row = Table.GetOrAdd(state);
+        if (_nextRow >= 0 && row != _nextRow) EndTrace(); // another episode
+        if (_cutsTraces)
         {
-            ResetEpisode();
-        }
-
-        T currentQ = _qTable[stateKey][actionIndex];
-        // A terminal transition does not bootstrap: its target is r alone.
-        T maxNextQ = done ? NumOps.Zero : _qTable[nextStateKey][GetGreedyAction(nextStateKey)];
-        T delta = NumOps.Subtract(NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ)), currentQ);
-
-        _eligibilityTraces[stateKey][actionIndex] = NumOps.Add(_eligibilityTraces[stateKey][actionIndex], NumOps.One);
-
-        T decayFactor = NumOps.Multiply(DiscountFactor, NumOps.FromDouble(_options.Lambda));
-        foreach (var s in _qTable.Keys.ToList())
-        {
-            // Whole-row update of this state: Q += lr * (delta * e), then e *= gamma * lambda.
-            var traces = RLTensorOps.Row(_eligibilityTraces[s], _options.ActionSize);
-            var qRow = RLTensorOps.Row(_qTable[s], _options.ActionSize);
-            RLTensorOps.Fill(_qTable[s], engine.Add(qRow, engine.Multiply(engine.Multiply(traces, delta), LearningRate)));
-            RLTensorOps.Fill(_eligibilityTraces[s], engine.Multiply(traces, decayFactor));
-        }
-
-        if (done)
-        {
-            ResetEpisode();
-            _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
-        }
-    }
-
-    private void EnsureStateExists(Vector<T> state)
-    {
-        string stateKey = GetStateKey(state);
-        if (!_qTable.ContainsKey(stateKey))
-        {
-            _qTable[stateKey] = new Dictionary<int, T>();
-            _eligibilityTraces[stateKey] = new Dictionary<int, T>();
-            for (int a = 0; a < _options.ActionSize; a++)
+            ReadOnlySpan<double> values = _nextRow >= 0 ? _nextValues : Table.Values(row);
+            foreach (double value in values)
             {
-                _qTable[stateKey][a] = NumOps.Zero;
-                _eligibilityTraces[stateKey][a] = NumOps.Zero;
+                if (value <= values[action]) continue;
+                ClearTraces();
+                break;
             }
         }
+
+        int next = NextRow(nextState, terminated);
+        double error = reward + Gamma * MaxValue(next) - Table.Values(row)[action];
+        if (next >= 0) _nextValues = Table.Values(next).ToArray();
+        _nextRow = next;
+        BackUp(row, action, error);
+        if (terminated || truncated) EndTrace();
     }
 
-    // The Q-table is keyed by the state's values, so a state of another width would silently open a separate table
-    // entry instead of being rejected; StateSize declares the width, as QLambdaAgent enforces.
-    private string GetStateKey(Vector<T> state)
+    private void EndTrace()
     {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        if (state.Length != _options.StateSize)
-            throw new ArgumentException($"State dimension mismatch. Expected {_options.StateSize} but got {state.Length}.", nameof(state));
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
-    }
-    private int GetGreedyAction(string stateKey) { int best = RLTensorOps.ArgMax(RLTensorOps.Row(_qTable[stateKey], _options.ActionSize)); return best; }
-    private int ArgMax(Vector<T> values) { int maxIndex = RLTensorOps.ArgMax(values); return maxIndex; }
-
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T> { ["states_visited"] = NumOps.FromDouble(_qTable.Count), ["epsilon"] = NumOps.FromDouble(_epsilon) };
-    /// <inheritdoc />
-    public override void ResetEpisode() { foreach (var s in _eligibilityTraces.Keys.ToList()) for (int a = 0; a < _options.ActionSize; a++) _eligibilityTraces[s][a] = NumOps.Zero; }
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <summary>
-    /// The number of Q-values actually stored: the sum of each state's action entries.
-    /// </summary>
-    /// <remarks>
-    /// NOT <c>_qTable.Count * ActionSize</c>, which is what ParameterCount, GetParameters and
-    /// SetParameters all used to compute. That product is only correct when every visited state has
-    /// explored every action, which is exactly what a tabular agent does not do — states are added
-    /// as they are seen and actions as they are tried. Meanwhile GetParameters' write loop always
-    /// wrote the REAL entry count, so the allocated length and the written length disagreed
-    /// whenever the table was ragged: trailing slots left as default, or an index overflow.
-    /// </remarks>
-    private long QTableEntryCount
-    {
-        get
-        {
-            long total = 0;
-            foreach (var state in _qTable) total += state.Value.Count;
-            return total;
-        }
+        ClearTraces();
+        _nextRow = -1;
     }
 
-    /// <inheritdoc />
-    protected override void RegisterComponents()
+    /// <inheritdoc/>
+    public override void ResetEpisode()
     {
-        base.RegisterComponents();
-        RegisterParameterComponent(
-            "q-table",
-            new AiDotNet.Models.Parameters.NestedKeyedScalarCollectionParameterSource<T, string, int>(
-                () => _qTable));
+        base.ResetEpisode();
+        EndTrace();
     }
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

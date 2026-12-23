@@ -1,18 +1,20 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>Configuration options for the Dyna-Q+ agent, which plans with a learned model and rewards revisiting long-untried actions.</summary>
-public class DynaQPlusOptions<T> : ReinforcementLearningOptions<T>
+/// <summary>Options of <c>DynaQPlusAgent</c>.</summary>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class DynaQPlusOptions<T> : TabularControlOptions<T>
 {
-    /// <summary>Number of features in one observation of the environment state.</summary>
-    public int StateSize { get; init; }
-    /// <summary>Number of discrete actions, or the dimension of the action vector for a continuous action space.</summary>
-    public int ActionSize { get; init; }
-    /// <summary>Number of simulated planning updates from the learned model per real step.</summary>
+    /// <summary>The number of updates from the learned model after every real step. Default 50.</summary>
     public int PlanningSteps { get; init; } = 50;
-    /// <summary>Weight of the exploration bonus kappa * sqrt(tau) given to state-action pairs not tried for tau steps (Sutton and Barto, Dyna-Q+).</summary>
-    public double Kappa { get; init; } = 0.001;  // Bonus for exploration
+
+    /// <summary>
+    /// The size kappa of the bonus kappa * sqrt(steps since the action was last tried) in planning. Default 0.001.
+    /// </summary>
+    public double Kappa { get; init; } = 0.001;
+
+    /// <summary>
+    /// Whether planning also considers actions that were never tried in a state, as leading back to it with reward 0.
+    /// Default true, as in Sutton &amp; Barto (2018), Section 8.3.
+    /// </summary>
+    public bool PlanUntriedActions { get; init; } = true;
 }

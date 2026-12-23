@@ -1,15 +1,12 @@
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for Monte Carlo agents.
-/// </summary>
+/// <summary>Options of <c>FirstVisitMonteCarloAgent</c> and <c>EveryVisitMonteCarloAgent</c>.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class MonteCarloOptions<T> : ReinforcementLearningOptions<T>
+public class MonteCarloOptions<T> : EpsilonGreedyTabularOptions<T>
 {
-    /// <summary>Number of features in one observation of the environment state.</summary>
-    public int StateSize { get; init; }
-    /// <summary>Number of discrete actions, or the dimension of the action vector for a continuous action space.</summary>
-    public int ActionSize { get; init; }
+    /// <summary>
+    /// What happens to an episode that a time limit cut off. Default: the value of its last state stands in for the
+    /// rewards that were not seen.
+    /// </summary>
+    public TruncatedEpisodeHandling TruncatedEpisodes { get; init; } = TruncatedEpisodeHandling.Bootstrap;
 }

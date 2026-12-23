@@ -1,54 +1,19 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for Tabular Actor-Critic agents.
-/// </summary>
+/// <summary>Options of <c>TabularActorCriticAgent</c>.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-/// <remarks>
-/// <para>
-/// Tabular Actor-Critic combines policy learning (actor) with value function learning (critic)
-/// using lookup tables. The actor learns which actions to take, while the critic evaluates
-/// how good those actions are.
-/// </para>
-/// <para><b>For Beginners:</b>
-/// Actor-Critic is like having both a player (actor) and a coach (critic). The player tries
-/// different strategies, and the coach provides feedback on how well they're working.
-///
-/// Best for:
-/// - Small discrete state/action spaces
-/// - Problems requiring both policy and value learning
-/// - More stable learning than pure policy gradient
-/// - Reducing variance in policy updates
-///
-/// Not suitable for:
-/// - Continuous states (use linear/neural versions)
-/// - Large state spaces (table becomes too big)
-/// - High-dimensional observations
-/// </para>
-/// </remarks>
-public class TabularActorCriticOptions<T> : ReinforcementLearningOptions<T>
+public class TabularActorCriticOptions<T> : TabularOptions<T>
 {
-    /// <summary>
-    /// Size of the state space (number of state features).
-    /// </summary>
-    public int StateSize { get; init; }
-
-    /// <summary>
-    /// Size of the action space (number of possible actions).
-    /// </summary>
-    public int ActionSize { get; init; }
-
-    /// <summary>
-    /// Learning rate for the actor (policy) updates.
-    /// </summary>
+    /// <summary>The step size of the policy. Default 0.01.</summary>
     public double ActorLearningRate { get; init; } = 0.01;
 
-    /// <summary>
-    /// Learning rate for the critic (value function) updates.
-    /// </summary>
+    /// <summary>The step size of the state values. Default 0.1.</summary>
     public double CriticLearningRate { get; init; } = 0.1;
+
+    /// <summary>
+    /// Whether the policy's updates shrink by the discount factor with every step of the episode, as in Sutton &amp; Barto
+    /// (2018), Section 13.5. Default true. Many implementations leave this out, which lets late steps teach as much as
+    /// early ones.
+    /// </summary>
+    public bool DiscountActorUpdates { get; init; } = true;
 }

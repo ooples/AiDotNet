@@ -1,10 +1,6 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
 
 namespace AiDotNet.ReinforcementLearning.Agents.MonteCarlo;
 
@@ -41,299 +37,57 @@ namespace AiDotNet.ReinforcementLearning.Agents.MonteCarlo;
     "https://incompleteideas.net/book/the-book-2nd.html",
     Year = 2018,
     Authors = "Sutton, R. S. & Barto, A. G.")]
-public partial class OffPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class OffPolicyMonteCarloAgent<T> : MonteCarloAgentBase<T>
 {
-    private OffPolicyMonteCarloOptions<T> _options;
+    private List<double> _behaviour = new(); // the probability with which each action of the episode was chosen
 
-    private Dictionary<string, Dictionary<int, T>> _qTable;
-    private Dictionary<string, Dictionary<int, T>> _cTable;  // Cumulative weights
-    private List<(Vector<T> state, int action, T reward)> _episode;
-    private Random _random;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public OffPolicyMonteCarloAgent()
-        : this(new OffPolicyMonteCarloOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Creates an agent with default options.</summary>
+    public OffPolicyMonteCarloAgent() : this(new OffPolicyMonteCarloOptions<T>())
     {
     }
 
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public OffPolicyMonteCarloAgent(OffPolicyMonteCarloOptions<T> options)
-        : base(options)
+        : base(options, (Rate((options ?? throw new ArgumentNullException(nameof(options))).BehaviorEpsilon, "BehaviorEpsilon"),
+            options.BehaviorEpsilon, 1.0), options.TruncatedEpisodes)
     {
-        if (options == null)
-        {
-            throw new ArgumentNullException(nameof(options));
-        }
-
-        _options = options;
-        Options = _options;
-        _qTable = new Dictionary<string, Dictionary<int, T>>();
-        _cTable = new Dictionary<string, Dictionary<int, T>>();
-        _episode = new List<(Vector<T>, int, T)>();
-        _random = Random;
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    /// <inheritdoc/>
+    internal override bool NeedsItsOwnExploration => true;
+
+    // The policy that is learned is the greedy one.
+    private protected override double ValueAfterCut(int row) => MaxValue(row);
+
+    // Nothing is learned during an episode, so the values are still those the action was chosen by.
+    private protected override void OnStep(int row, int action)
     {
-        EnsureStateExists(state);
-        string stateKey = GetStateKey(state);
-
-        int selectedAction;
-
-        if (training && _random.NextDouble() < _options.BehaviorEpsilon)
-        {
-            // Behavior policy: epsilon-greedy exploration
-            selectedAction = _random.Next(_options.ActionSize);
-        }
-        else
-        {
-            // Target policy: greedy with Sutton & Barto §2.3 tie-break.
-            // Routed through SelectGreedyActionForStateKey so SelectAction
-            // and GetGreedyAction stay perfectly consistent — a mismatch
-            // there silently truncated importance-sampling episodes in
-            // UpdateFromEpisode (the greedy gate would break out even when
-            // behaviour matched the target policy under the equal-Q case).
-            selectedAction = SelectGreedyActionForStateKey(stateKey);
-        }
-
-        var result = new Vector<T>(_options.ActionSize);
-        result[selectedAction] = NumOps.One;
-        return result;
+        var values = Table.Values(row);
+        double best = MaxValue(row), epsilon = Epsilon;
+        int ties = 0;
+        foreach (double value in values)
+            if (value == best) ties++;
+        _behaviour.Add(epsilon / Actions + (values[action] == best ? (1.0 - epsilon) / ties : 0.0));
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    // Off-policy control with weighted importance sampling (Sutton & Barto 2018, Section 5.7).
+    private protected override void LearnEpisode(List<int> rows, List<int> actions, List<double> rewards, double valueAfter)
     {
-        int actionIndex = ArgMax(action);
-        _episode.Add((state, actionIndex, reward));
-
-        if (done)
+        double value = valueAfter, weight = 1.0;
+        for (int t = rows.Count - 1; t >= 0; t--)
         {
-            UpdateFromEpisode();
-            _episode.Clear();
+            value = rewards[t] + Gamma * value;
+            double total = Table.Extras(rows[t])[actions[t]] += weight;
+            MoveTowards(rows[t], actions[t], value, weight / total);
+            if (Best(Table.Values(rows[t]), training: false) != actions[t]) return;
+            weight /= _behaviour[t];
         }
     }
 
-    /// <inheritdoc />
-    public override T Train()
+    private protected override void Clear()
     {
-        // Training happens during episode completion in StoreExperience
-        return NumOps.Zero;
-    }
-
-    private void UpdateFromEpisode()
-    {
-        T G = NumOps.Zero;
-        T W = NumOps.One;
-
-        // Process episode backward for weighted importance sampling
-        for (int t = _episode.Count - 1; t >= 0; t--)
-        {
-            var (state, action, reward) = _episode[t];
-            G = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, G));
-
-            string stateKey = GetStateKey(state);
-            EnsureStateExists(state);
-
-            // Update cumulative weight
-            _cTable[stateKey][action] = NumOps.Add(_cTable[stateKey][action], W);
-
-            // Weighted importance sampling update: Q(S,A) ← Q(S,A) + (W/C(S,A)) * (G - Q(S,A))
-            var currentQ = _qTable[stateKey][action];
-            var error = NumOps.Subtract(G, currentQ);
-            var weightRatio = NumOps.Divide(W, _cTable[stateKey][action]);
-            var increment = NumOps.Multiply(weightRatio, error);
-            _qTable[stateKey][action] = NumOps.Add(currentQ, increment);
-
-            // Get greedy action according to target policy
-            int greedyAction = GetGreedyAction(state);
-
-            // If behavior action != target action, break (importance sampling ratio becomes 0)
-            if (action != greedyAction)
-            {
-                break;
-            }
-
-            // Update importance sampling ratio
-            // π(a|s) / b(a|s) where π is greedy (prob=1) and b is epsilon-greedy
-            double behaviorProb = (1.0 - _options.BehaviorEpsilon) + (_options.BehaviorEpsilon / _options.ActionSize);
-            W = NumOps.Divide(W, NumOps.FromDouble(behaviorProb));
-        }
-    }
-
-    private int GetGreedyAction(Vector<T> state)
-    {
-        EnsureStateExists(state);
-        return SelectGreedyActionForStateKey(GetStateKey(state));
-    }
-
-    /// <summary>
-    /// Shared greedy-with-tie-break selector used by both <see cref="SelectAction"/>
-    /// and <see cref="GetGreedyAction"/>. Tie-broken by a deterministic FNV-1a
-    /// hash of <paramref name="stateKey"/> so the choice is stable across
-    /// process runs, .NET versions, and 32-bit/64-bit hosts — string.GetHashCode()
-    /// is randomized in .NET Core+ and would make UpdateFromEpisode's
-    /// behaviour-equals-target check non-reproducible.
-    /// </summary>
-    private int SelectGreedyActionForStateKey(string stateKey)
-    {
-        var qRow = RLTensorOps.Row(_qTable[stateKey], _options.ActionSize);
-        int greedyAction = RLTensorOps.ArgMax(qRow);
-        bool allEqual = RLTensorOps.AllEqual(qRow, NumOps);
-
-        if (allEqual)
-        {
-            greedyAction = (StableFnv1aHash(stateKey) & int.MaxValue) % _options.ActionSize;
-        }
-
-        return greedyAction;
-    }
-
-    /// <summary>
-    /// Deterministic 32-bit FNV-1a hash. Stable across process runs and
-    /// .NET versions, unlike <see cref="string.GetHashCode()"/> which is
-    /// randomized per-process in .NET Core+ (documented at
-    /// https://learn.microsoft.com/dotnet/api/system.string.gethashcode).
-    /// Used here for tie-breaking on all-equal Q-values so the policy
-    /// stays reproducible across processes.
-    /// </summary>
-    private static int StableFnv1aHash(string s)
-    {
-        const uint FnvOffsetBasis = 2166136261;
-        const uint FnvPrime = 16777619;
-        uint hash = FnvOffsetBasis;
-        for (int i = 0; i < s.Length; i++)
-        {
-            hash ^= s[i];
-            hash *= FnvPrime;
-        }
-        return unchecked((int)hash);
-    }
-
-    private void EnsureStateExists(Vector<T> state)
-    {
-        string stateKey = GetStateKey(state);
-
-        if (!_qTable.ContainsKey(stateKey))
-        {
-            _qTable[stateKey] = new Dictionary<int, T>();
-            _cTable[stateKey] = new Dictionary<int, T>();
-
-            for (int a = 0; a < _options.ActionSize; a++)
-            {
-                _qTable[stateKey][a] = NumOps.Zero;
-                _cTable[stateKey][a] = NumOps.Zero;
-            }
-        }
-    }
-
-    private string GetStateKey(Vector<T> state)
-    {
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
-    }
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["states_visited"] = NumOps.FromDouble(_qTable.Count),
-            ["episode_length"] = NumOps.FromDouble(_episode.Count)
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        _episode.Clear();
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        return SelectAction(input, training: false);
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-        };
-    }
-
-    /// <summary>
-    /// The number of Q-values actually stored, not <c>_qTable.Count * ActionSize</c>. That product
-    /// assumes every visited state has explored every action, which a tabular agent does not do --
-    /// states appear as they are seen and actions as they are tried.
-    /// </summary>
-    private long QTableEntryCount
-    {
-        get
-        {
-            long total = 0;
-            foreach (var state in _qTable) total += state.Value.Count;
-            return total;
-        }
-    }
-
-    /// <inheritdoc />
-    protected override void RegisterComponents()
-    {
-        base.RegisterComponents();
-        RegisterParameterComponent(
-            "q-table",
-            new AiDotNet.Models.Parameters.NestedKeyedScalarCollectionParameterSource<T, string, int>(
-                () => _qTable));
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => _options.ActionSize;
-
-    /// <inheritdoc />
-    public override void SaveModel(string filepath)
-    {
-        if (string.IsNullOrWhiteSpace(filepath))
-        {
-            throw new ArgumentException("File path cannot be null or whitespace", nameof(filepath));
-        }
-
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc />
-    public override void LoadModel(string filepath)
-    {
-        if (string.IsNullOrWhiteSpace(filepath))
-        {
-            throw new ArgumentException("File path cannot be null or whitespace", nameof(filepath));
-        }
-
-        if (!System.IO.File.Exists(filepath))
-        {
-            throw new System.IO.FileNotFoundException($"Model file not found: {filepath}", filepath);
-        }
-
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
+        base.Clear();
+        _behaviour.Clear();
     }
 }

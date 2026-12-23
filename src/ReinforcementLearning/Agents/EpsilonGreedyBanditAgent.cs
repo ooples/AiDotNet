@@ -1,13 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using AiDotNet.Validation;
-
-using AiDotNet.ReinforcementLearning.Parameters;
 
 namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
 
@@ -42,104 +35,17 @@ namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
     "https://incompleteideas.net/book/the-book-2nd.html",
     Year = 2018,
     Authors = "Sutton, R. S. & Barto, A. G.")]
-public partial class EpsilonGreedyBanditAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class EpsilonGreedyBanditAgent<T> : SampleAverageBanditAgentBase<T>
 {
-
-    /// <inheritdoc />
-    /// <remarks>The per-arm action values this bandit learns.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new VectorParameterSource<T>(() => _qValues));
-    }
-    private EpsilonGreedyBanditOptions<T> _options;
-
-    private Random _random;
-    private Vector<T> _qValues;
-    private Vector<int> _actionCounts;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public EpsilonGreedyBanditAgent()
-        : this(new EpsilonGreedyBanditOptions<T>())
+    /// <summary>Creates an agent with default options.</summary>
+    public EpsilonGreedyBanditAgent() : this(new EpsilonGreedyBanditOptions<T>())
     {
     }
 
-    public EpsilonGreedyBanditAgent(EpsilonGreedyBanditOptions<T> options) : base(options)
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
+    public EpsilonGreedyBanditAgent(EpsilonGreedyBanditOptions<T> options)
+        : base(options, (options ?? throw new ArgumentNullException(nameof(options))).Epsilon)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _random = Random;
-        _qValues = Vector<T>.CreateDefault(_options.NumArms, NumOps.Zero);
-        _actionCounts = new Vector<int>(_options.NumArms);
     }
-
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        int selectedArm;
-        if (training && _random.NextDouble() < _options.Epsilon)
-        {
-            selectedArm = _random.Next(_options.NumArms);
-        }
-        else
-        {
-            selectedArm = ArgMax(_qValues);
-        }
-
-        var result = new Vector<T>(_options.NumArms);
-        result[selectedArm] = NumOps.One;
-        return result;
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        int armIndex = ArgMax(action);
-        _actionCounts[armIndex]++;
-
-        // Incremental update: Q(a) ← Q(a) + (1/N)(R - Q(a))
-        T currentQ = _qValues[armIndex];
-        T alpha = NumOps.Divide(NumOps.One, NumOps.FromDouble(_actionCounts[armIndex]));
-        T delta = NumOps.Subtract(reward, currentQ);
-        _qValues[armIndex] = NumOps.Add(currentQ, NumOps.Multiply(alpha, delta));
-    }
-
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        var metrics = new Dictionary<string, T>();
-        RLTensorOps.AddIndexedMetrics(metrics, _options.NumArms,
-            ("q_arm_", _qValues), ("count_arm_", RLTensorOps.CountsAs<T>(_actionCounts)));
-        return metrics;
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        _qValues.Fill(NumOps.Zero);
-        _actionCounts.Fill(0);
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    public override int FeatureCount => 1;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

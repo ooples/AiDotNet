@@ -1,4 +1,3 @@
-using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -40,8 +39,7 @@ public class LspiReferenceTests
             MaxIterations = maxIterations,
             ConvergenceThreshold = 1e-9,
             RegularizationParam = 0.0,
-            DiscountFactor = 0.5,
-            LossFunction = new MeanSquaredErrorLoss<double>()
+            DiscountFactor = 0.5
         });
 
         var s0 = Vec(1.0, 0.0);

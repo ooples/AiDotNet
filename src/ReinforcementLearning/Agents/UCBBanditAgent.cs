@@ -1,13 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using AiDotNet.Validation;
-
-using AiDotNet.ReinforcementLearning.Parameters;
 
 namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
 
@@ -43,107 +36,32 @@ namespace AiDotNet.ReinforcementLearning.Agents.Bandits;
     "https://doi.org/10.1023/A:1013689704352",
     Year = 2002,
     Authors = "Auer, P., Cesa-Bianchi, N., & Fischer, P.")]
-public partial class UCBBanditAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class UCBBanditAgent<T> : SampleAverageBanditAgentBase<T>
 {
+    private readonly double _exploration;
 
-    /// <inheritdoc />
-    /// <remarks>The per-arm action values this bandit learns.</remarks>
-    protected override void RegisterComponents()
+    /// <summary>Creates an agent with default options.</summary>
+    public UCBBanditAgent() : this(new UCBBanditOptions<T>())
     {
-        RegisterParameterComponent(new VectorParameterSource<T>(() => _qValues));
     }
-    private UCBBanditOptions<T> _options;
 
-    private Random _random;
-    private Vector<T> _qValues;
-    private Vector<int> _actionCounts;
-    private int _totalSteps;
-
-    public UCBBanditAgent() : this(new UCBBanditOptions<T>()) { }
-
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public UCBBanditAgent(UCBBanditOptions<T> options) : base(options)
+        => _exploration = options.ExplorationParameter >= 0.0
+            ? options.ExplorationParameter
+            : throw new ArgumentOutOfRangeException(nameof(options), options.ExplorationParameter, "ExplorationParameter cannot be negative.");
+
+    // An arm never pulled comes first; then the highest mean + c sqrt(ln t / pulls), where t counts the pull to be made
+    // (Sutton & Barto 2018, eq. 2.10).
+    private protected override int ChooseAction(Vector<T> state, bool training)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _random = Random;
-        _qValues = Vector<T>.CreateDefault(_options.NumArms, NumOps.Zero);
-        _actionCounts = new Vector<int>(_options.NumArms);
-        _totalSteps = 0;
+        if (!training) return base.ChooseAction(state, training);
+        double time = 1.0;
+        foreach (double pulls in Pulls) time += pulls;
+        var bounds = Means.ToArray();
+        for (int arm = 0; arm < bounds.Length; arm++)
+            bounds[arm] = Pulls[arm] == 0.0 ? double.PositiveInfinity : bounds[arm] + _exploration * Math.Sqrt(Math.Log(time) / Pulls[arm]);
+        return Best(bounds, training);
     }
-
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        _totalSteps++;
-
-        // Select arm with highest UCB value Q(a) + c * sqrt(ln t / N(a)). An unvisited arm scores
-        // +infinity, so the first unvisited arm wins outright (explore unvisited arms first).
-        var engine = AiDotNetEngine.Current;
-        var counts = RLTensorOps.CountsAs<T>(_actionCounts);
-        var unvisited = engine.TensorEquals(counts.AsTensor(), NumOps.Zero).ToVector();
-        int selectedArm = RLTensorOps.FirstPositiveIndex(unvisited, NumOps.Zero, out bool hasUnvisited);
-        if (!hasUnvisited && _options.NumArms > 0)
-        {
-            // ln(t) / N(a) from the integer counts (in Half, t past 65504 would make ln(t) infinite for every arm).
-            var ratio = RLTensorOps.UcbRatio<T>(_totalSteps, _actionCounts);
-            var exploration = engine.Multiply(engine.Sqrt(ratio), NumOps.FromDouble(_options.ExplorationParameter));
-            selectedArm = RLTensorOps.ArgMax(engine.Add(_qValues, exploration));
-        }
-
-        var result = new Vector<T>(_options.NumArms);
-        result[selectedArm] = NumOps.One;
-        return result;
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        int armIndex = ArgMax(action);
-        _actionCounts[armIndex]++;
-
-        T currentQ = _qValues[armIndex];
-        T alpha = NumOps.Divide(NumOps.One, NumOps.FromDouble(_actionCounts[armIndex]));
-        T delta = NumOps.Subtract(reward, currentQ);
-        _qValues[armIndex] = NumOps.Add(currentQ, NumOps.Multiply(alpha, delta));
-    }
-
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        var metrics = new Dictionary<string, T>();
-        RLTensorOps.AddIndexedMetrics(metrics, _options.NumArms,
-            ("q_arm_", _qValues), ("count_arm_", RLTensorOps.CountsAs<T>(_actionCounts)));
-        metrics["total_steps"] = NumOps.FromDouble(_totalSteps);
-        return metrics;
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        _totalSteps = 0;
-        _qValues.Fill(NumOps.Zero);
-        _actionCounts.Fill(0);
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    public override int FeatureCount => 1;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

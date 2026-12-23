@@ -1,14 +1,7 @@
-﻿using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using Newtonsoft.Json;
-using AiDotNet.Validation;
-
-using AiDotNet.ReinforcementLearning.Parameters;
+using AiDotNet.ReinforcementLearning.Training;
 
 namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 
@@ -43,190 +36,110 @@ namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
     "https://www.jmlr.org/papers/v4/lagoudakis03a.html",
     Year = 2003,
     Authors = "Lagoudakis, M. G. & Parr, R.")]
-public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class LSPIAgent<T> : LinearAgentBase<T>
 {
+    private readonly LSPIOptions<T> _options;
+    private List<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> _samples = new();
+    private bool _isSolved;
+    private int _iterations, _trainFrequency;
+    private bool _converged;
 
-    /// <inheritdoc />
-    /// <remarks>The linear weight matrix, row-major, which is what the hand-written loop over
-    /// [action, feature] produced. Registered through an accessor because this agent can
-    /// REPLACE the matrix rather than mutate it.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new MatrixParameterSource<T>(() => _weights));
-    }
-    private LSPIOptions<T> _options;
-
-    private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
-    private List<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> _samples;
-    private int _iterations;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public LSPIAgent()
-        // FeatureSize must match the length of the state vectors fed in (LSPI uses raw-state
-        // features, phi(s) = s). The previous parameterless default left FeatureSize at 0, so the
-        // weight matrix was [ActionSize x 0] — empty parameters, all-zero Q-values, and no learning.
-        // Default to 4 features, matching the documented StateSize = 4 example; callers with a
-        // different state dimension set FeatureSize explicitly.
-        : this(new LSPIOptions<T> { ActionSize = 2, FeatureSize = 4 })
+    /// <summary>Creates an agent with default options.</summary>
+    public LSPIAgent() : this(new LSPIOptions<T>())
     {
     }
 
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public LSPIAgent(LSPIOptions<T> options) : base(options)
     {
-        Guard.NotNull(options);
         _options = options;
-        Options = _options;
-        _samples = new List<(Vector<T>, int, T, Vector<T>, bool)>();
-        _iterations = 0;
-
-        // Initialize weights to zero
-        _weights = Matrix<T>.CreateDefault(_options.ActionSize, _options.FeatureSize, NumOps.Zero);
+        Positive(options.MaxIterations, nameof(options.MaxIterations));
+        if (options.MaxSamples is int samples) Positive(samples, nameof(options.MaxSamples));
+        if (!(options.RegularizationParam >= 0.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.RegularizationParam, "RegularizationParam cannot be negative.");
+        if (!(options.ConvergenceThreshold > 0.0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.ConvergenceThreshold, "ConvergenceThreshold must be positive.");
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        // Greedy action selection based on current Q-values
-        int bestAction = GetGreedyAction(state);
+    // A training run solves after every episode, or after TrainFrequency steps.
+    internal override LearningSchedule Learning
+        => _trainFrequency > 0 ? new LearningSchedule(LearningUnit.Rollout, _trainFrequency) : LearningSchedule.EveryEpisode;
 
-        var result = new Vector<T>(_options.ActionSize);
-        result[bestAction] = NumOps.One;
-        return result;
+    private protected override bool AcceptsTrainFrequency => true;
+
+    private protected override void ApplyTrainFrequency(int steps) => _trainFrequency = steps;
+
+    private protected override void Learn(
+        Vector<T> state, int action, double reward, Vector<T> nextState, bool terminated, bool truncated)
+    {
+        if (_options.MaxSamples is int limit && _samples.Count == limit) _samples.RemoveAt(0);
+        _samples.Add((Features(state), action, NumOps.FromDouble(reward), Features(nextState), terminated));
+        _isSolved = false;
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    // Least-squares policy iteration (Lagoudakis & Parr 2003, Figure 8): evaluate the greedy policy with LSTDQ over all
+    // samples until the weights settle.
+    private protected override void Plan()
     {
-        int actionIndex = ArgMax(action);
-        _samples.Add((state, actionIndex, reward, nextState, done));
-    }
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        if (_samples.Count == 0) return NumOps.Zero;
-
-        // LSPI (Lagoudakis & Parr 2003, Figure 8): repeat LSTDQ policy evaluation of the policy greedy in the
-        // current weights, one joint solve over phi(s, a), until ||w - w'|| < epsilon.
-        for (int iter = 0; iter < _options.MaxIterations; iter++)
+        if (_samples.Count == 0 || _isSolved) return;
+        _converged = false;
+        for (_iterations = 0; _iterations < _options.MaxIterations && !_converged;)
         {
-            _iterations = iter + 1;
-
-            var previousWeights = CloneWeights(_weights);
-            var updatedWeights = Lstdq(previousWeights);
-            _weights = updatedWeights;
-
-            if (HasConverged(previousWeights, updatedWeights))
-            {
-                break;
-            }
+            _iterations++;
+            var policy = Weights;
+            Weights = Solve();
+            double change = NumOps.ToDouble(RLTensorOps.FrobeniusNorm(AiDotNetEngine.Current.MatrixSubtract(Weights, policy)));
+            RecordUpdate(change);
+            _converged = change < _options.ConvergenceThreshold;
         }
 
-        return NumOps.Zero;
+        _isSolved = _converged;
     }
 
-    /// <summary>
-    /// LSTDQ (Lagoudakis &amp; Parr 2003, Figure 5): evaluates the policy greedy in <paramref name="policyWeights"/> on
-    /// every stored sample with one joint system over the state-action features,
-    /// A = sum phi(s, a) (phi(s, a) - gamma phi(s', pi(s')))^T + lambda I and b = sum phi(s, a) r, and returns
-    /// w = A^-1 b laid out as the [ActionSize x FeatureSize] weight matrix (row a = block a of w).
-    /// </summary>
-    private Matrix<T> Lstdq(Matrix<T> policyWeights)
+    private Matrix<T> Solve()
     {
-        var flatPolicyWeights = Flatten(policyWeights);
-        return RLTensorOps.Lstdq(_samples, StateActionFeaturesChecked,
-            nextState => GreedyAction(flatPolicyWeights, nextState),
-            DiscountFactor, _options.RegularizationParam, _options.ActionSize, _options.FeatureSize);
+        Func<Vector<T>, int> policy = next => Best(ActionValues(next).AsTensor().Cast<double>().AsSpan(), training: false);
+        return HasOwnFeatures
+            ? RLTensorOps.Lstdq(
+                _samples, CheckedFeatures, policy, DiscountFactor, _options.RegularizationParam, Actions, FeatureWidth)
+            : RLTensorOps.LstdqBlockBasis(
+                _samples, policy, DiscountFactor, _options.RegularizationParam, Actions, FeatureWidth);
     }
 
-    /// <summary>Length of the joint state-action feature vector phi(s, a): ActionSize * FeatureSize.</summary>
-    protected int JointFeatureSize => _options.ActionSize * _options.FeatureSize;
+    /// <summary>The length of the state-action features, ActionSize times the number of features.</summary>
+    protected int JointFeatureSize => Actions * FeatureWidth;
 
-    /// <summary>
-    /// The state-action basis phi(s, a) that LSTDQ regresses Q(s, a) = w . phi(s, a) on. The default is the
-    /// paper's block basis: the first FeatureSize state entries placed in action a's block, zeros elsewhere, so
-    /// w's block a is the weight row for action a. Override to supply another basis of the same length
-    /// (<see cref="JointFeatureSize"/>).
-    /// </summary>
+    /// <summary>The features phi(s, a) of a state and an action.</summary>
+    /// <param name="state">The features of the state.</param>
+    /// <param name="action">The action.</param>
+    /// <returns>A vector of <see cref="JointFeatureSize"/> values; by default the state's features at the action's place.</returns>
     protected virtual Vector<T> StateActionFeatures(Vector<T> state, int action)
+        => RLTensorOps.BlockStateActionFeatures(state, action, Actions, FeatureWidth);
+
+    // Whether a derived class defines its own features; the default ones need no system over actions never taken.
+    private bool HasOwnFeatures => ((Func<Vector<T>, int, Vector<T>>)StateActionFeatures).Method.DeclaringType != typeof(LSPIAgent<T>);
+
+    private Vector<T> CheckedFeatures(Vector<T> state, int action)
+        => StateActionFeatures(state, action) is { } features && features.Length == JointFeatureSize
+            ? features
+            : throw new InvalidOperationException($"StateActionFeatures must return {JointFeatureSize} values (ActionSize times the number of features).");
+
+    private protected override Vector<T> ActionValues(Vector<T> features)
     {
-        Guard.NotNull(state);
-        return RLTensorOps.BlockStateActionFeatures(state, action, _options.ActionSize, _options.FeatureSize);
+        if (!HasOwnFeatures) return base.ActionValues(features);
+        var weights = Vector<T>.FromSpan(Weights.AsSpan());
+        return Vector<T>.FromEnumerable(Enumerable.Range(0, Actions)
+            .Select(action => AiDotNetEngine.Current.DotProduct(weights, CheckedFeatures(features, action))).ToList());
     }
 
-    private Vector<T> StateActionFeaturesChecked(Vector<T> state, int action)
+    /// <inheritdoc/>
+    public override Dictionary<string, T> GetMetrics()
     {
-        var features = StateActionFeatures(state, action);
-        if (features is null || features.Length != JointFeatureSize)
-            throw new InvalidOperationException(
-                $"StateActionFeatures must return {JointFeatureSize} entries (ActionSize * FeatureSize).");
-        return features;
+        var metrics = base.GetMetrics();
+        metrics["samples_collected"] = NumOps.FromDouble(_samples.Count);
+        metrics["iterations"] = NumOps.FromDouble(_iterations);
+        metrics["converged"] = _converged ? NumOps.One : NumOps.Zero;
+        return metrics;
     }
-
-    private static Vector<T> Flatten(Matrix<T> weights) => Vector<T>.FromSpan(weights.AsSpan());
-
-    /// <summary>First arg-max over a of w . phi(s, a).</summary>
-    private int GreedyAction(Vector<T> flatWeights, Vector<T> state)
-    {
-        var engine = AiDotNetEngine.Current;
-        var qValues = Vector<T>.FromEnumerable(Enumerable.Range(0, _options.ActionSize)
-            .Select(action => engine.DotProduct(flatWeights, StateActionFeaturesChecked(state, action))).ToList());
-        return RLTensorOps.ArgMax(qValues);
-    }
-
-    private Matrix<T> CloneWeights(Matrix<T> weights)
-    {
-        return weights.Clone();
-    }
-
-    private T ComputeWeightChange(Matrix<T> w1, Matrix<T> w2)
-    {
-        // ||w1 - w2||_F
-        return RLTensorOps.FrobeniusNorm(AiDotNetEngine.Current.MatrixSubtract(w1, w2));
-    }
-
-    /// <summary>The paper's stopping rule ||w - w'|| &lt; epsilon.</summary>
-    private bool HasConverged(Matrix<T> previousWeights, Matrix<T> updatedWeights)
-        => NumOps.ToDouble(ComputeWeightChange(previousWeights, updatedWeights)) < _options.ConvergenceThreshold;
-
-    private int GetGreedyAction(Vector<T> state)
-    {
-        // First arg-max of Q(s, a) = w . phi(s, a) over the actions.
-        return GreedyAction(Flatten(_weights), state);
-    }
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T>
-    {
-        ["samples_collected"] = NumOps.FromDouble(_samples.Count),
-        ["iterations"] = NumOps.FromDouble(_iterations),
-        ["weight_norm"] = ComputeWeightNorm()
-    };
-
-    private T ComputeWeightNorm()
-    {
-        return RLTensorOps.FrobeniusNorm(_weights);
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode() { }
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    public override int FeatureCount => _options.FeatureSize;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

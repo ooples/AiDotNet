@@ -1,12 +1,6 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using AiDotNet.Validation;
-
-using AiDotNet.ReinforcementLearning.Parameters;
 
 namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 
@@ -41,188 +35,66 @@ namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
     "https://incompleteideas.net/book/the-book-2nd.html",
     Year = 2018,
     Authors = "Sutton, R. S. & Barto, A. G.")]
-public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class LinearSARSAAgent<T> : LinearAgentBase<T>
 {
+    private readonly double _step;
 
-    /// <inheritdoc />
-    /// <remarks>The linear weight matrix, row-major, which is what the hand-written loop over
-    /// [action, feature] produced. Registered through an accessor because this agent can
-    /// REPLACE the matrix rather than mutate it.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(new MatrixParameterSource<T>(() => _weights));
-    }
-    private LinearSARSAOptions<T> _options;
+    // The last step, which waits for the action taken in the state it led to. Empty if there is none.
+    private Vector<T> _waiting = new(0);
+    private Vector<T> _next = new(0);
+    private int _waitingAction;
+    private double _waitingReward;
 
-    private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
-
-    /// <summary>The [ActionSize x FeatureSize] weight matrix (row a holds w_a).</summary>
-    internal Matrix<T> Weights => _weights;
-
-    private double _epsilon;
-
-    /// <summary>
-    /// The last stored non-terminal transition (s, a, r, s'), waiting for A', the action actually taken in s', which
-    /// arrives with the next <see cref="StoreExperience"/> call; null when nothing is pending.
-    /// </summary>
-    [Scratch]
-    private (Vector<T> state, int action, T reward, Vector<T> nextState)? _pending;
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public LinearSARSAAgent()
-        : this(new LinearSARSAOptions<T> { ActionSize = 2, FeatureSize = 4 })
+    /// <summary>Creates an agent with default options.</summary>
+    public LinearSARSAAgent() : this(new LinearSARSAOptions<T>())
     {
     }
 
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public LinearSARSAAgent(LinearSARSAOptions<T> options) : base(options)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        // Initialize weights to zero
-        _weights = Matrix<T>.CreateDefault(_options.ActionSize, _options.FeatureSize, NumOps.Zero);
-
-        _epsilon = options.EpsilonStart;
+        _step = Rate(options.LearningRate, nameof(options.LearningRate));
+        LearningRate = NumOps.FromDouble(_step);
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    // Semi-gradient SARSA (Sutton & Barto 2018, Section 10.1): w_a += alpha (r + gamma Q(s', a') - Q(s, a)) phi(s), once a'
+    // is known.
+    private protected override void Learn(
+        Vector<T> state, int action, double reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        int selectedAction;
-        if (training && Random.NextDouble() < _epsilon)
-        {
-            selectedAction = Random.Next(_options.ActionSize);
-        }
+        var features = Features(state);
+        if (_waiting.Length > 0 && RLTensorOps.SameValues(features, _next))
+            LearnWaiting(NumOps.ToDouble(RLTensorOps.LinearQValue(Weights, action, features)));
         else
+            EndWaiting();
+
+        if (terminated)
         {
-            selectedAction = GetGreedyAction(state);
+            MoveTowards(features, action, reward, _step);
+            return;
         }
 
-        var result = new Vector<T>(_options.ActionSize);
-        result[selectedAction] = NumOps.One;
-        return result;
+        (_waiting, _waitingAction, _waitingReward, _next) = (features, action, reward, Features(nextState));
+        if (truncated) EndWaiting();
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Semi-gradient SARSA (Sutton &amp; Barto 2018, Sec. 10.1) on the transition passed in:
-    /// w_a += alpha * (r + gamma * Q(s', a') - Q(s, a)) * phi(s), where a' is the action the agent actually takes in
-    /// s'. That action is the one stored with the next transition, so a non-terminal update is applied when the next
-    /// transition arrives. A terminal transition is applied at once with target r.
-    /// </remarks>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    private void LearnWaiting(double nextValue)
     {
-        Guard.NotNull(state);
-        Guard.NotNull(action);
-        Guard.NotNull(nextState);
-        // Validated before any pending work changes, so a bad action cannot leave an update that breaks a later call.
-        if (action.Length != _options.ActionSize)
-            throw new ArgumentException(
-                $"Action length {action.Length} does not match ActionSize {_options.ActionSize}.", nameof(action));
-        int actionIndex = RLTensorOps.ArgMax(action);
-
-        if (_pending is { } pending)
-        {
-            // A' is this transition's action when it continues from the pending s'. Otherwise the stream broke
-            // without a terminal flag and the action taken in s' is unknown; the greedy action is the estimate left.
-            int nextAction = RLTensorOps.SameValues(state, pending.nextState)
-                ? actionIndex
-                : GetGreedyAction(pending.nextState);
-            ApplyUpdate(pending.state, pending.action, pending.reward, ComputeQValue(pending.nextState, nextAction));
-            _pending = null;
-        }
-
-        if (done)
-        {
-            ApplyUpdate(state, actionIndex, reward, NumOps.Zero);
-            _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
-        }
-        else
-        {
-            // Copies: the update is deferred to the next call, and the caller may reuse its vectors before then.
-            _pending = (state.Clone(), actionIndex, reward, nextState.Clone());
-        }
+        MoveTowards(_waiting, _waitingAction, _waitingReward + Gamma * nextValue, _step);
+        _waiting = new Vector<T>(0);
     }
 
-    /// <summary>w_a += alpha * (r + gamma * nextQ - w_a . phi(s)) * phi(s).</summary>
-    private void ApplyUpdate(Vector<T> state, int actionIndex, T reward, T nextQ)
+    // The action in the next state will not be known: the value the policy expects takes its place.
+    private void EndWaiting()
     {
-        T currentQ = ComputeQValue(state, actionIndex);
-        T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextQ));
-        T tdError = NumOps.Subtract(target, currentQ);
-        RLTensorOps.AddScaledToRow(_weights, actionIndex, state, NumOps.Multiply(LearningRate, tdError));
+        if (_waiting.Length > 0) LearnWaiting(ExpectedValue(_next));
     }
 
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-
-    private T ComputeQValue(Vector<T> features, int actionIndex)
-    {
-        // Q(s,a) = w_a . phi(s)
-        return RLTensorOps.LinearQValue(_weights, actionIndex, features);
-    }
-
-    private int GetGreedyAction(Vector<T> state)
-    {
-        // First arg-max of W * phi(s), and whether every action value is tied.
-        var qValues = RLTensorOps.LinearQValues(_weights, state);
-        int bestAction = RLTensorOps.ArgMax(qValues);
-        bool allEqual = RLTensorOps.AllEqual(qValues, NumOps);
-
-        // Sutton & Barto §2.3 tie-break — break ties using a state-dependent
-        // hash so untrained agents don't return action 0 for every input.
-        if (allEqual)
-        {
-            // Build a key from the actual numeric state so close-but-distinct
-            // states still produce distinct keys.
-            var sb = new System.Text.StringBuilder(state.Length * 8);
-            for (int i = 0; i < state.Length; i++)
-            {
-                sb.Append(NumOps.ToDouble(state[i]).ToString("F4", System.Globalization.CultureInfo.InvariantCulture));
-                sb.Append(',');
-            }
-            bestAction = HashStateToAction(sb.ToString(), _options.ActionSize);
-        }
-
-        return bestAction;
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T>
-    {
-        ["epsilon"] = NumOps.FromDouble(_epsilon),
-        ["weight_norm"] = ComputeWeightNorm()
-    };
-
-    private T ComputeWeightNorm()
-    {
-        return RLTensorOps.FrobeniusNorm(_weights);
-    }
-
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public override void ResetEpisode()
     {
-        if (_pending is { } pending)
-        {
-            // The episode was cut before the action in s' was stored; bootstrap from the greedy estimate.
-            ApplyUpdate(pending.state, pending.action, pending.reward,
-                ComputeQValue(pending.nextState, GetGreedyAction(pending.nextState)));
-            _pending = null;
-        }
+        base.ResetEpisode();
+        EndWaiting();
     }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    public override int FeatureCount => _options.FeatureSize;
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

@@ -1,64 +1,19 @@
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.ReinforcementLearning.Agents;
-
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for LSPI (Least-Squares Policy Iteration) agents.
-/// </summary>
+/// <summary>Options of <c>LSPIAgent</c>.</summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-/// <remarks>
-/// <para>
-/// LSPI combines least-squares methods with policy iteration. It alternates between
-/// policy evaluation (using LSTDQ) and policy improvement, iteratively refining
-/// the policy until convergence.
-/// </para>
-/// <para><b>For Beginners:</b>
-/// LSPI is like repeatedly asking "what's the best policy?" and "how good is it?"
-/// until the answers stop changing. Each iteration uses LSTD to evaluate the current
-/// policy, then improves it based on those evaluations.
-///
-/// Best for:
-/// - Batch reinforcement learning
-/// - Offline learning from fixed datasets
-/// - Sample-efficient policy learning
-/// - When you need guaranteed convergence
-///
-/// Not suitable for:
-/// - Online/streaming scenarios
-/// - Very large feature spaces
-/// - Continuous action spaces
-/// - Real-time learning requirements
-/// </para>
-/// </remarks>
-public class LSPIOptions<T> : ReinforcementLearningOptions<T>
+public class LSPIOptions<T> : EpsilonGreedyLinearOptions<T>
 {
-    /// <summary>
-    /// Number of features in the state representation. LSPI uses raw-state features
-    /// (phi(s) = s), so this must match the length of the state vectors fed in. Defaults
-    /// to 4 (matching the documented StateSize = 4 example) so a default-constructed agent
-    /// has a non-empty weight matrix; callers with a different state dimension set it explicitly.
-    /// </summary>
-    public int FeatureSize { get; init; } = 4;
-
-    /// <summary>
-    /// Size of the action space (number of possible actions).
-    /// </summary>
-    public int ActionSize { get; init; }
-
-    /// <summary>
-    /// Regularization parameter to prevent overfitting and ensure numerical stability.
-    /// </summary>
+    /// <summary>The ridge term lambda added to the diagonal of the system, zero or more. Default 0.01.</summary>
     public double RegularizationParam { get; init; } = 0.01;
 
-    /// <summary>
-    /// Maximum number of policy iteration steps before stopping.
-    /// </summary>
+    /// <summary>The largest number of policy iterations each time the agent trains. Default 20.</summary>
     public int MaxIterations { get; init; } = 20;
 
-    /// <summary>
-    /// Weight change threshold for determining convergence.
-    /// </summary>
+    /// <summary>The policy counts as settled when the weights change by less than this (their norm). Default 0.01.</summary>
+    /// <remarks>LSPI may also go back and forth between policies; <see cref="MaxIterations"/> then ends the search.</remarks>
     public double ConvergenceThreshold { get; init; } = 0.01;
+
+    /// <summary>The number of steps that are kept, the newest ones, or null to keep all. Default null.</summary>
+    public int? MaxSamples { get; init; }
 }

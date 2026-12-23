@@ -1,10 +1,6 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 
@@ -40,174 +36,78 @@ namespace AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
     "https://incompleteideas.net/book/the-book-2nd.html",
     Year = 2018,
     Authors = "Sutton, R. S. & Barto, A. G.")]
-public partial class TabularActorCriticAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class TabularActorCriticAgent<T> : TabularAgentBase<T>
 {
-    private TabularActorCriticOptions<T> _options;
+    private readonly double _actorStep, _criticStep;
+    private readonly bool _discountsActor;
+    private double _actorWeight = 1.0; // gamma^t, at step t of the episode
 
-    private Dictionary<string, Dictionary<int, T>> _policy;  // Actor: π(a|s)
-    private Dictionary<string, T> _valueTable;  // Critic: V(s)
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public TabularActorCriticAgent()
-        : this(new TabularActorCriticOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Creates an agent with default options.</summary>
+    public TabularActorCriticAgent() : this(new TabularActorCriticOptions<T>())
     {
     }
 
-    public TabularActorCriticAgent(TabularActorCriticOptions<T> options) : base(options)
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
+    public TabularActorCriticAgent(TabularActorCriticOptions<T> options)
+        : base(options, values: (options ?? throw new ArgumentNullException(nameof(options))).ActionSize + 1, extras: 0)
     {
-        Guard.NotNull(options);
-        _options = options;
-        Options = _options;
-        _policy = new Dictionary<string, Dictionary<int, T>>();
-        _valueTable = new Dictionary<string, T>();
+        _actorStep = Rate(options.ActorLearningRate, nameof(options.ActorLearningRate));
+        _criticStep = Rate(options.CriticLearningRate, nameof(options.CriticLearningRate));
+        _discountsActor = options.DiscountActorUpdates;
+        LearningRate = NumOps.FromDouble(_actorStep);
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    // A row holds the preference of every action, then the value of the state.
+    private double[] Probabilities(int row)
     {
-        EnsureStateExists(state);
-        string stateKey = GetStateKey(state);
-
-        var probs = ComputeSoftmax(_policy[stateKey]);
-        int selectedAction;
-        if (training)
-        {
-            // The actor is a stochastic softmax policy while collecting training
-            // experience (Sutton & Barto, Actor-Critic Methods). Sampling here is
-            // what supplies on-policy exploration.
-            double r = Random.NextDouble();
-            selectedAction = RLTensorOps.SampleFromCdf(
-                probs.GetSubVector(0, Math.Min(probs.Length, _options.ActionSize)), r, _options.ActionSize - 1);
-        }
-        else
-        {
-            // Evaluation/Predict must be deterministic. Return the maximum-
-            // probability action, using the lowest index as the stable tie-break.
-            selectedAction = ArgMax(probs);
-        }
-
-        var result = new Vector<T>(_options.ActionSize);
-        result[selectedAction] = NumOps.One;
+        var result = new double[Actions];
+        if (row < 0) return result.Select(_ => 1.0 / result.Length).ToArray();
+        var preferences = Table.Values(row).Slice(0, Actions);
+        double highest = preferences[0], sum = 0.0;
+        foreach (double preference in preferences) highest = Math.Max(highest, preference);
+        for (int a = 0; a < result.Length; a++) sum += result[a] = Math.Exp(preferences[a] - highest);
+        for (int a = 0; a < result.Length; a++) result[a] /= sum;
         return result;
     }
 
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    private double StateValue(int row) => row < 0 ? 0.0 : Table.Values(row)[Actions];
+
+    /// <summary>The learned preference of an action.</summary>
+    internal double Preference(Vector<T> state, int action) => Table.Find(state) is >= 0 and int row ? Table.Values(row)[action] : 0.0;
+
+    /// <summary>The learned value of a state.</summary>
+    internal double StateValue(Vector<T> state) => StateValue(Table.Find(state));
+
+    private protected override int ChooseAction(Vector<T> state, bool training)
     {
-        string stateKey = GetStateKey(state);
-        string nextStateKey = GetStateKey(nextState);
-        int actionIndex = ArgMax(action);
-
-        EnsureStateExists(state);
-        EnsureStateExists(nextState);
-
-        // Compute TD error: δ = r + γV(s') - V(s)
-        T currentValue = _valueTable[stateKey];
-        T nextValue = done ? NumOps.Zero : _valueTable[nextStateKey];
-        T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextValue));
-        T tdError = NumOps.Subtract(target, currentValue);
-
-        // Critic update: V(s) ← V(s) + α_c * δ
-        T criticUpdate = NumOps.Multiply(NumOps.FromDouble(_options.CriticLearningRate), tdError);
-        _valueTable[stateKey] = NumOps.Add(_valueTable[stateKey], criticUpdate);
-
-        // Actor update: θ(s,a) ← θ(s,a) + α_a * δ
-        T actorUpdate = NumOps.Multiply(NumOps.FromDouble(_options.ActorLearningRate), tdError);
-        _policy[stateKey][actionIndex] = NumOps.Add(_policy[stateKey][actionIndex], actorUpdate);
+        var probabilities = Probabilities(Table.Find(state));
+        return training
+            ? RLTensorOps.SampleFromCdf(new Vector<double>(probabilities), Random.NextDouble(), Actions - 1)
+            : Best(probabilities, training: false);
     }
 
-    /// <inheritdoc />
-    public override T Train() => NumOps.Zero;
-
-    private void EnsureStateExists(Vector<T> state)
+    // One-step actor-critic with a softmax policy (Sutton & Barto 2018, Section 13.5): the gradient of ln pi(a|s) with
+    // respect to the preference of b is 1{a = b} - pi(b|s).
+    private protected override void Learn(
+        Vector<T> state, int action, double reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        string stateKey = GetStateKey(state);
-        if (!_policy.ContainsKey(stateKey))
-        {
-            _policy[stateKey] = new Dictionary<int, T>();
-            for (int a = 0; a < _options.ActionSize; a++)
-            {
-                _policy[stateKey][a] = NumOps.Zero;  // Preferences
-            }
-            _valueTable[stateKey] = NumOps.Zero;
-        }
+        int row = Table.GetOrAdd(state), next = terminated ? -1 : Table.GetOrAdd(nextState);
+        double value = StateValue(row), error = reward + Gamma * StateValue(next) - value;
+        var gradient = Probabilities(row);
+        for (int b = 0; b < gradient.Length; b++) gradient[b] = (b == action ? 1.0 : 0.0) - gradient[b];
+
+        Table.Store(row, Actions, value + _criticStep * error);
+        Table.AddScaled(row, gradient, _actorStep * _actorWeight * error);
+        RecordUpdate(error);
+        if (terminated || truncated) _actorWeight = 1.0;
+        else if (_discountsActor) _actorWeight *= Gamma;
     }
 
-    private Vector<T> ComputeSoftmax(Dictionary<int, T> preferences)
+    /// <inheritdoc/>
+    public override void ResetEpisode()
     {
-        // exp(h - max h) / sum exp(h - max h) over actions 0..Count-1.
-        return RLTensorOps.StableSoftmax(RLTensorOps.Row(preferences, preferences.Count));
+        base.ResetEpisode();
+        _actorWeight = 1.0;
     }
-
-    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
-    private int ArgMax(Vector<T> values) { int maxIndex = RLTensorOps.ArgMax(values); return maxIndex; }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics() => new Dictionary<string, T> { ["states_visited"] = NumOps.FromDouble(_valueTable.Count) };
-    /// <inheritdoc />
-    public override void ResetEpisode() { }
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input) => SelectAction(input, false);
-    public Task<Vector<T>> PredictAsync(Vector<T> input) => Task.FromResult(Predict(input));
-    public Task TrainAsync() { Train(); return Task.CompletedTask; }
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata() => new ModelMetadata<T> { FeatureCount = this.FeatureCount, Complexity = ParameterCount };
-    /// <inheritdoc />
-    protected override void RegisterComponents()
-    {
-        base.RegisterComponents();
-        RegisterParameterComponent(
-            "value-table",
-            new AiDotNet.Models.Parameters.KeyedScalarCollectionParameterSource<T, string>(
-                () => _valueTable));
-        RegisterParameterComponent(
-            "policy",
-            new AiDotNet.Models.Parameters.NestedKeyedScalarCollectionParameterSource<T, string, int>(
-                () => _policy));
-    }
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-    /// <summary>
-    /// The value-table states in a fixed order, so export and restore agree.
-    /// </summary>
-    /// <remarks>
-    /// Ordinal by key rather than dictionary order: <see cref="Dictionary{TKey, TValue}"/> makes no
-    /// guarantee about enumeration order across insertions and removals, and a parameter vector that
-    /// is written in one order and read back in another is silently wrong rather than loudly broken.
-    /// </remarks>
-    private List<string> OrderedValueStates()
-    {
-        var states = new List<string>(_valueTable.Keys);
-        states.Sort(StringComparer.Ordinal);
-        return states;
-    }
-
-    /// <summary>
-    /// The (state, action) pairs the policy actually holds, in a fixed order.
-    /// </summary>
-    /// <remarks>
-    /// Only the actions present in each state's table, never a 0..ActionSize-1 sweep: a ragged table
-    /// is a legitimate state of a tabular agent that has not visited every action.
-    /// </remarks>
-    private List<(string State, int Action)> OrderedPolicyEntries()
-    {
-        var entries = new List<(string State, int Action)>();
-        var states = new List<string>(_policy.Keys);
-        states.Sort(StringComparer.Ordinal);
-
-        foreach (string state in states)
-        {
-            var actions = new List<int>(_policy[state].Keys);
-            actions.Sort();
-            foreach (int action in actions) entries.Add((state, action));
-        }
-
-        return entries;
-    }
-    /// <inheritdoc />
-    public override void SaveModel(string filepath) { var data = Serialize(); System.IO.File.WriteAllBytes(filepath, data); }
-    /// <inheritdoc />
-    public override void LoadModel(string filepath) { var data = System.IO.File.ReadAllBytes(filepath); Deserialize(data); }
 }

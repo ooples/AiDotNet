@@ -151,7 +151,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     /// <summary>
     /// Configuration options for this agent.
     /// </summary>
-    protected ReinforcementLearningOptions<T> Options;
+    protected RLAgentOptions<T> Options;
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;
@@ -160,7 +160,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     /// Initializes a new instance of the ReinforcementLearningAgentBase class.
     /// </summary>
     /// <param name="options">Configuration options for the agent.</param>
-    protected ReinforcementLearningAgentBase(ReinforcementLearningOptions<T> options)
+    protected ReinforcementLearningAgentBase(RLAgentOptions<T> options)
     {
         Guard.NotNull(options);
         Options = options;
@@ -183,18 +183,11 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
                 ? RandomHelper.CreateSeededRandom(ambientSeed.Value)
                 : RandomHelper.CreateSecureRandom();
 
-        // Apply sensible defaults for required properties per facade pattern.
-        // For unconstrained generic T, `options.LearningRate` is annotated `T?` but
-        // for value-type T (the common case — float/double) it is NOT wrapped in
-        // Nullable<T>, so `??` against a default-initialized struct never fires:
-        // the runtime sees 0.0, not null, and the fallback is silently skipped.
-        // Treat `default(T)` (i.e. zero for numeric T) as "not configured" — a
-        // zero learning rate or discount factor is meaningless for Bellman updates
-        // (every Q-update collapses to "Q ← Q + 0 = Q", which is the symptom that
-        // surfaced as the entire RL test family failing Training_ShouldChangeParameters).
-        LossFunction = options.LossFunction ?? new MeanSquaredErrorLoss<T>();
-        LearningRate = options.LearningRate ?? NumOps.FromDouble(0.001);
-        DiscountFactor = options.DiscountFactor ?? NumOps.FromDouble(0.99);
+        // The settings of the agents built on neural networks; the others set the ones they use themselves.
+        var network = options as ReinforcementLearningOptions<T>;
+        LossFunction = network?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        LearningRate = network is { LearningRate: { } rate } ? rate : NumOps.FromDouble(0.001);
+        DiscountFactor = network is { DiscountFactor: { } discount } ? discount : NumOps.FromDouble(0.99);
         TrainingSteps = 0;
         Episodes = 0;
         LossHistory = new List<T>();
@@ -257,6 +250,12 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     /// <summary>When the training loop asks this agent to learn.</summary>
     internal virtual LearningSchedule Learning => LearningSchedule.EveryStep;
 
+    /// <summary>
+    /// Whether the agent's learning depends on choosing the actions itself, so that an exploration strategy cannot take
+    /// its place.
+    /// </summary>
+    internal virtual bool NeedsItsOwnExploration => false;
+
     /// <summary>The number of weight updates made so far, or null for an agent that does not count them.</summary>
     internal virtual long? WeightUpdates => null;
 
@@ -268,18 +267,23 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         => RejectAgentTrainingOptions(options, GetType().Name);
 
     /// <summary>Throws when any training option that only the agent could honour is set.</summary>
-    internal static void RejectAgentTrainingOptions(RLTrainingOptions<T> options, string agent)
+    /// <param name="options">The options of the training run.</param>
+    /// <param name="agent">The agent's name.</param>
+    /// <param name="exploration">Whether the agent uses the exploration schedule.</param>
+    /// <param name="trainFrequency">Whether the agent uses the train frequency.</param>
+    internal static void RejectAgentTrainingOptions(
+        RLTrainingOptions<T> options, string agent, bool exploration = false, bool trainFrequency = false)
     {
         Guard.NotNull(options);
         RejectTrainingOption(options.WarmupSteps is not null, nameof(options.WarmupSteps), agent);
-        RejectTrainingOption(options.TrainFrequency is not null, nameof(options.TrainFrequency), agent);
+        RejectTrainingOption(!trainFrequency && options.TrainFrequency is not null, nameof(options.TrainFrequency), agent);
         RejectTrainingOption(options.GradientSteps is not null, nameof(options.GradientSteps), agent);
         RejectTrainingOption(options.BatchSize is not null, nameof(options.BatchSize), agent);
         RejectTrainingOption(options.ReplayBuffer is not null, nameof(options.ReplayBuffer), agent);
         RejectTrainingOption(options.UsePrioritizedReplay, nameof(options.UsePrioritizedReplay), agent);
         RejectTrainingOption(options.PrioritizedReplayConfig is not null, nameof(options.PrioritizedReplayConfig), agent);
         RejectTrainingOption(options.TargetNetworkConfig is not null, nameof(options.TargetNetworkConfig), agent);
-        RejectTrainingOption(options.ExplorationSchedule is not null, nameof(options.ExplorationSchedule), agent);
+        RejectTrainingOption(!exploration && options.ExplorationSchedule is not null, nameof(options.ExplorationSchedule), agent);
     }
 
     /// <summary>Throws when <paramref name="isSet"/>: the agent cannot use the named training option.</summary>
@@ -298,40 +302,6 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     public virtual void ResetEpisode()
     {
         // Base implementation - can be overridden by derived classes
-    }
-
-    /// <summary>
-    /// Computes a deterministic, state-dependent fallback action index for tabular
-    /// agents whose Q-values are tied (typical for unvisited states with zero-init).
-    /// Default argmax always returns 0 in that case, producing a degenerate policy
-    /// that's identical for every unseen state — Sutton &amp; Barto §2.3 prescribes
-    /// random tie-breaking; we substitute a state-key hash so the policy stays
-    /// reproducible across runs while still varying with the input.
-    /// </summary>
-    /// <param name="stateKey">The discretized state key from <c>VectorToStateKey</c>.</param>
-    /// <param name="actionSize">The size of the action space.</param>
-    /// <returns>An action index in <c>[0, actionSize)</c>.</returns>
-    protected static int HashStateToAction(string stateKey, int actionSize)
-    {
-        if (actionSize <= 0)
-            throw new ArgumentOutOfRangeException(nameof(actionSize), "actionSize must be positive.");
-        if (stateKey is null) throw new ArgumentNullException(nameof(stateKey));
-
-        // SHA1 of the state key, then sum a spread of indices through the
-        // digest so the result samples bits from across the whole digest
-        // rather than relying on any single 32-bit window. Position-aligned
-        // sampling (e.g. just the first 4 bytes) is statistically equivalent
-        // to a random uniform 50/50 for actionSize=2, which means specific
-        // input pairs collide ~half the time — empirically the boundary
-        // states the RL test suite uses ("0.1,0.1,..." vs "0.9,0.9,...")
-        // hit those collisions. Adding bytes from positions 0/5/10/15 picks
-        // up four independent quarters of the digest and gives different
-        // results across all observed boundary pairs.
-        var bytes = System.Text.Encoding.UTF8.GetBytes(stateKey);
-        using var sha = System.Security.Cryptography.SHA1.Create();
-        var digest = sha.ComputeHash(bytes);
-        uint hash = (uint)digest[0] + (uint)digest[5] + (uint)digest[10] + (uint)digest[15];
-        return (int)(hash % (uint)actionSize);
     }
 
     // ===== IFullModel<T, Vector<T>, Vector<T>> Implementation =====
@@ -580,7 +550,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         {
             throw new InvalidDataException(
                 $"This {GetType().Name} was saved by a different version of AiDotNet (layout {savedLayout}, this version " +
-                $"reads layout {SavedLayoutVersion}), and its networks have changed since. Train the agent again and save it.");
+                $"reads layout {SavedLayoutVersion}), and what it saves has changed since. Train the agent again and save it.");
         }
 
         int count = reader.ReadInt32();
@@ -1167,7 +1137,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
 /// Configuration options for reinforcement learning agents.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class ReinforcementLearningOptions<T> : ModelOptions
+public class ReinforcementLearningOptions<T> : RLAgentOptions<T>
 {
     /// <summary>Initializes the options with a learning rate of 0.001 and a discount factor of 0.99.</summary>
     public ReinforcementLearningOptions()

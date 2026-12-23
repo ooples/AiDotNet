@@ -172,56 +172,6 @@ internal static class RLTensorOps
     }
 
     /// <summary>
-    /// True when every element equals the first one under <see cref="INumericOperations{T}.Equals"/>
-    /// (so a NaN anywhere makes it false), the "all actions tied" test of the tabular agents.
-    /// </summary>
-    internal static bool AllEqual<T>(Vector<T> values, INumericOperations<T> ops)
-    {
-        if (values is null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
-
-        if (values.Length <= 1)
-        {
-            return true;
-        }
-
-        if (Engine is CpuEngine && !GraphMode.IsActive)
-        {
-            int n = values.Length;
-            if (typeof(T) == typeof(double))
-            {
-                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
-                double first = src;
-                if (double.IsNaN(first)) return false;
-                for (int i = 1; i < n; i++)
-                {
-                    if (Unsafe.Add(ref src, i) != first) return false;
-                }
-
-                return true;
-            }
-
-            if (typeof(T) == typeof(float))
-            {
-                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
-                float first = src;
-                if (float.IsNaN(first)) return false;
-                for (int i = 1; i < n; i++)
-                {
-                    if (Unsafe.Add(ref src, i) != first) return false;
-                }
-
-                return true;
-            }
-        }
-
-        var equal = Engine.TensorEquals(values.AsTensor(), values[0]);
-        return ops.Equals(Engine.TensorMinValue(equal), ops.One);
-    }
-
-    /// <summary>
     /// True when the vectors have the same length and every element pair compares equal (a NaN never does). The
     /// test is min(a == b) = 1 rather than a count of matches in T, which Half cannot hold exactly past 2048.
     /// </summary>
@@ -399,26 +349,6 @@ internal static class RLTensorOps
         }
 
         return Engine.DotProduct(powers.GetSubVector(0, rewards.Length), rewards);
-    }
-
-    /// <summary>
-    /// Scatters a vector into a dictionary-backed table row keyed 0..Length-1 (data movement only).
-    /// </summary>
-    internal static Dictionary<int, T> ToRow<T>(Vector<T> values)
-    {
-        if (values is null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
-
-        var row = new Dictionary<int, T>(values.Length);
-        int action = 0;
-        foreach (var value in values)
-        {
-            row[action++] = value;
-        }
-
-        return row;
     }
 
     /// <summary>
@@ -624,16 +554,6 @@ internal static class RLTensorOps
         var z = Engine.Divide(Engine.Subtract(value, mean), Engine.Exp(logStd));
         var perDimension = Engine.Subtract(Engine.Multiply(Engine.Multiply(z, z), ops.FromDouble(-0.5)), logStd);
         return ops.Subtract(Engine.Sum(perDimension), ops.FromDouble(0.5 * Math.Log(2.0 * Math.PI) * mean.Length));
-    }
-
-    /// <summary>
-    /// log(p + floor) evaluated in double: a floor such as 1e-10 rounds to zero in Half, where the T sum would
-    /// give log(0) = -infinity for a zero probability.
-    /// </summary>
-    internal static T LogWithFloor<T>(T probability, double floor)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        return ops.FromDouble(Math.Log(ops.ToDouble(probability) + floor));
     }
 
     /// <summary>
@@ -935,29 +855,6 @@ internal static class RLTensorOps
         return ops.GreaterThan(denominator, ops.Zero)
             ? Engine.Divide(centred, denominator).ToList()
             : centred.ToList();
-    }
-
-    /// <summary>
-    /// The UCB1 exploration ratio ln(t) / N(a) per arm (Auer et al. 2002), formed from the integer step and visit
-    /// counts in double and converted to T once: in Half, t and N saturate (inexact past 2048, infinite past 65504),
-    /// and ln(inf) would give every arm an infinite bonus. The ratio of an unvisited arm (N = 0) is not meaningful;
-    /// callers pick unvisited arms before using it.
-    /// </summary>
-    internal static Vector<T> UcbRatio<T>(int totalSteps, Vector<int> counts)
-    {
-        if (counts is null)
-        {
-            throw new ArgumentNullException(nameof(counts));
-        }
-
-        if (counts.Length == 0)
-        {
-            return new Vector<T>(0);
-        }
-
-        var visits = counts.AsTensor().Cast<double>().ToVector();
-        var ratio = Engine.Divide(Vector<double>.CreateDefault(counts.Length, Math.Log(totalSteps)), visits);
-        return ratio.AsTensor().Cast<T>().ToVector();
     }
 
     /// <summary>
@@ -1448,68 +1345,6 @@ internal static class RLTensorOps
         }
     }
 
-    /// <summary>True when any element is strictly greater than <paramref name="threshold"/> (NaN never is).</summary>
-    internal static bool AnyGreaterThan<T>(Vector<T> values, T threshold)
-    {
-        if (values is null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
-
-        if (values.Length == 0)
-        {
-            return false;
-        }
-
-        if (Engine is CpuEngine && !GraphMode.IsActive)
-        {
-            int n = values.Length;
-            if (typeof(T) == typeof(double))
-            {
-                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
-                double thr = Unsafe.As<T, double>(ref threshold);
-                for (int i = 0; i < n; i++)
-                {
-                    if (Unsafe.Add(ref src, i) > thr) return true;
-                }
-
-                return false;
-            }
-
-            if (typeof(T) == typeof(float))
-            {
-                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
-                float thr = Unsafe.As<T, float>(ref threshold);
-                for (int i = 0; i < n; i++)
-                {
-                    if (Unsafe.Add(ref src, i) > thr) return true;
-                }
-
-                return false;
-            }
-        }
-
-        var above = Engine.TensorGreaterThan(values.AsTensor(), threshold);
-        var ops = MathHelper.GetNumericOperations<T>();
-        return !ops.Equals(Engine.TensorMaxValue(above), ops.Zero);
-    }
-
-    /// <summary>
-    /// One scalar temporal-difference step on a single table entry: current + lr * (target - current).
-    /// Sequential planning/trace loops apply it to one entry per iteration, where each update can
-    /// change the inputs of the next, so it is inherently scalar rather than element-wise.
-    /// </summary>
-    internal static T TdStep<T>(INumericOperations<T> ops, T current, T target, T learningRate)
-    {
-        return ops.Add(current, ops.Multiply(learningRate, ops.Subtract(target, current)));
-    }
-
-    /// <summary>The one-step bootstrap target reward + discount * next.</summary>
-    internal static T BootstrapTarget<T>(INumericOperations<T> ops, T reward, T discount, T next)
-    {
-        return ops.Add(reward, ops.Multiply(discount, next));
-    }
-
     /// <summary>
     /// The "best = floor; if (v &gt; best) best = v" scan: the first index whose value is the largest
     /// value strictly above <paramref name="floor"/> (NaN never qualifies), or 0 with
@@ -1585,13 +1420,6 @@ internal static class RLTensorOps
 
         best = candidate;
         return index;
-    }
-
-    /// <summary>The largest value strictly above <paramref name="floor"/>, or floor (NaN is ignored).</summary>
-    internal static T MaxAbove<T>(Vector<T> values, T floor)
-    {
-        ArgMaxAbove(values, floor, out T best);
-        return best;
     }
 
     /// <summary>The first <paramref name="count"/> elements of a vector (the vector itself when it is exactly that long).</summary>
@@ -1987,15 +1815,4 @@ internal static class RLTensorOps
         return Engine.TensorStack(tensors, 0);
     }
 
-    /// <summary>Packs a list of scalars into a rank-1 tensor of the given shape.</summary>
-    internal static Tensor<T> FromList<T>(IReadOnlyList<T> values, params int[] shape)
-    {
-        if (values is null)
-        {
-            throw new ArgumentNullException(nameof(values));
-        }
-
-        var vector = Vector<T>.FromEnumerable(values);
-        return shape.Length == 0 ? vector.AsTensor() : new Tensor<T>(shape, vector);
-    }
 }

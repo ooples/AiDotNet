@@ -1,11 +1,6 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
-using AiDotNet.Tensors.LinearAlgebra;
-using Newtonsoft.Json;
 
 namespace AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 
@@ -20,8 +15,9 @@ namespace AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 /// 1) Evaluate: calculate how good the current strategy is for every state
 /// 2) Improve: update the strategy to be greedy with respect to the evaluation
 /// These steps repeat until the strategy stops changing (convergence). It requires a
-/// complete model of the environment (transition probabilities and rewards) and works best
-/// for small, fully-known environments like grid worlds or simple games.</para>
+/// model of the environment (transition probabilities and rewards), which the agent learns from the
+/// steps that are stored, and works best for small environments like grid worlds or simple games.
+/// A low limit on the evaluation sweeps gives modified policy iteration (Puterman &amp; Shin 1978).</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -43,283 +39,78 @@ namespace AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
     "https://incompleteideas.net/book/the-book-2nd.html",
     Year = 2018,
     Authors = "Sutton, R. S. & Barto, A. G.")]
-public partial class PolicyIterationAgent<T> : ReinforcementLearningAgentBase<T>
+public partial class PolicyIterationAgent<T> : DynamicProgrammingAgentBase<T>
 {
-    private PolicyIterationOptions<T> _options;
+    // A new action must be better by more than rounding, or equal actions would take turns forever.
+    private const double Tolerance = 1e-12;
 
-    private Dictionary<string, T> _valueTable;
-    private Dictionary<string, int> _policy;
-    private EmpiricalTransitionModel<T> _model;
+    private readonly int _maxSweeps, _maxImprovements;
 
-    /// <summary>The value table's estimate for a state, or zero for a state the agent has not seen.</summary>
-    internal T StateValue(Vector<T> state) => _valueTable.TryGetValue(GetStateKey(state), out var value) ? value : NumOps.Zero;
-
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public PolicyIterationAgent()
-        : this(new PolicyIterationOptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Creates an agent with default options.</summary>
+    public PolicyIterationAgent() : this(new PolicyIterationOptions<T>())
     {
     }
 
+    /// <summary>Creates an agent with the given options.</summary>
+    /// <param name="options">The settings.</param>
     public PolicyIterationAgent(PolicyIterationOptions<T> options)
-        : base(options)
+        : base(options, (options ?? throw new ArgumentNullException(nameof(options))).Theta)
     {
-        if (options == null)
+        _maxSweeps = Positive(options.MaxEvaluationIterations, nameof(options.MaxEvaluationIterations));
+        _maxImprovements = Positive(options.MaxPolicyImprovements, nameof(options.MaxPolicyImprovements));
+    }
+
+    // The policy's action in a state, or -1 where nothing has been tried. The table keeps it with one added, so that a new
+    // row says -1.
+    private int PolicyOf(int row) => (int)Table.Extras(row)[0] - 1;
+
+    private protected override int ChooseAction(Vector<T> state, bool training)
+    {
+        int row = Table.Find(state), action = row < 0 ? -1 : PolicyOf(row);
+        if (action < 0 && row >= 0) action = BestTried(row, training).Action;
+        return action >= 0 ? action : training ? Random.Next(Actions) : 0;
+    }
+
+    // Sutton & Barto (2018), Section 4.3. With a low sweep limit this is modified policy iteration (Puterman & Shin 1978).
+    // A policy that no longer changes only ends the search once its values have settled: before that, better values could
+    // still change it.
+    private protected override bool Solve()
+    {
+        Improve();
+        for (int round = 0; round < _maxImprovements; round++)
         {
-            throw new ArgumentNullException(nameof(options));
+            double change = double.PositiveInfinity;
+            for (int sweep = 0; sweep < _maxSweeps && !(change < Theta); sweep++)
+                change = Sweep(
+                    row => PolicyOf(row) is >= 0 and int action ? ModelValue(row, action) : null, record: round == 0 && sweep == 0);
+            if (!Improve() && change < Theta) return true;
         }
 
-        _options = options;
-        Options = _options;
-        _valueTable = new Dictionary<string, T>();
-        _policy = new Dictionary<string, int>();
-        _model = new EmpiricalTransitionModel<T>();
+        return false;
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
+    /// <summary>Makes the policy greedy for the values. Returns whether it changed.</summary>
+    private bool Improve()
     {
-        string stateKey = GetStateKey(state);
-
-        // Initialize policy for new states
-        if (!_policy.ContainsKey(stateKey))
+        bool changed = false;
+        for (int row = 0; row < Table.Count; row++)
         {
-            // Policy iteration permits any initial policy. A deterministic initial
-            // action makes unseen-state behavior reproducible across clones and
-            // serialization boundaries; policy improvement will replace it as soon
-            // as the transition model provides evidence for a better action.
-            _policy[stateKey] = 0;
-            _valueTable[stateKey] = NumOps.Zero;
+            var (best, value) = BestTried(row);
+            int current = PolicyOf(row);
+            if (best < 0 || best == current) continue;
+            if (current >= 0 && ModelValue(row, current) is double present
+                && value <= present + Tolerance * Math.Max(1.0, Math.Abs(present))) continue;
+            Table.Extras(row)[0] = best + 1;
+            changed = true;
         }
 
-        int selectedAction = _policy[stateKey];
-
-        var result = new Vector<T>(_options.ActionSize);
-        result[selectedAction] = NumOps.One;
-        return result;
+        return changed;
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
-    /// removes the successor value and marks the outcome terminal in the model.
-    /// </remarks>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
-        bool terminated, bool truncated)
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
     {
-        StoreExperience(state, action, reward, nextState, terminated);
-    }
-
-    /// <inheritdoc />
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        // Tally the transition in the count-based empirical model: p(s', done | s, a) = n(s, a, s', done) / n(s, a).
-        _model.Add(GetStateKey(state), ArgMax(action), reward, GetStateKey(nextState), done);
-    }
-
-    /// <inheritdoc />
-    public override T Train()
-    {
-        if (_model.StateCount == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // The sweep covers every state the model has observed, not only those an action was selected in.
-        _model.SeedPlanningStates(_valueTable, _policy);
-
-        bool policyStable = false;
-        int iterations = 0;
-
-        while (!policyStable && iterations < 100)
-        {
-            // Policy Evaluation
-            PolicyEvaluation();
-
-            // Policy Improvement
-            policyStable = PolicyImprovement();
-
-            iterations++;
-        }
-
-        return NumOps.FromDouble(iterations);
-    }
-
-    private void PolicyEvaluation()
-    {
-        for (int iter = 0; iter < _options.MaxEvaluationIterations; iter++)
-        {
-            var oldValues = new List<T>();
-            var newValues = new List<T>();
-
-            foreach (var stateKey in _valueTable.Keys.ToList())
-            {
-                T oldValue = _valueTable[stateKey];
-
-                // Get action from current policy
-                if (!_policy.ContainsKey(stateKey))
-                {
-                    continue;
-                }
-
-                int action = _policy[stateKey];
-
-                // Compute expected value
-                T newValue = ComputeActionValue(stateKey, action);
-                _valueTable[stateKey] = newValue;
-                oldValues.Add(oldValue);
-                newValues.Add(newValue);
-            }
-
-            // Largest |new - old| of the sweep (zero floor; a NaN change never counts).
-            T delta = SweepChange(oldValues, newValues);
-
-            // Check convergence
-            if (NumOps.LessThan(delta, NumOps.FromDouble(_options.Theta)))
-            {
-                break;
-            }
-        }
-    }
-
-    /// <summary>max(0, max |new - old|) over a sweep, ignoring NaN changes.</summary>
-    private T SweepChange(List<T> oldValues, List<T> newValues)
-    {
-        if (oldValues.Count == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        var engine = AiDotNetEngine.Current;
-        var change = engine.Abs(engine.Subtract(Vector<T>.FromEnumerable(newValues), Vector<T>.FromEnumerable(oldValues)));
-        return RLTensorOps.MaxAbove(change, NumOps.Zero);
-    }
-
-    private bool PolicyImprovement()
-    {
-        bool policyStable = true;
-
-        foreach (var stateKey in _policy.Keys.ToList())
-        {
-            int oldAction = _policy[stateKey];
-
-            // Find best action
-            int bestAction = RLTensorOps.ArgMaxAbove(ActionValues(stateKey), NumOps.MinValue, out _);
-
-            _policy[stateKey] = bestAction;
-
-            if (oldAction != bestAction)
-            {
-                policyStable = false;
-            }
-        }
-
-        return policyStable;
-    }
-
-    /// <summary>The one-step look-ahead value of every action in a state, as a vector.</summary>
-    private Vector<T> ActionValues(string stateKey)
-    {
-        return Vector<T>.FromEnumerable(Enumerable.Range(0, _options.ActionSize).Select(a => ComputeActionValue(stateKey, a)));
-    }
-
-    private T ComputeActionValue(string stateKey, int action)
-    {
-        return _model.ActionValue(stateKey, action, _valueTable, DiscountFactor);
-    }
-
-    private string GetStateKey(Vector<T> state)
-    {
-        return string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
-    }
-
-    private int ArgMax(Vector<T> values)
-    {
-        return RLTensorOps.ArgMax(values);
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["states_visited"] = NumOps.FromDouble(_valueTable.Count),
-            ["model_transitions"] = NumOps.FromDouble(_model.StateCount)
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // No episode-specific state
-    }
-
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        return SelectAction(input, training: false);
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc />
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-        };
-    }
-
-    /// <inheritdoc />
-    protected override void RegisterComponents()
-    {
-        base.RegisterComponents();
-        RegisterParameterComponent(
-            "value-table",
-            new AiDotNet.Models.Parameters.KeyedScalarCollectionParameterSource<T, string>(
-                () => _valueTable));
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-
-    /// <inheritdoc />
-    public override void SaveModel(string filepath)
-    {
-        if (string.IsNullOrWhiteSpace(filepath))
-        {
-            throw new ArgumentException("File path cannot be null or whitespace", nameof(filepath));
-        }
-
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc />
-    public override void LoadModel(string filepath)
-    {
-        if (string.IsNullOrWhiteSpace(filepath))
-        {
-            throw new ArgumentException("File path cannot be null or whitespace", nameof(filepath));
-        }
-
-        if (!System.IO.File.Exists(filepath))
-        {
-            throw new System.IO.FileNotFoundException($"Model file not found: {filepath}", filepath);
-        }
-
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
+        base.OnParametersRestored();
+        if (!RestoringSavedState) Improve(); // new values: the policy follows them
     }
 }
