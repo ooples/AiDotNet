@@ -25,8 +25,8 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 /// <para>
 /// The encoder is pretrained and frozen: YourTTS never trains it, and its batch norms use their running statistics.
 /// <see cref="LoadState"/> takes the state dictionary of a checkpoint in Coqui's format. <see cref="Embed"/> is the encoder's forward with
-/// L2 normalization (the speaker consistency loss); <see cref="DVector"/> averages it over ten evenly spaced
-/// 250-frame windows (Coqui <c>compute_embedding</c>, how YourTTS's d-vectors are made).
+/// L2 normalization (the speaker consistency loss); <see cref="DVector"/> embeds a recording of any
+/// length from several evenly spaced windows.
 /// </para>
 /// </remarks>
 internal sealed class HaspSpeakerEncoder<T>
