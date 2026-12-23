@@ -1,5 +1,7 @@
 using System;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 
 namespace AiDotNet.Models.Options;
 
@@ -17,8 +19,17 @@ namespace AiDotNet.Models.Options;
 /// probabilities, and the adaptation weight controls how strongly training pushes source and target features to
 /// look alike.</para>
 /// </remarks>
-public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>
+public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>, IClassWeightOptions
 {
+    /// <inheritdoc/>
+    public ClassWeightMode ClassWeightMode { get; set; } = ClassWeightMode.None;
+
+    /// <inheritdoc/>
+    public Dictionary<double, double>? ClassWeights { get; set; }
+
+    /// <inheritdoc/>
+    public void Validate() => TrainingWeights.ValidateOptions(this);
+
     /// <summary>Creates options with the default settings.</summary>
     public DomainAdaptationClassifierOptions()
     {
@@ -34,8 +45,8 @@ public class DomainAdaptationClassifierOptions<T> : ClassifierOptions<T>
         Seed = other.Seed;
         TaskType = other.TaskType;
         DecisionThreshold = other.DecisionThreshold;
-        UseClassWeights = other.UseClassWeights;
-        ClassWeights = other.ClassWeights is null ? null : (double[])other.ClassWeights.Clone();
+        ClassWeightMode = other.ClassWeightMode;
+        ClassWeights = other.ClassWeights is null ? null : new Dictionary<double, double>(other.ClassWeights);
         HiddenUnits = other.HiddenUnits;
         Epochs = other.Epochs;
         BatchSize = other.BatchSize;

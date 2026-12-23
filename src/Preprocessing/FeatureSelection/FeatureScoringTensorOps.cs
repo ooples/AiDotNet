@@ -1502,22 +1502,21 @@ internal static class FeatureScoringTensorOps
     /// </summary>
     public static int[] BestPerGroup<T>(Tensor<T> scores, int[] groups, int groupCount)
     {
-        var engine = AiDotNetEngine.Current;
-        var ops = MathHelper.GetNumericOperations<T>();
-        int p = scores.Length;
-        if (p == 0 || groupCount == 0)
-            return Array.Empty<int>();
+        // Compared one by one, not against an engine's maximum: if that is not exact, it equals none of the scores and the
+        // group has no best member.
+        // Compared as T, since double cannot tell all decimals apart. The comparer places NaN below every number.
+        var values = scores.ToVector().ToArray();
+        var order = Comparer<T>.Default;
+        var best = new int[groupCount];
+        for (int g = 0; g < groupCount; g++) best[g] = -1;
+        for (int i = 0; i < values.Length; i++)
+        {
+            int group = groups[i];
+            if (group < 0 || group >= groupCount) continue;
+            if (best[group] < 0 || order.Compare(values[i], values[best[group]]) > 0) best[group] = i;
+        }
 
-        var shape = new[] { groupCount, p };
-        var member = engine.TensorTranspose(PreprocessingTensorOps.ClassOneHot<T>(groups, groupCount));
-        var broadcast = engine.TensorBroadcastTo(engine.Reshape(scores, new[] { 1, p }), shape);
-        var candidates = engine.TensorWhere(member, broadcast, PreprocessingTensorOps.Filled(shape, ops.MinValue));
-        var groupMax = engine.TensorBroadcastTo(engine.ReduceMax(candidates, new[] { 1 }, true), shape);
-        var isBest = engine.TensorMultiply(member, engine.TensorEquals(candidates, groupMax));
-        var best = PreprocessingTensorOps.FirstNonZeroPerRow(isBest);
-        var nonEmpty = PreprocessingTensorOps.MaskPositions(
-            engine.TensorGreaterThan(engine.ReduceSum(member, new[] { 1 }, false), ops.Zero));
-        return Array.ConvertAll(nonEmpty, g => best[g]);
+        return best.Where(index => index >= 0).ToArray();
     }
 
     /// <summary>

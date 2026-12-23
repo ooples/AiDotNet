@@ -117,8 +117,9 @@ internal sealed class MedicalSam2OfficialRecipe<T>
 
     /// <summary>One epoch over an image set <c>[B, 3, H, W]</c> and its masks <c>[B, H, W]</c>, as the authors run it with
     /// batch size 1: a new bank, one update per image, and a click on the first image and every fifth one after it. Returns
-    /// the images' mean loss.</summary>
-    public T TrainImages(Tensor<T> images, Tensor<T> masks, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients)
+    /// the images' mean loss. <paramref name="configured"/> replaces the authors' optimizers.</summary>
+    public T TrainImages(Tensor<T> images, Tensor<T> masks, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? configured = null)
     {
         List<(Tensor<T> Image, double[] Mask)> set;
         Sam2VideoTracker<T> tracker;
@@ -140,7 +141,7 @@ internal sealed class MedicalSam2OfficialRecipe<T>
                 (Group.ImageNetwork, parameters.Where(p => !attention.Contains(p)).ToList()),
                 (Group.ImageMemoryAttention, parameters.Where(attention.Contains).ToList()),
             };
-            total += Update(groups, zeroWhenUnreached: false, onGradients,
+            total += Update(groups, zeroWhenUnreached: false, configured, onGradients,
                 () => Loss(Segment(set[index].Image, Click(index, set[index].Mask, _runtime.TrainingRandom), tracker, bank, _runtime.TrainingRandom).LowRes,
                     set[index].Mask, nearest: true));
         }
@@ -206,7 +207,8 @@ internal sealed class MedicalSam2OfficialRecipe<T>
     /// are tracked from them. Only the mask decoder and the memory layers are trained. Returns false for a volume whose
     /// prompted slices all miss the structure, which the authors skip.
     /// </summary>
-    public bool TrainVolume(IReadOnlyList<Tensor<T>> slices, Tensor<T> masks, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients, out T loss)
+    public bool TrainVolume(IReadOnlyList<Tensor<T>> slices, Tensor<T> masks, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients, out T loss,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? configured = null)
     {
         List<Tensor<T>> images;
         List<double[]> truth;
@@ -223,7 +225,7 @@ internal sealed class MedicalSam2OfficialRecipe<T>
         // The memory layers have a gradient, if only zero, whenever a slice is tracked; so has every mask-decoder weight.
         var groups = new List<(Group, List<Tensor<T>>)> { (Group.VolumeDecoder, Parameters(DecoderLayers())) };
         if (count > 1) groups.Add((Group.VolumeMemory, Parameters(MemoryLayers())));
-        loss = NumOps.FromDouble(Update(groups, zeroWhenUnreached: true, onGradients, () => VolumeLoss(images, truth)));
+        loss = NumOps.FromDouble(Update(groups, zeroWhenUnreached: true, configured, onGradients, () => VolumeLoss(images, truth)));
         return true;
     }
 
@@ -301,15 +303,15 @@ internal sealed class MedicalSam2OfficialRecipe<T>
     /// <summary>One backward pass and an Adam update of each group. PyTorch counts Adam's steps per tensor, so weights that
     /// are first reached later (the memory attention at a set's second image) have an optimizer of their own.</summary>
     private double Update(IReadOnlyList<(Group Group, List<Tensor<T>> Parameters)> groups, bool zeroWhenUnreached,
-        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients, Func<Tensor<T>> objective)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? configured, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients, Func<Tensor<T>> objective)
     {
         var parameters = groups.SelectMany(g => g.Parameters).ToList();
         var placeholder = new Tensor<T>(new[] { 1 });
         void Apply(TapeStepContext<T> context)
         {
-            if (_userOptimizer is not null)
+            if ((configured ?? _userOptimizer) is { } chosen)
             {
-                Step(_userOptimizer, parameters);
+                Step(chosen, parameters);
                 return;
             }
 

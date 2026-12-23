@@ -322,7 +322,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     {
         var (images, masks) = ImageSet(input, expectedOutput);
         if (_official is null) Step(new[] { (images, masks) }, bank: true);
-        else Step(() => _official.TrainImages(images, masks, gradients => PublishParameterGradients(gradients)));
+        else Step(() => _official.TrainImages(images, masks, gradients => PublishParameterGradients(gradients), ConfiguredStepOptimizer));
         return true;
     }
 
@@ -340,11 +340,12 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
             return;
         }
 
-        Step(() => _official.TrainVolume(frames, masks, gradients => PublishParameterGradients(gradients), out T loss) ? loss : LastLoss);
+        Step(() => _official.TrainVolume(frames, masks, gradients => PublishParameterGradients(gradients), out T loss, ConfiguredStepOptimizer)
+            ? loss : LastLoss);
     }
 
     private void Step(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> examples, bool bank)
-        => Step(() => Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank));
+        => Step(() => Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank, ConfiguredStepOptimizer));
 
     private void Step(Func<T?> train)
     {

@@ -1,4 +1,3 @@
-using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Panoptic;
@@ -15,8 +14,7 @@ public class ODISEOptions : SegmentationModelOptions
     public ODISEOptions()
     {
         NumClasses = 133;
-        DropRate = 0.1;
-        ModelSize = ODISEModelSize.Base;
+        DropRate = 0;    // Mask2Former's DROPOUT; the diffusion and CLIP models are frozen
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -33,7 +31,6 @@ public class ODISEOptions : SegmentationModelOptions
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
         IgnoreIndex = other.IgnoreIndex;
-        ModelSize = other.ModelSize;
         ClassNames = other.ClassNames?.ToArray();
         InVocabularyClassNames = other.InVocabularyClassNames?.ToArray();
         Temperature = other.Temperature;
@@ -46,26 +43,39 @@ public class ODISEOptions : SegmentationModelOptions
         FeedForwardDimension = other.FeedForwardDimension;
         ObjectMaskThreshold = other.ObjectMaskThreshold;
         OverlapThreshold = other.OverlapThreshold;
+        ArchitectureOverride = other.ArchitectureOverride;
+        CustomLayerRole = other.CustomLayerRole;
     }
 
     /// <summary>
-    /// Gets or sets which published size variant of the model to build.
-    /// Default: <c>ODISEModelSize.Base</c>.
+    /// Gets or sets what the layers supplied through the architecture stand for: ODISE's backbone (default), or the whole
+    /// network. Not read when the architecture supplies no layers.
     /// </summary>
+    /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>.</value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> Most of these models were published in several sizes that
-    /// trade accuracy against speed and memory. Picking a variant selects the widths and
-    /// depths the paper reports for it; it is not a hint, it changes the network that gets
-    /// built.
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: the layers replace the diffusion feature extractor. The pixel
+    /// and query decoders, the text classifier, the CLIP fusion and the set-prediction loss are ODISE's. The layers must
+    /// output feature maps <c>[B, C, H, W]</c> of any width; every resolution they pass through is used, and one alone is
+    /// enough (missing strides are resized from it).
     /// </para>
     /// <para>
-    /// Declared here rather than on <see cref="SegmentationModelOptions"/> because each
-    /// model names its own variants with its own enum, so there is no shared type to
-    /// declare.
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers must output one channel per class,
+    /// <c>[B, NumClasses, H, W]</c>. They train as a semantic segmentation network, <c>SegmentPanoptic</c> works from their
+    /// class scores, and categories cannot be chosen at inference.
     /// </para>
+    /// <para><b>For Beginners:</b> Leave this alone to plug your own image encoder into ODISE. Choose WholeNetwork if your
+    /// layers already produce the final per-class scores.</para>
     /// </remarks>
-    public ODISEModelSize ModelSize { get; set; }
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
+    public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.Backbone;
+
+    /// <summary>
+    /// The whole network configuration (diffusion backbone, captioner, projections and Mask2Former), replacing the
+    /// paper's that the other options describe; the text width and class count still come from the text encoder and
+    /// <see cref="SegmentationModelOptions.NumClasses"/>. Internal: for reduced test-width networks.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Diffusion.ODISEConfiguration? ArchitectureOverride { get; set; }
 
     /// <summary>
     /// Gets or sets the names of the closed-set classes, in class-index order (stuff classes first). When null,
@@ -196,7 +206,12 @@ public class ODISEOptions : SegmentationModelOptions
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when <see cref="SegmentationModelOptions.NumClasses"/> is not positive, or when
-    /// <see cref="SegmentationModelOptions.DropRate"/> is not a fraction in [0, 1).
+    /// <see cref="SegmentationModelOptions.DropRate"/> is not 0 (ODISE applies no dropout).
     /// </exception>
-    public void Validate() => ValidateSegmentationCore();
+    public void Validate()
+    {
+        ValidateSegmentationCore();
+        if (DropRate != 0)
+            throw new ArgumentException("ODISE applies no dropout: DropRate must be 0.", nameof(DropRate));
+    }
 }
