@@ -114,11 +114,6 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     {
         _fittedEpsilon = NumOps.Zero;
         _options = options;
-
-        if (_options.DistanceMetric is null)
-        {
-            _options.DistanceMetric = new EuclideanDistance<T>();
-        }
     }
 
     /// <summary>
@@ -135,7 +130,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
     /// The radius the fit used. Epsilon is kept as the double it was given as: rounded to T it could move a point
     /// across the boundary that scikit-learn, which compares in double, leaves on the other side.
     /// </summary>
-    private double Radius => _options.AutoEpsilon ? NumOps.ToDouble(_fittedEpsilon) : _options.Epsilon;
+    private double Radius => _options.AutoEpsilon || !OptionsKnown ? NumOps.ToDouble(_fittedEpsilon) : _options.Epsilon;
 
     /// <summary>
     /// Gets the mask indicating which points are core points.
@@ -373,7 +368,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         var rows = _featureMeans is not null && _featureStds is not null
             ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
             : x;
-        var index = RowIndex.Create(_corePoints, _options.DistanceMetric, _options.Algorithm, _options.LeafSize);
+        var index = RowIndex.Create(_corePoints, _options.DistanceMetric ?? new EuclideanDistance<T>(), _options.Algorithm, _options.LeafSize);
         var queries = RowMetric.ToRowMajor(rows);
         for (int i = 0; i < assigned.Length; i++)
         {

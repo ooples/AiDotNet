@@ -56,6 +56,20 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
     }
+    /// <summary>Whether the caller created this instance with options. Only models that need them after loading set it.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected bool OptionsGiven { get; set; }
+
+    /// <summary>False after loading a file that does not say which options the model was trained with.</summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected bool OptionsKnown { get; private set; } = true;
+
+    /// <summary>
+    /// The options that a loaded model uses, apart from the distance metric, or null if there are none. A file without options then only
+    /// loads into an instance that was created with some.
+    /// </summary>
+    private protected virtual string? OptionsNeededAfterLoading => null;
+
     /// <summary>Whether <see cref="ClusteringOptions{T}.DistanceMetric"/> has an effect on this model.</summary>
     private protected virtual bool UsesDistanceMetric => true;
 
@@ -70,6 +84,8 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     {
         RegisterGeneratedStateCore(state);
         FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        UnsavedOptions.Declare(state, () => Options, () => OptionsGiven, () => OptionsNeededAfterLoading, known => OptionsKnown = known,
+            notice => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}"));
         DistanceMetricState.Declare(state, () => Options, UsesDistanceMetric
             ? notice => Console.WriteLine($"[AiDotNet] Warning: {GetType().Name.Split('`')[0]}: {notice}")
             : null);
@@ -1062,6 +1078,14 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     protected Matrix<T> TrainingColumns(Matrix<T> x, bool continues = false)
     {
         if (x is null) throw new ArgumentNullException(nameof(x));
+        if (!continues) OptionsKnown = true;
+        if (!UsesDistanceMetric && Options.DistanceMetric is not null and not EuclideanDistance<T>)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name.Split('`')[0]} does not use DistanceMetric, so {Options.DistanceMetric.Name} would have no " +
+                "effect. Leave it unset, or choose another model.");
+        }
+
         if (_activeFeatures is not null && !ColumnsAreFeatures)
         {
             throw new InvalidOperationException(

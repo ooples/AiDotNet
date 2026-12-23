@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.Base;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -38,6 +39,118 @@ public class SavedDistanceMetricTests
     }
 
     [Fact]
+    public void LoadedModel_HasTheOptionsItWasTrainedWith()
+    {
+        var data = Matrix<double>(Case("cure", "four"), "data");
+        var model = new AiDotNet.Clustering.Density.OPTICS<double>(new OPTICSOptions<double>
+        {
+            MinSamples = 4, MaxEpsilon = 3, MinClusterSize = 6, ExtractionMethod = OPTICSExtractionMethod.DbscanStyle, Seed = 12
+        });
+        model.Train(data, new Vector<double>(data.Rows));
+        var options = new OPTICSOptions<double>();
+        new AiDotNet.Clustering.Density.OPTICS<double>(options).Deserialize(model.Serialize());
+        Assert.Equal((4, 3.0, 6, OPTICSExtractionMethod.DbscanStyle, 12),
+            (options.MinSamples, options.MaxEpsilon, options.MinClusterSize, options.ExtractionMethod, options.Seed));
+    }
+
+    /// <summary>The bytes as an older version wrote them: without an entry for the options.</summary>
+    private static byte[] WithoutOptions(byte[] file)
+    {
+        var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
+        string text = latin.GetString(file);
+        Assert.Contains(UnsavedOptions.Options, text);
+        return latin.GetBytes(text.Replace(UnsavedOptions.Options, "ClusteringBase.Option_").Replace("._options", "._option_"));
+    }
+
+    [Theory]
+    [InlineData("HDBSCAN", "MinSamples")]
+    [InlineData("CLIQUE", "NumIntervals")]
+    [InlineData("SOM", "GridWidth")]
+    [InlineData("FuzzyCMeans", "Fuzziness")]
+    public void FileWithoutOptions_OnlyLoadsIntoAnInstanceWithOptions_WhenPredictingNeedsThem(string name, string option)
+    {
+        ClusteringBase<double> New(bool given) => name switch
+        {
+            "HDBSCAN" => new AiDotNet.Clustering.Density.HDBSCAN<double>(
+                given ? new HDBSCANOptions<double> { MinClusterSize = 6, MinSamples = 3, SaveTrainingRows = true } : null),
+            "CLIQUE" => new AiDotNet.Clustering.Subspace.CLIQUE<double>(given ? new CLIQUEOptions<double> { NumIntervals = 7 } : null),
+            "SOM" => new AiDotNet.Clustering.Neural.SelfOrganizingMap<double>(
+                given ? new SOMOptions<double> { GridWidth = 4, GridHeight = 3, Seed = 1 } : null),
+            _ => new FuzzyCMeans<double>(given ? new FuzzyCMeansOptions<double> { Fuzziness = 1.5, NumClusters = 3, Seed = 1 } : null)
+        };
+
+        var data = Matrix<double>(Case("cure", "four"), "data");
+        var model = New(given: true);
+        model.Train(data, new Vector<double>(data.Rows));
+        var old = WithoutOptions(model.Serialize());
+
+        var error = Assert.ThrowsAny<Exception>(() => New(given: false).Deserialize(old));
+        Assert.Contains("did not save the options", error.ToString());
+        Assert.Contains(option, error.ToString());
+
+        var loaded = New(given: true);
+        loaded.Deserialize(old);
+        Assert.Equal(model.Predict(data).ToArray(), loaded.Predict(data).ToArray());
+    }
+
+    [Fact]
+    public void DbscanFileWithoutOptions_PredictsWithTheRadiusOfTheFit()
+    {
+        var data = Matrix<double>(Case("cure", "four"), "data");
+        var other = Matrix<double>(Case("cure", "defaults"), "data");
+        var model = new AiDotNet.Clustering.Density.DBSCAN<double>(new DBSCANOptions<double> { Epsilon = 1.7, MinPoints = 4 });
+        model.Train(data, new Vector<double>(data.Rows));
+        var expected = model.Predict(other).ToArray();
+        var loaded = new AiDotNet.Clustering.Density.DBSCAN<double>();
+        loaded.Deserialize(WithoutOptions(model.Serialize()));
+        Assert.Equal(expected, loaded.Predict(other).ToArray());
+
+        // The default radius would answer differently, so the check above can fail.
+        var byDefault = new AiDotNet.Clustering.Density.DBSCAN<double>(new DBSCANOptions<double> { Epsilon = 0.5, MinPoints = 4 });
+        byDefault.Train(data, new Vector<double>(data.Rows));
+        Assert.NotEqual(expected, byDefault.Predict(other).ToArray());
+    }
+
+    [Fact]
+    public void FileWithoutOptions_Warns_UnlessTheInstanceHasOptions()
+    {
+        string[] Load(BIRCHOptions<double> options, bool given)
+        {
+            var warnings = new List<string>();
+            var state = new ModelStateRegistry<double>();
+            state.DeclareOptions(UnsavedOptions.Options, () => options);
+            bool known = true;
+            UnsavedOptions.Declare(state, () => options, () => given, () => null, value => known = value, warnings.Add);
+            state.RestoreAbsent(restoreAfterParameters: null);
+            Assert.False(known);
+            return warnings.ToArray();
+        }
+
+        Assert.Contains("did not save the options", Assert.Single(Load(new BIRCHOptions<double>(), given: false)));
+        Assert.Empty(Load(new BIRCHOptions<double>(), given: true));
+        Assert.Empty(Load(new BIRCHOptions<double> { Threshold = 2 }, given: false));
+    }
+
+    [Fact]
+    public void OptionsThatAreNotSaved_AreNamed_UnlessTheInstanceHasThem()
+    {
+        string names = string.Join(",", UnsavedOptions.Set(new KMedoidsOptions<double> { InitialMedoids = new[] { 1, 5, 9 } }));
+        Assert.Equal("InitialMedoids", names);
+        Assert.Equal(new[] { "InitialMedoids" }, UnsavedOptions.Missing(names, new KMedoidsOptions<double>()));
+        Assert.Empty(UnsavedOptions.Missing(names, new KMedoidsOptions<double> { InitialMedoids = new[] { 2, 3, 4 } }));
+        Assert.Empty(UnsavedOptions.Set(new KMedoidsOptions<double> { DistanceMetric = new ManhattanDistance<double>() }));
+    }
+
+    [Fact]
+    public void CustomMetric_IsNamed_WhenTheInstanceDoesNotHaveIt()
+    {
+        string? saved = DistanceMetricState.Describe<double>(new HalvedManhattan());
+        var error = Assert.Throws<InvalidOperationException>(() => DistanceMetricState.Restore<double>(saved, null));
+        Assert.Contains(nameof(HalvedManhattan), error.Message);
+        Assert.IsType<HalvedManhattan>(DistanceMetricState.Restore<double>(saved, new HalvedManhattan()));
+    }
+
+    [Fact]
     public void FileWithoutAMetric_Warns_UnlessTheInstanceHasOne()
     {
         string[] Load(ClusteringOptions<double> options)
@@ -53,6 +166,12 @@ public class SavedDistanceMetricTests
         var given = new BIRCHOptions<double> { DistanceMetric = new ManhattanDistance<double>() };
         Assert.Empty(Load(given));
         Assert.IsType<ManhattanDistance<double>>(given.DistanceMetric);
+    }
+
+    /// <summary>A caller's own metric, which a file can only name.</summary>
+    private sealed class HalvedManhattan : ManhattanDistance<double>
+    {
+        public override double Compute(Vector<double> a, Vector<double> b) => base.Compute(a, b) / 2;
     }
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name, bool trained)

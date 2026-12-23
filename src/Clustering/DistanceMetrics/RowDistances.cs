@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.SpatialIndex;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.DistanceMetrics;
@@ -87,6 +88,32 @@ internal static class RowDistances
         }
     }
 
+    /// <summary>The distances between all rows, one row after the other.</summary>
+    public static double[] AllPairs<T>(Matrix<T> x, double[] rows, IDistanceMetric<T>? metric)
+    {
+        int n = x.Rows;
+        double[] all;
+        try
+        {
+            all = new double[(long)n * n];
+        }
+        catch (Exception exception) when (exception is OutOfMemoryException or OverflowException)
+        {
+            throw new InvalidOperationException(
+                $"The distances between {n} rows need {8.0 * n * n / (1 << 30):F1} GB of memory. Use fewer rows, or a model that " +
+                "does not store them, such as CLARANS or KMeans.", exception);
+        }
+
+        var fill = Of(x, rows, metric);
+        Parallel.For(0, n, () => new double[n], (row, _, distances) =>
+        {
+            fill(row, distances);
+            Array.Copy(distances, 0, all, (long)row * n, n);
+            return distances;
+        }, _ => { });
+        return all;
+    }
+
     /// <summary>
     /// The distance between two points of <paramref name="columns"/> values, each given by an array and its start there.
     /// </summary>
@@ -107,10 +134,10 @@ internal static class RowDistances
             };
         }
 
-        Vector<T> Point(double[] values, int start)
-            => HostDoubles.ToVector<T>(new ArraySegment<double>(values, start, columns).ToArray());
-        var ops = MathHelper.GetNumericOperations<T>();
-        return (a, i, b, j) => ops.ToDouble(metric.Compute(Point(a, i), Point(b, j)));
+        // In double also for float rows
+        var measure = RowMetric.Of(metric);
+        measure.ValidateColumns(columns);
+        return (a, i, b, j) => measure.FromReduced(measure.Reduced(a, i, b, j, columns));
     }
 
     /// <summary>

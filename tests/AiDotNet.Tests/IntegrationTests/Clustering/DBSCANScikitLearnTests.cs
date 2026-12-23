@@ -115,8 +115,6 @@ public class DBSCANScikitLearnTests
     [InlineData("manhattan")]
     [InlineData("chebyshev")]
     [InlineData("minkowski3")]
-    [InlineData("cosine")]
-    [InlineData("mahalanobis")]
     public async Task PublicTrees_AgreeWithBruteForce(string name)
     {
         await Task.Yield();
@@ -156,6 +154,33 @@ public class DBSCANScikitLearnTests
         }
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task PublicTrees_RejectMetricsTheyCannotSearchBy()
+    {
+        await Task.Yield();
+        foreach (string name in new[] { "cosine", "mahalanobis" })
+        {
+            var reference = Case("dbscan", name);
+            Assert.Throws<ArgumentException>(() => new KDTree<double>(Metric<double>(reference), 4).Build(Matrix<double>(reference, "data")));
+        }
+
+        var cosine = Case("dbscan", "cosine");
+        Assert.Throws<ArgumentException>(() => new BallTree<double>(Metric<double>(cosine), 4).Build(Matrix<double>(cosine, "data")));
+
+        // A ball tree can search by the Mahalanobis distance.
+        var mahalanobis = Case("dbscan", "mahalanobis");
+        var data = Matrix<double>(mahalanobis, "data");
+        var metric = Metric<double>(mahalanobis);
+        var tree = new BallTree<double>(metric, 4);
+        tree.Build(data);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            var nearest = Enumerable.Range(0, data.Rows).Select(j => metric.Compute(data.GetRow(i), data.GetRow(j))).OrderBy(d => d).Take(6).ToArray();
+            var found = tree.QueryKNearest(data.GetRow(i), 6);
+            for (int k = 0; k < 6; k++) Assert.Equal(nearest[k], found[k].Distance, 9);
+        }
+    }
+
     [Theory(Timeout = 120000)]
     [InlineData("euclidean")]
     [InlineData("minkowski3")]
@@ -173,12 +198,17 @@ public class DBSCANScikitLearnTests
         var shifted = new Matrix<double>(data.Rows, data.Columns);
         for (int i = 0; i < data.Rows; i++)
         {
-            for (int j = 0; j < data.Columns; j++) shifted[i, j] = data[i, j] + 0.03 * (i % 5);
+            for (int j = 0; j < data.Columns; j++) shifted[i, j] = data[i, j] + 0.03 * (1 + i % 5);
         }
 
         var loaded = new DBSCAN<double>();
         loaded.Deserialize(model.Serialize());
-        foreach (var copy in new[] { loaded, model.DeepCopy(), model.Clone() })
+        // A border row that two clusters reach belongs to the first one. A file without the training rows cannot recognise that row.
+        Assert.Equal(Labels(model.Predict(shifted)), Labels(loaded.Predict(shifted)));
+        ((DBSCANOptions<double>)model.GetOptions()).SaveTrainingRows = true;
+        var withRows = new DBSCAN<double>();
+        withRows.Deserialize(model.Serialize());
+        foreach (var copy in new[] { withRows, model.DeepCopy(), model.Clone() })
         {
             Assert.Equal(Labels(model.Predict(shifted)), Labels(copy.Predict(shifted)));
             Assert.Equal(Labels(model.Predict(data)), Labels(copy.Predict(data)));

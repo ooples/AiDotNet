@@ -90,7 +90,6 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>, ISampleWeightedMode
     {
         _options = options;
         _random = RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
-        _options.DistanceMetric ??= new EuclideanDistance<T>();
         NumClusters = _options.NumClusters;
     }
 

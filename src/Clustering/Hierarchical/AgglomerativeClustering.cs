@@ -81,11 +81,6 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     {
         _options = options;
 
-        if (_options.DistanceMetric is null)
-        {
-            _options.DistanceMetric = new EuclideanDistance<T>();
-        }
-
         NumClusters = _options.NumClusters;
     }
 

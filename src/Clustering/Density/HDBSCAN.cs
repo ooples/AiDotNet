@@ -92,10 +92,14 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The HDBSCAN options.</param>
     public HDBSCAN(HDBSCANOptions<T>? options = null)
-        : base(options ??= new HDBSCANOptions<T>())
+        : base(options ?? new HDBSCANOptions<T>())
     {
-        _options = options;
+        _options = (HDBSCANOptions<T>)Options;
+        OptionsGiven = options is not null;
     }
+
+    /// <inheritdoc/>
+    private protected override string OptionsNeededAfterLoading => "MinSamples, MinClusterSize and Alpha";
 
     /// <summary>
     /// Gets the outlier score of each training row (GLOSH): 0 for the densest rows, near 1 for strong outliers.

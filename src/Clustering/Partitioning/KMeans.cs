@@ -82,12 +82,6 @@ public partial class KMeans<T> : ClusteringBase<T>, ISampleWeightedModel<T, Matr
         _options = options;
         _random = RandomHelper.CreateSeededRandom(_options.Seed ?? 0);
 
-        // Set distance metric if not specified
-        if (_options.DistanceMetric is null)
-        {
-            _options.DistanceMetric = new EuclideanDistance<T>();
-        }
-
         // Set NumClusters from options
         NumClusters = _options.NumClusters;
     }
