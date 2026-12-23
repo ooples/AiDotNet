@@ -125,15 +125,15 @@ public class SpectralAnalysisIssue2841Tests
         Assert.Throws<InvalidOperationException>(() => model.PredictSingle(new Vector<double>(new[] { 120.0 })));
     }
 
-    // A trained checkpoint with no harmonic (saved before predictions followed the harmonic fit) is refused with a
+    // A trained checkpoint without the series the predictions are fitted to (one from an earlier version) is refused with a
     // retraining message rather than loaded as a trained model that cannot predict.
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task A_trained_checkpoint_without_a_harmonic_is_refused()
+    public async System.Threading.Tasks.Task A_trained_checkpoint_without_its_series_is_refused()
     {
         await System.Threading.Tasks.Task.Yield();
         var model = TrainOnStamps(0.0, 1.0);
         typeof(SpectralAnalysisModel<double>)
-            .GetField("_harmonic", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetField("_series", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
             .SetValue(model, new Vector<double>(0));
         byte[] legacy = model.Serialize();
 

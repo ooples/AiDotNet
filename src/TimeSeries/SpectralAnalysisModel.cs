@@ -69,10 +69,15 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
 
     /// <summary>
     /// The harmonic the predictions follow, fitted by least squares at the dominant frequency:
-    /// [mean, cosine coefficient, sine coefficient, frequency in cycles per observation].
+    /// [mean, cosine coefficient, sine coefficient, frequency in cycles per observation]. It is fitted when a prediction first
+    /// needs it, because it takes longer than the spectrum itself; null until then.
     /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _harmonic = new Vector<T>(0);
+    [Scratch]
+    private double[]? _harmonic;
+
+    /// <summary>The training series, which the harmonic is fitted to; empty before training.</summary>
+    [Buffer]
+    private Vector<T> _series = new Vector<T>(0);
 
     /// <summary>
     /// The time axis the harmonic is evaluated on, saved with the fitted model:
@@ -142,7 +147,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// <exception cref="InvalidOperationException">The model has not been trained, or has been reset.</exception>
     private void EnsureFitted()
     {
-        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
+        if (!IsTrained || _series.Length == 0)
         {
             throw new InvalidOperationException("Model must be trained before making predictions");
         }
@@ -191,22 +196,22 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         base.Reset();
         _frequencies = new Vector<T>(1);
         _periodogram = new Vector<T>(1);
-        _harmonic = new Vector<T>(0);
+        _harmonic = null;
+        _series = new Vector<T>(0);
         _timeAxis = Array.Empty<double>();
     }
 
     /// <summary>
-    /// Names the fitted harmonic as missing when a trained checkpoint carries none, so the load fails with a retrain
+    /// Names the training series as missing when a trained checkpoint carries none, so the load fails with a retrain
     /// message.
     /// </summary>
     /// <remarks>
-    /// A checkpoint saved before the harmonic fit restores its periodogram and skips the harmonic slot it does not
-    /// contain. A periodogram has no phase, so the harmonic cannot be rebuilt from it, and the old prediction (the
+    /// An older checkpoint restores its periodogram and skips the series it does not contain. A periodogram has no phase, so the harmonic cannot be rebuilt from it, and the old prediction (the
     /// square root of the peak power on a sine with no phase or mean) was wrong; loading such a checkpoint as a
     /// trained model that rejects every prediction would only defer the failure, so the load fails instead.
     /// </remarks>
     private protected override string? MissingFittedState() =>
-        _harmonic == null || _harmonic.Length != 4 ? "the fitted harmonic (a periodogram has no phase to rebuild it from)" : null;
+        _series.Length == 0 ? "the training series its predictions are fitted to (a periodogram has no phase to rebuild it from)" : null;
 
     /// <summary>
     /// Serializes the model's core parameters to a binary writer.
@@ -323,20 +328,13 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         int hop = Math.Max(1, m - (int)((long)m * _spectralOptions.OverlapPercentage / 100));
         double[] window = AnalysisWindow(m);
         int bins = nfft / 2 + 1;
-        var power = new double[bins];
-        int segments = 0;
-        for (int from = 0; from + m <= n; from += hop, segments++)
-        {
-            double[] density = Density(values, from, window, nfft, fs);
-            for (int k = 0; k < bins; k++) power[k] += density[k];
-        }
-
-        for (int k = 0; k < bins; k++) power[k] /= segments;
+        double[] power = Density(values, hop, window, nfft, fs);
 
         _periodogram = ArimaEstimation.ToVector<T>(power);
         _frequencies = ArimaEstimation.ToVector<T>(Enumerable.Range(0, bins).Select(k => k * fs / nfft).ToArray());
 
-        _harmonic = ArimaEstimation.ToVector<T>(FitHarmonic(values));
+        _series = y.Clone();
+        _harmonic = null;
 
         // The time axis Predict maps time stamps through, saved with the fit.
         bool known = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out double start, out double step);
@@ -426,7 +424,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (!IsTrained || _harmonic == null || _harmonic.Length != 4)
+        if (!IsTrained || _series.Length == 0)
         {
             throw new InvalidOperationException("The model must be trained before forecasting.");
         }
@@ -436,48 +434,102 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         return ArimaEstimation.ToVector<T>(Enumerable.Range(history.Length, steps).Select(t => HarmonicAt(t)).ToArray());
     }
 
-    // One-sided power spectral density of the samples from `from` on (scipy's scaling='density'):
+    // The mean one-sided power spectral density of the segments that start every `hop` samples (scipy's scaling='density'):
     // P_k = c_k |X_k|^2 / (fs * sum w^2), with c_k = 2 for the bins whose negative-frequency twin is folded in (all but zero
-    // frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise. The mean is removed first, or its power swamps
-    // the zero-frequency bin and leaks into its neighbours.
-    private static double[] Density(double[] values, int from, double[] window, int nfft, double fs)
+    // frequency and, for an even nfft, the Nyquist frequency) and 1 otherwise. Each segment's mean is removed first, or its power
+    // swamps the zero-frequency bin and leaks into its neighbours.
+    private static double[] Density(double[] values, int hop, double[] window, int nfft, double fs)
     {
-        double mean = 0.0, energy = 0.0;
-        for (int i = 0; i < window.Length; i++)
+        double energy = 0.0;
+        foreach (double w in window) energy += w * w;
+        int segments = ((values.Length - window.Length) / hop) + 1, bins = (nfft / 2) + 1;
+        var power = new double[bins];
+        if (nfft == 1)
         {
-            mean += values[from + i] / window.Length;
-            energy += window[i] * window[i];
+            return power;
         }
 
-        var segment = new double[nfft];
-        for (int i = 0; i < window.Length; i++) segment[i] = (values[from + i] - mean) * window[i];
-
-        Complex<double>[] spectrum = new FastFourierTransform<double>().Forward(new Vector<double>(segment)).ToArray();
-        var density = new double[nfft / 2 + 1];
-        for (int k = 0; k < density.Length; k++)
+        void Load(int segment, double[] into, int at)
         {
-            double re = spectrum[k].Real, im = spectrum[k].Imaginary;
+            int from = segment * hop;
+            double mean = 0.0;
+            for (int i = 0; i < window.Length; i++) mean += values[from + i];
+            mean /= window.Length;
+            for (int i = 0; i < window.Length; i++) into[at + i] = (values[from + i] - mean) * window[i];
+        }
+
+        // A few transforms go in one call.
+        if ((nfft & (nfft - 1)) == 0)
+        {
+            int block = (int)Math.Max(1, Math.Min(segments, 65536L / nfft));
+            for (int first = 0; first < segments; first += block)
+            {
+                int count = Math.Min(block, segments - first);
+                var padded = new double[count * nfft];
+                for (int row = 0; row < count; row++) Load(first + row, padded, row * nfft);
+                ReadOnlySpan<double> half = AiDotNetEngine.Current.RFFT(new Tensor<double>(padded, new[] { count, nfft })).AsSpan();
+                for (int row = 0; row < count; row++)
+                {
+                    ReadOnlySpan<double> pairs = half.Slice(row * 2 * bins, 2 * bins);
+                    for (int k = 0; k < bins; k++) power[k] += (pairs[2 * k] * pairs[2 * k]) + (pairs[(2 * k) + 1] * pairs[(2 * k) + 1]);
+                }
+            }
+        }
+        else
+        {
+            // Two segments share a complex transform Z, one as its real and one as its imaginary part. Their spectra then satisfy
+            // |A_k|^2 + |B_k|^2 = (|Z_k|^2 + |Z_(nfft-k)|^2) / 2, and only that sum is needed.
+            int pairs = (segments + 1) / 2, block = (int)Math.Max(1, Math.Min(pairs, 65536L / nfft));
+            for (int first = 0; first < pairs; first += block)
+            {
+                int count = Math.Min(block, pairs - first);
+                var real = new double[count * nfft];
+                var imaginary = new double[count * nfft];
+                for (int pair = 0; pair < count; pair++)
+                {
+                    int segment = 2 * (first + pair);
+                    Load(segment, real, pair * nfft);
+                    if (segment + 1 < segments) Load(segment + 1, imaginary, pair * nfft);
+                }
+
+                AiDotNetEngine.Current.FFT(
+                    new Tensor<double>(real, new[] { count, nfft }), new Tensor<double>(imaginary, new[] { count, nfft }),
+                    out Tensor<double> outReal, out Tensor<double> outImaginary);
+                ReadOnlySpan<double> re = outReal.AsSpan(), im = outImaginary.AsSpan();
+                for (int pair = 0; pair < count; pair++)
+                {
+                    int at = pair * nfft;
+                    for (int k = 0; k < bins; k++)
+                    {
+                        int a = at + k, b = at + (k == 0 ? 0 : nfft - k);
+                        power[k] += 0.5 * ((re[a] * re[a]) + (im[a] * im[a]) + (re[b] * re[b]) + (im[b] * im[b]));
+                    }
+                }
+            }
+        }
+
+        double scale = 1.0 / (fs * energy * segments);
+        for (int k = 0; k < bins; k++)
+        {
             bool folded = k > 0 && !(nfft % 2 == 0 && k == nfft / 2);
-            density[k] = (folded ? 2.0 : 1.0) * (re * re + im * im) / (fs * energy);
+            power[k] *= folded ? 2.0 * scale : scale;
         }
 
-        return density;
+        return power;
     }
 
     // mean + a cos(2 pi f t) + b sin(2 pi f t).
     private double HarmonicAt(double time)
     {
-        double[] h = ArimaEstimation.ToDoubles(_harmonic);
+        double[] h = _harmonic ??= FitHarmonic(ArimaEstimation.ToDoubles(_series));
         double angle = 2.0 * Math.PI * h[3] * time;
         return h[0] + h[1] * Math.Cos(angle) + h[2] * Math.Sin(angle);
     }
 
     /// <summary>
-    /// The harmonic regression at the periodogram's peak: the frequency is refined (golden-section search within one
-    /// FFT bin either side of the peak bin) to the one whose least-squares fit of [1, cos, sin] leaves the smallest
-    /// residual sum of squares, and the mean and the cosine and sine coefficients are that fit's. A pure sinusoid
-    /// is reproduced exactly (amplitude, phase and level), which sqrt of the periodogram peak, with no phase and no
-    /// mean, did not.
+    /// The harmonic regression at the periodogram's peak: the frequency, within one FFT bin either side of the peak bin, whose
+    /// least-squares fit of [1, cos, sin] leaves the smallest residual sum of squares, with that fit's mean and coefficients. A
+    /// golden-section search closes in on it and Gauss-Newton steps finish, so a pure sinusoid is reproduced to rounding error.
     /// </summary>
     private double[] FitHarmonic(double[] values)
     {
@@ -487,7 +539,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         // whatever NFFT was asked for.
         int nfft = 1;
         while (nfft < 4L * n && nfft < 1 << 30) nfft *= 2;
-        double[] power = Density(values, 0, AnalysisWindow(n), nfft, 1.0);
+        double[] power = Density(values, 1, AnalysisWindow(n), nfft, 1.0);
         int peak = 1;
         for (int k = 2; k < power.Length; k++)
         {
@@ -502,22 +554,111 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         double low = Math.Max((peak - 1.0) / nfft, 1e-12), high = Math.Min((peak + 1.0) / nfft, 0.5);
         double phi = (Math.Sqrt(5.0) - 1.0) / 2.0;
         double c = high - phi * (high - low), d = low + phi * (high - low);
-        double fc = Residual(values, c, out _), fd = Residual(values, d, out _);
-        for (int iteration = 0; iteration < 200 && high - low > 1e-15; iteration++)
+        double mean = values.Average();
+        double[] centered = Array.ConvertAll(values, value => value - mean);
+        double fc = ResidualAt(centered, c, out bool sharpC), fd = ResidualAt(centered, d, out bool sharpD);
+        for (int iteration = 0; iteration < 200 && high - low > 1e-15 && !(iteration >= 10 && sharpC && sharpD); iteration++)
         {
             if (fc < fd)
             {
-                high = d; d = c; fd = fc; c = high - phi * (high - low); fc = Residual(values, c, out _);
+                high = d; d = c; fd = fc; sharpD = sharpC; c = high - phi * (high - low); fc = ResidualAt(centered, c, out sharpC);
             }
             else
             {
-                low = c; c = d; fc = fd; d = low + phi * (high - low); fd = Residual(values, d, out _);
+                low = c; c = d; fc = fd; sharpC = sharpD; d = low + phi * (high - low); fd = ResidualAt(centered, d, out sharpD);
             }
         }
 
         double frequency = (low + high) / 2.0;
+        if (sharpC && sharpD) frequency = Polished(centered, frequency, 1.0 / nfft);
         Residual(values, frequency, out double[] beta);
         return new[] { beta[0], beta[1], beta[2], frequency };
+    }
+
+    // The sums a harmonic regression of centred values needs, about their means: of cos and sin, their products and theirs with
+    // the values. The angle is stepped by a rotation, taken afresh every 64 steps so that rounding errors do not build up.
+    private static void HarmonicSums(double[] values, double frequency, out double cc, out double cs, out double ss, out double yc, out double ys)
+    {
+        double omega = 2.0 * Math.PI * frequency, turnCos = Math.Cos(omega), turnSin = Math.Sin(omega);
+        double cos = 1.0, sin = 0.0, sumC = 0.0, sumS = 0.0;
+        cc = cs = ss = yc = ys = 0.0;
+        for (int t = 0; t < values.Length; t++)
+        {
+            if ((t & 63) == 0) (cos, sin) = (Math.Cos(omega * t), Math.Sin(omega * t));
+            sumC += cos;
+            sumS += sin;
+            cc += cos * cos;
+            cs += cos * sin;
+            ss += sin * sin;
+            yc += values[t] * cos;
+            ys += values[t] * sin;
+            (cos, sin) = ((cos * turnCos) - (sin * turnSin), (sin * turnCos) + (cos * turnSin));
+        }
+
+        cc -= sumC * sumC / values.Length;
+        cs -= sumC * sumS / values.Length;
+        ss -= sumS * sumS / values.Length;
+    }
+
+    // The residual sum of squares of the harmonic regression of centred values, up to a constant. `sharp` is false when the
+    // frequency is too close to 0 or to one half for the sums to tell cos, sin and the mean apart; the slower orthogonal fit is
+    // used there.
+    private static double ResidualAt(double[] centered, double frequency, out bool sharp)
+    {
+        HarmonicSums(centered, frequency, out double cc, out double cs, out double ss, out double yc, out double ys);
+        double determinant = (cc * ss) - (cs * cs);
+        sharp = determinant > 1e-8 * centered.Length * centered.Length;
+        double total = 0.0;
+        for (int t = 0; t < centered.Length; t++) total += centered[t] * centered[t];
+        return sharp
+            ? total - (((yc * yc * ss) - (2.0 * yc * ys * cs) + (ys * ys * cc)) / determinant)
+            : Residual(centered, frequency, out _);
+    }
+
+    // Gauss-Newton steps on the frequency, the regression solved anew at each, from a start within a small part of a bin.
+    private static double Polished(double[] centered, double start, double limit)
+    {
+        int n = centered.Length;
+        double best = start, bestResidual = double.PositiveInfinity, frequency = start;
+        for (int iteration = 0; iteration < 20; iteration++)
+        {
+            HarmonicSums(centered, frequency, out double cc, out double cs, out double ss, out double yc, out double ys);
+            double determinant = (cc * ss) - (cs * cs);
+            double a = ((yc * ss) - (ys * cs)) / determinant, b = ((ys * cc) - (yc * cs)) / determinant;
+
+            // The residuals, and the fit's slope in the frequency with its projection on [1, cos, sin] taken out.
+            double omega = 2.0 * Math.PI * frequency, turnCos = Math.Cos(omega), turnSin = Math.Sin(omega), middle = (n - 1) / 2.0;
+            double cos = 1.0, sin = 0.0, sumC = 0.0, sumS = 0.0, sumG = 0.0, sumR = 0.0;
+            double gc = 0.0, gs = 0.0, gg = 0.0, rg = 0.0, rr = 0.0;
+            for (int t = 0; t < n; t++)
+            {
+                if ((t & 63) == 0) (cos, sin) = (Math.Cos(omega * t), Math.Sin(omega * t));
+                double slope = 2.0 * Math.PI * (t - middle) * ((b * cos) - (a * sin));
+                double residual = centered[t] - (a * cos) - (b * sin);
+                sumC += cos;
+                sumS += sin;
+                sumG += slope;
+                sumR += residual;
+                gc += slope * cos;
+                gs += slope * sin;
+                gg += slope * slope;
+                rg += residual * slope;
+                rr += residual * residual;
+                (cos, sin) = ((cos * turnCos) - (sin * turnSin), (sin * turnCos) + (cos * turnSin));
+            }
+
+            double left = rr - (sumR * sumR / n);
+            if (!(left < bestResidual)) break;
+            (best, bestResidual) = (frequency, left);
+            gc -= sumG * sumC / n;
+            gs -= sumG * sumS / n;
+            double curvature = gg - (sumG * sumG / n) - (((gc * gc * ss) - (2.0 * gc * gs * cs) + (gs * gs * cc)) / determinant);
+            double step = (rg - (sumR * sumG / n)) / curvature;
+            if (!(curvature > 0.0) || double.IsNaN(step) || Math.Abs(frequency + step - start) > limit) break;
+            frequency += step;
+        }
+
+        return best;
     }
 
     // The residual sum of squares of the least-squares fit of values on [1, cos(2 pi f t), sin(2 pi f t)].
