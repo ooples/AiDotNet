@@ -88,7 +88,7 @@ public class BetaRegressionOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the mean model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>The fit minimizes the negative log-likelihood + w * (L1 * sum|b| + L2 / 2 * sum b^2), without the intercept. w is
@@ -96,7 +96,7 @@ public class BetaRegressionOptions
     /// depend on how precise the data are.</para>
     /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
     /// </remarks>
-    public double L2Regularization { get; set; } = 0.01;
+    public double L2Regularization { get; set; }
 
     /// <summary>
     /// Gets or sets the L1 penalty on the coefficients of the precision model: large enough, it sets coefficients to exactly 0.
@@ -115,7 +115,7 @@ public class BetaRegressionOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the precision model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>Has no effect unless <see cref="ModelVariablePrecision"/> is set: a constant precision has no coefficients.</para>
@@ -124,7 +124,7 @@ public class BetaRegressionOptions
     /// depend on how precise the data are.</para>
     /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
     /// </remarks>
-    public double PrecisionL2Regularization { get; set; } = 0.01;
+    public double PrecisionL2Regularization { get; set; }
 
     /// <summary>
     /// Gets or sets the random seed for reproducibility.

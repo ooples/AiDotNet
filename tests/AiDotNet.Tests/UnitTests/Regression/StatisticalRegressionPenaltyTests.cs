@@ -138,10 +138,10 @@ public class StatisticalRegressionPenaltyTests
     }
 
     [Fact]
-    public void Defaults_are_a_small_L2_penalty_and_no_L1()
+    public void Defaults_leave_beta_unpenalized_and_use_small_L2_for_counts()
     {
         var beta = new BetaRegressionOptions();
-        Assert.Equal(new[] { 0, 0.01, 0, 0.01 }, new[]
+        Assert.Equal(new[] { 0.0, 0.0, 0.0, 0.0 }, new[]
             { beta.L1Regularization, beta.L2Regularization, beta.PrecisionL1Regularization, beta.PrecisionL2Regularization });
         var count = new ZeroInflatedRegressionOptions();
         Assert.Equal(new[] { 0, 0.01, 0, 0.01 }, new[]
