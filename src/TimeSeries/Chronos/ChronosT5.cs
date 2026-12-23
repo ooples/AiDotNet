@@ -334,7 +334,7 @@ internal sealed class ChronosT5<T>
         foreach (var p in parameters)
         {
             var value = noDecay.Contains(p) ? NumOps.Zero : NumOps.One;
-            for (int i = 0; i < p.Length; i++) mask[offset + i] = value;
+            mask.AsWritableSpan().Slice(offset, p.Length).Fill(value);
             offset += p.Length;
         }
         return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

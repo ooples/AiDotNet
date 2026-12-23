@@ -30478,3 +30478,5 @@ override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.ForwardNativeForTrain
 override AiDotNet.Finance.Forecasting.Foundation.TimeMoE<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 override AiDotNet.Finance.Forecasting.Foundation.MOMENT<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GenerationTemperature.get -> double
