@@ -161,6 +161,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _arCoefficients.Length + _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
         && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0;
 
+    // Differencing gives up the first values: their level is unknown.
+    internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
+
     /// <inheritdoc/>
     protected override void OnParametersRestored()
     {
