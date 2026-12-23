@@ -153,7 +153,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         OnnxModelPath = onnxModelPath;
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
-        _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
+        _random = RandomHelper.CreateSeededRandom(InitializationSeed + 1);
         _optimizer = optimizer
             ?? CreateForecastOptimizer(_options.LearningRate, epochs: _options.Epochs, batchSize: _options.BatchSize);
     }
@@ -179,7 +179,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
-        _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
+        _random = RandomHelper.CreateSeededRandom(InitializationSeed + 1);
         _optimizer = optimizer
             ?? CreateForecastOptimizer(_options.LearningRate, epochs: _options.Epochs, batchSize: _options.BatchSize);
         InitializeLayers();
@@ -206,7 +206,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
             _numFeatures, _numFeatures, _numFeatures, o.EmbeddingDim, o.NumAttentionHeads, o.NumEncoderLayers,
             o.NumDecoderLayers, o.FeedForwardDim, o.SamplingFactor, o.DropoutRate, o.Distil, o.Mix, o.Attention, o.UseGelu,
             TimeFeatures: 0, o.LabelLength, o.ForecastHorizon));
-        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(o.Seed).Initialization));
+        _network.InitializeLikeReference(RandomHelper.CreateSeededRandom(InitializationSeed));
         Layers.AddRange(layers);
     }
 
