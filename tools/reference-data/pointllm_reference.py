@@ -47,6 +47,7 @@ Default: verify; --write: regenerate tests/AiDotNet.Tests/VisionLanguage/Referen
 import argparse
 import base64
 import json
+import math
 import os
 import sys
 
@@ -265,6 +266,24 @@ def compute():
             "loss_after_instruction_step": after("instruction"), "answer": answer}
 
 
+def compare_fixture(stored, computed, path="fixture"):
+    if isinstance(computed, dict):
+        if not isinstance(stored, dict) or stored.keys() != computed.keys():
+            raise SystemExit(f"{path}: different keys")
+        for key, value in computed.items():
+            compare_fixture(stored[key], value, f"{path}.{key}")
+    elif isinstance(computed, (list, tuple)):
+        if not isinstance(stored, list) or len(stored) != len(computed):
+            raise SystemExit(f"{path}: different lengths")
+        for i, value in enumerate(computed):
+            compare_fixture(stored[i], value, f"{path}[{i}]")
+    elif isinstance(computed, float):
+        if type(stored) not in (int, float) or not math.isclose(stored, computed, rel_tol=1e-10, abs_tol=1e-10):
+            raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
+    elif type(stored) is not type(computed) or stored != computed:
+        raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -275,11 +294,8 @@ def main():
         print("wrote", {k: result[k] for k in ("loss", "loss_after_alignment_step", "loss_after_instruction_step", "answer")})
         return
     with open(FIXTURE, encoding="utf-8") as f:
-        stored = json.load(f)
-    same = stored["ids"] == result["ids"] and stored["labels"] == result["labels"] and stored["answer"] == result["answer"] and all(
-        abs(stored[k] - result[k]) < 1e-10 for k in ("loss", "loss_after_alignment_step", "loss_after_instruction_step"))
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+        compare_fixture(json.load(f), result)
+    print("The fixture matches.")
 
 
 if __name__ == "__main__":

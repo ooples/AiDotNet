@@ -61,7 +61,7 @@ public class PointLLMPaperTests
     private static PointLLM<double> Loaded(PointLLMTrainingStage stage = PointLLMTrainingStage.InstructionTuning)
     {
         var model = new PointLLM<double>(Architecture(), Small(stage));
-        model.LoadTorchWeights(GlammReferenceTests.Synthetic);
+        model.LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(GlammReferenceTests.Synthetic));
         return model;
     }
 
@@ -155,6 +155,8 @@ public class PointLLMPaperTests
         var net = model.Network;
         double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
         var encoder = model.Layers.Take(model.Layers.Count - net.Projector.Count - net.LanguageLayers.Count).Cast<LayerBase<double>>().ToArray();
+        double[] TokenRows() => (net.Llm.Embeddings ?? throw new InvalidOperationException("No token table.")).Weights.ToArray();
+        var tokensBefore = TokenRows();
         double[] encoderBefore = Values(encoder), projectorBefore = Values(net.Projector), languageBefore = Values(net.LanguageLayers);
         double before = model.EvaluateTrainingObjective(Sample());
 
@@ -168,7 +170,16 @@ public class PointLLMPaperTests
         Assert.Equal(encoderBefore, Values(encoder));
         Assert.NotEqual(projectorBefore, Values(net.Projector));
         int changed = Values(net.LanguageLayers).Zip(languageBefore, (a, b) => a != b).Count(different => different);
-        if (stage == PointLLMTrainingStage.FeatureAlignment) Assert.InRange(changed, 1, 2 * 32);   // <p_start> and <p_end>
+        if (stage == PointLLMTrainingStage.FeatureAlignment)
+        {
+            var tokensAfter = TokenRows();
+            const int width = 32;
+            int frozen = tokensBefore.Length - 2 * width;
+            Assert.Equal(tokensBefore.Take(frozen), tokensAfter.Take(frozen));
+            for (int row = frozen; row < tokensBefore.Length; row += width)
+                Assert.False(tokensBefore.AsSpan(row, width).SequenceEqual(tokensAfter.AsSpan(row, width)));
+            Assert.Equal(changed, tokensBefore.Zip(tokensAfter, (a, b) => a != b).Count(different => different));
+        }
         else Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
 
         using var loaded = new PointLLM<double>(Architecture(), Small(stage));
@@ -184,7 +195,14 @@ public class PointLLMPaperTests
     public void LargeClouds_AreReducedToSpreadOutPoints_AndPositionAndScaleDoNotMatter()
     {
         using var model = Loaded();
-        Assert.Equal(new[] { 9, 32 }, model.EncodePoints(Cloud(100)).Shape.ToArray());
+        var large = Cloud(100);
+        var chosen = PointBertEncoder<double>.FarthestPoints(large.ToArray(), Channels, Points);
+        var sampled = new Tensor<double>(new[] { Points, Channels });
+        for (int i = 0; i < Points; i++)
+            for (int j = 0; j < Channels; j++) sampled[i, j] = large[chosen[i], j];
+        var encoded = model.EncodePoints(large);
+        Assert.Equal(new[] { 9, 32 }, encoded.Shape.ToArray());
+        Assert.Equal(model.EncodePoints(sampled).ToArray(), encoded.ToArray());
         var moved = Cloud();
         for (int p = 0; p < Points; p++)
             for (int axis = 0; axis < 3; axis++) moved[p, axis] = 4 * moved[p, axis] + 8;

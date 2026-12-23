@@ -1164,7 +1164,7 @@ internal static class OptionSensitivityFixtureSetup
             return OptionSensitivityHarness.Combine(fingerprint,
                 OptionSensitivityHarness.Fingerprint(codes.Cast<int>().Select(code => (double)code)));
         }
-        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDINO<T> groundingDino && option == "TextThreshold")
+        if (network is AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T> groundingDino && option == "TextThreshold")
         {
             // TextThreshold picks the caption words that label a detection, inside Ground; Predict returns the image
             // tokens and never thresholds. PrepareOptions drops the box threshold so every query is a detection.

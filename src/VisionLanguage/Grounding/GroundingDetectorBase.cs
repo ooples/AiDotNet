@@ -164,7 +164,16 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         var batch = GroundingDinoDetector<T>.Batched(Engine, image);
         var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Detector.Loss(batch, prompt, target)[0];
+        bool training = Network.Training;
+        try
+        {
+            Network.Training = false;
+            return Detector.Loss(batch, prompt, target)[0];
+        }
+        finally
+        {
+            Network.Training = training;
+        }
     }
 
     /// <summary>These detectors train on grounded phrases, which a tensor target cannot carry.</summary>

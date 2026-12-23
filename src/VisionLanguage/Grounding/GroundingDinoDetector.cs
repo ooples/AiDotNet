@@ -33,12 +33,17 @@ internal sealed class GroundingDinoDetector<T>
 
     public GroundingDinoDetector(IEngine engine, List<LayerBase<T>> layers, IGroundingDetectorOptions options, int seed)
     {
+        if (options.ImageMean is not { Length: 3 } || options.ImageMean.Any(x => double.IsNaN(x) || double.IsInfinity(x)))
+            throw new ArgumentException("ImageMean must contain three finite channel means.", nameof(options));
+        if (options.ImageStd is not { Length: 3 } || options.ImageStd.Any(x => !(x > 0) || double.IsInfinity(x)))
+            throw new ArgumentException("ImageStd must contain three finite, positive channel deviations.", nameof(options));
         var configuration = options.NetworkConfiguration;
         if (configuration.Text.VocabSize < 30522)
             throw new ArgumentException("Grounding DINO reads BERT-base-uncased token ids; VocabSize must be at least 30522.", nameof(options));
         _engine = engine;
         Options = options;
         Network = new GroundingDinoNetwork<T>(engine, layers, configuration);
+        Network.Training = false;
         Network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Network.SeedRandom(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1));
     }

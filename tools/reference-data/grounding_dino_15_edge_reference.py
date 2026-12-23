@@ -28,7 +28,7 @@ FIXTURE = "tests/AiDotNet.Tests/VisionLanguage/ReferenceData/grounding_dino_15_e
 
 def build():
     import torch
-    from timm.models.efficientvit_mit import EfficientVitLarge
+    from timm.models.efficientvit_mit import EfficientVitLarge, LiteMLA
     from transformers import BertConfig, GroundingDinoConfig, GroundingDinoForObjectDetection, RTDetrConfig, SwinConfig
     from transformers.models.grounding_dino.modeling_grounding_dino import GroundingDinoEncoderOutput, GroundingDinoMultiheadAttention
     from transformers.models.rt_detr.modeling_rt_detr import RTDetrHybridEncoder
@@ -46,6 +46,17 @@ def build():
 
     backbone = EfficientVitLarge(widths=(2, 4, 8, 16, 32), depths=(1, 1, 1, 1, 1), head_dim=8, head_widths=(8, 8), num_classes=0)
     del backbone.head
+
+    # Like patch_float64() above, retain the reference precision. timm's LiteMLA
+    # normally casts even double inputs to float32 before the two matmuls.
+    def attention_float64(self, q, k, v):
+        out = q @ (k.transpose(-1, -2) @ v)
+        return out[..., :-1] / (out[..., -1:] + self.eps)
+
+    for module in backbone.modules():
+        if isinstance(module, LiteMLA):
+            module._attn = types.MethodType(attention_float64, module)
+
 
     def pyramid(images, return_dict=True):
         x, maps = backbone.stem(images), []
@@ -152,6 +163,24 @@ def compute():
             "loss": loss.item(), "loss_after_sgd": after}
 
 
+def compare_fixture(stored, computed, path="fixture"):
+    if isinstance(computed, dict):
+        if not isinstance(stored, dict) or stored.keys() != computed.keys():
+            raise SystemExit(f"{path}: different keys")
+        for key, value in computed.items():
+            compare_fixture(stored[key], value, f"{path}.{key}")
+    elif isinstance(computed, (list, tuple)):
+        if not isinstance(stored, list) or len(stored) != len(computed):
+            raise SystemExit(f"{path}: different lengths")
+        for i, value in enumerate(computed):
+            compare_fixture(stored[i], value, f"{path}[{i}]")
+    elif isinstance(computed, float):
+        if type(stored) not in (int, float) or not math.isclose(stored, computed, rel_tol=1e-10, abs_tol=1e-10):
+            raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
+    elif type(stored) is not type(computed) or stored != computed:
+        raise SystemExit(f"{path}: recorded {stored}, computed {computed}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -162,10 +191,7 @@ def main():
         print(f"Wrote {FIXTURE}: loss {result['loss']}, after one step {result['loss_after_sgd']}")
         return
     with open(FIXTURE, encoding="utf-8") as f:
-        recorded = json.load(f)
-    for key in ("loss", "loss_after_sgd"):
-        if abs(recorded[key] - result[key]) > 1e-9:
-            raise SystemExit(f"{key}: recorded {recorded[key]}, computed {result[key]}")
+        compare_fixture(json.load(f), result)
     print("The fixture matches.")
 
 

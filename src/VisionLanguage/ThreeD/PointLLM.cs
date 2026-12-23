@@ -307,7 +307,18 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
 
     // The paper's table 1: the point tokens open the first question.
     private static string Conversation(IReadOnlyList<(string User, string? Assistant)> turns)
-        => GlammTokenizer.Conversation(turns.Select((t, i) => (i == 0 ? PointPrefix + t.User : t.User, t.Assistant)).ToList(), SystemPrompt);
+    {
+        var text = new System.Text.StringBuilder(SystemPrompt);
+        for (int i = 0; i < turns.Count; i++)
+        {
+            // Vicuna separates turns with a space after </s>. The tokenizer observes that boundary.
+            text.Append(" USER: ");
+            if (i == 0) text.Append(PointPrefix);
+            text.Append(turns[i].User).Append(" ASSISTANT:");
+            if (turns[i].Assistant is { } answer) text.Append(' ').Append(answer).Append("</s>");
+        }
+        return text.ToString();
+    }
 
     // The ids and labels of a sample: only the answers and their </s> are scored.
     private (List<int> Ids, int[] Labels) Supervision(VisualConversation<T> sample)
@@ -349,12 +360,17 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         // Feature alignment adjusts only <p_start> and <p_end>, which end the token table; the optimizer sees the whole table.
         int frozen = Tokenizer.IdOf("<p_start>") * _options.LlmHidden;
         var before = LlamaNetwork<T>.Paged(TokenTable.Weights).AsWritableSpan().Slice(0, frozen).ToArray();
-        var loss = Step();
-        var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
-        before.AsSpan().CopyTo(table.AsWritableSpan());
-        table.IncrementVersion();
-        Engine.InvalidatePersistentTensor(table);
-        return loss;
+        try
+        {
+            return Step();
+        }
+        finally
+        {
+            var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
+            before.AsSpan().CopyTo(table.AsWritableSpan());
+            table.IncrementVersion();
+            Engine.InvalidatePersistentTensor(table);
+        }
     }
 
     /// <summary>The paper's loss on a conversation about a point cloud, without training.</summary>
