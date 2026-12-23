@@ -125,6 +125,65 @@ public class SubjectOptions : SequenceOptions
         Assert.Contains(messages, m => m.Contains("SubjectOptions.MaxLength") && m.Contains("takes only the value"));
     }
 
+    // ---- the generated test ----
+
+    private static (string Source, string[] Unconstructible) GeneratedPaperDefaults(string options)
+    {
+        var library = CSharpCompilation.Create("AiDotNet",
+            new[] { CSharpSyntaxTree.ParseText(Infrastructure), CSharpSyntaxTree.ParseText("using AiDotNet.Attributes; namespace AiDotNet.Models.Options { " + options + " }") },
+            References().Where(reference => System.IO.Path.GetFileNameWithoutExtension(reference.Display) != "AiDotNet"),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        const string tests = @"
+namespace AiDotNet.Attributes
+{
+    using System;
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+    public sealed class ModelDomainAttribute : Attribute { public ModelDomainAttribute(int domain) { } }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+    public sealed class ModelCategoryAttribute : Attribute { public ModelCategoryAttribute(int category) { } }
+    [AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+    public sealed class ModelTaskAttribute : Attribute { public ModelTaskAttribute(int task) { } }
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class ModelMetadataExemptAttribute : Attribute { }
+}
+namespace AiDotNet.Interfaces { public interface IFullModel<T, TInput, TOutput> { } }
+namespace AiDotNet.Tests.ModelFamilyTests.Base { public static class PaperDefaultsHarness { } }";
+        var compilation = CSharpCompilation.Create("AiDotNetTests",
+            new[] { CSharpSyntaxTree.ParseText(tests) },
+            new MetadataReference[] { CachedMetadataReference.FromFile(typeof(object).Assembly.Location), library.ToMetadataReference() },
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var result = CSharpGeneratorDriver.Create(new TestScaffoldGenerator()).RunGenerators(compilation).GetRunResult();
+        var source = result.GeneratedTrees.Single(tree => tree.FilePath.EndsWith("GeneratedPaperDefaultsTests.g.cs", StringComparison.Ordinal));
+        return (source.GetText().ToString(), result.Diagnostics.Where(d => d.Id == "ADNGEN005").Select(d => d.GetMessage()).ToArray());
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task GeneratedTest_ClosesModelTypeParametersWithTheTypesOfAModel()
+    {
+        await Task.Yield();
+        var (source, unconstructible) = GeneratedPaperDefaults(
+            @"public class OneOptions<T> : ModelOptions { [PaperDefault(1, Source = ""x"")] public int A { get; set; } = 1; }
+              public class ThreeOptions<T, TInput, TOutput> : ModelOptions { [PaperDefault(1, Source = ""x"")] public int A { get; set; } = 1; }");
+        Assert.Empty(unconstructible);
+        Assert.Contains("typeof(global::AiDotNet.Models.Options.OneOptions<double>)", source);
+        Assert.Contains(
+            "typeof(global::AiDotNet.Models.Options.ThreeOptions<double, global::AiDotNet.Tensors.LinearAlgebra.Matrix<double>, global::AiDotNet.Tensors.LinearAlgebra.Vector<double>>)",
+            source);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task GeneratedTest_ReportsTypeParametersItCannotClose()
+    {
+        await Task.Yield();
+        var (source, unconstructible) = GeneratedPaperDefaults(
+            @"public class OtherOptions<T, TState> : ModelOptions { [PaperDefault(1, Source = ""x"")] public int A { get; set; } = 1; }
+              public class BoundOptions<T, TInput, TOutput> : ModelOptions where TInput : struct { [PaperDefault(1, Source = ""x"")] public int A { get; set; } = 1; }");
+        Assert.Equal(2, unconstructible.Length);
+        Assert.Contains(unconstructible, message => message.Contains("OtherOptions"));
+        Assert.Contains(unconstructible, message => message.Contains("BoundOptions"));
+        Assert.DoesNotContain("typeof(global::", source);
+    }
+
     // ---- the harness ----
 
     public class BaseOptions

@@ -22420,13 +22420,23 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         return false;
     }
 
+    /// <summary>
+    /// Whether <see cref="RenderClosedOptionsType"/> can close the options type: over double alone, or for options that
+    /// follow a <c>Model&lt;T, TInput, TOutput&gt;</c>, over double and the matrix and vector such a model is trained on.
+    /// </summary>
     private static bool CanCloseOptionsWithDouble(INamedTypeSymbol optionsType)
+        => optionsType.Arity >= 1 && optionsType.TypeParameters.All(parameter =>
+            parameter.ConstraintTypes.Length == 0
+            && (optionsType.Arity == 1 || parameter.Name is "T" or "TInput" or "TOutput")
+            && !(ClosingType(parameter) == "double" ? parameter.HasReferenceTypeConstraint : parameter.HasValueTypeConstraint));
+
+    /// <summary>The type a generated test puts in place of a type parameter.</summary>
+    private static string ClosingType(ITypeParameterSymbol parameter) => parameter.Name switch
     {
-        if (optionsType.Arity != 1) return false;
-        var parameter = optionsType.TypeParameters[0];
-        if (parameter.HasReferenceTypeConstraint) return false;
-        return parameter.ConstraintTypes.Length == 0;
-    }
+        "TInput" => "global::AiDotNet.Tensors.LinearAlgebra.Matrix<double>",
+        "TOutput" => "global::AiDotNet.Tensors.LinearAlgebra.Vector<double>",
+        _ => "double",
+    };
 
     private static string ToGeneratedIdentifier(string value)
     {
@@ -22436,7 +22446,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         return builder.ToString();
     }
 
-    /// <summary>Renders a test-compilable options type, closing generic definitions over double.</summary>
+    /// <summary>Renders a test-compilable options type, closing generic definitions as <see cref="ClosingType"/> says.</summary>
     private static string RenderClosedOptionsType(INamedTypeSymbol optionsType)
     {
         if (!optionsType.IsGenericType)
@@ -22446,7 +22456,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             ? "global::"
             : "global::" + optionsType.ContainingNamespace.ToDisplayString() + ".";
         return prefix + optionsType.Name + "<"
-            + string.Join(", ", Enumerable.Repeat("double", optionsType.Arity)) + ">";
+            + string.Join(", ", optionsType.TypeParameters.Select(ClosingType)) + ">";
     }
 
     private static string EscapeString(string value)
