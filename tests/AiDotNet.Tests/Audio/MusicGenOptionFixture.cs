@@ -41,7 +41,7 @@ internal static class MusicGenOptionFixture
         if (option is "EmaDecay" or "EmaEveryUpdates") options.EmaEveryUpdates = 1;
         if (option is "WarmupSteps" or "TrainingSteps")
         {
-            options.WarmupSteps = 1;
+            options.WarmupSteps = option == "WarmupSteps" ? 1 : 0;
             options.TrainingSteps = 8;
         }
     }

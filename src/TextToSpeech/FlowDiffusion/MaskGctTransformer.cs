@@ -68,21 +68,22 @@ internal sealed class MaskGctTransformer<T>
             layer.SetParameters(TorchParameters.Gaussian<T>(initialization, inputs * outputs, 0.02));
             return layer;
         }
-        DenseLayer<T> Dense(int inputs, int outputs, double weightStd, double bias)
+        DenseLayer<T> Dense(int inputs, int outputs)
         {
             var layer = Own(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()));
-            var w = TorchParameters.Gaussian<T>(initialization, inputs * outputs, weightStd);
-            TorchParameters.Linear(_engine, layer, inputs, outputs, ConversionsHelper.ToDoubles<T>(w.ToArray()), Enumerable.Repeat(bias, outputs).ToArray());
+            var w = TorchParameters.Gaussian<T>(initialization, inputs * outputs, 0.02);
+            TorchParameters.Linear(_engine, layer, inputs, outputs, ConversionsHelper.ToDoubles<T>(w.ToArray()), new double[outputs]);
             return layer;
         }
-        // LlamaAdaptiveRMSNorm: to_weight zero-initialized with a bias of ones, so it starts as a plain RMSNorm.
-        DenseLayer<T> Adaptive() => Dense(h, h, 0.0, 1.0);
+        // LlamaAdaptiveRMSNorm sets to_weight to zeros and its bias to ones, but DiffLlama's post_init() then draws every
+        // linear layer again: the flag that should prevent it is on the norm, not on the linear layer inside it.
+        DenseLayer<T> Adaptive() => Dense(h, h);
         for (int i = 0; i < configuration.Layers; i++)
             Layers.Add(new Layer(Adaptive(), Linear(h, h), Linear(h, h), Linear(h, h), Linear(h, h), Adaptive(),
                 Linear(h, 4 * h), Linear(h, 4 * h), Linear(4 * h, h)));
         FinalNorm = Adaptive();
-        StepMlp = (Dense(h, 4 * h, 0.02, 0), Dense(4 * h, h, 0.02, 0));
-        ConditionMlp = (Dense(h, 4 * h, 0.02, 0), Dense(4 * h, h, 0.02, 0));
+        StepMlp = (Dense(h, 4 * h), Dense(4 * h, h));
+        ConditionMlp = (Dense(h, 4 * h), Dense(4 * h, h));
     }
 
     public List<Layer> Layers { get; } = new();

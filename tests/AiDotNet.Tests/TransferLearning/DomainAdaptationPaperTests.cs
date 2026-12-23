@@ -3,6 +3,7 @@ using System.Linq;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models.Options;
+using AiDotNet.Tests.ModelFamilyTests;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.TransferLearning.DomainAdaptation;
 using Xunit;
@@ -316,6 +317,25 @@ public class DeepCoralClassifierTests : ClassificationModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new DeepCoralClassifier<double>();
+
+    [ScaledSkippableTheory(BaseTimeoutMilliseconds = 120000)]
+    [Trait("Category", "PaperFidelity")]
+    [Trait("Category", "ModelDone")]
+    [InlineData("AdaptationWeight")]
+    [InlineData("BatchSize")]
+    [InlineData("ClassWeights")]
+    [InlineData("Epochs")]
+    [InlineData("HiddenUnits")]
+    [InlineData("LearningRate")]
+    [InlineData("Momentum")]
+    [InlineData("Seed")]
+    [InlineData("UseClassWeights")]
+    [InlineData("WeightDecay")]
+    public async Task Options_EachShouldChangeObservableBehaviour(string option)
+    {
+        await Task.Yield();
+        AssertOptionChangesObservableBehaviour(option);
+    }
 }
 
 public class DeepAdaptationNetworkTests : ClassificationModelTestBase

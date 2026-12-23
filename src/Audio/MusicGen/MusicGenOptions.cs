@@ -227,6 +227,8 @@ public class MusicGenOptions : AiDotNet.Models.Options.ModelOptions
     public double GradientClipNorm { get; set; } = 1.0;
 
     /// <summary>Gets or sets the learning-rate warmup steps (4000).</summary>
+    /// <remarks>As in the official code, the rate rises from zero: the first update moves nothing. Set 0 to start at the
+    /// full rate.</remarks>
     public int WarmupSteps { get; set; } = 4000;
 
     /// <summary>Gets or sets the training steps the cosine schedule spans (1,000,000).</summary>

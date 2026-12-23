@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Audio.Pitch;
 using AiDotNet.Enums;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tests.ModelDone;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.StyleEmotion;
 using Newtonsoft.Json.Linq;
@@ -21,14 +23,15 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// </summary>
 public class EmotiVoicePaperTests
 {
-    private static JObject Reference()
+    private static JObject Reference(string fileName = "emotivoice_reference.json")
     {
-        const string fileName = "emotivoice_reference.json";
         string output = Path.Combine(AppContext.BaseDirectory, "TextToSpeech", "ReferenceData", fileName);
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); !File.Exists(output) && dir is not null; dir = dir.Parent)
             output = Path.Combine(dir.FullName, "tests", "AiDotNet.Tests", "TextToSpeech", "ReferenceData", fileName);
         return JObject.Parse(File.ReadAllText(output));
     }
+
+    private static JToken At(JToken token, object key) => token[key] ?? throw new InvalidDataException($"The fixture has no '{key}'.");
 
     private static double[] Values(JToken token) => token.Select(v => (double)v).ToArray();
 
@@ -48,19 +51,23 @@ public class EmotiVoicePaperTests
 
     private static Tensor<double> Row(double[] values) => new(new[] { 1, values.Length }, new Vector<double>(values));
 
-    private static (EmotiVoice<double> Model, JObject Fixture) Model()
+    private static (EmotiVoice<double> Model, JObject Fixture) Model(Action<EmotiVoiceOptions>? configure = null,
+        Func<string, double[], double[]>? change = null)
     {
         var fixture = Reference();
-        var model = new EmotiVoice<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            inputSize: 1, outputSize: 1), new EmotiVoiceOptions
+        var options = new EmotiVoiceOptions
         {
             SampleRate = 16000, HopSize = 16, FftSize = 64, WindowLength = 64, MelChannels = 10, HiddenDim = 16, VocabSize = 20,
             SpeakerCount = 3, Heads = 2, EncoderLayers = 2, DecoderLayers = 2, VarianceChannels = 16, UpsampleRates = new[] { 4, 4 },
             UpsampleKernels = new[] { 8, 8 }, UpsampleInitialChannels = 16, SegmentFrames = 4,
             StyleBert = new BertConfiguration { VocabSize = 30, Hidden = 8, Layers = 2, Heads = 2, Intermediate = 16, MaxPositions = 32 },
-        });
+        };
+        configure?.Invoke(options);
+        var model = new EmotiVoice<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1), options);
         model.SetTrainingMode(false);
-        var (read, unused) = Weights(fixture, "safetensors_base64");
+        var (stored, unused) = Weights(fixture, "safetensors_base64");
+        TorchReader read = (name, shape) => change is null ? stored(name, shape) : change(name, stored(name, shape));
         model.LoadReferenceWeights(read, name => Tensors(fixture, "safetensors_base64").ContainsKey(name) ? read(name, Array.Empty<int>()) : null);
         Assert.Empty(unused());
         string bert = Path.Combine(Path.GetTempPath(), $"emotivoice_bert_{Guid.NewGuid():N}.safetensors");
@@ -141,15 +148,124 @@ public class EmotiVoicePaperTests
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
     public async Task Inference_MatchesJetsGenerator()
     {
         await Task.Yield();
         var (model, f) = Model();
         var wave = model.SynthesizeWave(Ints(f["phonemes"]!), (int)f["speaker"]!, Row(Values(f["style"]!)), Row(Values(f["content"]!)), new Random(0));
         Close(Values(f["inference_wave"]!), wave, "inference waveform");
+        var evidence = new ModelDoneEvidence(GetType(), typeof(EmotiVoice<>), ModelDonePoint.Output, ModelReferenceKind.Official,
+            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/emotivoice_reference.json");
+        evidence.Compare("output", f["inference_wave"] is { } stored ? Values(stored) : Array.Empty<double>(), wave.ToArray());
+        evidence.Complete();
+    }
+
+    [Fact(Timeout = 600000)]
+    [Trait("Category", "ModelDone")]
+    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.Train))]
+    public async Task TwoUpdates_MatchTheReleasedTrainingScript()
+    {
+        await Task.Yield();
+        const string fileName = "emotivoice_training_reference.json";
+        var reference = Reference(fileName);
+        int frames = (int)At(reference, "frames"), segment = 4;
+        var starts = Ints(At(reference, "starts"));
+
+        // The reference fixes the two random segments. This looks for the sampling seed that draws the same two.
+        int Start(int seed) => (int)(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed).NextDouble() * (frames - segment));
+        int samplingSeed = -1, firstDraw = 0;
+        for (int seed = 0; seed < 3_000_000 && samplingSeed < 0; seed++)
+        {
+            var draws = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+            firstDraw = draws.Next();
+            if (Start(firstDraw) == starts[0] && Start(draws.Next()) == starts[1]) samplingSeed = seed;
+        }
+        Assert.True(samplingSeed >= 0, "No sampling seed draws the reference's segments.");
+
+        // The generator's weights, each tensor shifted by its own sine as in the script.
+        var loaded = new Dictionary<string, (double[] Values, int[] Shape)>();
+        string Released(string name) => name.Replace("parametrizations.weight.original0", "weight_g").Replace("parametrizations.weight.original1", "weight_v");
+        var generatorTensors = Tensors(Reference(), "safetensors_base64");
+        var order = generatorTensors.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        foreach (var name in order)
+        {
+            int k = order.IndexOf(name);
+            loaded["g." + Released(name)] = (generatorTensors[name].ToArray().Select((v, i) => v + 0.01 * Math.Sin(1 + 31 * k + i)).ToArray(),
+                generatorTensors[name].Shape.ToArray());
+        }
+        var (model, f) = Model(o =>
+        {
+            o.DropoutRate = 0;
+            o.DurationDropout = 0;
+            o.VarianceDropout = 0;
+            o.DiscriminatorWidthDivisor = (int)At(reference, "divisor");
+            o.SamplingSeed = samplingSeed;
+        }, (name, _) => loaded["g." + Released(name)].Values);
+
+        // The release keeps the period and scale discriminators apart; ours are numbered through.
+        var discriminatorTensors = Tensors(reference, "discriminators_base64");
+        model.Discriminators.LoadTorch(TorchTensorSource.From(discriminatorTensors).WithNames(name =>
+        {
+            var parts = name.Split('.');
+            int k = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+            parts[0] = k < 5 ? "mpd.discriminators" : "msd.discriminators";
+            parts[1] = (k < 5 ? k : k - 5).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return string.Join(".", parts);
+        }), scalesFirst: false);
+        foreach (var pair in discriminatorTensors)
+        {
+            // A spectrally normalized convolution's weight_u and weight_v are state, not weights.
+            bool spectral = discriminatorTensors.ContainsKey(pair.Key.Substring(0, pair.Key.LastIndexOf('.')) + ".weight_orig");
+            if (spectral && (pair.Key.EndsWith(".weight_u", StringComparison.Ordinal) || pair.Key.EndsWith(".weight_v", StringComparison.Ordinal))) continue;
+            loaded["d." + pair.Key] = (pair.Value.ToArray().Select(v => (double)v).ToArray(), pair.Value.Shape.ToArray());
+        }
+
+        var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(model.LayersIncludingComponents()).ToList();
+        var evidence = new ModelDoneEvidence(GetType(), typeof(EmotiVoice<>), ModelDonePoint.TrainingStep, ModelReferenceKind.Official,
+            "tests/AiDotNet.Tests/TextToSpeech/ReferenceData/" + fileName);
+        var comparison = new TrainingStepComparison(evidence, parameters, loaded, At(reference, "zero_gradient").Select(v => v.ToString()));
+        var voice = Values(At(f, "voice"));
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = Vec(Ints(At(f, "phonemes")).Select(v => (double)v).ToArray()), Audio = Vec(voice), SpeakerId = (int)At(f, "speaker"),
+            Description = Vec(Ints(At(f, "style_ids")).Select(v => (double)v).ToArray()),
+            Transcript = Vec(Ints(At(reference, "content_ids")).Select(v => (double)v).ToArray()),
+        };
+
+        // Both objectives' gradients at the start, with the discriminators' power iterations at rest.
+        Assert.Equal(frames, model.Prepare(sample, firstDraw, training: true).Mel.Shape[0]);
+        model.SetTrainingMode(false);
+        var step = model.Prepare(sample, firstDraw, training: true);
+        Assert.Equal(starts[0], step.Start);
+        var generated = Vec(model.Generate(step, training: false, withLosses: false).Wave.ToArray());
+        JObject Only(string prefix) => new(((JObject)At(reference, "gradients")).Properties().Where(p => p.Name.StartsWith(prefix, StringComparison.Ordinal)));
+        double discriminatorLoss = comparison.Gradients(Only("d."),
+            () => model.DiscriminatorLoss(model.Discriminators.Forward(step.Wave), model.Discriminators.Forward(generated)), "d.");
+        double generatorLoss = comparison.Gradients(Only("g."), () => model.Generate(step, training: false, withLosses: true).Loss
+            ?? throw new InvalidOperationException("The generator returned no loss."), "g.");
+        evidence.Compare("loss", Values(At(reference, "start_losses")), new[] { discriminatorLoss, generatorLoss });
+
+        // Two real updates through the public entry point.
+        double rate = (double)At(At(reference, "optimizer"), "lr");
+        var trained = comparison.Tensors();
+        var frozen = parameters.Where(p => !trained.Any(t => ReferenceEquals(t, p))).Select(p => (Parameter: p, Before: p.ToArray())).ToList();
+        Assert.NotEmpty(frozen);   // SimBERT and its classifiers
+        model.SetTrainingMode(true);
+        for (int update = 0; update < starts.Length; update++)
+        {
+            double loss = comparison.Update(At(At(reference, "updates"), update), rate, $"update {update + 1}", () => model.Train(sample));
+            evidence.Compare("loss", new[] { (double)At(At(reference, "losses"), update) }, new[] { loss });
+        }
+
+        foreach (var (parameter, before) in frozen) Assert.Equal(before, parameter.ToArray());
+        comparison.Check();
+        evidence.Complete();
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
+    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.StyleEmbedding))]
     public async Task StyleEncoder_MatchesBertPooler()
     {
         await Task.Yield();
@@ -158,6 +274,8 @@ public class EmotiVoicePaperTests
     }
 
     [Fact(Timeout = 300000)]
+    [Trait("Category", "ModelDone")]
+    [Covers(typeof(EmotiVoice<>), nameof(EmotiVoice<double>.StyleTokens))]
     public async Task StyleTokens_MatchSimBertTokenizer()
     {
         await Task.Yield();

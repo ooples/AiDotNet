@@ -647,8 +647,9 @@ internal sealed class HiFiGanDiscriminators<T>
     public IReadOnlyList<LayerBase<T>> Layers => _layers;
 
     /// <summary>
-    /// Loads a PyTorch state dictionary of weight-normalized discriminators (<c>discriminators.{k}.convs.{i}</c> and
-    /// <c>.conv_post</c>, each <c>weight_g</c>, <c>weight_v</c>, <c>bias</c>). VITS's and MeloTTS's
+    /// Loads a PyTorch state dictionary of the discriminators (<c>discriminators.{k}.convs.{i}</c> and
+    /// <c>.conv_post</c>, each <c>weight_g</c>, <c>weight_v</c>, <c>bias</c>, or for a spectrally normalized one
+    /// <c>weight_orig</c>, <c>weight_u</c>, <c>weight_v</c>, <c>bias</c>). VITS's and MeloTTS's
     /// <c>MultiPeriodDiscriminator</c> list the scale discriminator first (<paramref name="scalesFirst"/>); HiFi-GAN's keeps
     /// separate period and scale modules, which callers address with <paramref name="prefix"/>.
     /// </summary>
@@ -661,9 +662,13 @@ internal sealed class HiFiGanDiscriminators<T>
         string Require(string name) => source.Contains(name) ? name : throw new KeyNotFoundException(name);
         void Load(NormedConv1DLayer<T> conv, string name)
         {
-            if (!source.Contains(name + ".weight_v"))
-                throw new KeyNotFoundException(name + ".weight_v (only weight-normalized discriminators load)");
-            conv.LoadTorchWeights(source, name + ".weight_v", conv.TorchWeightShape, Require(name + ".weight_g"), Require(name + ".bias"));
+            if (conv.Normalization == ConvolutionNormalization.Spectral)
+            {
+                conv.LoadSpectralTorchWeights(source, Require(name + ".weight_orig"), conv.TorchWeightShape, Require(name + ".bias"),
+                    Require(name + ".weight_u"), Require(name + ".weight_v"));
+                return;
+            }
+            conv.LoadTorchWeights(source, Require(name + ".weight_v"), conv.TorchWeightShape, Require(name + ".weight_g"), Require(name + ".bias"));
         }
         int k = 0;
         void Scales()

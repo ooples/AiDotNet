@@ -10,6 +10,8 @@ internal static class VevoOptionFixture
 
     internal static void PrepareOptions(VevoOptions options, string option = "MaxLength")
     {
+        // A warm-up's first update has rate 0, so the short training of an option test would barely move.
+        options.WarmupSteps = option == "WarmupSteps" ? 1 : 0;
         if (option is "TrainingSeed" or "FlowLearningRate" or "FlowPromptDropProbability" or "FlowSigma")
             options.CurrentStage = VevoStage.Acoustic;
         if (option == "VoiceArHeads")
