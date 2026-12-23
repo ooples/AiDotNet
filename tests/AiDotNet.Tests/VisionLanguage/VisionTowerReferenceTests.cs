@@ -70,6 +70,12 @@ public class VisionTowerReferenceTests
             GatedFeedForward = true, Activation = VisionActivation.Silu, FeedForwardNorm = true, KeyBias = false, RotaryBase = 10000,
             RotaryLayout = VisionRotaryLayout.Indexed, RotaryReferenceGrid = 3, PositionResize = VisionPositionResize.BicubicAntialias,
         }, VisionTowerNames.Eva02, false),
+        "internvit300m" => (Small with { LayerScale = 0.1, FinalNorm = false, Pooling = VisionPooling.Mean }, VisionTowerNames.InternVit, false),
+        "internvit6b" => (Small with
+        {
+            LayerScale = 0.1, FinalNorm = false, Pooling = VisionPooling.Mean, Norm = VisionNorm.RmsNorm, QueryKeyNorm = true,
+            QueryKeyValueBias = false,
+        }, VisionTowerNames.InternVit, false),
         // ViTDet: the first block attends in windows of 3x3 on grids of 4x4 and 5x3, the second globally.
         "windows" => (Small with
         {
@@ -96,6 +102,8 @@ public class VisionTowerReferenceTests
     [InlineData("dinov3")]
     [InlineData("eva02")]
     [InlineData("windows")]
+    [InlineData("internvit300m")]
+    [InlineData("internvit6b")]
     public async Task Tower_MatchesTheOfficialModel_AndAfterOneSgdStep(string name)
     {
         await Task.Yield();

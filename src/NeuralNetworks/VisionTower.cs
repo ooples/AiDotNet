@@ -10,7 +10,7 @@ using AiDotNet.Video.FrameInterpolation;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>What a <see cref="VisionTower{T}"/> computes for a batch of images.</summary>
-/// <param name="Tokens">Every token after the final norm, <c>[B, prefix + patches, Hidden]</c>: the class token, the
+/// <param name="Tokens">Every token after the final norm (if there is one), <c>[B, prefix + patches, Hidden]</c>: the class token, the
 /// registers, then the patches row by row.</param>
 /// <param name="Pooled">The image embedding <c>[B, Hidden]</c> (or the projection's width); null without pooling.</param>
 /// <param name="HiddenStates">The first block's input, then every block's output before the final norm; empty unless asked for.</param>
@@ -93,7 +93,7 @@ internal sealed class VisionTower<T>
                 Linear(h, h, c.QueryKeyValueBias), c.QueryKeyNorm ? Norm() : null, c.QueryKeyNorm ? Norm() : null, Linear(h, h),
                 c.LayerScale is null ? null : Values(h), Norm(), c.GatedFeedForward ? Linear(h, c.Intermediate) : null,
                 Linear(h, c.Intermediate), c.FeedForwardNorm ? Norm(c.Intermediate) : null, Linear(c.Intermediate, h), c.LayerScale is null ? null : Values(h)));
-        FinalNorm = Norm();
+        FinalNorm = c.FinalNorm ? Norm() : null;
         Head = c.Pooling == VisionPooling.AttentionHead
             ? new AttentionHead(Values(h), Linear(h, h), Linear(h, h), Linear(h, h), Linear(h, h), Norm(), Linear(h, c.Intermediate),
                 Linear(c.Intermediate, h))
@@ -117,7 +117,7 @@ internal sealed class VisionTower<T>
 
     public List<Block> Blocks { get; } = new();
 
-    public LayerBase<T> FinalNorm { get; }
+    public LayerBase<T>? FinalNorm { get; }
 
     public AttentionHead? Head { get; }
 
@@ -182,7 +182,7 @@ internal sealed class VisionTower<T>
             x = Run(Blocks[i], x, windowed ? windowRotary : rotary, call.AttentionBias?.Invoke(i), call.DropPath, windowed ? (gh, gw) : null);
             if (call.HiddenStates) states.Add(x);
         }
-        x = Rows(FinalNorm, x);
+        if (FinalNorm is not null) x = Rows(FinalNorm, x);
         return new VisionTowerOutput<T>(x, Pool(x, gh * gw), states, gh, gw);
     }
 

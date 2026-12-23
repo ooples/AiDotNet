@@ -140,6 +140,9 @@ internal sealed record VisionTowerConfiguration
     /// <summary>A norm between the embeddings and the first block (CLIP).</summary>
     public bool PreNorm { get; init; }
 
+    /// <summary>A norm after the last block; InternViT has none.</summary>
+    public bool FinalNorm { get; init; } = true;
+
     public VisionNorm Norm { get; init; } = VisionNorm.LayerNorm;
 
     public double NormEpsilon { get; init; } = 1e-6;

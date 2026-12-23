@@ -53,8 +53,9 @@ def models():
     import transformers.models.dinov3_vit.modeling_dinov3_vit as dinov3
     import transformers.models.clip.modeling_clip as clip
     import transformers.models.siglip.modeling_siglip as siglip
+    import transformers.models.internvl.modeling_internvl as internvl
     import transformers.models.vitdet.modeling_vitdet as vitdet
-    from transformers import VitDetConfig, CLIPVisionConfig, Dinov2Config, Dinov2WithRegistersConfig, DINOv3ViTConfig, SiglipVisionConfig
+    from transformers import InternVLVisionConfig, VitDetConfig, CLIPVisionConfig, Dinov2Config, Dinov2WithRegistersConfig, DINOv3ViTConfig, SiglipVisionConfig
     # timm's rotary tables are float32 by default arguments too, so those are replaced as well.
     import inspect
     import timm.layers.pos_embed_sincos as sincos
@@ -65,7 +66,7 @@ def models():
             function.__defaults__ = tuple(torch.float64 if d is torch.float32 else d for d in function.__defaults__)
     vit.resample_abs_pos_embed = in_float64(vit.resample_abs_pos_embed)
     eva.resample_abs_pos_embed = in_float64(eva.resample_abs_pos_embed)
-    for module in (dinov2, dinov2reg, dinov3, clip, siglip):
+    for module in (dinov2, dinov2reg, dinov3, clip, siglip, internvl):
         module.torch = Float64Torch()
     size = dict(hidden_size=WIDTH, num_hidden_layers=DEPTH, num_attention_heads=HEADS, patch_size=PATCH, image_size=16,
                 attn_implementation="eager")
@@ -100,7 +101,16 @@ def models():
             tokens = self.norm(self.model(x).last_hidden_state.flatten(2).transpose(1, 2))
             return tokens, tokens.mean(1)
 
+    def internvit(**options):
+        def run(m, x, mask):  # the model has no pooled output; the tower's is the patches' mean
+            tokens = m(pixel_values=x).last_hidden_state
+            return tokens, tokens[:, 1:].mean(1)
+
+        return internvl.InternVLVisionModel(InternVLVisionConfig(**size, intermediate_size=INNER, **options)), run
+
     return {
+        "internvit300m": internvit(attention_bias=True),
+        "internvit6b": internvit(norm_type="rms_norm", use_qk_norm=True),
         "windows": (Windowed(), lambda m, x, mask: m(x)),
         "clip": (clip_model, run_clip),
         "siglip": (siglip.SiglipVisionModel(SiglipVisionConfig(**size, intermediate_size=INNER)),
@@ -147,6 +157,20 @@ def compute():
                     state = {k.replace("model.", "").replace(old, new): v for k, v in state.items()}
                 state["pos_embed"] = state["pos_embed"][:, 1:]
                 return state
+            if name.startswith("internvit"):  # the InternVL checkpoints' names, with one matrix for query, key and value
+                renamed = {}
+                for key, v in state.items():
+                    if ".q_proj." in key:
+                        v = torch.cat([v, state[key.replace("q_proj", "k_proj")], state[key.replace("q_proj", "v_proj")]])
+                    for new, old in (("class_embedding", "cls_token"), ("position_embedding", "position_embeddings"),
+                                     ("patch_embedding", "patch_embeddings.projection"), ("encoder.layers.", "encoder.layer."),
+                                     (".attn.qkv.", ".attention.q_proj."), (".attn.proj.", ".attention.projection_layer."),
+                                     (".attn.", ".attention."), (".norm1.", ".layernorm_before."), (".norm2.", ".layernorm_after."),
+                                     (".ls1", ".lambda_1"), (".ls2", ".lambda_2")):
+                        key = key.replace(old, new)
+                    if ".k_proj." not in key and ".v_proj." not in key:
+                        renamed[key] = v
+                return renamed
             if name not in ("dinov2", "dinov2reg"):
                 return state
             renamed = {}
