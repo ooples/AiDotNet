@@ -2139,8 +2139,45 @@ internal static class OptionSensitivityFixtureSetup
     private static void SetOption(AiDotNet.Models.Options.ModelOptions options, string name, object? value)
         => options.GetType().GetProperty(name)?.SetValue(options, value);
 
+    /// <summary>
+    /// The fixture row of a network for tables with 1 and 2 in its first two columns, which <see cref="PrepareOptions"/>
+    /// declares categorical: without categorical columns the options about them have nothing to act on.
+    /// </summary>
+    internal static Tensor<T> WithCategoryCodes<T>(INeuralNetworkModel<T> network, Tensor<T> input)
+    {
+        if (network is not AiDotNet.NeuralNetworks.Tabular.TabularNeuralNetworkBase<T> table
+            || table.GetOptions() is not AiDotNet.Models.Options.TabularNetworkOptions)
+            return input;
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        int columns = input.Shape[input.Rank - 1];
+        for (int row = 0; row < input.Length; row += columns)
+        {
+            input[row] = ops.One;
+            input[row + 1] = ops.FromDouble(2);
+        }
+        return input;
+    }
+
+    private static void PrepareTable(AiDotNet.Models.Options.TabularNetworkOptions options, string option)
+    {
+        options.CategoricalColumns = [0, 1];
+        options.CategoricalCardinalities = [3, 4];
+        if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
+            && option == "ShareKeyValueCompression")
+            SetOption(options, "KeyValueCompressionRatio", 0.5);
+        if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.AutoIntOptions<double> or AiDotNet.Models.Options.AutoIntOptions<float>)
+        {
+            // The deep part and its batch norm are off by default.
+            SetOption(options, "DeepHiddenDimensions", new[] { 8 });
+            SetOption(options, "UseDeepBatchNorm", true);
+        }
+    }
+
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
+        if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // Step schedules whose first switch is hundreds of thousands of batches out: bring the switch inside the
         // probe's training steps so the scheduled rate is the one a step actually uses.
         if (options is AiDotNet.VisionLanguage.Grounding.GroundingDINOOptions grounding && option == "TextThreshold")

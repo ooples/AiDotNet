@@ -65,6 +65,7 @@ public class GANDALFOptions<T> : TabularNetworkOptions
     /// Gets or sets the number of rows that are normalized together during training (ghost batch norm).
     /// </summary>
     /// <value>Defaults to null, the whole batch. It has no effect without <see cref="UseInputBatchNorm"/>.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which can't be split; GhostBatchNorm_NormalizesUnevenChunksAsTorchChunk and the ghost batch norm case of the reference values cover it.")]
     public int? VirtualBatchSize { get; set; }
 
     /// <summary>Gets or sets the length of the vector each categorical column becomes.</summary>

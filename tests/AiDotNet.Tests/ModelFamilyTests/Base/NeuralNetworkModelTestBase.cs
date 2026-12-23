@@ -8180,7 +8180,7 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         string controlGroup;
         using (var shapeProbe = CreateNetwork())
         {
-            input = CreateRandomTensor(EffectiveInputShape, rng);
+            input = OptionSensitivityFixtureSetup.WithCategoryCodes(shapeProbe, CreateRandomTensor(EffectiveInputShape, rng));
             target = CreateLossCompatibleTarget(shapeProbe, ShapeCheckedOutputShape, rng);
             controlGroup = OptionSensitivityFixtureSetup.ResolveEffectiveControlGroup(shapeProbe, option, steps);
         }
