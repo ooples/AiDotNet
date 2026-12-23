@@ -1834,7 +1834,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed,
+            seed: GradientOptions.Seed ?? UsedSeed,
             sampler: GradientOptions.DataSampler,
             epoch: epoch);
         // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
@@ -1887,7 +1887,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed,
+            seed: GradientOptions.Seed ?? UsedSeed,
             sampler: sampler,
             epoch: epoch);
     }
