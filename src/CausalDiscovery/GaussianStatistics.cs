@@ -19,7 +19,7 @@ namespace AiDotNet.CausalDiscovery;
 /// the relation that is left after the third variable is accounted for.
 /// </para>
 /// </remarks>
-internal sealed partial class GaussianStatistics : IIndependenceTest
+internal sealed class GaussianStatistics : IIndependenceTest
 {
     /// <summary>Residual share of variance below which a variable counts as fully explained by the others.</summary>
     private const double RedundantShare = 1e-12;
@@ -29,6 +29,7 @@ internal sealed partial class GaussianStatistics : IIndependenceTest
 
     private readonly double[] _correlation;
     private readonly double[] _scale;
+    private readonly Lazy<PartialCorrelationTest> _partial;
     private double[] _work = new double[16];
 
     /// <summary>Computes the statistics of row-major <paramref name="values"/> [samples x variables].</summary>
@@ -40,6 +41,7 @@ internal sealed partial class GaussianStatistics : IIndependenceTest
         Samples = samples;
         Variables = variables;
         _scale = new double[variables];
+        _partial = new Lazy<PartialCorrelationTest>(() => new PartialCorrelationTest(values, samples, variables));
 
         // Columns with unit sum of squares; dividing by the largest deviation first keeps the squares finite.
         var unit = new double[values.Length];
@@ -101,7 +103,7 @@ internal sealed partial class GaussianStatistics : IIndependenceTest
     /// <summary>
     /// Two-sided p-value of Fisher's z-test that <paramref name="i"/> and <paramref name="j"/> are independent given
     /// the first <paramref name="count"/> entries of <paramref name="given"/>. It is 1 when there are too few samples
-    /// to test, and 0 when the partial correlation is undefined: deterministic relations give no evidence of
+    /// to test, and 0 when the given variables determine one of the two: deterministic relations give no evidence of
     /// independence.
     /// </summary>
     public double FisherZPValue(int i, int j, int[] given, int count)
@@ -110,13 +112,31 @@ internal sealed partial class GaussianStatistics : IIndependenceTest
         if (degreesOfFreedom <= 0) return 1;
 
         double r = PartialCorrelation(i, j, given, count);
-        if (double.IsNaN(r)) return 0;
+        if (r == 0 && (Determines(given, count, i) || Determines(given, count, j))) return 0;
 
         const double largest = 1 - 2.220446049250313e-16;
         r = Math.Max(-largest, Math.Min(largest, r));
         double z = 0.5 * Math.Log((1 + r) / (1 - r));
         return StatisticalSpecialFunctions.NormalTwoSidedPValue(Math.Sqrt(degreesOfFreedom) * z);
     }
+
+    /// <summary>
+    /// The partial correlation of two columns given the first <paramref name="count"/> entries of <paramref name="given"/>; 0 when
+    /// one of the two is constant or determined by them.
+    /// </summary>
+    public double PartialCorrelation(int i, int j, int[] given, int count)
+        => _partial.Value.Test(i, j, new ArraySegment<int>(given, 0, count)).Statistic;
+
+    /// <summary>
+    /// The p-value of the t-test that the partial correlation of two columns is zero; 1 when one of them is constant or determined
+    /// by the given columns.
+    /// </summary>
+    public double PartialCorrelationPValue(int i, int j, int[] given) => _partial.Value.Test(i, j, given).PValue;
+
+    /// <summary>Whether the first <paramref name="count"/> entries of <paramref name="given"/> fix the values of a column that varies.</summary>
+    private bool Determines(int[] given, int count, int target)
+        => count > 0 && !IsConstant(target)
+            && LogResidualVariance(target, given.Take(count).ToArray()) - (2 * Math.Log(_scale[target])) <= Math.Log(RedundantShare);
 
     double IIndependenceTest.PValue(int i, int j, int[] given, int count) => FisherZPValue(i, j, given, count);
 

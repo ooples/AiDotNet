@@ -63,8 +63,18 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     /// <inheritdoc/>
     internal override LaggedCausalGraph<T>? LagsOfLastRun => LaggedGraph;
 
-    /// <summary>The recordings in a table with <paramref name="rows"/> rows.</summary>
-    private protected Recordings RecordingsOf(int rows) => new(rows, _seriesLengths, MaxLag);
+    /// <summary>The rows of each recording; null for one recording.</summary>
+    private protected int[]? RecordingLengths => _seriesLengths;
+
+    /// <summary>
+    /// The rows of a table, given row by row, that have at least <paramref name="history"/> earlier rows in their own recording.
+    /// </summary>
+    private protected int[] TimesOf(double[] values, int rows, int variables, int history)
+        => new LaggedSamples(values, rows, variables, history, _seriesLengths).Times.ToArray();
+
+    /// <summary>A table, given row by row, without the mean that each column has in each recording.</summary>
+    private protected double[] WithoutMeans(double[] values, int rows, int variables)
+        => new RecordingTransforms(rows, _seriesLengths).RemoveMeans(values, variables);
 
     /// <summary>An empty lagged graph over <paramref name="variableCount"/> variables and lags 0..MaxLag.</summary>
     private protected LaggedCausalGraph<T> NewLaggedGraph(int variableCount) => new(variableCount, MaxLag);

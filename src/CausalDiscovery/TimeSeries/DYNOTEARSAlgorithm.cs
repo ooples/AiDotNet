@@ -97,9 +97,8 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             throw new ArgumentException($"{Name} needs at least {MaxLag + 2} samples for lag {MaxLag}; got {n}.", nameof(data));
 
         var x = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
-        var recordings = RecordingsOf(n);
-        if (_centre) recordings.Centre(x, d);
-        var model = new NotearsDynamicModel(x, n, d, MaxLag, recordings)
+        if (_centre) x = WithoutMeans(x, n, d);
+        var model = new NotearsDynamicModel(x, n, d, MaxLag, RecordingLengths)
         {
             Lambda1 = _lambda1,
             LaggedLambda1 = _laggedLambda1,

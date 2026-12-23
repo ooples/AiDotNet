@@ -1,3 +1,5 @@
+using AiDotNet.CausalDiscovery.TimeSeries;
+
 namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 
 /// <summary>
@@ -15,8 +17,8 @@ internal sealed class NotearsDynamicModel : NotearsModel
     /// <param name="samples">The number of times.</param>
     /// <param name="variables">The number of variables.</param>
     /// <param name="lags">The number of past times that enter the sums.</param>
-    /// <param name="recordings">The recordings in the series; null for one.</param>
-    public NotearsDynamicModel(double[] x, int samples, int variables, int lags, Recordings? recordings = null)
+    /// <param name="seriesLengths">The rows of each recording in the series; null for one.</param>
+    public NotearsDynamicModel(double[] x, int samples, int variables, int lags, int[]? seriesLengths = null)
         : base(variables, 2 * variables * variables * (lags + 1))
     {
         _inputs = variables * (lags + 1);
@@ -28,7 +30,7 @@ internal sealed class NotearsDynamicModel : NotearsModel
 
         // Input lag * variables + i is variable i that many steps earlier.
         var row = new double[_inputs];
-        var times = (recordings ?? new Recordings(samples)).Times(lags);
+        var times = new LaggedSamples(x, samples, variables, lags, seriesLengths).Times.ToArray();
         foreach (int t in times)
         {
             for (int lag = 0; lag <= lags; lag++) Array.Copy(x, (t - lag) * variables, row, lag * variables, variables);

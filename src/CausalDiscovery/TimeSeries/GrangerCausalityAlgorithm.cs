@@ -91,13 +91,13 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
     {
         int d = data.Columns;
         var graph = NewLaggedGraph(d);
-        var times = RecordingsOf(data.Rows).Times(MaxLag);
+        var series = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var times = TimesOf(series, data.Rows, d, MaxLag);
         int predictors = (_conditionOnOthers ? d : 2) * MaxLag;
         int degreesOfFreedom = times.Length - predictors - 1;
         if (d < 2 || degreesOfFreedom < 1) return ReportLagged(graph);
 
         // Column lag * d + v is variable v, lag steps back.
-        var series = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
         int columns = d * (MaxLag + 1);
         var windows = new double[times.Length * columns];
         for (int t = 0; t < times.Length; t++)
@@ -148,10 +148,7 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
         {
             int column = full[k];
             var others = full.Where(other => other != column).ToArray();
-            double r = statistics.PartialCorrelation(column, target, others, others.Length);
-
-            // Undefined when the other lags determine this one or the target; then this lag alone shows nothing.
-            pValues[k] = double.IsNaN(r) ? 1 : GaussianStatistics.StudentPValue(r, statistics.Samples, others.Length);
+            pValues[k] = statistics.PartialCorrelationPValue(column, target, others);
         }
 
         int best = Array.IndexOf(pValues, pValues.Min());

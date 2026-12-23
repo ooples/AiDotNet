@@ -92,9 +92,7 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
         if (n < MaxLag + 2)
             throw new ArgumentException($"{Name} needs at least {MaxLag + 2} samples for lag {MaxLag}; got {n}.", nameof(data));
 
-        var x = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
-        var recordings = RecordingsOf(n);
-        recordings.Centre(x, d);
+        var x = WithoutMeans(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), n, d);
         for (int j = 0; j < d; j++)
         {
             double variance = 0;
@@ -102,7 +100,7 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
             for (int k = j; k < x.Length && variance > 0; k += d) x[k] /= Math.Sqrt(variance);
         }
 
-        var model = new NotearsNetworkModel(x, n, d, MaxLag, _hidden, RandomHelper.CreateSeededRandom(_seed), recordings)
+        var model = new NotearsNetworkModel(x, n, d, MaxLag, _hidden, RandomHelper.CreateSeededRandom(_seed), RecordingLengths)
         {
             Lambda1 = _lambda1,
             Lambda2 = _lambda2,

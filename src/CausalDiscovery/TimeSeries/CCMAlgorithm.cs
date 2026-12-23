@@ -118,13 +118,16 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     {
         int d = data.Columns;
         var graph = NewLaggedGraph(d);
-        var recordings = RecordingsOf(data.Rows);
+        int shortest = RecordingLengths is { Length: > 0 } lengths ? lengths.Min() : data.Rows;
+        var transforms = new RecordingTransforms(data.Rows, RecordingLengths);
+        if (shortest <= MaxLag && RecordingLengths is not null)
+            throw new ArgumentException($"Every entry of SeriesLengths must be larger than MaxLag ({MaxLag}), got {shortest}.", nameof(data));
         var series = Enumerable.Range(0, d).Select(v => CausalTensorHelpers.ToDoubles(data.GetColumn(v).AsTensor())).ToArray();
 
         var skills = new double[d, d];
         var tests = new List<(int Cause, int Effect, double P)>();
         var results = new List<(int Cause, double Skill, double Gain, double P)>[d];
-        Parallel.For(0, d, effect => results[effect] = TestCausesOf(effect, series, recordings));
+        Parallel.For(0, d, effect => results[effect] = TestCausesOf(effect, series, transforms, shortest));
         for (int effect = 0; effect < d; effect++)
         {
             foreach (var (cause, skill, gain, p) in results[effect])
@@ -151,14 +154,16 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     }
 
     /// <summary>The skill, the gain in skill and the p-value of every possible cause of a variable.</summary>
-    private List<(int Cause, double Skill, double Gain, double P)> TestCausesOf(int effect, double[][] series, Recordings recordings)
+    private List<(int Cause, double Skill, double Gain, double P)> TestCausesOf(
+        int effect, double[][] series, RecordingTransforms transforms, int shortest)
     {
         var results = new List<(int Cause, double Skill, double Gain, double P)>();
         double[] own = series[effect];
         if (own.All(value => value == own[0])) return results;
 
-        int dimension = _dimension ?? BestDimension(own, recordings);
-        var times = recordings.Times(dimension - 1);
+        int dimension = _dimension ?? BestDimension(own, shortest);
+        if (shortest < dimension) return results;
+        var times = TimesOf(own, own.Length, 1, dimension - 1);
         int n = times.Length;
         if (n < dimension + 3) return results;
 
@@ -170,7 +175,9 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
         var random = RandomHelper.CreateSeededRandom(unchecked((_seed * 397) + effect));
         var few = new (int[] Index, double[] Weight)[_samples];
         for (int s = 0; s < _samples; s++) few[s] = Neighbours(distances, n, Choose(random, n, dimension + 2), dimension + 1);
-        var shifts = Enumerable.Range(0, _samples).Select(_ => random.NextDouble()).ToArray();
+
+        // Beyond the values that one state holds, as far as the shortest recording allows it.
+        int smallestShift = Math.Max(1, Math.Min(dimension, shortest / 2));
 
         for (int cause = 0; cause < series.Length; cause++)
         {
@@ -193,9 +200,9 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
                 if (other >= skill) asGood++;
             }
 
-            foreach (double shift in shifts)
+            for (int s = 0; s < _samples; s++)
             {
-                var moved = recordings.Shifted(x, shift);
+                var moved = transforms.ShiftInTime(x, smallestShift, random);
                 if (Skill(full, Array.ConvertAll(times, t => moved[t])) >= skill) asReal++;
             }
 
@@ -206,14 +213,14 @@ public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
     }
 
     /// <summary>The number of past values, up to MaxLag + 1, with which a series predicts its own next value best.</summary>
-    private int BestDimension(double[] own, Recordings recordings)
+    private int BestDimension(double[] own, int shortest)
     {
         int best = 1;
         double highest = double.NegativeInfinity;
-        for (int dimension = 1; dimension <= MaxLag + 1; dimension++)
+        for (int dimension = 1; dimension <= MaxLag + 1 && dimension < shortest; dimension++)
         {
             // Every time but the last one of its recording: a time with one more earlier value, moved one step back.
-            var times = Array.ConvertAll(recordings.Times(dimension), t => t - 1);
+            var times = Array.ConvertAll(TimesOf(own, own.Length, 1, dimension), t => t - 1);
             if (times.Length < dimension + 3) break;
             var neighbours = Neighbours(Distances(own, times, dimension), times.Length, Enumerable.Range(0, times.Length).ToArray(), dimension + 1);
             double skill = Skill(neighbours, Array.ConvertAll(times, t => own[t + 1]));

@@ -1,3 +1,4 @@
+using AiDotNet.CausalDiscovery.TimeSeries;
 using AiDotNet.Enums;
 
 namespace AiDotNet.CausalDiscovery.Functional;
@@ -743,39 +744,35 @@ internal static class LingamSolver
     /// Whether to centre the series. <c>lingam</c> does not, although its autoregression has no intercept, which changes
     /// the causal order when a mean is far from zero.
     /// </param>
-    /// <param name="recordings">The recordings in the series; null for one.</param>
+    /// <param name="seriesLengths">The rows of each recording in the series; null for one.</param>
     /// <returns>
     /// The number of lags L, and row-major [d x d (L + 1)] effects on every variable of the variables at lag 0, 1, ..., L,
     /// in the units of the data and between standardized variables.
     /// </returns>
     public static (int Lag, double[] Raw, double[] Standardized) VarEffects(double[] data, int n, int d, int maxLag,
         LagSelectionCriterion criterion = LagSelectionCriterion.Bic, bool prune = true, bool centre = true,
-        Recordings? recordings = null)
+        int[]? seriesLengths = null)
     {
-        recordings ??= new Recordings(n);
-        if (recordings.Times(maxLag).Length <= d * (maxLag + 1))
+        int[] Times(int lags) => new LaggedSamples(data, n, d, lags, seriesLengths).Times.ToArray();
+        int usable = Times(maxLag).Length;
+        if (usable <= d * (maxLag + 1))
         {
             throw new ArgumentException(
-                $"VAR-LiNGAM with {d} variables and MaxLag {maxLag} needs more than {d * (maxLag + 1)} samples with {maxLag} earlier ones, got {recordings.Times(maxLag).Length}.",
+                $"VAR-LiNGAM with {d} variables and MaxLag {maxLag} needs more than {d * (maxLag + 1)} samples with {maxLag} earlier ones, got {usable}.",
                 nameof(data));
         }
 
-        var series = data;
-        if (centre)
-        {
-            series = (double[])data.Clone();
-            recordings.Centre(series, d);
-        }
+        var series = centre ? new RecordingTransforms(n, seriesLengths).RemoveMeans(data, d) : data;
 
         int lag = criterion == LagSelectionCriterion.None ? maxLag : 1;
-        var fit = Autoregression(series, recordings.Times(lag), d, lag, criterion);
+        var fit = Autoregression(series, Times(lag), d, lag, criterion);
         for (int candidate = lag + 1; candidate <= maxLag; candidate++)
         {
-            var other = Autoregression(series, recordings.Times(candidate), d, candidate, criterion);
+            var other = Autoregression(series, Times(candidate), d, candidate, criterion);
             if (other.Score < fit.Score) (lag, fit) = (candidate, other);
         }
 
-        var times = recordings.Times(lag);
+        var times = Times(lag);
         int rows = times.Length, width = d * (lag + 1);
         var order = DirectOrder(fit.Residuals, rows, d);
         if (!prune) return Unpruned(series, d, lag, rows, order, fit.Coefficients, fit.Residuals);

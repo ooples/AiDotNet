@@ -99,9 +99,8 @@ public class DynotearsReferenceTests
         var run = Reference(index);
         int n = run.Data.Length, d = run.Data[0].Length, half = d * d * (run.Lags + 1);
         var x = run.Data.SelectMany(row => row).ToArray();
-        var recordings = new Recordings(n, run.Lengths, run.Lags);
-        if (run.Centre) recordings.Centre(x, d);
-        var model = new NotearsDynamicModel(x, n, d, run.Lags, recordings)
+        if (run.Centre) x = new RecordingTransforms(n, run.Lengths).RemoveMeans(x, d);
+        var model = new NotearsDynamicModel(x, n, d, run.Lags, run.Lengths)
         {
             Lambda1 = run.Lambda1,
             LaggedLambda1 = run.LaggedLambda1,

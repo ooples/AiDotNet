@@ -124,7 +124,7 @@ public class VARLiNGAMAlgorithm<T> : FunctionalBase<T>
         int d = data.Columns;
         double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
         var (lags, raw, standardized) = LingamSolver.VarEffects(values, data.Rows, d, _maxLag,
-            _criterion, _prune, _centre, new Recordings(data.Rows, _seriesLengths, _maxLag));
+            _criterion, _prune, _centre, _seriesLengths);
 
         var lagged = new LaggedCausalGraph<T>(d, lags);
         int width = d * (lags + 1);

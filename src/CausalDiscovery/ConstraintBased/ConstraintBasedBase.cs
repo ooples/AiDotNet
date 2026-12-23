@@ -111,10 +111,7 @@ public abstract class ConstraintBasedBase<T> : CausalDiscoveryBase<T>
     /// determines either of them exactly.
     /// </summary>
     protected double ComputePartialCorr(Matrix<T> data, int i, int j, List<int> condSet)
-    {
-        double r = StatisticsOf(data).PartialCorrelation(i, j, condSet.ToArray(), condSet.Count);
-        return double.IsNaN(r) ? 0 : r;
-    }
+        => StatisticsOf(data).PartialCorrelation(i, j, condSet.ToArray(), condSet.Count);
 
     /// <summary>
     /// The adjacency search of the PC and FCI algorithms in its order-independent ("stable") form (Colombo and

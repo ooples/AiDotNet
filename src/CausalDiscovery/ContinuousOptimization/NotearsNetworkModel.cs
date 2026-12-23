@@ -1,3 +1,5 @@
+using AiDotNet.CausalDiscovery.TimeSeries;
+
 namespace AiDotNet.CausalDiscovery.ContinuousOptimization;
 
 /// <summary>
@@ -34,15 +36,15 @@ internal sealed class NotearsNetworkModel : NotearsModel
     /// <param name="lags">The number of earlier samples the networks read.</param>
     /// <param name="hidden">The number of hidden units of each network.</param>
     /// <param name="random">Draws the start values.</param>
-    /// <param name="recordings">The recordings in the data; null for one.</param>
+    /// <param name="seriesLengths">The rows of each recording in the data; null for one.</param>
     public NotearsNetworkModel(double[] x, int samples, int variables, int lags, int hidden, Random random,
-        Recordings? recordings = null)
+        int[]? seriesLengths = null)
         : base(variables, variables * ((2 * hidden * ((variables * (lags + 1)) + 1)) + hidden + 1))
     {
         _lags = lags;
         _hidden = hidden;
         _inputs = variables * (lags + 1);
-        var times = (recordings ?? new Recordings(samples)).Times(lags);
+        var times = new LaggedSamples(x, samples, variables, lags, seriesLengths).Times.ToArray();
         _rows = times.Length;
         _weights = variables * hidden * _inputs;
         _positiveBias = _weights;
