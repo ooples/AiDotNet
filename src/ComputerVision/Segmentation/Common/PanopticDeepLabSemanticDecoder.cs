@@ -44,6 +44,29 @@ internal sealed class SemanticDecoderShape
     internal int HeadDim { get; }
     internal int Classes { get; }
     internal double DropRate { get; }
+
+    /// <summary>
+    /// The decoder and head parameters (BN: scale and shift per channel): the ASPP on <paramref name="asppInput"/>
+    /// channels (1x1, one 3x3 per rate, image pooling, projection), each low-level fusion (projection of
+    /// <paramref name="lowLevelInputs"/>, then a 5x5 depthwise-separable convolution), the separable head and the
+    /// biased classifier.
+    /// </summary>
+    internal long ParameterCount(int asppInput, IReadOnlyList<int> lowLevelInputs)
+    {
+        long a = AsppDim, input = asppInput;
+        long total = (input * a + 2 * a) * 2 + AtrousRates.Count * (input * a * 9 + 2 * a) + (2 + AtrousRates.Count) * a * a + 2 * a;
+        long running = a;
+        for (int i = 0; i < LowLevelProjections.Count; i++)
+        {
+            long p = LowLevelProjections[i];
+            total += lowLevelInputs[i] * p + 2 * p + Separable(running + p, DecoderDim);
+            running = DecoderDim;
+        }
+
+        return total + Separable(running, HeadDim) + (long)HeadDim * Classes + Classes;
+    }
+
+    private static long Separable(long input, long output) => input * 25 + 2 * input + input * output + 2 * output;
 }
 
 /// <summary>
