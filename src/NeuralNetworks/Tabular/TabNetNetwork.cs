@@ -231,8 +231,8 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>
     {
         var total = Engine.ReduceSum(Explain(rows).Importance, new[] { 0 }, keepDims: false).ToVector().Select(NumOps.ToDouble).ToArray();
         double sum = total.Sum();
-        return total.Select((value, column) => (value, column))
-            .ToDictionary(entry => $"feature_{entry.column}", entry => NumOps.FromDouble(sum > 0 ? entry.value / sum : 0.0));
+        var shares = ConversionsHelper.FromDoubles<T>(total.Select(value => sum > 0 ? value / sum : 0.0).ToArray());
+        return Enumerable.Range(0, shares.Length).ToDictionary(column => $"feature_{column}", column => shares[column]);
     }
 
     /// <summary>

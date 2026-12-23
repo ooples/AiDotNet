@@ -102,7 +102,7 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         if (categorical > 0) _categoryEmbeddings = Allocate(_layout.CategoryCount);
         if (categorical > 0 && useCategoricalBias) _categoricalBias = Allocate(categorical);
         Initialize();
-        foreach (var parameter in Parameters())
+        foreach (var parameter in Embeddings())
             RegisterTrainableParameter(parameter, PersistentTensorRole.Weights);
     }
 
@@ -125,14 +125,14 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
 
     private Tensor<T> Allocate(int rows) => new(new[] { rows, _embeddingDimension });
 
-    private IEnumerable<Tensor<T>> Parameters()
+    private IEnumerable<Tensor<T>> Embeddings()
         => new[] { _classToken, _numericalWeights, _numericalBias, _categoryEmbeddings, _categoricalBias }.OfType<Tensor<T>>();
 
     private void Initialize()
     {
         var random = RandomSeed.HasValue ? RandomHelper.CreateSeededRandom(RandomSeed.Value) : RandomHelper.CreateSecureRandom();
         double bound = _initializationScale / Math.Sqrt(_embeddingDimension);
-        foreach (var parameter in Parameters())
+        foreach (var parameter in Embeddings())
         {
             if (_normalInitialization) Engine.TensorNormalInPlace(parameter, 0.0, _initializationScale, random.Next());
             else Engine.TensorUniformInPlace(parameter, -bound, bound, random.Next());
