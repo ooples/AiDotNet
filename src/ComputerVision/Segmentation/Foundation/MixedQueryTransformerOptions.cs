@@ -11,6 +11,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <b>For Beginners:</b> MixedQueryTransformer dynamically melds instance and stuff queries via
 /// cross-attention to scale across diverse datasets. Options inherit from NeuralNetworkOptions.
 /// </para>
+/// <para>
+/// MQ-Former has no official code or configuration release, so the defaults the paper does not state (the transformer
+/// <c>DropRate</c> and the full-model gradient clip <c>MaxGradNorm</c>) are Mask DINO's, the recipe it builds on.
+/// </para>
 /// </remarks>
 public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
 {
@@ -19,7 +23,10 @@ public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
     {
         NumClasses = 133;   // COCO panoptic
         NumQueries = 300;   // conditional queries (Wang et al. 2024, Sec. 4.1)
-        DropRate = 0.0;   // Mask DINO's R50 configuration, which MQ-Former builds on (MODEL.MaskDINO.DROPOUT)
+        // MQ-Former (Wang et al. 2024, arXiv:2404.04469) has no official code or config release, and the paper states
+        // neither a transformer dropout nor a gradient clip; both are Mask DINO's, the detectron2 recipe it builds on.
+        DropRate = 0.0;   // Mask DINO: maskdino_R50_bs16_50ep_3s.yaml MODEL.MaskDINO.DROPOUT
+        MaxGradNorm = 0.01;   // Mask DINO: Base-COCO-InstanceSegmentation.yaml:32 SOLVER.CLIP_GRADIENTS.CLIP_VALUE (full_model)
         ModelSize = MixedQueryTransformerModelSize.SwinBase;   // the paper's default image encoder
     }
 
