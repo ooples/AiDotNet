@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -30,6 +30,13 @@ namespace AiDotNet.Generators;
 [Generator]
 public partial class TestScaffoldGenerator : IIncrementalGenerator
 {
+    /// <summary>ODISESegmentation's test-width network (every stage and tap of the paper's network at width 32).</summary>
+    internal const string ODISETinyOptions = "ImageSize = 64, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1, 1, 1 }, " +
+        "UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1, 1, 1 }, UNetAttentionHeads = 4, ContextDimension = 32, " +
+        "ClipImageSize = 28, ClipPatchSize = 14, ClipHiddenDimension = 32, ClipLayers = 1, ClipHeads = 4, ClipIntermediateDimension = 64, " +
+        "ClipEmbeddingDimension = 32, ProjectionDimension = 128, HiddenDimension = 32, NumQueries = 4, DecoderLayers = 2, " +
+        "DecoderFeedForwardDimension = 64, PixelDecoderLayers = 1, PixelDecoderFeedForwardDimension = 64";
+
     // Interface detection prefixes
     private const string IFullModelName = "AiDotNet.Interfaces.IFullModel";
     private const string INeuralNetworkModelName = "AiDotNet.Interfaces.INeuralNetworkModel";
@@ -1851,6 +1858,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // convergence tests to smoke level for every Fp32 member (see the Fp32-gated block that
         // emits TrainingIterations=2 / MemorizationTaskIterations=2), so these must NOT also be
         // listed in HeavyTrainingTimeoutClassNames — that would double-emit the override properties.
+        // OneFormer is NOT floated: its fixture is the CI-scale Swin (widths 8-64, one block a stage), not the
+        // paper's Swin-L that once overran the gate, and at <float> its finite-difference gradient check is
+        // rounding noise (loss deltas ~5e-6 on 1.39; the central difference drifted from -1.7e-2 to -1.8e-3
+        // across the step ladder) while Mask2Former, the same network with a tiny Swin at <double>, passes it.
         "PANNs", "PANNsModel", "PSRT",
         // IART: PSRT-recurrent's SwinIRFM passes with an implicit warp; floated for the same reason as PSRT.
         "IART",
@@ -4862,6 +4873,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// this helper for both the architecture's <c>inputHeight</c>/<c>inputWidth</c> args
     /// and the test class's <c>InputShape</c> override so they always agree.
     /// </summary>
+    /// <summary>A tiny Swin for the Mask2Former-family fixtures (#3064).</summary>
+    private static string TinySwin(int size)
+        => "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.Swin(8, new[] { 1, 1, 2, 1 }, new[] { 1, 2, 2, 4 }, 2, "
+            + size + ", " + size + ", 0.0)";
+
+    /// <summary>The shared Mask2Former network at test widths (width 16, 2 encoder and 3 decoder layers, 5 queries).</summary>
+    private static string TinyMask2FormerNetwork(int classes, int size, string? backbone = null)
+        => "new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { Backbone = " + (backbone ?? TinySwin(size))
+            + ", Dim = 16, EncoderLayers = 2, EncoderFeedForward = 24, FeedForward = 32, DecoderLayers = 3, Queries = 5, Classes = "
+            + classes + " }";
+
     private static int GetVisionSpatialSize(string rawClassName)
     {
         // Strip the generic arity suffix before matching, exactly as
@@ -6824,7 +6846,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "lossFunction: new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>(), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions { " +
                     "NumClasses = 1, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, " +
-                    "DecoderDimension = 16, UseGroupNormalization = true })";
+                    "DecoderDimension = 16, UseGroupNormalization = true, " +
+                    // Since #3064 the propagation model is DEVA's (ResNet-50 key encoder, 62M); the internal override
+                    // keeps both networks at test widths (R18 key encoder, value 16).
+                    "ArchitectureOverride = new AiDotNet.ComputerVision.Segmentation.Video.DEVAConfiguration { Image = " +
+                    TinyMask2FormerNetwork(1, 32) + ", Propagation = new AiDotNet.ComputerVision.Segmentation.Video.DEVAPropagationConfiguration { " +
+                    "KeyEncoder = AiDotNet.Enums.ResNetVariant.ResNet18, KeyDim = 8, ValueDim = 16, HiddenDim = 8, DecoderDim = 16, UpDim = 8, " +
+                    "GroupNormalization = true } } })";
             }
             else if (model.ClassName == "DepthAnythingV2" && model.TypeParameterCount == 1)
             {
@@ -8322,12 +8350,48 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // fixture feeds. Only the declarations were sized for 32, so aligning them changes what
                 // the layers claim, not what they compute. The 4-class / 8-query reduction that keeps
                 // this off the OOM path is untouched.
+                //
+                // Since the port onto the shared Mask2Former network (#3064) the fixture builds the same
+                // backbone -> MSDeformAttn pixel decoder -> masked-attention decoder on a 32 px image: the
+                // paper-size default built a 47M-parameter Swin-T network and took the run past 16 GB. The
+                // internal ArchitectureScale builds the SELECTED size's paper configuration 16x narrower and 3x
+                // shallower (Swin heads kept, so two channels per head; ResNet keeps its 3-4-6-3 / 3-4-23-3
+                // blocks at a sixteenth of torchvision's widths), so every ModelSize still builds its own network.
+                // Drop path is off (DropRate 0), as the fixture's earlier tiny Swin had it.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Foundation.Mask2FormerOptions { " +
-                    "NumClasses = 4, NumQueries = 8 })";
+                    "NumClasses = 4, NumQueries = 5, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
+            }
+            else if (model.ClassName == "OMGSeg" && model.TypeParameterCount == 1)
+            {
+                // OMG-Seg's default is the paper's ConvNeXt-L CLIP network (221M). Exercise the same ConvNeXt ->
+                // MSDeformAttn pixel decoder -> masked-attention decoder -> CLIP-space classifier at test widths
+                // through the internal ArchitectureScale (#3064): the selected size's paper configuration, 16x
+                // narrower (text space included) and 3x shallower, so ConvNeXt-B and ConvNeXt-L stay distinct.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.OMGSegOptions { " +
+                    "NumClasses = 4, NumQueries = 5, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
+            }
+            else if (model.ClassName == "XDecoder" && model.TypeParameterCount == 1)
+            {
+                // X-Decoder's default is the 512-wide FocalNet-T network. Exercise the same backbone ->
+                // transformer-encoder pixel decoder -> masked-attention decoder -> text-space classifier at test
+                // widths through the internal ArchitectureScale (#3064): the selected size's paper configuration,
+                // 16x narrower and 3x shallower, so Tiny, Base and Large stay distinct. Drop path is off.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions { " +
+                    "NumClasses = 4, NumQueries = 6, DropRate = 0.0, ArchitectureScale = new AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale(16, 3) })";
             }
             else if (model.ClassName == "KMaXDeepLab" && model.TypeParameterCount == 1)
             {
@@ -10272,19 +10336,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "ODISESegmentation" && model.TypeParameterCount == 1)
             {
-                // ODISE retains its paper-scale diffusion feature hierarchy
-                // [320,640,1280,1280], two blocks per stage, and 256-wide decoder by
-                // default. The generated model stalled for over a minute in one FP32
-                // invariant. Exercise all four stages and the panoptic decoder using the
-                // new public architecture controls at CI scale.
+                // ODISE's paper model is Stable Diffusion v1.3 (VAE and U-Net), CLIP ViT-L/14-336 and Mask2Former's
+                // 256-wide decoders. Keep every stage and tap of that network at width 32 (CLIP 32 wide, one layer;
+                // 4 queries, 2 decoder layers) on a 64x64 backbone input.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
                     "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
                     "options: " +
                     "new AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions { " +
-                    "NumClasses = 4, DropRate = 0.0, ChannelDimensions = new[] { 8, 16, 24, 32 }, " +
-                    "StageDepths = new[] { 1, 1, 1, 1 }, DecoderDimension = 16 })";
+                    "NumClasses = 4, DropRate = 0.0, " + ODISETinyOptions + " })";
             }
             else if (model.ClassName == "NaturalSpeech2" && model.TypeParameterCount == 1)
             {
@@ -16180,7 +16241,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         else if (model.ClassName == "SegGPT")
         {
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
-            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32, 32 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 3, 32, 32 };");
         }
         else if (model.ClassName == "ViTCoMer")
         {

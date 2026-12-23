@@ -42,6 +42,11 @@ internal sealed record FocalNetConfiguration
     /// (<c>Mlp.drop</c>). Zero adds no dropout layer.</summary>
     public double DropRate { get; init; }
 
+    /// <summary>The stochastic-depth rate (<c>drop_path_rate</c>; 0.3 in X-Decoder's and SEEM's configs, 0 here by default):
+    /// block <c>i</c> of <c>N</c> drops each sample's modulation and MLP branches with probability
+    /// <c>rate · i / (N − 1)</c> (<c>torch.linspace(0, drop_path_rate, sum(depths))</c>), in training only.</summary>
+    public double DropPathRate { get; init; }
+
     /// <summary>The channels of stage <paramref name="stage"/>.</summary>
     public int StageChannels(int stage) => StageWidths?[stage] ?? EmbedDim << stage;
 
@@ -94,13 +99,16 @@ internal sealed record FocalNetConfiguration
 /// <c>x = LN1(x + γ1·M(x))</c> then <c>x = LN2(x + γ2·MLP(x))</c> with <c>focal_dw.py</c>'s depthwise residual convolutions
 /// before each (SEEM), or <c>x = x + γ1·LN1(M(x))</c> then <c>x = x + γ2·LN2(MLP(x))</c> (<c>focal.py</c>,
 /// BiomedParse). Dropout (<c>drop_rate</c>) follows <see cref="FocalNetConfiguration.DropRate"/>; stochastic depth
-/// (<c>drop_path_rate</c> 0.3) is a training regularizer not applied here.</para>
+/// (<c>drop_path_rate</c>, a linear schedule over the blocks) follows <see cref="FocalNetConfiguration.DropPathRate"/>, in
+/// training only, with masks drawn from the seeded generator the backbone was built with.</para>
 /// </remarks>
 internal sealed class FocalNetBackbone<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly DropoutLayer<T>? _dropout;
+    private readonly Random _random;
+    private readonly Dictionary<Block, double> _dropPath = new();
 
     /// <summary>A focal modulation block.</summary>
     internal sealed record Block(ConvolutionalLayer<T>? Dw1, LayerNormalizationLayer<T> Norm1, DenseLayer<T> F, List<ConvolutionalLayer<T>> FocalLayers,
@@ -121,6 +129,9 @@ internal sealed class FocalNetBackbone<T>
         if (c.EmbedDim < 1 || c.FocalLevel < 1) throw new ArgumentException("FocalNet needs a positive width and at least one focal level.", nameof(configuration));
         if (double.IsNaN(c.DropRate) || c.DropRate < 0 || c.DropRate >= 1)
             throw new ArgumentException("FocalNet's dropout rate is a fraction in [0, 1).", nameof(configuration));
+        if (double.IsNaN(c.DropPathRate) || c.DropPathRate < 0 || c.DropPathRate >= 1)
+            throw new ArgumentException("FocalNet's stochastic-depth rate is a fraction in [0, 1).", nameof(configuration));
+        _random = random ?? throw new ArgumentNullException(nameof(random));
         TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T> => (TLayer)add(layer);
         ConvolutionalLayer<T> Conv(int inputs, int outputs, int kernel, int stride, int padding, bool bias, int groups = 1)
             => Add(ConvolutionalLayer<T>.WithInputDepth(inputs, outputs, kernel, stride, padding: padding, groups: groups,
@@ -145,6 +156,7 @@ internal sealed class FocalNetBackbone<T>
         _dropout = c.DropRate > 0 ? Add(new DropoutLayer<T>(c.DropRate)) : null;
         // focal.py pads the 7×7 stem by 2, focal_dw.py by 3; on sides that are multiples of 32 both give H/4.
         Stem = new PatchEmbedding(Conv(c.InputChannels, e, 7, 4, c.DepthwiseResidual ? 3 : 2, bias: true), Norm(e));
+        int totalBlocks = c.Depths.Sum(), blockIndex = 0;
         for (int s = 0; s < 4; s++)
         {
             int d = c.StageChannels(s), hidden = (int)(d * c.MlpRatio);
@@ -160,7 +172,11 @@ internal sealed class FocalNetBackbone<T>
                 var proj = Linear(d, d);
                 var dw2 = c.DepthwiseResidual ? Conv(d, d, 3, 1, 1, bias: true, groups: d) : null;
                 var norm2 = Norm(d);
-                blocks.Add(new Block(dw1, norm1, f, focal, h, proj, dw2, norm2, Linear(d, hidden), Linear(hidden, d), Scale(d), Scale(d)));
+                var block = new Block(dw1, norm1, f, focal, h, proj, dw2, norm2, Linear(d, hidden), Linear(hidden, d), Scale(d), Scale(d));
+                blocks.Add(block);
+                // torch.linspace(0, drop_path_rate, sum(depths)).
+                _dropPath[block] = totalBlocks > 1 ? c.DropPathRate * blockIndex / (totalBlocks - 1) : 0.0;
+                blockIndex++;
             }
             Stages.Add(blocks);
             OutputNorms.Add(Norm(d));
@@ -257,18 +273,30 @@ internal sealed class FocalNetBackbone<T>
 
     private Tensor<T> RunBlock(Block block, Tensor<T> x)
     {
+        // Stochastic depth on both residual branches (drop_path(gamma · branch)), in training only.
+        double rate = _dropPath.TryGetValue(block, out var r) ? r : 0.0;
+        bool training = block.Norm1.InTrainingMode;
         if (block.Dw1 is not null) x = _engine.TensorAdd(x, block.Dw1.Forward(x));
         var shortcut = x;
         var modulated = Modulate(block, x);
         if (block.Dw2 is not null)
         {
-            x = ChannelNorm(block.Norm1, _engine.TensorAdd(shortcut, Scaled(block.Gamma1, modulated)));
+            x = ChannelNorm(block.Norm1, _engine.TensorAdd(shortcut, DropPath(Scaled(block.Gamma1, modulated), rate, training)));
             x = _engine.TensorAdd(x, block.Dw2.Forward(x));
-            x = _engine.TensorAdd(x, Scaled(block.Gamma2, Mlp(block, x)));
+            x = _engine.TensorAdd(x, DropPath(Scaled(block.Gamma2, Mlp(block, x)), rate, training));
             return ChannelNorm(block.Norm2, x);
         }
-        x = _engine.TensorAdd(shortcut, Scaled(block.Gamma1, ChannelNorm(block.Norm1, modulated)));
-        return _engine.TensorAdd(x, Scaled(block.Gamma2, ChannelNorm(block.Norm2, Mlp(block, x))));
+        x = _engine.TensorAdd(shortcut, DropPath(Scaled(block.Gamma1, ChannelNorm(block.Norm1, modulated)), rate, training));
+        return _engine.TensorAdd(x, DropPath(Scaled(block.Gamma2, ChannelNorm(block.Norm2, Mlp(block, x))), rate, training));
+    }
+
+    /// <summary>timm's <c>DropPath</c>: each sample's branch kept with probability <c>1 − rate</c> and scaled by
+    /// <c>1 / (1 − rate)</c>, drawn from the model's seeded generator; the identity outside training.</summary>
+    private Tensor<T> DropPath(Tensor<T> x, double rate, bool training)
+    {
+        if (!training || rate <= 0) return x;
+        var mask = AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(new[] { x.Shape[0], 1, 1, 1 }, _random, rate);
+        return _engine.TensorMultiply(x, _engine.TensorBroadcastTo(mask, x.Shape.ToArray()));
     }
 
     private Tensor<T> Modulate(Block block, Tensor<T> x)
