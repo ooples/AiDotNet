@@ -2909,6 +2909,34 @@ internal static class OptionSensitivityFixtureSetup
     }
 
 
+    /// <summary>
+    /// Empties the fields that hold the model's optimizer and loss, so a copy rebuilt from it leaves both to its own
+    /// constructor. A field whose type a constructor requires stays, because the copy could not be built without it.
+    /// </summary>
+    /// <returns>Whether any field was emptied.</returns>
+    internal static bool UseConstructorDefaults(object model)
+    {
+        var parameters = model.GetType().GetConstructors().SelectMany(constructor => constructor.GetParameters()).ToArray();
+        bool emptied = false;
+        for (var type = model.GetType(); type is not null; type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
+            {
+                if (!field.FieldType.IsInterface
+                    || !(field.FieldType.Name.StartsWith("IGradientBasedOptimizer", StringComparison.Ordinal)
+                        || field.FieldType.Name.StartsWith("ILossFunction", StringComparison.Ordinal))) continue;
+                var accepting = parameters.Where(parameter => parameter.ParameterType == field.FieldType).ToArray();
+                if (accepting.Length == 0 || accepting.Any(parameter => !parameter.IsOptional)) continue;
+                if (field.GetValue(model) is null) continue;
+                field.SetValue(model, null);
+                emptied = true;
+            }
+        }
+
+        return emptied;
+    }
+
     internal static void UseConfiguredOptimizer<T>(INeuralNetworkModel<T> network, string option)
     {
         if (network is not AiDotNet.TextToSpeech.TtsModelBase<T>
