@@ -61,14 +61,14 @@ public sealed class SentencePieceModel
     public SentencePieceModel(byte[] model)
     {
         Guard.NotNull(model);
-        Data = model;
+        Data = (byte[])model.Clone();
         var pieces = new List<(string Piece, float Score, int Type)>();
         byte[]? charsmap = null;
         bool addDummyPrefix = true, removeExtraWhitespaces = true, escapeWhitespaces = true;
         int modelType = 1;
         bool byteFallback = false;
         int unkId = 0;
-        var reader = new ProtoReader(model, 0, model.Length);
+        var reader = new ProtoReader(Data, 0, Data.Length);
         while (reader.Next(out int field, out int wire))
         {
             if (field == 1 && wire == 2)

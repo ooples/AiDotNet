@@ -31555,6 +31555,7 @@ AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collectio
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
 virtual AiDotNet.VisionLanguage.VisualChatModelBase<T>.ModelId.get -> string!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SetTrainingMode(bool isTraining) -> void

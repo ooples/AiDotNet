@@ -140,6 +140,18 @@ public class HuggingFaceLoaderTests : IDisposable
         Assert.Equal(loaded.VocabularySize, reloaded.VocabularySize);
     }
 
+    [Fact]
+    public void TokenizerOverrideReadsAnExplicitFileIndependentlyOfTheWeights()
+    {
+        CreateTokenizerJsonFile("bpe");
+        var file = Path.Combine(_tempDir, "explicit.json");
+        File.Move(Path.Combine(_tempDir, "tokenizer.json"), file);
+        var source = AiDotNet.ModelLoading.Pretrained.PretrainedSource.Safetensors(_tempDir).WithTokenizer(file);
+        var loaded = AiDotNet.ModelLoading.Pretrained.PretrainedFiles.OpenTokenizer(source);
+        var expected = HuggingFaceTokenizerLoader.LoadFromTokenizerJson(file);
+        Assert.Equal(expected.Tokenize("test"), loaded.Tokenize("test"));
+    }
+
     [Fact(Timeout = 60000)]
     public async Task LoadFromTokenizerJson_WithBpeModel_LoadsCorrectly()
     {

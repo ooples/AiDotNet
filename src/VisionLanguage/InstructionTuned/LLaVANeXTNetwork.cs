@@ -80,8 +80,9 @@ internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
         long most = 0, leastWaste = long.MaxValue;
         foreach (var candidate in _options.ImageGridPinpoints)
         {
-            int h = candidate[0], w = candidate[1], tiles = h / _options.ImageSize * (w / _options.ImageSize);
-            if ((tiles + 1L) * Clip.Patches > _options.MaxVisualTokens) continue;
+            int h = candidate[0], w = candidate[1];
+            var (rows, columns) = UnpaddedGrid(height, width, h / _options.PatchSize, w / _options.PatchSize);
+            if (Clip.Patches + (long)rows * (columns + 1L) > _options.MaxVisualTokens) continue;
             double scale = Math.Min((double)w / width, (double)h / height);
             long kept = Math.Min((long)(int)(width * scale) * (int)(height * scale), (long)width * height);
             long waste = (long)w * h - kept;
@@ -95,6 +96,18 @@ internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
         return best ?? throw new InvalidOperationException(
             $"No resolution in {nameof(LLaVANeXTOptions.ImageGridPinpoints)} fits an image of {height} x {width} within "
             + $"{_options.MaxVisualTokens} visual tokens.");
+    }
+
+    // Match unpad_image in both the token budget and packing. Each retained row gets one newline token.
+    private static (int Rows, int Columns) UnpaddedGrid(int height, int width, int gridHeight, int gridWidth)
+    {
+        if ((double)width / height > (double)gridWidth / gridHeight)
+        {
+            int cut = (gridHeight - (int)Math.Round(height * ((double)gridWidth / width), 7)) / 2;
+            return (gridHeight - 2 * cut, gridWidth);
+        }
+        int side = (gridWidth - (int)Math.Round(width * ((double)gridHeight / height), 7)) / 2;
+        return (gridHeight, gridWidth - 2 * side);
     }
 
     /// <summary>The normalized overview and tiles <c>[1 + tiles, 3, size, size]</c>.</summary>
@@ -156,18 +169,9 @@ internal sealed class LLaVANeXTNetwork<T> : ILayerAliasOwner<T>
         var tiles = _engine.Reshape(_engine.TensorNarrow(features, 0, 1, rows * columns), new[] { rows, columns, side, side, d });
         var picture = _engine.Reshape(_engine.TensorPermute(tiles, new[] { 0, 2, 1, 3, 4 }), new[] { gridHeight, gridWidth, d });
 
-        // unpad_image: Python's int(round(x, 7)) and an equal cut on both sides.
-        if ((double)width / height > (double)gridWidth / gridHeight)
-        {
-            int cut = (gridHeight - (int)Math.Round(height * ((double)gridWidth / width), 7)) / 2;
-            picture = _engine.TensorNarrow(picture, 0, cut, gridHeight - 2 * cut);
-        }
-        else
-        {
-            int cut = (gridWidth - (int)Math.Round(width * ((double)gridHeight / height), 7)) / 2;
-            picture = _engine.TensorNarrow(picture, 1, cut, gridWidth - 2 * cut);
-        }
-        int h = picture.Shape[0], w = picture.Shape[1];
+        var (h, w) = UnpaddedGrid(height, width, gridHeight, gridWidth);
+        if (h != gridHeight) picture = _engine.TensorNarrow(picture, 0, (gridHeight - h) / 2, h);
+        if (w != gridWidth) picture = _engine.TensorNarrow(picture, 1, (gridWidth - w) / 2, w);
         var end = _engine.Reshape(RowEnd.Forward(new Tensor<T>(new[] { Number(1) }, new[] { 1, 1 })), new[] { 1, 1, d });
         var ended = _engine.TensorConcatenate(new[] { picture, _engine.TensorBroadcastTo(end, new[] { h, 1, d }) }, 1);
         return _engine.TensorConcatenate(new[] { overview, _engine.Reshape(ended, new[] { h * (w + 1), d }) }, 0);

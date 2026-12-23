@@ -19,6 +19,7 @@ text_conditioner_t5_v10.bin, that model's float32 state dict as torch.save write
 """
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -191,7 +192,7 @@ def differs(a, b):
         return a != b
     if isinstance(a, list):
         return len(a) != len(b) or any(differs(x, y) for x, y in zip(a, b))
-    return abs(a - b) > 1e-10
+    return not (math.isfinite(a) and math.isfinite(b)) or abs(a - b) > 1e-10
 
 
 def main():
@@ -200,9 +201,10 @@ def main():
     args = parser.parse_args()
     result = compute()
     if args.write:
+        serialized = json.dumps(result, allow_nan=False)
         os.makedirs(os.path.dirname(FIXTURE), exist_ok=True)
         with open(FIXTURE, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(result, f)
+            f.write(serialized)
         import torch
         state = result["t5_v10"]["state"]
         torch.save({k: torch.tensor(v, dtype=torch.float32).reshape(result["t5_v10"]["shapes"][k]) for k, v in state.items()}, BIN_FIXTURE)

@@ -1364,7 +1364,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
 
             // An added token may lie outside the model's pieces and then has the id the file gives it.
-            var addedTokens = new List<(string Content, bool StripLeft, bool StripRight)>();
+            var addedTokens = new List<(string Content, bool StripLeft, bool StripRight, bool Normalized, bool SingleWord)>();
             foreach (var added in (root["added_tokens"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
             {
                 if (added["content"]?.Type != JTokenType.String || added["content"]?.Value<string>() is not { Length: > 0 } content)
@@ -1372,7 +1372,8 @@ namespace AiDotNet.Tokenization.HuggingFace
                 if (!vocabDict.ContainsKey(content) && added["id"]?.Type == JTokenType.Integer)
                     vocabDict[content] = added["id"]?.Value<int>() ?? 0;
                 if (vocabDict.ContainsKey(content))
-                    addedTokens.Add((content, ReadBool(added, "lstrip", false), ReadBool(added, "rstrip", false)));
+                    addedTokens.Add((content, ReadBool(added, "lstrip", false), ReadBool(added, "rstrip", false),
+                        ReadBool(added, "normalized", !ReadBool(added, "special", false)), ReadBool(added, "single_word", false)));
             }
 
             var vocabulary = new Vocabulary.Vocabulary(vocabDict, specialTokens.UnkToken);

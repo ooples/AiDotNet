@@ -53,6 +53,19 @@ public sealed class LLaVANeXTPaperTests : IDisposable
     private Tensor<double> Answers() => new(
         VisualChatReference.Get<JArray>(_reference.Fixture, "answers").SelectMany(row => row).Select(v => (double)v).ToArray(), new[] { 2, 4 });
 
+    [Fact]
+    public void VisualTokenLimitIncludesEveryRetainedRowEnd()
+    {
+        var options = Small();
+        options.ImageGridPinpoints = new[] { new[] { 28, 56 } };
+        options.MaxVisualTokens = 51; // 16 overview patches, 32 tile patches and four row ends require 52.
+        using var limited = Create(options);
+        Assert.Throws<InvalidOperationException>(() => limited.Network.Resolution(28, 56));
+        options.MaxVisualTokens = 52;
+        using var exact = Create(options);
+        Assert.Equal((28, 56), exact.Network.Resolution(28, 56));
+    }
+
     [Fact(Timeout = 600000)]
     public async Task TilesAndVisualTokens_MatchHuggingFace()
     {
@@ -93,6 +106,23 @@ public sealed class LLaVANeXTPaperTests : IDisposable
         VisualChatReference.Same(expected.GetParameters().ToArray(), new Tensor<double>(model.GetParameters().ToArray(), new[] { (int)model.ParameterCount }), "weights", 1e-9);
         model.Train(Batch(), Answers());
         Assert.Equal((double)VisualChatReference.Get<JValue>(_reference.Fixture, "loss_after"), model.GetLastLoss(), 9);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task TrainingUsesTheCurrentImagesWhenTheShapeIsUnchanged()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        model.Train(Batch(), Answers());
+        var swapped = new Tensor<double>(_reference.Image(1).ToArray().Concat(_reference.Image(0).ToArray()).ToArray(),
+            Batch().Shape.ToArray());
+        model.Train(swapped, Answers());
+
+        // The fresh network has the same weights at step two and has never seen the first image order.
+        using var fresh = Create(Small(_reference.Checkpoint("updated"), Characters()));
+        fresh.Train(swapped, Answers());
+        Assert.Equal(fresh.GetLastLoss(), model.GetLastLoss(), 9);
+        Assert.Equal(0, model.CustomFusedStepCount);
     }
 
     [Fact(Timeout = 600000)]
