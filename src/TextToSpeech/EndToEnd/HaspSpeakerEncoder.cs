@@ -210,6 +210,22 @@ internal sealed class HaspSpeakerEncoder<T>
         return _engine.TensorMultiply(x, _engine.TensorTile(norm, new[] { x.Length }));
     }
 
+    /// <summary>The L2-normalized embeddings <c>[batch, projectionDim]</c> of 16 kHz waveforms <c>[batch, samples]</c>, each
+    /// row as <see cref="Embed"/> computes it; differentiable with respect to the waveforms.</summary>
+    /// <remarks>The batch norms use their running statistics, so a row's embedding doesn't depend on the other rows.</remarks>
+    public Tensor<T> EmbedBatch(Tensor<T> audio)
+    {
+        Guard.NotNull(audio);
+        if (audio.Rank != 2 || audio.Shape[0] < 1)
+            throw new ArgumentException($"Expected waveforms [batch, samples], got [{string.Join(", ", audio.Shape)}].", nameof(audio));
+        int batch = audio.Shape[0], samples = audio.Shape[1];
+        var rows = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+            rows[b] = _engine.Reshape(Embed(_engine.Reshape(_engine.TensorSlice(audio, new[] { b, 0 }, new[] { 1, samples }), new[] { samples })),
+                new[] { 1, _projectionDim });
+        return batch == 1 ? rows[0] : _engine.TensorConcatenate(rows, 0);
+    }
+
     /// <summary>
     /// The d-vector of a 16 kHz recording (Coqui <c>compute_embedding(x, num_frames=250, num_eval=10)</c>): the mean
     /// of the normalized embeddings of ten 250-frame windows at evenly spaced offsets (the whole recording when it is
