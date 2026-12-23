@@ -30445,36 +30445,6 @@ AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Boxes.get -> System.Collect
 AiDotNet.VisionLanguage.Grounding.GroundingSample<T>.Boxes.init -> void
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Train(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.Grounding.GroundingSample<T>! sample) -> T
-AiDotNet.VisionLanguage.VisualConversationTurn
-AiDotNet.VisionLanguage.VisualConversationTurn.VisualConversationTurn(string! Question, string! Answer) -> void
-AiDotNet.VisionLanguage.VisualConversationTurn.<Clone>$() -> AiDotNet.VisionLanguage.VisualConversationTurn!
-AiDotNet.VisionLanguage.VisualConversationTurn.Deconstruct(out string! Question, out string! Answer) -> void
-AiDotNet.VisionLanguage.VisualConversationTurn.Equals(AiDotNet.VisionLanguage.VisualConversationTurn? other) -> bool
-override AiDotNet.VisionLanguage.VisualConversationTurn.Equals(object? obj) -> bool
-override AiDotNet.VisionLanguage.VisualConversationTurn.GetHashCode() -> int
-override AiDotNet.VisionLanguage.VisualConversationTurn.ToString() -> string!
-static AiDotNet.VisionLanguage.VisualConversationTurn.operator ==(AiDotNet.VisionLanguage.VisualConversationTurn? left, AiDotNet.VisionLanguage.VisualConversationTurn? right) -> bool
-static AiDotNet.VisionLanguage.VisualConversationTurn.operator !=(AiDotNet.VisionLanguage.VisualConversationTurn? left, AiDotNet.VisionLanguage.VisualConversationTurn? right) -> bool
-AiDotNet.VisionLanguage.VisualConversationTurn.Question.get -> string!
-AiDotNet.VisionLanguage.VisualConversationTurn.Question.init -> void
-AiDotNet.VisionLanguage.VisualConversationTurn.Answer.get -> string!
-AiDotNet.VisionLanguage.VisualConversationTurn.Answer.init -> void
-AiDotNet.VisionLanguage.VisualConversation<T>
-AiDotNet.VisionLanguage.VisualConversation<T>.VisualConversation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn!>! Turns) -> void
-AiDotNet.VisionLanguage.VisualConversation<T>.<Clone>$() -> AiDotNet.VisionLanguage.VisualConversation<T>!
-AiDotNet.VisionLanguage.VisualConversation<T>.Deconstruct(out AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, out System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn!>! Turns) -> void
-AiDotNet.VisionLanguage.VisualConversation<T>.Equals(AiDotNet.VisionLanguage.VisualConversation<T>? other) -> bool
-override AiDotNet.VisionLanguage.VisualConversation<T>.Equals(object? obj) -> bool
-override AiDotNet.VisionLanguage.VisualConversation<T>.GetHashCode() -> int
-override AiDotNet.VisionLanguage.VisualConversation<T>.ToString() -> string!
-static AiDotNet.VisionLanguage.VisualConversation<T>.operator ==(AiDotNet.VisionLanguage.VisualConversation<T>? left, AiDotNet.VisionLanguage.VisualConversation<T>? right) -> bool
-static AiDotNet.VisionLanguage.VisualConversation<T>.operator !=(AiDotNet.VisionLanguage.VisualConversation<T>? left, AiDotNet.VisionLanguage.VisualConversation<T>? right) -> bool
-AiDotNet.VisionLanguage.VisualConversation<T>.Input.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.VisualConversation<T>.Input.init -> void
-AiDotNet.VisionLanguage.VisualConversation<T>.Turns.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn!>!
-AiDotNet.VisionLanguage.VisualConversation<T>.Turns.init -> void
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerPieces.get -> int
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerPieces.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxPoints.get -> int
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxPoints.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.PointChannels.get -> int
@@ -30505,10 +30475,6 @@ AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxSequenceLength.get -> int
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxSequenceLength.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxGenerationLength.get -> int
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.MaxGenerationLength.set -> void
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerPath.get -> string?
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerPath.set -> void
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerModel.get -> byte[]?
-AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TokenizerModel.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TrainingStage.get -> AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.TrainingStage.set -> void
 AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.ProjectorHiddenDims.get -> int[]!
@@ -30517,9 +30483,6 @@ AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage
 AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage.FeatureAlignment = 0 -> AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage
 AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage.InstructionTuning = 1 -> AiDotNet.VisionLanguage.ThreeD.PointLLMTrainingStage
 AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EncodePoints(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! question, int? maxNewTokens = null, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn!>? history = null) -> string!
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Train(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
-AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.SetTrainingMode(bool isTraining) -> void
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -30530,3 +30493,42 @@ override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetNamedLayerActivations(AiD
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.PointLLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.ThreeD.PointLLMOptions? options = null) -> void
 *REMOVED*override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.TrainingUnavailableReason.get -> string?
+AiDotNet.VisionLanguage.VisualConversationTurn<T>
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.VisualConversationTurn(string! Question, string! Answer, System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? Inputs = null) -> void
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.<Clone>$() -> AiDotNet.VisionLanguage.VisualConversationTurn<T>!
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Deconstruct(out string! Question, out string! Answer, out System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? Inputs) -> void
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Equals(AiDotNet.VisionLanguage.VisualConversationTurn<T>? other) -> bool
+override AiDotNet.VisionLanguage.VisualConversationTurn<T>.Equals(object? obj) -> bool
+override AiDotNet.VisionLanguage.VisualConversationTurn<T>.GetHashCode() -> int
+override AiDotNet.VisionLanguage.VisualConversationTurn<T>.ToString() -> string!
+static AiDotNet.VisionLanguage.VisualConversationTurn<T>.operator ==(AiDotNet.VisionLanguage.VisualConversationTurn<T>? left, AiDotNet.VisionLanguage.VisualConversationTurn<T>? right) -> bool
+static AiDotNet.VisionLanguage.VisualConversationTurn<T>.operator !=(AiDotNet.VisionLanguage.VisualConversationTurn<T>? left, AiDotNet.VisionLanguage.VisualConversationTurn<T>? right) -> bool
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Question.get -> string!
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Question.init -> void
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Answer.get -> string!
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Answer.init -> void
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Inputs.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+AiDotNet.VisionLanguage.VisualConversationTurn<T>.Inputs.init -> void
+AiDotNet.VisionLanguage.VisualConversation<T>
+AiDotNet.VisionLanguage.VisualConversation<T>.VisualConversation(System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>! Turns) -> void
+AiDotNet.VisionLanguage.VisualConversation<T>.<Clone>$() -> AiDotNet.VisionLanguage.VisualConversation<T>!
+AiDotNet.VisionLanguage.VisualConversation<T>.Deconstruct(out System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>! Turns) -> void
+AiDotNet.VisionLanguage.VisualConversation<T>.Equals(AiDotNet.VisionLanguage.VisualConversation<T>? other) -> bool
+override AiDotNet.VisionLanguage.VisualConversation<T>.Equals(object? obj) -> bool
+override AiDotNet.VisionLanguage.VisualConversation<T>.GetHashCode() -> int
+override AiDotNet.VisionLanguage.VisualConversation<T>.ToString() -> string!
+static AiDotNet.VisionLanguage.VisualConversation<T>.operator ==(AiDotNet.VisionLanguage.VisualConversation<T>? left, AiDotNet.VisionLanguage.VisualConversation<T>? right) -> bool
+static AiDotNet.VisionLanguage.VisualConversation<T>.operator !=(AiDotNet.VisionLanguage.VisualConversation<T>? left, AiDotNet.VisionLanguage.VisualConversation<T>? right) -> bool
+AiDotNet.VisionLanguage.VisualConversation<T>.Turns.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>!
+AiDotNet.VisionLanguage.VisualConversation<T>.Turns.init -> void
+AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! pointCloud, string! question, int? maxNewTokens = null, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.VisualConversationTurn<T>!>? history = null) -> string!
+AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.Train(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.EvaluateTrainingObjective(AiDotNet.VisionLanguage.VisualConversation<T>! sample) -> T
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.VocabSize.get -> int
+AiDotNet.VisionLanguage.ThreeD.PointLLMOptions.VocabSize.set -> void
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.ThreeD.PointLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void

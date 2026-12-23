@@ -36,11 +36,33 @@ internal sealed class GroundingDinoDetector<T>
         var configuration = options.NetworkConfiguration;
         if (configuration.Text.VocabSize < 30522)
             throw new ArgumentException("Grounding DINO reads BERT-base-uncased token ids; VocabSize must be at least 30522.", nameof(options));
+        if (options.ImageMean is not { Length: 3 } mean || options.ImageStd is not { Length: 3 } deviation)
+            throw new ArgumentException("ImageMean and ImageStd must each hold three values: red, green and blue.", nameof(options));
+        if (mean.Concat(deviation).Any(v => double.IsNaN(v) || double.IsInfinity(v)) || deviation.Any(v => v <= 0))
+            throw new ArgumentException("ImageMean must be finite and ImageStd finite and positive.", nameof(options));
         _engine = engine;
         Options = options;
         Network = new GroundingDinoNetwork<T>(engine, layers, configuration);
         Network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         Network.SeedRandom(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1));
+        Network.Training = false;   // the normalization layers start in training mode; a training step switches it on
+    }
+
+    /// <summary>Runs <paramref name="run"/> with dropout off, batch statistics frozen and nothing recorded, whatever mode the
+    /// network is in, and then puts that mode back.</summary>
+    public TResult Evaluate<TResult>(Func<TResult> run)
+    {
+        bool training = Network.Training;
+        if (training) Network.Training = false;
+        try
+        {
+            using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
+            return run();
+        }
+        finally
+        {
+            if (training) Network.Training = true;
+        }
     }
 
     public IGroundingDetectorOptions Options { get; }
@@ -87,9 +109,7 @@ internal sealed class GroundingDinoDetector<T>
     {
         if (image.Shape[0] != 1) throw new ArgumentException("Grounding reads one image at a time.", nameof(image));
         var prompt = GroundingDinoPrompt.Create(caption);
-        GroundingDinoOutput<T> output;
-        using (new Tensors.Engines.Autodiff.NoGradScope<T>())
-            output = Network.Forward(Normalize(image), prompt.IdMatrix, prompt.Mask);
+        var output = Evaluate(() => Network.Forward(Normalize(image), prompt.IdMatrix, prompt.Mask));
         return prompt.Detections(output, 0, Options.ConfidenceThreshold, Options.TextThreshold);
     }
 

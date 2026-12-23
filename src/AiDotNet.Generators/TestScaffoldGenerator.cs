@@ -6589,7 +6589,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
                     "inputHeight: 40, inputWidth: 6, outputSize: 32), " +
                     "new AiDotNet.VisionLanguage.ThreeD.PointLLMOptions { " +
-                    "TokenizerModel = AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestModel(), " +
+                    "Tokenizer = AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer(), " +
+                    "VocabSize = AiDotNet.Tests.VisionLanguage.GlammTokenizerReferenceTests.TestTokenizer().Model.Count + 3, " +
                     "MaxPoints = 40, PointGroups = 8, PointGroupSize = 5, PointGroupDim = 48, PointEncoderDim = 32, " +
                     "PointEncoderLayers = 2, PointEncoderHeads = 4, ProjectorHiddenDims = new[] { 24, 40 }, " +
                     "LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmKeyValueHeads = 4, LlmIntermediate = 64, " +

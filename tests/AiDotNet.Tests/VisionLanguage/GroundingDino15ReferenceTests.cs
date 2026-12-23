@@ -163,6 +163,38 @@ public class GroundingDino15ReferenceTests
         Assert.Contains("EVA-02", error.Message);
     }
 
+    [Fact]
+    public void ImageStatistics_ThatCannotNormalize_AreRejected()
+    {
+        foreach (var deviation in new[] { new[] { 0, 0.224, 0.225 }, new[] { 0.229, double.NaN, 0.225 }, new[] { 0.229, 0.224 } })
+        {
+            var options = Small();
+            options.ImageStd = deviation;
+            Assert.Contains("ImageStd", Assert.Throws<ArgumentException>(() => new GroundingDINO15<double>(Architecture(), options)).Message);
+        }
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Evaluation_IsTheSameInEveryMode_AndChangesNothing()
+    {
+        await Task.Yield();
+        using var model = new GroundingDINO15<double>(Architecture(), Small());
+        var random = new Random(7);
+        var image = new Tensor<double>(new[] { 3, 64, 64 });
+        for (int i = 0; i < image.Length; i++) image[i] = random.NextDouble();
+        var boxes = new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) };
+        double fresh = model.EvaluateGroundingLoss(image, "cat .", boxes);
+        model.SetTrainingMode(true);
+        double training = model.EvaluateGroundingLoss(image, "cat .", boxes);
+        var tokens = model.EncodeImage(image).ToArray();
+        model.GroundText(image, "cat .");
+        Assert.True(model.IsTrainingMode && model.Network.Training);
+        model.SetTrainingMode(false);
+        Assert.Equal(fresh, training, 12);
+        Assert.Equal(fresh, model.EvaluateGroundingLoss(image, "cat .", boxes), 12);
+        Assert.Equal(tokens, model.EncodeImage(image).ToArray());
+    }
+
     [Fact(Timeout = 600000)]
     public async Task TrainGrounding_FitsOneImage_AndDetectionsHaveTheInterfaceFormats()
     {

@@ -35,7 +35,10 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 ///     taskType: NeuralNetworkTaskType.TextGeneration,
 ///     inputHeight: 8192, inputWidth: 6, outputSize: 4096);
 ///
-/// var model = new PointLLM&lt;float&gt;(architecture, new PointLLMOptions { TokenizerPath = "tokenizer.model" });
+/// var model = new PointLLM&lt;float&gt;(architecture, new PointLLMOptions
+/// {
+///     Tokenizer = AutoTokenizer.FromPretrained("vicuna-7b-v1.1"),   // a directory with Vicuna's tokenizer.model
+/// });
 /// var cloud = Tensor&lt;float&gt;.CreateRandom(8192, 6);   // [points, x y z red green blue]
 /// string answer = model.Chat(cloud, "What is this?");
 /// </code>
@@ -107,18 +110,18 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
 
     internal GlammTokenizer Tokenizer => _tokenizer ??= LoadTokenizer();
 
-    private byte[]? TokenizerBytes() => _options.TokenizerModel
-        ?? (_options.TokenizerPath is { Length: > 0 } path ? File.ReadAllBytes(path) : null);
-
+    // Vicuna's tokenizer with PointLLM's tokens; its text splitting follows the LLaMA tokenizer Vicuna was trained with.
     private GlammTokenizer LoadTokenizer()
     {
-        var model = TokenizerBytes() ?? throw new InvalidOperationException(
-            "PointLLM reads Vicuna's SentencePiece model: set PointLLMOptions.TokenizerPath (tokenizer.model) or TokenizerModel.");
-        var tokenizer = new GlammTokenizer(new SentencePieceModel(model), AddedTokens);
-        int expected = _options.TokenizerPieces + AddedTokens.Length;
-        if (tokenizer.VocabularySize != expected)
-            throw new InvalidOperationException($"The tokenizer has {tokenizer.VocabularySize} tokens but the network embeds {expected} "
-                + $"(PointLLMOptions.TokenizerPieces {_options.TokenizerPieces} plus {AddedTokens.Length} added).");
+        var given = _options.Tokenizer ?? throw new InvalidOperationException(
+            "PointLLM needs a tokenizer for text: set PointLLMOptions.Tokenizer to Vicuna's.");
+        if (given is not SentencePieceModelTokenizer { Model: { IsBpe: true } model })
+            throw new InvalidOperationException("PointLLM reads Vicuna's SentencePiece BPE tokenizer: set PointLLMOptions.Tokenizer to a "
+                + $"SentencePieceModelTokenizer over its tokenizer.model, not a {given.GetType().Name}.");
+        var tokenizer = new GlammTokenizer(model, AddedTokens);
+        if (tokenizer.VocabularySize != _options.VocabSize)
+            throw new InvalidOperationException($"The tokenizer has {model.Count} tokens and PointLLM adds {AddedTokens.Length}, but the network "
+                + $"embeds PointLLMOptions.VocabSize = {_options.VocabSize}.");
         return tokenizer;
     }
 
@@ -131,10 +134,9 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         var o = _options;
         if (o.MaxPoints < Math.Max(o.PointGroups, o.PointGroupSize))
             throw new ArgumentException($"MaxPoints ({o.MaxPoints}) must cover PointGroups ({o.PointGroups}) and PointGroupSize ({o.PointGroupSize}).");
-        // With the tokenizer supplied the network embeds its vocabulary; without it, TokenizerPieces sizes the network and the
-        // tokenizer read on first use must match.
-        if (TokenizerBytes() is { } model)
-            _tokenizer = new GlammTokenizer(new SentencePieceModel(model), AddedTokens);
+        if (o.VocabSize <= AddedTokens.Length)
+            throw new ArgumentException($"VocabSize ({o.VocabSize}) must exceed PointLLM's {AddedTokens.Length} added tokens.");
+        if (o.Tokenizer is not null) _tokenizer = LoadTokenizer();   // a tokenizer that does not fit fails here, not at the first question
         var layers = new List<NeuralNetworks.Layers.LayerBase<T>>();
         _network = new PointLlmNetwork<T>(Engine, layers,
             new PointBertConfiguration
@@ -145,7 +147,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
             o.ProjectorHiddenDims,
             new LlamaConfiguration
             {
-                VocabSize = _tokenizer?.VocabularySize ?? o.TokenizerPieces + AddedTokens.Length, Hidden = o.LlmHidden, Layers = o.LlmLayers,
+                VocabSize = o.VocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers,
                 Heads = o.LlmHeads, KeyValueHeads = o.LlmKeyValueHeads, Intermediate = o.LlmIntermediate,
             });
         _network.InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(o.Seed ?? 42));
@@ -259,24 +261,26 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     /// <param name="maxNewTokens">The most tokens to write; <see cref="PointLLMOptions.MaxGenerationLength"/> when null.</param>
     /// <param name="history">The earlier questions and answers about the same cloud, in order; none when null.</param>
     /// <returns>The answer.</returns>
-    public string Chat(Tensor<T> pointCloud, string question, int? maxNewTokens = null, IReadOnlyList<VisualConversationTurn>? history = null)
-        => Tokenizer.Decode(Answer(pointCloud, question, history ?? Array.Empty<VisualConversationTurn>(), maxNewTokens)
+    public string Chat(Tensor<T> pointCloud, string question, int? maxNewTokens = null, IReadOnlyList<VisualConversationTurn<T>>? history = null)
+        => Tokenizer.Decode(Answer(pointCloud, question, history ?? Array.Empty<VisualConversationTurn<T>>(), maxNewTokens)
             .Where(id => id != Tokenizer.EosId)).Trim();
 
     /// <summary>The token ids of the answer <see cref="Chat"/> gives, without the end-of-sentence token.</summary>
     public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt)
     {
-        var ids = Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn>(), null).Where(id => id != Tokenizer.EosId).Select(id => (double)id).ToArray();
+        var ids = Answer(pointCloud, prompt, Array.Empty<VisualConversationTurn<T>>(), null).Where(id => id != Tokenizer.EosId).Select(id => (double)id).ToArray();
         return new Tensor<T>(ConversionsHelper.FromDoubles<T>(ids), new[] { ids.Length });
     }
 
     // Greedy decoding, the paper's equation 2: the likeliest token each time, until </s>.
-    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn> history, int? maxNewTokens)
+    private List<int> Answer(Tensor<T> pointCloud, string question, IReadOnlyList<VisualConversationTurn<T>> history, int? maxNewTokens)
     {
         ThrowIfDisposed();
         if (string.IsNullOrWhiteSpace(question)) throw new ArgumentException("The question is empty.", nameof(question));
         int limit = maxNewTokens ?? _options.MaxGenerationLength;
         if (limit <= 0) throw new ArgumentOutOfRangeException(nameof(maxNewTokens), limit, "At least one token must be allowed.");
+        if (history.Any(t => t.Inputs is { Count: > 0 }))
+            throw new ArgumentException("A conversation is about one point cloud: pass it as pointCloud, and leave Inputs of the earlier turns empty.", nameof(history));
         var turns = history.Select(t => (t.Question, (string?)t.Answer)).Append((question, null)).ToList();
         var ids = Tokenizer.EncodeWithImage(Conversation(turns));
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -304,6 +308,12 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     }
 
     private Tensor<T> Single(Tensor<T> tokens) => Engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] });
+
+    // The one cloud a sample is about, which its first turn shows.
+    private static Tensor<T> Cloud(VisualConversation<T> sample)
+        => sample.Turns[0].Inputs is { Count: 1 } first && sample.Turns.Skip(1).All(t => t.Inputs is not { Count: > 0 })
+            ? first[0]
+            : throw new ArgumentException("PointLLM's conversations are about one point cloud: put it in the first turn's Inputs, and none in later turns.", nameof(sample));
 
     // The paper's table 1: the point tokens open the first question.
     private static string Conversation(IReadOnlyList<(string User, string? Assistant)> turns)
@@ -342,19 +352,25 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     {
         ThrowIfDisposed();
         var (ids, labels) = Supervision(sample);
-        var features = Features(sample.Input);   // the encoder is frozen: once per step, outside the differentiated part
+        var features = Features(Cloud(sample));   // the encoder is frozen: once per step, outside the differentiated part
         T Step() => TrainWithCustomObjective(features, features, (x, _) => Loss(x, ids, labels), _optimizer);
         if (_options.TrainingStage == PointLLMTrainingStage.InstructionTuning) return Step();
 
         // Feature alignment adjusts only <p_start> and <p_end>, which end the token table; the optimizer sees the whole table.
         int frozen = Tokenizer.IdOf("<p_start>") * _options.LlmHidden;
         var before = LlamaNetwork<T>.Paged(TokenTable.Weights).AsWritableSpan().Slice(0, frozen).ToArray();
-        var loss = Step();
-        var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
-        before.AsSpan().CopyTo(table.AsWritableSpan());
-        table.IncrementVersion();
-        Engine.InvalidatePersistentTensor(table);
-        return loss;
+        try
+        {
+            return Step();
+        }
+        finally
+        {
+            // Also when the step throws after its update: the next step would take the changed rows for the frozen ones.
+            var table = LlamaNetwork<T>.Paged(TokenTable.Weights);
+            before.AsSpan().CopyTo(table.AsWritableSpan());
+            table.IncrementVersion();
+            Engine.InvalidatePersistentTensor(table);
+        }
     }
 
     /// <summary>The paper's loss on a conversation about a point cloud, without training.</summary>
@@ -363,7 +379,7 @@ public partial class PointLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         ThrowIfDisposed();
         var (ids, labels) = Supervision(sample);
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Loss(Features(sample.Input), ids, labels)[0];
+        return Loss(Features(Cloud(sample)), ids, labels)[0];
     }
 
     /// <summary>PointLLM trains on conversations, which a tensor target cannot carry.</summary>

@@ -84,15 +84,20 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
+        return Detector.Evaluate(() => Tokens(image));
+    }
+
+    private Tensor<T> Tokens(Tensor<T> image)
+    {
         var tokens = Detector.ImageTokens(GroundingDinoDetector<T>.Batched(Engine, image));
         return image.Rank == 3 ? Engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] }) : tokens;
     }
 
     /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input) => EncodeImage(input);
+    protected override Tensor<T> PredictCore(Tensor<T> input) => Tokens(input);
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EncodeImage(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Tokens(input);
 
     /// <summary>
     /// The regions the caption's phrases name (the official <c>predict</c>): each query whose best token probability
@@ -163,8 +168,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         ThrowIfDisposed();
         var batch = GroundingDinoDetector<T>.Batched(Engine, image);
         var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Detector.Loss(batch, prompt, target)[0];
+        return Detector.Evaluate(() => Detector.Loss(batch, prompt, target)[0]);
     }
 
     /// <summary>These detectors train on grounded phrases, which a tensor target cannot carry.</summary>

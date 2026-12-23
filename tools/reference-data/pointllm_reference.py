@@ -265,6 +265,23 @@ def compute():
             "loss_after_instruction_step": after("instruction"), "answer": answer}
 
 
+def difference(stored, computed, tolerance, path=""):
+    """The first place where two fixtures differ, or None. Numbers may differ by the tolerance, relative to their size."""
+    if isinstance(computed, dict):
+        if not isinstance(stored, dict) or stored.keys() != computed.keys():
+            return f"{path}: different keys"
+        pairs = ((f"{path}/{k}", stored[k], computed[k]) for k in computed)
+    elif isinstance(computed, (list, tuple)):
+        if not isinstance(stored, list) or len(stored) != len(computed):
+            return f"{path}: different lengths"
+        pairs = ((f"{path}/{i}", s, c) for i, (s, c) in enumerate(zip(stored, computed)))
+    elif isinstance(computed, float) and isinstance(stored, (int, float)):
+        return None if abs(stored - computed) <= tolerance * max(1.0, abs(computed)) else f"{path}: stored {stored}, computed {computed}"
+    else:
+        return None if stored == computed else f"{path}: stored {stored}, computed {computed}"
+    return next((d for d in (difference(s, c, tolerance, p) for p, s, c in pairs) if d), None)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -276,10 +293,9 @@ def main():
         return
     with open(FIXTURE, encoding="utf-8") as f:
         stored = json.load(f)
-    same = stored["ids"] == result["ids"] and stored["labels"] == result["labels"] and stored["answer"] == result["answer"] and all(
-        abs(stored[k] - result[k]) < 1e-10 for k in ("loss", "loss_after_alignment_step", "loss_after_instruction_step"))
-    print("fixture matches" if same else "fixture differs")
-    sys.exit(0 if same else 1)
+    found = difference(stored, result, 1e-9)
+    print(f"fixture differs at {found}" if found else "fixture matches")
+    sys.exit(1 if found else 0)
 
 
 if __name__ == "__main__":

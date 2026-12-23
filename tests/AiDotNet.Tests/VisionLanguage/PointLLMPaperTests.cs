@@ -44,7 +44,8 @@ public class PointLLMPaperTests
 
     internal static PointLLMOptions Small(PointLLMTrainingStage stage = PointLLMTrainingStage.InstructionTuning) => new()
     {
-        TokenizerModel = GlammTokenizerReferenceTests.TestModel(), TrainingStage = stage, MaxPoints = Points, PointGroups = 8, PointGroupSize = 5,
+        Tokenizer = GlammTokenizerReferenceTests.TestTokenizer(),
+        VocabSize = GlammTokenizerReferenceTests.TestTokenizer().Model.Count + 3, TrainingStage = stage, MaxPoints = Points, PointGroups = 8, PointGroupSize = 5,
         PointGroupDim = 48, PointEncoderDim = 32, PointEncoderLayers = 2, PointEncoderHeads = 4, ProjectorHiddenDims = new[] { 24, 40 },
         LlmHidden = 32, LlmLayers = 2, LlmHeads = 4, LlmKeyValueHeads = 4, LlmIntermediate = 64, MaxSequenceLength = 512, MaxGenerationLength = 6,
     };
@@ -52,10 +53,10 @@ public class PointLLMPaperTests
     private static Tensor<double> Cloud(int points = Points)
         => new(new[] { points, Channels }, new Vector<double>(EastReferenceTests.Uniforms("points", points * Channels)));
 
-    private static VisualConversation<double> Sample() => new(Cloud(), new[]
+    private static VisualConversation<double> Sample() => new(new[]
     {
-        new VisualConversationTurn("What is this?", "A small red couch."),
-        new VisualConversationTurn("Is a dog on it?", "Sure, a dog sits on the couch."),
+        new VisualConversationTurn<double>("What is this?", "A small red couch.", new[] { Cloud() }),
+        new VisualConversationTurn<double>("Is a dog on it?", "Sure, a dog sits on the couch."),
     });
 
     private static PointLLM<double> Loaded(PointLLMTrainingStage stage = PointLLMTrainingStage.InstructionTuning)
@@ -156,6 +157,8 @@ public class PointLLMPaperTests
         double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
         var encoder = model.Layers.Take(model.Layers.Count - net.Projector.Count - net.LanguageLayers.Count).Cast<LayerBase<double>>().ToArray();
         double[] encoderBefore = Values(encoder), projectorBefore = Values(net.Projector), languageBefore = Values(net.LanguageLayers);
+        var table = net.Llm.Embeddings ?? throw new InvalidOperationException("No token table.");
+        double[] tableBefore = table.Weights.ToArray(), otherBefore = Values(net.LanguageLayers.Where(l => !ReferenceEquals(l, table)));
         double before = model.EvaluateTrainingObjective(Sample());
 
         new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
@@ -167,9 +170,22 @@ public class PointLLMPaperTests
         Assert.True(after < before, $"{before} -> {after}");
         Assert.Equal(encoderBefore, Values(encoder));
         Assert.NotEqual(projectorBefore, Values(net.Projector));
-        int changed = Values(net.LanguageLayers).Zip(languageBefore, (a, b) => a != b).Count(different => different);
-        if (stage == PointLLMTrainingStage.FeatureAlignment) Assert.InRange(changed, 1, 2 * 32);   // <p_start> and <p_end>
-        else Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
+        if (stage == PointLLMTrainingStage.FeatureAlignment)
+        {
+            // Only <p_start> and <p_end>, the last two rows of the token table, may move, and both must.
+            const int width = 32;
+            var tableAfter = table.Weights.ToArray();
+            int first = tableBefore.Length - 2 * width;
+            Assert.Equal(tableBefore.Take(first), tableAfter.Take(first));
+            for (int row = 0; row < 2; row++)
+                Assert.NotEqual(tableBefore.Skip(first + row * width).Take(width), tableAfter.Skip(first + row * width).Take(width));
+            Assert.Equal(otherBefore, Values(net.LanguageLayers.Where(l => !ReferenceEquals(l, table))));
+        }
+        else
+        {
+            int changed = Values(net.LanguageLayers).Zip(languageBefore, (a, b) => a != b).Count(different => different);
+            Assert.True(changed > languageBefore.Length / 2, $"{changed} of {languageBefore.Length} language weights moved");
+        }
 
         using var loaded = new PointLLM<double>(Architecture(), Small(stage));
         loaded.Deserialize(model.Serialize());
@@ -184,7 +200,15 @@ public class PointLLMPaperTests
     public void LargeClouds_AreReducedToSpreadOutPoints_AndPositionAndScaleDoNotMatter()
     {
         using var model = Loaded();
-        Assert.Equal(new[] { 9, 32 }, model.EncodePoints(Cloud(100)).Shape.ToArray());
+        var large = Cloud(100);
+        var selected = PointBertEncoder<double>.FarthestPoints(large.ToArray(), Channels, Points);
+        Assert.NotEqual(Enumerable.Range(0, Points), selected);
+        var reduced = new Tensor<double>(new[] { Points, Channels });
+        for (int p = 0; p < Points; p++)
+            for (int c = 0; c < Channels; c++) reduced[p, c] = large[selected[p], c];
+        var encoded = model.EncodePoints(large);
+        Assert.Equal(new[] { 9, 32 }, encoded.Shape.ToArray());
+        Close(model.EncodePoints(reduced).ToArray(), encoded.ToArray(), "point tokens of the reduced cloud");
         var moved = Cloud();
         for (int p = 0; p < Points; p++)
             for (int axis = 0; axis < 3; axis++) moved[p, axis] = 4 * moved[p, axis] + 8;
@@ -202,11 +226,16 @@ public class PointLLMPaperTests
         Assert.Throws<ArgumentException>(() => model.Chat(Cloud(), " "));
         Assert.Throws<NotSupportedException>(() => ((AiDotNet.VisionLanguage.Interfaces.IVisualEncoder<double>)model).EncodeImage(Cloud()));
         Assert.Throws<NotSupportedException>(() => model.Train(Cloud(), Cloud()));
+        var later = new VisualConversationTurn<double>("And this?", "A dog.", new[] { Cloud() });
+        Assert.Throws<ArgumentException>(() => model.Train(new VisualConversation<double>(Sample().Turns.Append(later).ToArray())));
+        Assert.Throws<ArgumentException>(() => model.Train(new VisualConversation<double>(Sample().Turns.Skip(1).ToArray())));
+        Assert.Throws<ArgumentException>(() => model.Chat(Cloud(), "What is this?", history: new[] { later }));
         var options = Small();
-        options.TokenizerModel = null;
-        options.TokenizerPieces = 400;
+        options.VocabSize++;
+        Assert.Contains("VocabSize", Assert.Throws<InvalidOperationException>(() => new PointLLM<double>(Architecture(), options)).Message);
+        options.Tokenizer = null;
         using var mute = new PointLLM<double>(Architecture(), options);
-        Assert.Contains("TokenizerPath", Assert.Throws<InvalidOperationException>(() => mute.Chat(Cloud(), "What is this?")).Message);
+        Assert.Contains("PointLLMOptions.Tokenizer", Assert.Throws<InvalidOperationException>(() => mute.Chat(Cloud(), "What is this?")).Message);
     }
 
     [Fact]
@@ -215,7 +244,7 @@ public class PointLLMPaperTests
         var o = new PointLLMOptions();
         Assert.Equal((8192, 6, 512, 384), (o.MaxPoints, o.PointChannels, o.PointGroups, o.PointEncoderDim));
         Assert.Equal(new[] { 1024, 2048 }, o.ProjectorHiddenDims);
-        Assert.Equal((4096, 32, 32000), (o.LlmHidden, o.LlmLayers, o.TokenizerPieces));
+        Assert.Equal((4096, 32, 32003), (o.LlmHidden, o.LlmLayers, o.VocabSize));
     }
 
     [Fact]

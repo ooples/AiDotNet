@@ -373,8 +373,7 @@ public partial class GroundedSAM2<T> : VisionLanguageModelBase<T>, IVisualGround
         ThrowIfDisposed();
         var batch = GroundingDinoDetector<T>.Batched(Engine, image);
         var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Detector.Loss(batch, prompt, target)[0];
+        return Detector.Evaluate(() => Detector.Loss(batch, prompt, target)[0]);
     }
 
     /// <summary>Grounded SAM 2's detector trains on grounded phrases, which a tensor target cannot carry.</summary>
