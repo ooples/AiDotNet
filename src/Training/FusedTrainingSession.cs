@@ -553,7 +553,14 @@ internal sealed class FusedTrainingSession<T>
             ? clipping.TapeStepGradientClipNorm
             : 0.0;
         if (double.IsNaN(optimizerClip))
-            return RejectUnsupportedConfiguration("optimizer clips gradients by value; the fused plan clips only by global norm");
+        {
+            // Each gradient clipped on its own: the plan does it after the model's global norm, as the eager tape does.
+            if (isDistributed)
+                return RejectUnsupportedConfiguration("optimizer clips each gradient on its own; distributed training does that in the eager step");
+            if (!CompiledTapeTrainingStep<T>.PlansClipEachGradient)
+                return RejectUnsupportedConfiguration("optimizer clips each gradient on its own; the installed AiDotNet.Tensors has no such clip in its plans");
+            optimizerClip = 0.0;
+        }
         if (!isDistributed && optimizerClip > 0.0)
             clip = clip > 0.0 ? Math.Min(clip, optimizerClip) : optimizerClip;
         // The plan adds its L2 term on the optimizer's side of the clip; after it is PyTorch's order, the default.

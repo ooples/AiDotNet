@@ -119,6 +119,9 @@ public static partial class CompiledTapeTrainingStep<T>
         internal double configuredL2;
         internal bool configuredL2AfterClip;
         internal double configuredMaxGradNorm;
+        // The plan whose clip of each gradient is set, and that clip.
+        internal object? perGradientClipPlan;
+        internal PerGradientClip configuredPerGradientClip;
         // Mixed precision (FusedMixedPrecision): the configuration the plan was committed with, and the plan whose loss
         // scaling is configured (a new plan for a new shape takes the previous one's scaler state).
         internal AiDotNet.Tensors.Engines.Compilation.ExternalLrSchedule? externalLrSchedule;
@@ -887,6 +890,7 @@ public static partial class CompiledTapeTrainingStep<T>
             TrySetPlanMaxGradNorm((ICompiledTrainingPlan<T>)_configuredPlan, clip);
             _configuredMaxGradNorm = clip;
         }
+        if (updateClip) SetPlanPerGradientClip((ICompiledTrainingPlan<T>)_configuredPlan, current.Optimizer);
         return true;
     }
 
@@ -1116,6 +1120,38 @@ public static partial class CompiledTapeTrainingStep<T>
             s_setL2Probed = true;
         }
         return s_setL2Method is not null;
+    }
+
+    // ICompiledTrainingPlanGradientClip.SetGradientClip(GradientClipKind, double), which AiDotNet.Tensors has from the
+    // release after 0.157.0.
+    private static readonly Type? s_gradientClipPlan = typeof(ICompiledTrainingPlan<T>).Assembly
+        .GetType("AiDotNet.Tensors.Engines.Compilation.ICompiledTrainingPlanGradientClip");
+    private static readonly System.Reflection.MethodInfo? s_setGradientClip = s_gradientClipPlan?.GetMethod("SetGradientClip");
+
+    /// <summary>Whether compiled plans can clip each gradient on its own, by element or by the tensor's norm.</summary>
+    internal static bool PlansClipEachGradient => s_setGradientClip is not null;
+
+    // The optimizer's own clip of each gradient, read at every step as the eager step reads it.
+    private static void SetPlanPerGradientClip(ICompiledTrainingPlan<T> plan, object? optimizer)
+    {
+        if (s_setGradientClip is null) return;   // the session trains such an optimizer uncompiled
+        var clip = optimizer is AiDotNet.Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> source
+            ? source.TapeStepPerGradientClip
+            : default;
+        var state = CurrentState;
+        if (ReferenceEquals(state.perGradientClipPlan, plan) && state.configuredPerGradientClip.Equals(clip)) return;
+        object kind = Enum.ToObject(s_setGradientClip.GetParameters()[0].ParameterType, clip.PlanKind);
+        try
+        {
+            s_setGradientClip.Invoke(plan, new[] { kind, clip.Limit });
+        }
+        catch (System.Reflection.TargetInvocationException tie) when (tie.InnerException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+            throw;
+        }
+        state.perGradientClipPlan = plan;
+        state.configuredPerGradientClip = clip;
     }
 
     private static void TrySetPlanMaxGradNorm(ICompiledTrainingPlan<T> plan, double maxGradNorm)

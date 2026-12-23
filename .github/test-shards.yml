@@ -1796,7 +1796,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.T5RelativeBiasAttentionBehaviourTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TokenObjectivesTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.NullActivationMeansIdentityTests.|
-      FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedOptimizerScheduleAndClipParityTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedOptimizerScheduleAndClipParityTests.|FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.PerGradientClipTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.ActiveLearning.ActiveLearningStrategyTests.|
       FullyQualifiedName~AiDotNet.Tests.DiagnosticTest.|
       FullyQualifiedName~AiDotNet.Tests.DirectGpuTests.|

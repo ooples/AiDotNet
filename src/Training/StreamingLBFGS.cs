@@ -73,7 +73,7 @@ internal sealed class StreamingLBFGS<T> : IStagedClippingStreamingOptimizer<T>, 
         StreamingGradientClipMode? clipMode,
         double maxGradNorm,
         double optimizerClipNorm = 0.0,
-        double optimizerClipValue = 0.0,
+        PerGradientClip optimizerClipValue = default,
         HashSet<Tensor<T>>? clipSet = null,
         Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
         T? stepLoss = default)

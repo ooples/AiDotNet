@@ -36,7 +36,7 @@ internal interface IStagedClippingStreamingOptimizer<T> : IStreamingOptimizer<T>
         StreamingGradientClipMode? clipMode,
         double maxGradNorm,
         double optimizerClipNorm = 0.0,
-        double optimizerClipValue = 0.0,
+        PerGradientClip optimizerClipValue = default,
         HashSet<Tensor<T>>? clipSet = null,
         Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer = null,
         T? stepLoss = default);
@@ -310,7 +310,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
     public StreamingGradientClipMode? ClipMode { get; private set; }
     public double MaxGradNorm { get; private set; }
     public double OptimizerClipNorm { get; private set; }
-    public double OptimizerClipValue { get; private set; }
+    public PerGradientClip OptimizerClipValue { get; private set; }
     public HashSet<Tensor<T>>? ClipSet { get; private set; }
     public Func<Tensor<T>, Tensor<T>, Tensor<T>>? PostClipRegularizer { get; private set; }
     public T StepLoss { get; set; }
@@ -332,7 +332,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         StreamingGradientClipMode? clipMode,
         double maxGradNorm,
         double optimizerClipNorm,
-        double optimizerClipValue,
+        PerGradientClip optimizerClipValue,
         HashSet<Tensor<T>>? clipSet,
         Func<Tensor<T>, Tensor<T>, Tensor<T>>? postClipRegularizer,
         T? stepLoss)
@@ -340,7 +340,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         ClipMode = clipMode;
         MaxGradNorm = maxGradNorm > 0.0 && !double.IsNaN(maxGradNorm) && !double.IsInfinity(maxGradNorm) ? maxGradNorm : 0.0;
         OptimizerClipNorm = optimizerClipNorm > 0.0 && !double.IsNaN(optimizerClipNorm) && !double.IsInfinity(optimizerClipNorm) ? optimizerClipNorm : 0.0;
-        OptimizerClipValue = optimizerClipValue > 0.0 && !double.IsNaN(optimizerClipValue) && !double.IsInfinity(optimizerClipValue) ? optimizerClipValue : 0.0;
+        OptimizerClipValue = optimizerClipValue;
         ClipSet = clipSet;
         PostClipRegularizer = postClipRegularizer;
         StepLoss = stepLoss ?? _ops.Zero;
@@ -351,7 +351,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         ClipMode = null;
         MaxGradNorm = 0.0;
         OptimizerClipNorm = 0.0;
-        OptimizerClipValue = 0.0;
+        OptimizerClipValue = default;
         ClipSet = null;
         PostClipRegularizer = null;
         StepLoss = _ops.Zero;
@@ -549,11 +549,12 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
             }
         }
 
-        if (OptimizerClipValue > 0.0)
+        if (OptimizerClipValue.IsActive)
         {
             for (int i = 0; i < count; i++)
             {
-                ClampInPlace(_gradients[i], OptimizerClipValue);
+                if (OptimizerClipValue.IsNormPerTensor) OptimizerClipValue.Apply(_gradients[i]);
+                else ClampInPlace(_gradients[i], OptimizerClipValue.Limit);
             }
         }
 
@@ -591,7 +592,7 @@ internal sealed class StreamingStagedGradientBuffer<T> : IDisposable
         double? postClipNormSq = null;
         // The post-clip norm describes what the optimizer receives, so it is published only when every coefficient was
         // applied in the precision the estimate assumes.
-        if (!ranPostClipRegularizer && OptimizerClipValue <= 0.0 && needClipNorm && !omittedUpdatedParameterFromNorm
+        if (!ranPostClipRegularizer && !OptimizerClipValue.IsActive && needClipNorm && !omittedUpdatedParameterFromNorm
             && appliedEveryScaleExactly)
         {
             if (combinedPreClipAcc.IsNonFinite)

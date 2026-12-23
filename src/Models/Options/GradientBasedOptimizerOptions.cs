@@ -390,8 +390,9 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Two main methods are available:
+    /// Three methods are available:
     /// - <see cref="GradientClippingMethod.ByNorm"/>: Scales the entire gradient vector if its norm exceeds a threshold (recommended)
+    /// - <see cref="GradientClippingMethod.ByNormPerTensor"/>: Scales each parameter's gradient by its own norm, as Keras' <c>clipnorm</c> does
     /// - <see cref="GradientClippingMethod.ByValue"/>: Clips each gradient element independently to a range
     /// </para>
     /// <para><b>For Beginners:</b> ClipByNorm is generally preferred because it preserves the direction
@@ -408,6 +409,7 @@ public class GradientBasedOptimizerOptions<T, TInput, TOutput> : OptimizationAlg
     /// <para>
     /// When using <see cref="GradientClippingMethod.ByNorm"/>, gradients are scaled down if their
     /// L2 norm exceeds this value. A typical value is 1.0, but this may need to be tuned for your model.
+    /// With <see cref="GradientClippingMethod.ByNormPerTensor"/> it is the limit of each parameter's own gradient norm.
     /// </para>
     /// <para><b>For Beginners:</b> This is the "speed limit" for the total gradient magnitude.
     /// If the gradient vector is longer than this value, it gets scaled down proportionally.
@@ -740,6 +742,18 @@ public enum GradientClippingMethod
     /// <summary>
     /// Clips each gradient element independently to a fixed range.
     /// Simpler but may change the gradient direction.
+    /// A step with a NaN or infinite gradient is skipped rather than bounded.
     /// </summary>
-    ByValue
+    ByValue,
+
+    /// <summary>
+    /// Scales each parameter tensor's gradient on its own when its L2 norm exceeds
+    /// <see cref="GradientBasedOptimizerOptions{T, TInput, TOutput}.MaxGradientNorm"/>, by <c>limit / norm</c>.
+    /// This is the <c>clipnorm</c> argument of a Keras optimizer.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> <see cref="ByNorm"/> gives the whole model one speed limit. This gives every weight
+    /// matrix its own, so one matrix with a huge gradient does not slow down the others.</para>
+    /// </remarks>
+    ByNormPerTensor
 }

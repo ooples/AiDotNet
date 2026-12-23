@@ -1083,6 +1083,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             double optClipNorm = gradOptBase is not null && !double.IsNaN(gradOptBase.TapeStepGradientClipNorm)
                 ? gradOptBase.TapeStepGradientClipNorm
                 : 0.0;
+            // A tensor's own norm also needs its full gradient; a bound per element works on a shard, in the optimizer's step.
+            var optClipPerTensor = NormPerTensorClip(gradOptBase);
 
             // A global-norm clip on ZeRO-2 / FSDP takes the full reduced gradient, as ZeRO-1 has it: the norm of the full
             // gradient, summed per tensor in parameter order, is the norm the one-process step clips to. Summing each
@@ -1093,7 +1095,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             var segmentGradients = _segmentGradients ??=
                 new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
             segmentGradients.Clear();
-            bool clipsFullGradients = Strategy == DistributedStrategy.ZeRO1 || maxGradNorm > 0.0 || optClipNorm > 0.0;
+            bool clipsFullGradients = Strategy == DistributedStrategy.ZeRO1 || maxGradNorm > 0.0 || optClipNorm > 0.0
+                || optClipPerTensor.IsActive;
             if (clipsFullGradients)
             {
                 if (Strategy != DistributedStrategy.ZeRO1)
@@ -1115,6 +1118,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                         ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
                     }
 
+                    ClipEachGradient(uniqueParams, gradients, optClipPerTensor);
+
                     regularizeGradients?.Invoke(trainableParameters, gradients);
                 }
                 else
@@ -1129,6 +1134,8 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                     {
                         ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
                     }
+
+                    ClipEachGradient(uniqueParams, gradients, optClipPerTensor);
                 }
 
                 foreach (var segment in ownedSegments)
@@ -1181,7 +1188,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
                 var shardContext = new TapeStepContext<T>(segmentValues, segmentGradients, NumOps.FromDouble(LastGlobalLoss));
                 if (effectiveOptimizer is not null)
                 {
-                    if (gradOptBase is not null && optClipNorm > 0.0)
+                    if (gradOptBase is not null && (optClipNorm > 0.0 || optClipPerTensor.IsActive))
                     {
                         gradOptBase.MarkGradientsClippedAhead(segmentGradients);
                     }
@@ -1287,10 +1294,12 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         double optClipNorm = !double.IsNaN(optimizer.TapeStepGradientClipNorm) ? optimizer.TapeStepGradientClipNorm : 0.0;
+        var optClipPerTensor = NormPerTensorClip(optimizer);
         if (optimizer.RegularizesAfterClip)
         {
             if (maxGradNorm > 0.0) ClipReducedGradients(trainableParameters, uniqueParams, gradients, maxGradNorm);
             if (optClipNorm > 0.0) ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
+            ClipEachGradient(uniqueParams, gradients, optClipPerTensor);
             regularizeGradients?.Invoke(trainableParameters, gradients);
         }
         else
@@ -1298,6 +1307,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
             regularizeGradients?.Invoke(trainableParameters, gradients);
             if (maxGradNorm > 0.0) ClipReducedGradients(trainableParameters, uniqueParams, gradients, maxGradNorm);
             if (optClipNorm > 0.0) ClipGradientsByGlobalNorm(uniqueParams, gradients, optClipNorm);
+            ClipEachGradient(uniqueParams, gradients, optClipPerTensor);
         }
 
         var shard = EnsureWholeShard(uniqueParams);
@@ -1318,7 +1328,7 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
 
         // The gradients of every parameter go in, so a guard against non-finite gradients, and a clip, decide alike on
         // every rank; only the owned parameters are stepped.
-        if (optClipNorm > 0.0) optimizer.MarkGradientsClippedAhead(gradients);
+        if (optClipNorm > 0.0 || optClipPerTensor.IsActive) optimizer.MarkGradientsClippedAhead(gradients);
         optimizer.StepWholeParameters(new TapeStepContext<T>(owned, gradients, NumOps.FromDouble(LastGlobalLoss)), shard);
 
         int width = shard.LargestRankElements;
@@ -1844,6 +1854,17 @@ internal sealed class DistributedTapeCoordinator<T> : IDisposable
         }
 
         ClipGradientsByGlobalNorm(uniqueParams, gradients, maxNorm);
+    }
+
+    private static Training.PerGradientClip NormPerTensorClip(GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>? optimizer)
+        => optimizer?.TapeStepPerGradientClip is { IsNormPerTensor: true } clip ? clip : default;
+
+    private static void ClipEachGradient(
+        Tensor<T>[] uniqueParams, Dictionary<Tensor<T>, Tensor<T>> gradients, Training.PerGradientClip clip)
+    {
+        if (!clip.IsActive) return;
+        foreach (var parameter in uniqueParams)
+            if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null) clip.Apply(gradient);
     }
 
     private static void ClipGradientsByGlobalNorm(

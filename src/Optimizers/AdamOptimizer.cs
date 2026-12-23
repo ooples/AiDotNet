@@ -780,13 +780,12 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         PrepareTapeState(context);
 
-        // A value clip needs no norm; it runs first, so the guard and the update see clamped gradients. This step
-        // used to clip only by norm and to ignore ByValue.
+        // A clip of each gradient on its own needs no global norm; it runs first, so the update sees clipped gradients.
+        // It leaves NaN and infinite elements as they are, and the guard below then skips the step.
         // Gradients clipped ahead of the step (regularization after the clip) are not clipped again.
-        bool valueClipped = GradientOptions.EnableGradientClipping && !GradientsClippedAhead
-            && GradientOptions.GradientClippingMethod == AiDotNet.Models.Options.GradientClippingMethod.ByValue;
-        if (valueClipped)
-            ApplyTapeValueGradientClipping(context, GradientOptions.MaxGradientValue);
+        var perGradientClip = TapeStepPerGradientClip;
+        bool clippedHere = perGradientClip.IsActive && !GradientsClippedAhead;
+        if (clippedHere) ApplyTapePerGradientClipping(context, perGradientClip);
 
         // PyTorch GradScaler-style anomaly guard runs BEFORE advancing the
         // step counter or any other state. Otherwise a skipped step would
@@ -811,7 +810,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // dense tensor is left in the dict but the sparse continue keeps m/v in
         // sync with it), so this materialization is a one-time cost paid only
         // when AnomalyGuard or clipping is active.
-        if (ShouldRunAnomalyGuard() || GradientOptions.MaxGradientNorm > 0.0)
+        if (ShouldRunAnomalyGuard() || perGradientClip.IsActive || GradientOptions.MaxGradientNorm > 0.0)
         {
             SparseEmbeddingOptimizerHelpers.MaterializeSparseIntoGradientsDict(context, Engine);
         }
@@ -820,7 +819,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         // every gradient. It is reduced on the engine and read back once. A host walk of each gradient's
         // Data, as before, forced every GPU-resident gradient to download separately, and on CPU cost a
         // virtual ToDouble per element; together they were most of a small model's step (#1804).
-        bool guardActive = ShouldRunAnomalyGuard();
+        bool guardActive = ShouldRunAnomalyGuard() || perGradientClip.IsActive;
         bool clipActive = GradientOptions.EnableGradientClipping && !GradientsClippedAhead
             && GradientOptions.GradientClippingMethod == AiDotNet.Models.Options.GradientClippingMethod.ByNorm
             && GradientOptions.MaxGradientNorm > 0.0;
@@ -829,9 +828,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         {
             globalNormSq = GlobalGradientSquaredNorm(context);
             // Unclipped gradients: this is the step's pre-clip global norm, which training monitors read for free.
-            // After a value clip it is the clamped norm, not the pre-clip one: keep the sample the base step took
+            // After a clip of each gradient it is the clipped norm, not the pre-clip one: keep the sample the base step took
             // before the clamp (if any) and never replace it with the post-clamp reduction.
-            if (!GradientsClippedAhead && !valueClipped && TapeClipNormThreadCache.LastPreClipNormSq is null)
+            if (!GradientsClippedAhead && !clippedHere && TapeClipNormThreadCache.LastPreClipNormSq is null)
                 TapeClipNormThreadCache.LastPreClipNormSq = globalNormSq;
         }
 
