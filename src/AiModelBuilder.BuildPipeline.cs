@@ -873,7 +873,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
-        var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
+        var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
         bool validates = heldOut is not null && (stopsEarly || epochBridge is not null || bestEpoch is not null);
         bool reportEpochLoss = validatedKd.OnEpochComplete is not null || epochBridge is not null || (stopsEarly && !validates);
@@ -1124,9 +1124,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         : epochLoss;
                     if (fullStudent is not null)
                     {
-                        bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), () => weightAverage is null
-                            ? SnapshotModelState(fullStudent)
-                            : weightAverage.Run(() => SnapshotModelState(fullStudent)));
+                        bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), fullStudent, weightAverage);
                     }
 
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
@@ -1169,7 +1167,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (bestEpoch is { Epoch: > 0 } && fullStudent is not null)
         {
-            bestEpoch.Restore(fullStudent, trainedEpoch);
+            bestEpoch.Restore(trainedEpoch);
             _returnedEpoch = bestEpoch.Epoch;
         }
         else if (trainedEpoch > 0 && (stopRequested || generation + 1 == generations))
@@ -3511,7 +3509,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
-            var bestEpoch = lastEpochReason is null ? new BestEpoch() : null;
+            var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
             bool rankInvariant = streamingOptions?.RankInvariantGradients == true;
             if (distCoordinator is not null && !distCoordinator.RanksAgree(rankInvariant ? 1 : 0))
@@ -4591,7 +4589,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     if (streamingOptions is { ValidationLoader: not null })
                     {
                         // Each generation of born-again distillation trains a new student, so only its own epochs compete.
-                        if (bestEpoch is not null && epoch % generationEpochs == 0) bestEpoch = new BestEpoch();
+                        if (bestEpoch is not null && epoch % generationEpochs == 0 && _model is { } generation)
+                            bestEpoch = new BestEpoch(generation);
                         if (lastValidatedStep != globalStep)
                         {
                             lastValidatedStep = globalStep;
@@ -4602,11 +4601,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         if (bestEpoch is not null && lastValidationLoss is { } epochScore && _model is { } trained)
                         {
-                            var averaged = _studentWeightAverage;
-                            bestEpoch.Offer(trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)),
-                                () => averaged is null
-                                    ? SnapshotModelState(trained)
-                                    : averaged.Run(() => SnapshotModelState(trained)));
+                            bestEpoch.Offer(
+                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)), trained, _studentWeightAverage);
                         }
                     }
 
@@ -4733,7 +4729,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (bestEpoch is { Epoch: > 0 })
             {
-                bestEpoch.Restore(_model, trainedEpoch);
+                bestEpoch.Restore(trainedEpoch);
                 _returnedEpoch = bestEpoch.Epoch;
             }
             else if (trainedEpoch > 0)

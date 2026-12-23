@@ -211,7 +211,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var trainLosses = new List<double>(options.Epochs);
         var validationLosses = new List<double>(options.Epochs);
         double bestValidation = double.PositiveInfinity;
-        byte[]? bestState = null;
+        // The whole state, not GetParameters: running statistics and other buffers change in training too, and the
+        // input/target path keeps a DeepCopy of its best model.
+        ModelStateCopy? bestState = null;
+        if (validation.Length > 0 && options.RestoreBestModel)
+        {
+            ModelStateCopy.EnsureRestorable(model);
+            bestState = new ModelStateCopy(model);
+        }
         bool lastEpochIsBest = true;
         int epochsWithoutImprovement = 0;
         bool earlyStop = false;
@@ -272,11 +279,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         bestValidation = monitored;
                         epochsWithoutImprovement = 0;
                         lastEpochIsBest = true;
-                        // The whole serialized state, not GetParameters: running statistics and other buffers
-                        // change in training too, and the input/target path keeps a DeepCopy of its best model.
-                        if (options.RestoreBestModel)
+                        if (bestState is not null)
                         {
-                            bestState = SnapshotModelState(model);
+                            bestState.Capture();
                             _returnedEpoch = epoch + 1;
                         }
                     }
@@ -312,7 +317,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // As the input/target path returns its best step's model: the epoch with the lowest held-out objective.
-        if (bestState is not null && !lastEpochIsBest) RestoreModelState(model, bestState);
+        if (!lastEpochIsBest) bestState?.Restore();
         if (_returnedEpoch is null && trainLosses.Count > 0)
             ReportLastEpoch(trainLosses.Count, "no epoch had a finite validation score.");
 
@@ -332,29 +337,5 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return CreateOwnObjectiveResult(
             optimizationResult, preprocessingInfo: null, quantizationInfo: null, profilerSession,
             history, earlyStop, stopReason);
-    }
-
-    // The model's full state, taken and restored in place inside an internal persistence scope: a snapshot for early
-    // stopping is not a user save, so it does not need the ModelSave capability.
-    private static byte[] SnapshotModelState(IFullModel<T, TInput, TOutput> model)
-    {
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            return model.Serialize();
-        }
-    }
-
-    private static void RestoreModelState(IFullModel<T, TInput, TOutput> model, byte[] state)
-    {
-        // Deserialize may leave a network in inference mode; training ends in the mode it was in.
-        bool? wasTraining = (model as NeuralNetworks.NeuralNetworkBase<T>)?.IsTrainingMode;
-        using (ModelPersistenceGuard.InternalOperation())
-        {
-            model.Deserialize(state);
-        }
-        if (wasTraining is bool mode && model is NeuralNetworks.NeuralNetworkBase<T> network && network.IsTrainingMode != mode)
-        {
-            network.SetTrainingMode(mode);
-        }
     }
 }

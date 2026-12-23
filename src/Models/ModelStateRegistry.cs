@@ -412,7 +412,7 @@ public sealed class ModelStateRegistry<T>
     private readonly List<Entry> _entries = new();
     private readonly HashSet<string> _names = new(StringComparer.Ordinal);
 
-    private sealed class Entry
+    internal sealed class Entry
     {
         public string Name = string.Empty;
         public Action<BinaryWriter> Write = _ => { };
@@ -436,6 +436,71 @@ public sealed class ModelStateRegistry<T>
         // instance's previous value for state the checkpoint does not carry. Runs before every other commit of the
         // phase that restores the entry, so migrations see the payload's state rather than the instance's.
         public Action? ResetWhenAbsent;
+        // The state itself, for entries a copy restores inside the live object instead of through bytes: a tensor, a
+        // list of tensors, or the nested models and layers.
+        public Func<object?>? Live;
+        // Installs tensors in place of the current ones, for a tensor entry whose number or shapes changed.
+        public Action<IReadOnlyList<Tensor<T>>>? InstallTensors;
+        // Settings, which training does not learn.
+        public bool IsConfiguration;
+        // Rebuilds what the model derives from its parameters; the entry itself carries nothing.
+        public Action? RefreshDerived;
+        // Rebuilds what a freshly constructed model lacks; the entry itself carries nothing.
+        public bool IsRepair;
+    }
+
+    /// <summary>One declared entry of a live model, for a copy of its state that never leaves the process.</summary>
+    internal sealed class LiveState
+    {
+        private readonly Entry _entry;
+
+        internal LiveState(Entry entry) => _entry = entry;
+
+        internal string Name => _entry.Name;
+
+        /// <summary>The same object in every listing of the model's state.</summary>
+        internal object Identity => _entry;
+
+        /// <summary>The tensor, the list of tensors, or the nested models and layers; null for any other state.</summary>
+        internal object? Object => _entry.Live?.Invoke();
+
+        /// <summary>Rebuilds what the model derives from its parameters, or null when the entry is state.</summary>
+        internal Action? RefreshDerived => _entry.RefreshDerived;
+
+        /// <summary>Replaces the tensors of a tensor entry.</summary>
+        internal void Install(IReadOnlyList<Tensor<T>> tensors)
+            => (_entry.InstallTensors ?? throw new InvalidOperationException($"State '{Name}' does not hold tensors."))(tensors);
+
+        internal byte[] Write()
+        {
+            using var buffer = new MemoryStream();
+            using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                _entry.Write(writer);
+            }
+
+            return buffer.ToArray();
+        }
+
+        /// <summary>Reads <paramref name="bytes"/> without installing them.</summary>
+        internal void Check(byte[] bytes) => (Stage(bytes).Target as IDisposable)?.Dispose();
+
+        internal void Restore(byte[] bytes) => Stage(bytes)();
+
+        private Action Stage(byte[] bytes)
+        {
+            using var reader = new BinaryReader(new MemoryStream(bytes), System.Text.Encoding.UTF8);
+            return _entry.Stage(reader);
+        }
+    }
+
+    /// <summary>The declared state that training can change, in registration order.</summary>
+    internal IEnumerable<LiveState> LiveStates()
+    {
+        foreach (var entry in _entries)
+        {
+            if (!entry.ReadOnly && !entry.IsConfiguration && !entry.IsRepair) yield return new LiveState(entry);
+        }
     }
 
     /// <summary>
@@ -544,7 +609,7 @@ public sealed class ModelStateRegistry<T>
         public void Run() => _run();
     }
 
-    private void Add(
+    private Entry Add(
         string name,
         Action<BinaryWriter> write,
         Func<BinaryReader, Action> stage,
@@ -559,13 +624,15 @@ public sealed class ModelStateRegistry<T>
         if (!_names.Add(name))
             throw new ArgumentException($"State '{name}' is already declared on this model.", nameof(name));
 
-        _entries.Add(new Entry
+        var entry = new Entry
         {
             Name = name,
             Write = write,
             Stage = stage,
             RestoreAfterParameters = restoreAfterParameters
-        });
+        };
+        _entries.Add(entry);
+        return entry;
     }
 
     /// <summary>Declares a vector, such as a fitted knot vector or a set of dual coefficients.</summary>
@@ -757,7 +824,7 @@ public sealed class ModelStateRegistry<T>
     public void DeclareAfterRestore(string name, Action restore)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run);
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run).IsRepair = true;
     }
 
     /// <summary>
@@ -865,7 +932,7 @@ public sealed class ModelStateRegistry<T>
     public void DeclareAfterParameterRestore(string name, Action restore)
     {
         if (restore is null) throw new ArgumentNullException(nameof(restore));
-        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true);
+        Add(name, _ => { }, _ => new FallibleCommit(restore).Run, restoreAfterParameters: true).RefreshDerived = restore;
     }
 
     /// <summary>Declares a readonly list of vectors and restores its contents in place.</summary>
@@ -1657,9 +1724,13 @@ public sealed class ModelStateRegistry<T>
     /// <param name="get">Reads the current value.</param>
     /// <param name="set">Installs a restored value.</param>
     public void Declare(string name, Func<Tensor<T>?> get, Action<Tensor<T>?> set)
-        => Add(name,
+    {
+        var entry = Add(name,
             w => WriteTensor(w, get()),
             r => Assign(set, ReadTensor(r)));
+        entry.Live = get;
+        entry.InstallTensors = tensors => set(tensors[0]);
+    }
 
     /// <summary>Restores a constructor-owned tensor without replacing its identity or device.</summary>
     /// <param name="name">The stable state name.</param>
@@ -1695,7 +1766,8 @@ public sealed class ModelStateRegistry<T>
 
     /// <summary>Declares a list of tensors, such as a temporal memory bank.</summary>
     public void Declare(string name, Func<List<Tensor<T>>?> get, Action<List<Tensor<T>>?> set)
-        => Add(name,
+    {
+        var entry = Add(name,
             w =>
             {
                 var list = get();
@@ -1712,6 +1784,9 @@ public sealed class ModelStateRegistry<T>
                     list.Add(ReadTensor(r) ?? new Tensor<T>([0]));
                 return Assign(set, list);
             });
+        entry.Live = get;
+        entry.InstallTensors = tensors => set(tensors.ToList());
+    }
 
     /// <summary>Declares an integer array, such as node indices or a feature mapping.</summary>
     /// <param name="name">A stable name, unique within the model.</param>
@@ -2078,7 +2153,7 @@ public sealed class ModelStateRegistry<T>
                 if (length < 0) return;
                 var bytes = r.ReadBytes(length);
                 if (length > 0) get()?.Deserialize(bytes);
-            }));
+            })).Live = get;
 
     /// <summary>Declares an assignable child that may not exist until its fitted state is restored.</summary>
     /// <typeparam name="TChild">The child's concrete or abstract serializer type.</typeparam>
@@ -2167,7 +2242,7 @@ public sealed class ModelStateRegistry<T>
                 if (length > 0) replacement.Deserialize(bytes);
                 set(replacement);
                 if (child is IDisposable previous && !ReferenceEquals(previous, replacement)) previous.Dispose();
-            }));
+            })).Live = get;
 
     private static TChild? CreateFromFactory<TChild>(Func<Type, TChild?>? createForType, string typeName)
         where TChild : class, IModelSerializer
@@ -2227,7 +2302,7 @@ public sealed class ModelStateRegistry<T>
                 }
 
                 if (length > 0) child.Deserialize(bytes);
-            }));
+            })).Live = get;
     }
 
     /// <summary>Declares a nested parameter source, such as a duelling agent's target network.</summary>
@@ -2245,7 +2320,7 @@ public sealed class ModelStateRegistry<T>
             {
                 var values = ReadVector(r);
                 if (values is not null) get()?.SetParameters(values);
-            }));
+            })).Live = get;
 
     /// <summary>Declares a list of layers the model owns directly, such as a conv stack.</summary>
     /// <typeparam name="TLayer">The layer type.</typeparam>
@@ -2316,7 +2391,7 @@ public sealed class ModelStateRegistry<T>
                     using var lr = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
                     layers[i]?.Deserialize(lr);
                 }
-            }));
+            })).Live = get;
 
     /// <summary>Declares a list of nested models, such as an agent's per-actor target networks.</summary>
     /// <typeparam name="TChild">The child type.</typeparam>
@@ -2399,7 +2474,7 @@ public sealed class ModelStateRegistry<T>
 
                     children[i]?.Deserialize(bytes);
                 }
-            }));
+            })).Live = get;
 
     /// <summary>Builds an empty child for a restored list to fill.</summary>
     /// <param name="name">The state name, for the error message when it cannot be built.</param>
@@ -2762,7 +2837,7 @@ public sealed class ModelStateRegistry<T>
                 if (!aliased) return commit;
                 for (int i = 0; i < properties.Count; i++) properties[i].SetValue(options, liveBefore[i]);
                 return new FallibleCommit(commit).Run;
-            });
+            }).IsConfiguration = true;
 
     /// <summary>The settable scalar settings of an options type, in a stable order.</summary>
     /// <param name="type">The options type.</param>
@@ -3183,7 +3258,7 @@ public sealed class ModelStateRegistry<T>
                     child.Deserialize(bytes);
                     children.Add(child);
                 }
-            }));
+            })).Live = get;
 
     /// <summary>Rebuilds a child from the type name saved beside its bytes.</summary>
     /// <typeparam name="TInput">The child's input type.</typeparam>
