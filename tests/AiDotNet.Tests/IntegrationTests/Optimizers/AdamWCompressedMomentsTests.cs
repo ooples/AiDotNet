@@ -126,6 +126,35 @@ public class AdamWCompressedMomentsTests
         Assert.True(((AiDotNet.Optimizers.Fused.IFusedOptimizerSpec)positiveBlockControl).TryGetFusedOptimizerConfig(out _));
     }
 
+    [Theory]
+    [InlineData(OptimizerMomentStorage.Float32, false)]
+    [InlineData(OptimizerMomentStorage.Float32, true)]
+    [InlineData(OptimizerMomentStorage.BFloat16, false)]
+    [InlineData(OptimizerMomentStorage.Int8Blockwise, false)]
+    public void ExcludeBiasFromWeightDecay_LeavesVectorsAlone(OptimizerMomentStorage storage, bool amsGrad)
+    {
+        AdamWOptimizer<float, Matrix<float>, Vector<float>> Create(bool exclude) => new(null, new AdamWOptimizerOptions<float, Matrix<float>, Vector<float>>
+        {
+            InitialLearningRate = Lr, WeightDecay = 0.5, MomentStorage = storage, Int8MomentBlockSize = 8, Int8MinQuantizedLength = 1,
+            UseAMSGrad = amsGrad, ExcludeBiasFromWeightDecay = exclude,
+        });
+        foreach (bool exclude in new[] { false, true })
+        {
+            // Without a gradient, decay is all that moves a parameter.
+            var bias = new Tensor<float>(new[] { 32 }, new Vector<float>(Rand(32, 3)));
+            var weights = new Tensor<float>(new[] { 8, 4 }, new Vector<float>(Rand(32, 4)));
+            float[] biasBefore = bias.ToArray(), weightsBefore = weights.ToArray();
+            Create(exclude).Step(new TapeStepContext<float>(new[] { bias, weights }, new Dictionary<Tensor<float>, Tensor<float>>
+            {
+                [bias] = new Tensor<float>(new[] { 32 }), [weights] = new Tensor<float>(new[] { 8, 4 }),
+            }, loss: 0f));
+            if (exclude) Assert.Equal(biasBefore, bias.ToArray());
+            else Assert.NotEqual(biasBefore, bias.ToArray());
+            Assert.NotEqual(weightsBefore, weights.ToArray());
+        }
+        Assert.False(((AiDotNet.Optimizers.Fused.IFusedOptimizerSpec)Create(true)).TryGetFusedOptimizerConfig(out _));
+    }
+
     private static float[] Rand(int n, int seed, double scale = 1.0)
     {
         var rng = new Random(seed);
