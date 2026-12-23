@@ -355,6 +355,19 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
     #region Protected Methods for Derived Classes
 
     /// <summary>
+    /// Refuses a tensor that is not a sample of a model whose samples are no images: <c>[batch, channels, ...]</c>,
+    /// <c>[batch, tokens, channels]</c> or one of the two without the batch.
+    /// </summary>
+    private protected void RequireOwnSample(Tensor<T> sample)
+    {
+        int rank = sample.Rank;
+        if (rank >= 2 && (sample.Shape[1] == LatentChannels || sample.Shape[rank - 1] == LatentChannels || (rank == 3 && sample.Shape[0] == LatentChannels))) return;
+        throw new ArgumentException(
+            $"{GetType().Name.Split('`')[0]} decodes its own samples, [batch, {LatentChannels}, ...] or [batch, tokens, {LatentChannels}], and image latents, "
+            + $"[batch, {VAE.LatentChannels}, height, width]; got [{string.Join(", ", sample._shape)}].", nameof(sample));
+    }
+
+    /// <summary>
     /// Predicts noise for point cloud denoising.
     /// </summary>
     protected virtual Tensor<T> PredictPointCloudNoise(

@@ -322,6 +322,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
     /// <summary>
     /// Returns the denoised sample unchanged (it is not an image latent); image latents still decode through the image VAE.
     /// </summary>
+    /// <exception cref="ArgumentException">The tensor is neither a sample of this model nor an image latent.</exception>
     /// <remarks>
     /// Shap-E (Jun &amp; Nichol, 2023) diffuses the parameters of an implicit function, which the implicit decoder turns
     /// into a mesh or point cloud (<see cref="GenerateMesh"/>, <see cref="GeneratePointCloud"/>); they are not an
@@ -336,6 +337,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
         int imageLatentChannels = VAE.LatentChannels;
         if (latent.Rank == 4 && latent.Shape[1] == imageLatentChannels && imageLatentChannels != LatentChannels)
             return base.DecodeFromLatent(latent);
+        RequireOwnSample(latent);
         return latent;
     }
 

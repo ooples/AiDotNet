@@ -1382,10 +1382,15 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     // 0 would tell it to keep an image that isn't there. The others get zeros, the dropped image of InstructPix2Pix's training.
     private Tensor<T>? NoImageChannels(int[] latentShape)
     {
-        int missing = NoisePredictor.InputChannels - latentShape[1];
+        if (latentShape[1] == NoisePredictor.InputChannels) return null;
+        // Zeros in place of missing latent channels would hide a wrong input.
+        if (latentShape[1] != LatentChannels)
+            throw new ArgumentException(
+                $"{ModelName} denoises latents of {LatentChannels} channels; got [{string.Join(", ", latentShape)}].", nameof(latentShape));
+        int missing = NoisePredictor.InputChannels - LatentChannels;
         if (missing <= 0) return null;
         int height = latentShape[2], width = latentShape[3];
-        if (!ReadsMask || latentShape[1] != LatentChannels)
+        if (!ReadsMask)
             return new Tensor<T>(new[] { latentShape[0], missing, height, width });
         if (_noImageChannels is { } known && known.Shape[2] == height && known.Shape[3] == width) return known;
 
