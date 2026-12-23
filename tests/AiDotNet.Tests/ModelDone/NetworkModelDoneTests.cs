@@ -124,6 +124,11 @@ public class NetworkModelDoneTests
             new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureDataLoader(DataLoaders.FromTensors(images, masks))
                 .ConfigureModel(model)
+                .ConfigureOptimizer(new AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                    new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                    {
+                        InitialLearningRate = 1e-3, MaxIterations = 2, BatchSize = 4,
+                    }))
                 .BuildAsync().GetAwaiter().GetResult();
         RoundTrip(typeof(MedicalSAM2<>), Create, Build, m => m.Train(images, masks), images, nameof(MedicalSAM2_Builder));
     }
