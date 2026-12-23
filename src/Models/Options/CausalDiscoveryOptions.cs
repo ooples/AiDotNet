@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Evaluation.Options;
 
 namespace AiDotNet.Models.Options;
 
@@ -70,6 +71,20 @@ public class CausalDiscoveryOptions : ModelOptions
         DefaultKlWeight = other.DefaultKlWeight;
         MaxKlWeight = other.MaxKlWeight;
         UseKlWarmUp = other.UseKlWarmUp;
+        ConditionSelectionAlpha = other.ConditionSelectionAlpha;
+        MinLag = other.MinLag;
+        SeriesLengths = other.SeriesLengths?.ToArray();
+        CorrectionMethod = other.CorrectionMethod;
+        CountOnlyTestedLinks = other.CountOnlyTestedLinks;
+        ColliderRule = other.ColliderRule;
+        MarkConflictingOrientations = other.MarkConflictingOrientations;
+        RetestLaggedLinks = other.RetestLaggedLinks;
+        RepeatConditionSelection = other.RepeatConditionSelection;
+        MaxTargetConditions = other.MaxTargetConditions;
+        MaxSourceConditions = other.MaxSourceConditions;
+        MaxLaggedSourceConditions = other.MaxLaggedSourceConditions;
+        PreliminaryPhases = other.PreliminaryPhases;
+        MaxVoteConditions = other.MaxVoteConditions;
     }
 
     /// <summary>
@@ -84,7 +99,7 @@ public class CausalDiscoveryOptions : ModelOptions
     public CausalDiscoveryAlgorithmType? Algorithm { get; set; }
 
     /// <summary>
-    /// Significance level for conditional independence tests. Default: null (0.05).
+    /// Significance level for conditional independence tests. Default: null (0.01 for PCMCI+ and LPCMCI, 0.05 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Used by constraint-based methods (PC, FCI, MMPC). Lower values are more conservative
@@ -143,7 +158,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? EdgeThreshold { get; set; }
 
     /// <summary>
-    /// Maximum conditioning set size for constraint-based methods. Default: null (3).
+    /// Maximum conditioning set size for constraint-based methods. Default: null (no limit for PCMCI+; for LPCMCI no limit in its
+    /// first removal phase and 3 in its last; 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Limits the size of conditioning sets tested in PC/FCI algorithms.
@@ -250,7 +266,7 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (3).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (5 for PCMCI+ and LPCMCI, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods
@@ -289,7 +305,7 @@ public class CausalDiscoveryOptions : ModelOptions
     /// Correlation threshold for edge inclusion in constraint-based time-series methods. Default: null (0.1).
     /// </summary>
     /// <remarks>
-    /// <para>Used by LPCMCI, TSFCI, and other time-series methods to filter weak correlations
+    /// <para>Used by TSFCI and other time-series methods to filter weak correlations
     /// before running conditional independence tests.</para>
     /// </remarks>
     public double? CorrelationThreshold { get; set; }
@@ -405,4 +421,137 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <see cref="MaxKlWeight"/> over the first 25% of epochs. When false, uses a fixed weight.</para>
     /// </remarks>
     public bool? UseKlWarmUp { get; set; }
+
+    /// <summary>
+    /// Significance level at which PCMCI selects the conditions of its tests. Default: null (for every variable the best of 0.1, 0.2,
+    /// 0.3 and 0.4 by Akaike's criterion, as Runge et al. 2019 recommend for partial correlation).
+    /// </summary>
+    /// <remarks>
+    /// <para>A lagged variable stays a condition while its p-value is at most this level. Larger values keep more conditions.
+    /// <see cref="SignificanceLevel"/> is the level of the final tests. Every method other than PCMCI throws when this is set.</para>
+    /// </remarks>
+    public double? ConditionSelectionAlpha { get; set; }
+
+    /// <summary>
+    /// Smallest lag that PCMCI and PCMCI+ test, from 0 to <see cref="MaxLag"/>. Default: null (0).
+    /// </summary>
+    /// <remarks>
+    /// <para>Set 1 to leave out links between values of the same time. Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? MinLag { get; set; }
+
+    /// <summary>
+    /// The rows of each separate recording, in the order in which they are stacked in the data, for PCMCI, PCMCI+ and LPCMCI.
+    /// Default: null (the data are one series).
+    /// </summary>
+    /// <remarks>
+    /// <para>No row then counts as the past of a row of another recording. The lengths must add up to the number of rows. All recordings must
+    /// follow the same system with the same means. Any other method throws when this is set.</para>
+    /// <para><b>For Beginners:</b> use this when you measured the same thing several times. Without it, the first minute of one patient
+    /// looks like the consequence of the last minute of the one before.</para>
+    /// </remarks>
+    public int[]? SeriesLengths { get; set; }
+
+    /// <summary>
+    /// How PCMCI and PCMCI+ correct the p-values of their links for the number of tests. Default: null (no correction).
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set. See <see cref="CountOnlyTestedLinks"/> for what counts as a test in PCMCI+.</para>
+    /// </remarks>
+    public MultipleTestingCorrectionMethod? CorrectionMethod { get; set; }
+
+    /// <summary>
+    /// Whether the correction of PCMCI+ counts only the links its second phase tested. Default: null (false: every possible link
+    /// counts).
+    /// </summary>
+    /// <remarks>
+    /// <para>Runge (2020) has no correction for PCMCI+. Runge et al. (2019) correct over the whole graph, which is the default here; links that
+    /// the first phase removed count as tests with p-value 1. When true, those are left out, so fewer links are lost, but the chosen
+    /// level holds only among the preselected links. Needs <see cref="CorrectionMethod"/>. Any other method throws.</para>
+    /// </remarks>
+    public bool? CountOnlyTestedLinks { get; set; }
+
+    /// <summary>
+    /// How PCMCI+ recognises colliders, which give links within a time step their direction. Default: null
+    /// (<see cref="Enums.ColliderRule.Majority"/>, as in the paper's experiments).
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public ColliderRule? ColliderRule { get; set; }
+
+    /// <summary>
+    /// Whether PCMCI+ marks a link that gets both directions with <see cref="EdgeEndpoint.Conflict"/> at both ends. Default: null
+    /// (true).
+    /// </summary>
+    /// <remarks>
+    /// <para>When false, the direction found first stays, and the result can depend on the order of the variables. Any other method throws when
+    /// this is set.</para>
+    /// </remarks>
+    public bool? MarkConflictingOrientations { get; set; }
+
+    /// <summary>
+    /// Whether the second phase of PCMCI+ tests all lagged links again, not only those the first phase kept. Default: null (false).
+    /// </summary>
+    /// <remarks>
+    /// <para>The conditions of the tests stay those of the first phase. Any other method throws when this is set.</para>
+    /// </remarks>
+    public bool? RetestLaggedLinks { get; set; }
+
+    /// <summary>
+    /// Whether the condition selection of PCMCI and PCMCI+ repeats its last round until no candidate goes. Default: null (true for
+    /// PCMCI+, false for PCMCI).
+    /// </summary>
+    /// <remarks>
+    /// <para>The correction of October 2026 to Runge (2020) adds the repetition to PCMCI+; false gives the algorithm as first published. The
+    /// paper of PCMCI has no such correction, so there the published algorithm is the default. Any other method throws.</para>
+    /// </remarks>
+    public bool? RepeatConditionSelection { get; set; }
+
+    /// <summary>
+    /// Largest number of selected conditions of the affected variable in the final tests of PCMCI and PCMCI+. Default: null (no
+    /// limit).
+    /// </summary>
+    /// <remarks>
+    /// <para>The strongest are kept. Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? MaxTargetConditions { get; set; }
+
+    /// <summary>
+    /// Largest number of selected conditions of the causing variable in the final tests of PCMCI and PCMCI+. Default: null (no
+    /// limit).
+    /// </summary>
+    /// <remarks>
+    /// <para>This is p_X of Runge et al. (2019), who find 1 or 3 often enough. 0 gives the variant PCMCI+0 of Runge (2020). Any other method
+    /// throws when this is set.</para>
+    /// </remarks>
+    public int? MaxSourceConditions { get; set; }
+
+    /// <summary>
+    /// <see cref="MaxSourceConditions"/> for the lagged links of PCMCI+ only. Default: null (the same as
+    /// <see cref="MaxSourceConditions"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? MaxLaggedSourceConditions { get; set; }
+
+    /// <summary>
+    /// How many preliminary phases LPCMCI runs before the final one. Default: null (4, where its paper sees no further gain).
+    /// </summary>
+    /// <remarks>
+    /// <para>Each phase passes the causes it found on to the next as conditions, which finds more links in series with strong
+    /// autocorrelation. Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? PreliminaryPhases { get; set; }
+
+    /// <summary>
+    /// Largest number of conditions in the extra tests with which LPCMCI decides whether a variable belongs to a separating set.
+    /// Default: null (<see cref="MaxConditioningSetSize"/>, or no limit).
+    /// </summary>
+    /// <remarks>
+    /// <para>The decision is a majority vote over all separating sets found. The paper sets no limit, and the time grows quickly with the number
+    /// of links per variable; 3 is a reasonable limit for dense graphs. Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? MaxVoteConditions { get; set; }
 }

@@ -75,6 +75,22 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
 
 
     /// <summary>
+    /// The samples for tests between lagged variables. The tests reach back 2 * MaxLag steps, because the conditions of a value at lag
+    /// MaxLag lie up to MaxLag before it.
+    /// </summary>
+    private protected LaggedSamples SamplesOf(Matrix<T> data, int[]? seriesLengths)
+        => new(CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data)), data.Rows, data.Columns, 2 * MaxLag, seriesLengths);
+
+    /// <summary>Reports the links of a search; see <see cref="ReportLagged"/>.</summary>
+    private protected Matrix<T> ReportLinks(int variables, List<LaggedLink> links)
+    {
+        var lagged = NewLaggedGraph(variables);
+        foreach (var link in links)
+            lagged.SetLink(link.Source, link.Target, link.Lag, link.Weight, link.PValue, link.AtSource, link.AtTarget);
+        return ReportLagged(lagged);
+    }
+
+    /// <summary>
     /// Applies time-series-specific options.
     /// </summary>
     protected void ApplyTimeSeriesOptions(Models.Options.CausalDiscoveryOptions? options)

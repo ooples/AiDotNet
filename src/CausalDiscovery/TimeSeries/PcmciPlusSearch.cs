@@ -12,6 +12,8 @@ internal sealed class PcmciPlusSettings
     public ColliderRule ColliderRule { get; set; } = ColliderRule.Majority;
     public bool MarkConflicts { get; set; } = true;
     public bool RetestLaggedLinks { get; set; }
+    public bool RepeatSelection { get; set; } = true;
+    public bool CountOnlyTestedLinks { get; set; }
     public int MaxConditions { get; set; } = int.MaxValue;
     public int MaxTargetConditions { get; set; } = int.MaxValue;
     public int MaxSourceConditions { get; set; } = int.MaxValue;
@@ -23,6 +25,18 @@ internal sealed class PcmciPlusSettings
 /// The search of PCMCI+, written from the pseudocode of Runge (2020), arXiv:2003.03685 version 3: algorithm 1 (lagged phase, with
 /// the correction of 2026), algorithm 2 (contemporaneous phase), algorithm S2 (colliders) and algorithm S3 (orientation rules).
 /// </summary>
+/// <remarks>
+/// <para>Where the paper leaves something open:</para>
+/// <list type="bullet">
+/// <item>Correction for many tests: the paper has none. Runge et al. (2019) correct over the whole graph, so every possible link counts, also
+/// those the lagged phase removed. <see cref="PcmciPlusSettings.CountOnlyTestedLinks"/> leaves these out. The correction comes before the
+/// directions, so they are derived from the links that are reported.</item>
+/// <item>Rule R3 needs an unambiguous triple k — i — l. The pseudocode asks for "unambiguous triples" but writes them as i — k → j, which
+/// is never ambiguous because i and j are linked. The rule's proof uses that k — i — l is no collider. Applying it to an ambiguous
+/// one could give a wrong direction where theorem 2 promises a correct graph, so there is no option for that.</item>
+/// <item>A separating set counts once in the vote, even when it is found from both ends of a pair.</item>
+/// </list>
+/// </remarks>
 internal sealed class PcmciPlusSearch
 {
     private readonly LaggedTests _tests;
@@ -50,7 +64,8 @@ internal sealed class PcmciPlusSearch
         _tests = new LaggedTests(test);
         _settings = settings;
         _variables = _tests.Variables;
-        _candidates = _tests.SelectConditions(settings.Level, Math.Max(1, settings.MinLag), settings.MaxLag, untilStable: true);
+        _candidates = _tests.SelectConditions(settings.Level, Math.Max(1, settings.MinLag), settings.MaxLag,
+            settings.RepeatSelection);
 
         int nodes = _variables * (settings.MaxLag + 1);
         _linked = new bool[nodes, _variables];
@@ -165,7 +180,7 @@ internal sealed class PcmciPlusSearch
 
     /// <summary>
     /// Adjusts the largest p-value of every pair for the number of pairs and removes the links that are no longer significant.
-    /// A pair that the lagged phase separated counts as a test with p-value 1.
+    /// A pair that the lagged phase separated counts as a test with p-value 1, or not at all.
     /// </summary>
     private void CorrectForManyTests()
     {
@@ -173,7 +188,8 @@ internal sealed class PcmciPlusSearch
         var pairs = new List<(int Source, int Target)>();
         for (int source = _settings.MinLag * _variables; source < _linked.GetLength(0); source++)
             for (int target = 0; target < _variables; target++)
-                if (source >= _variables || source < target) pairs.Add((source, target));
+                if ((source >= _variables || source < target)
+                    && (!_settings.CountOnlyTestedLinks || _weakest[source, target].PValue >= 0)) pairs.Add((source, target));
 
         var adjusted = PValueCorrection.Adjust(
             pairs.Select(pair => _weakest[pair.Source, pair.Target].PValue is >= 0 and var p ? p : 1).ToArray(), _settings.Correction);

@@ -803,6 +803,38 @@ AiDotNet.Enums.CausalGraphKind.Pag = 2 -> AiDotNet.Enums.CausalGraphKind
 AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.Arrow = 2 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.Circle = 3 -> AiDotNet.Enums.EdgeEndpoint
+AiDotNet.Enums.ColliderRule
+AiDotNet.Enums.ColliderRule.Majority = 0 -> AiDotNet.Enums.ColliderRule
+AiDotNet.Enums.ColliderRule.Conservative = 1 -> AiDotNet.Enums.ColliderRule
+AiDotNet.Enums.ColliderRule.FirstSeparatingSet = 2 -> AiDotNet.Enums.ColliderRule
+AiDotNet.Models.Options.CausalDiscoveryOptions.ConditionSelectionAlpha.get -> double?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ConditionSelectionAlpha.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MinLag.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MinLag.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.get -> int[]?
+AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrectionMethod.get -> AiDotNet.Evaluation.Options.MultipleTestingCorrectionMethod?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CorrectionMethod.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CountOnlyTestedLinks.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CountOnlyTestedLinks.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ColliderRule.get -> AiDotNet.Enums.ColliderRule?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ColliderRule.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MarkConflictingOrientations.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MarkConflictingOrientations.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RetestLaggedLinks.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RetestLaggedLinks.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RepeatConditionSelection.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RepeatConditionSelection.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxTargetConditions.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxTargetConditions.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxSourceConditions.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxSourceConditions.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxLaggedSourceConditions.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxLaggedSourceConditions.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.PreliminaryPhases.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.PreliminaryPhases.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxVoteConditions.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.MaxVoteConditions.set -> void
 AiDotNet.Enums.EdgeEndpoint.Conflict = 4 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.None = 0 -> AiDotNet.Enums.EdgeEndpoint
 AiDotNet.Enums.EdgeEndpoint.Tail = 1 -> AiDotNet.Enums.EdgeEndpoint

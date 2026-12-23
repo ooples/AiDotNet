@@ -1,28 +1,30 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.TimeSeries;
 
 /// <summary>
-/// PCMCI+ — extension of PCMCI that also discovers contemporaneous causal links.
+/// PCMCI+: finds lagged links and links within one time step, with directions where the data determine them.
 /// </summary>
 /// <remarks>
 /// <para>
-/// PCMCI+ extends PCMCI to handle both lagged AND contemporaneous (same time-step)
-/// causal links by adding a skeleton discovery and orientation step for lag-0 effects.
-/// It applies the same Fisher z-test based conditional independence testing at lag 0
-/// conditioned on the lagged parents discovered by PCMCI.
+/// A first phase selects lagged candidates for every variable. A second one tests these and all links within a time step, given both
+/// ends' candidates and subsets of the neighbours at the same time. Colliders and three rules then give directions. A link whose direction
+/// the data leave open is undirected, and one that gets both directions has <see cref="EdgeEndpoint.Conflict"/> at both ends. Its
+/// weight and p-value are those of the test with the largest p-value. The first phase follows version 3 of the paper (October 2026), which
+/// corrects its stopping rule.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> PCMCI only finds "yesterday's X causes today's Y" relationships.
-/// PCMCI+ also finds "today's X causes today's Y" relationships, which are important
-/// when variables influence each other faster than the measurement interval.
+/// With the majority or the conservative rule and conflict marks, the result does not depend on the order of the variables. The test is
+/// linear: partial correlation with Student's t. All tests use the same samples, those with 2 * MaxLag complete earlier steps.
 /// </para>
 /// <para>
-/// Reference: Runge (2020), "Discovering Contemporaneous and Lagged Causal Relations
-/// in Autocorrelated Nonlinear Time Series Datasets", UAI.
+/// <b>For Beginners:</b> PCMCI finds "yesterday's X affects today's Y". PCMCI+ also finds "today's X affects today's Y", which matters when effects are
+/// faster than your measurements. It assumes that every common cause is among your variables; use LPCMCI if some may be missing.
+/// </para>
+/// <para>
+/// Reference: Runge (2020), UAI, arXiv:2003.03685.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -37,7 +39,8 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 [ResearchPaper("Discovering Contemporaneous and Lagged Causal Relations in Autocorrelated Nonlinear Time Series Datasets", "https://proceedings.mlr.press/v124/runge20a.html", Year = 2020, Authors = "Jakob Runge")]
 public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
 {
-    private double _alpha = 0.05;
+    private readonly PcmciPlusSettings _settings;
+    private readonly int[]? _seriesLengths;
 
     /// <inheritdoc/>
     public override string Name => "PCMCI+";
@@ -45,152 +48,49 @@ public class PCMCIPlusAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
+    /// <summary>Creates the method. Options it can't use throw instead of being ignored.</summary>
     public PCMCIPlusAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        MaxLag = 5;
+        if (options is not null)
+        {
+            LaggedSearchOptions.RejectUnused(options, Name,
+                nameof(options.MaxConditioningSetSize), nameof(options.MinLag), nameof(options.SeriesLengths),
+                nameof(options.CorrectionMethod), nameof(options.CountOnlyTestedLinks), nameof(options.ColliderRule),
+                nameof(options.MarkConflictingOrientations), nameof(options.RetestLaggedLinks), nameof(options.RepeatConditionSelection),
+                nameof(options.MaxTargetConditions), nameof(options.MaxSourceConditions), nameof(options.MaxLaggedSourceConditions));
+        }
+
         ApplyTimeSeriesOptions(options);
-        if (options?.SignificanceLevel.HasValue == true) _alpha = options.SignificanceLevel.Value;
+        _seriesLengths = options?.SeriesLengths?.ToArray();
+        if (options?.CountOnlyTestedLinks is not null && options.CorrectionMethod is null)
+            throw new ArgumentException("CountOnlyTestedLinks needs CorrectionMethod.", nameof(options));
+
+        int maxSource = LaggedSearchOptions.Count(options?.MaxSourceConditions, nameof(options.MaxSourceConditions)) ?? int.MaxValue;
+        _settings = new PcmciPlusSettings
+        {
+            Level = LaggedSearchOptions.Level(options?.SignificanceLevel, 0.01, nameof(options.SignificanceLevel)),
+            MinLag = LaggedSearchOptions.FirstLag(options?.MinLag, MaxLag),
+            MaxLag = MaxLag,
+            ColliderRule = LaggedSearchOptions.Defined(options?.ColliderRule, ColliderRule.Majority, nameof(options.ColliderRule)),
+            MarkConflicts = options?.MarkConflictingOrientations ?? true,
+            RetestLaggedLinks = options?.RetestLaggedLinks ?? false,
+            RepeatSelection = options?.RepeatConditionSelection ?? true,
+            CountOnlyTestedLinks = options?.CountOnlyTestedLinks ?? false,
+            MaxConditions = LaggedSearchOptions.Count(options?.MaxConditioningSetSize, nameof(options.MaxConditioningSetSize)) ?? int.MaxValue,
+            MaxTargetConditions = LaggedSearchOptions.Count(options?.MaxTargetConditions, nameof(options.MaxTargetConditions)) ?? int.MaxValue,
+            MaxSourceConditions = maxSource,
+            MaxLaggedSourceConditions = LaggedSearchOptions.Count(options?.MaxLaggedSourceConditions,
+                nameof(options.MaxLaggedSourceConditions)) ?? maxSource,
+            Correction = LaggedSearchOptions.Defined(options?.CorrectionMethod,
+                Evaluation.Options.MultipleTestingCorrectionMethod.None, nameof(options.CorrectionMethod)),
+        };
     }
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
-        int d = data.Columns;
-
-        int effectiveN = n - MaxLag;
-        if (effectiveN < 2 * d) return ReportLagged(NewLaggedGraph(d));
-
-        // Step 1: Run PCMCI to get lagged causal structure
-        var pcmci = new PCMCIAlgorithm<T>(new CausalDiscoveryOptions
-        {
-            SignificanceLevel = _alpha,
-            MaxIterations = MaxLag,
-            MaxLag = MaxLag
-        });
-        pcmci.DiscoverStructure(data);
-
-        // The lagged links start the result; parentsOf[v] lists (ascending) every k with a lagged link k -> v
-        var lagged = NewLaggedGraph(d);
-        var parentSets = new SortedSet<int>[d];
-        for (int v = 0; v < d; v++) parentSets[v] = new SortedSet<int>();
-        if (pcmci.LaggedGraph is { } pcmciLinks)
-        {
-            var links = pcmciLinks.GetLinks();
-            var weights = links.Select(link => link.Weight).ToArray();
-            var magnitudes = weights.Length == 0
-                ? Array.Empty<double>()
-                : CausalTensorHelpers.ToDoubles(new Tensor<T>(weights, new[] { weights.Length }));
-            for (int k = 0; k < links.Count; k++)
-            {
-                var link = links[k];
-                if (link.Lag == 0) continue;
-                lagged.SetLink(link.Source, link.Target, link.Lag, magnitudes[k], link.PValue);
-                parentSets[link.Target].Add(link.Source);
-            }
-        }
-        var parentsOf = parentSets.Select(set => set.ToList()).ToArray();
-
-        // Step 2: Contemporaneous discovery via conditional independence testing
-        // Condition on the lagged parents of both variables (discovered from PCMCI)
-        int offset = n - effectiveN;
-        var x = Tensor<T>.FromMatrix(data); // one tensor copy shared by every test
-        for (int i = 0; i < d; i++)
-        {
-            for (int j = i + 1; j < d; j++)
-            {
-                // Build conditioning set from lagged parents of both i and j
-                var condVarIndices = new SortedSet<int>(parentsOf[i].Concat(parentsOf[j])).ToList();
-
-                double partCorr;
-                if (condVarIndices.Count == 0)
-                {
-                    // No lagged parents: use simple correlation over effective sample window
-                    partCorr = ComputeWindowCorrelation(x, effectiveN, offset, i, j);
-                }
-                else
-                {
-                    // Residualize both variables on their lagged parents
-                    partCorr = ComputeContemporaneousPartialCorrelation(
-                        x, i, j, condVarIndices, effectiveN, offset);
-                }
-
-                double pValue = FisherZTestPValue(partCorr, effectiveN, condVarIndices.Count);
-
-                if (pValue <= _alpha)
-                {
-                    // Significant contemporaneous link — orient using causal ordering heuristic
-                    int parentsOfI = parentsOf[i].Count, parentsOfJ = parentsOf[j].Count;
-                    if (parentsOfI <= parentsOfJ)
-                        lagged.SetLink(i, j, 0, Math.Abs(partCorr), pValue);
-                    else
-                        lagged.SetLink(j, i, 0, Math.Abs(partCorr), pValue);
-                }
-            }
-        }
-
-        // The summary keeps the strongest link per direction across lags 0..MaxLag.
-        return ReportLagged(lagged);
-    }
-
-    /// <summary>
-    /// Computes partial correlation between variables i(t) and j(t) at lag 0,
-    /// conditioned on lagged parents via OLS residualization.
-    /// </summary>
-    private double ComputeContemporaneousPartialCorrelation(
-        Tensor<T> x, int i, int j,
-        List<int> condVarIndices, int effectiveN, int offset)
-    {
-        // Build conditioning matrix from lag-1 values of conditioning variables (rows outside the data are 0)
-        var condMatrix = Engine.TensorConcatenate(condVarIndices
-            .Select(cVar => LaggedSeries(x, cVar, 1, offset, effectiveN).Reshape(new[] { effectiveN, 1 }))
-            .ToArray(), 1);
-
-        // Build target vectors at lag 0
-        var iVals = LaggedSeries(x, i, 0, offset, effectiveN);
-        var jVals = LaggedSeries(x, j, 0, offset, effectiveN);
-
-        // Residualize both on conditioning set (ridge 1e-10, LU)
-        var residI = OlsResidualSeries(condMatrix, iVals, false, 1e-10, MatrixDecompositionType.Lu);
-        var residJ = OlsResidualSeries(condMatrix, jVals, false, 1e-10, MatrixDecompositionType.Lu);
-
-        return SeriesCorrelation(residI, residJ);
-    }
-
-    private double ComputeWindowCorrelation(Tensor<T> x, int count, int offset, int i, int j)
-    {
-        return SeriesCorrelation(LaggedSeries(x, i, 0, offset, count), LaggedSeries(x, j, 0, offset, count));
-    }
-
-    private static double FisherZTestPValue(double partialCorrelation, int n, int condSetSize)
-    {
-        int dof = n - condSetSize - 3;
-        if (dof < 1) return 1.0;
-
-        double r = Math.Max(-0.9999, Math.Min(0.9999, partialCorrelation));
-        double z = 0.5 * Math.Log((1 + r) / (1 - r));
-        double testStat = Math.Abs(z) * Math.Sqrt(dof);
-
-        return 2.0 * NormalCdfComplement(testStat);
-    }
-
-    private static double NormalCdfComplement(double x)
-    {
-        if (x < 0) return 1.0 - NormalCdfComplement(-x);
-
-        const double p = 0.2316419;
-        const double b1 = 0.319381530;
-        const double b2 = -0.356563782;
-        const double b3 = 1.781477937;
-        const double b4 = -1.821255978;
-        const double b5 = 1.330274429;
-
-        double t = 1.0 / (1.0 + p * x);
-        double t2 = t * t;
-        double t3 = t2 * t;
-        double t4 = t3 * t;
-        double t5 = t4 * t;
-
-        double phi = Math.Exp(-0.5 * x * x) / Math.Sqrt(2.0 * Math.PI);
-        return phi * (b1 * t + b2 * t2 + b3 * t3 + b4 * t4 + b5 * t5);
+        var samples = SamplesOf(data, _seriesLengths);
+        return ReportLinks(data.Columns, new PcmciPlusSearch(new LaggedPartialCorrelation(samples), _settings).Run());
     }
 }

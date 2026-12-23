@@ -35,6 +35,7 @@ internal static class CausalDiscoveryAlgorithmFactory<T>
         CausalDiscoveryAlgorithmType algorithmType,
         CausalDiscoveryOptions? options = null)
     {
+        TimeSeries.LaggedSearchOptions.RejectForOtherMethods(options, algorithmType);
         return algorithmType switch
         {
             // Category 1: Continuous Optimization

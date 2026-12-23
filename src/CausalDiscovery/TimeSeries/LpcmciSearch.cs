@@ -15,8 +15,8 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 /// </para>
 /// <para>
 /// Where the paper leaves a choice, this class decides as follows. Results of a pass over the edges are applied together at its end, so
-/// no pair sees changes that depend on the order of the pairs. The search for further separating sets behind the majority vote
-/// uses the same limit on the number of conditions as the last removal phase. Rule R4 is used where the edges of its path are certain.
+/// no pair sees changes that depend on the order of the pairs. The majority vote searches separating sets of every size, because the
+/// paper limits only the last removal phase; that can take long in dense graphs, so there is a separate limit for it. Rule R4 is used where the edges of its path are certain.
 /// </para>
 /// </remarks>
 internal sealed class LpcmciSearch
@@ -30,6 +30,7 @@ internal sealed class LpcmciSearch
     private readonly int _preliminaryPhases;
     private readonly int _firstLimit;
     private readonly int _lastLimit;
+    private readonly int _voteLimit;
     private readonly int _nodes;
 
     // One entry for each ordered pair of variables and time difference; it describes the edge at its second node.
@@ -48,7 +49,10 @@ internal sealed class LpcmciSearch
     /// <param name="preliminaryPhases">The k of the paper.</param>
     /// <param name="maxConditions">Largest number of searched conditions in every phase; null for no limit in the first removal
     /// phase and 3 in the last, as in the paper's experiments.</param>
-    public LpcmciSearch(ILaggedIndependenceTest test, double level, int maxLag, int preliminaryPhases, int? maxConditions = null)
+    /// <param name="maxVoteConditions">Largest number of searched conditions behind the majority vote; null for
+    /// <paramref name="maxConditions"/>.</param>
+    public LpcmciSearch(ILaggedIndependenceTest test, double level, int maxLag, int preliminaryPhases, int? maxConditions = null,
+        int? maxVoteConditions = null)
     {
         _tests = new LaggedTests(test);
         _level = level;
@@ -57,6 +61,7 @@ internal sealed class LpcmciSearch
         _preliminaryPhases = preliminaryPhases;
         _firstLimit = maxConditions ?? NoLimit;
         _lastLimit = maxConditions ?? 3;
+        _voteLimit = maxVoteConditions ?? _firstLimit;
         _nodes = _variables * (maxLag + 1);
 
         int slots = _variables * _variables * ((2 * maxLag) + 1);
@@ -388,7 +393,7 @@ internal sealed class LpcmciSearch
         foreach (var (end, other) in new[] { (second, first), (first, second) })
         {
             var search = PossibleAncestors(end, other).Except(known).ToArray();
-            for (int size = 0; size <= Math.Min(search.Length, _lastLimit); size++)
+            for (int size = 0; size <= Math.Min(search.Length, _voteLimit); size++)
             {
                 foreach (var chosen in LaggedTests.Subsets(search, size))
                 {
