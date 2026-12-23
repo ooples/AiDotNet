@@ -1999,7 +1999,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EntmaxAttentionTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFTrainingTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MixtureOfExpertsNoisyGatingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ObliviousDecisionTreeChoiceFunctionTests.|

@@ -5,8 +5,6 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Tensors.Engines;
-using AiDotNet.Tensors.Engines.Autodiff;
-using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.NeuralNetworks.Layers;
@@ -162,7 +160,7 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         }
         if (categories is not null && _categoryEmbeddings is not null)
         {
-            var embedded = Engine.Reshape(Lookup(_categoryEmbeddings, categories),
+            var embedded = Engine.Reshape(TabularColumnLayout<T>.Lookup(Engine, _categoryEmbeddings, categories),
                 new[] { count, categories.Shape[1], _embeddingDimension });
             tokens.Add(AddBias(embedded, _categoricalBias));
         }
@@ -173,15 +171,6 @@ public partial class TabularTokenizerLayer<T> : LayerBase<T>, IShapeContract
         => bias is null
             ? tokens
             : Engine.TensorAdd(tokens, Engine.Reshape(bias, new[] { 1, tokens.Shape[1], _embeddingDimension }));
-
-    private Tensor<T> Lookup(Tensor<T> table, Tensor<T> indices)
-    {
-        // A recorded step replays with new rows, so the indices must stay part of the recording.
-        if (GraphMode.IsActive) return Engine.TensorEmbeddingLookupFromFloatIndices(table, indices);
-        Tensor<int> codes;
-        using (new NoGradScope<T>()) codes = indices.Cast<int>();
-        return Engine.TensorEmbeddingLookup<T, int>(table, codes);
-    }
 
     /// <inheritdoc/>
     public override void ResetState()

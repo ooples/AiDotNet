@@ -29362,7 +29362,6 @@ override AiDotNet.PointCloud.Models.PointNetPlusPlus<T>.OnMutableConstructorConf
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetGatingWeights() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumTrees.get -> int
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.TreeDepth.get -> int
-AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumStages.get -> int
 AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EncodeTokenIds(string! text, bool addSpecialTokens) -> System.Collections.Generic.List<int>!
 AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork<T>.EmbedTokenIds(System.Collections.Generic.IReadOnlyList<int>! tokenIds, int poolStart, int poolCount) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultMRLLayers(int vocabSize = 30522, int maxEmbeddingDimension = 1536, int maxSequenceLength = 512, int numLayers = 12, int numHeads = 12, int feedForwardDim = 3072, int hiddenDimension = 768) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
@@ -29376,9 +29375,6 @@ AiDotNet.NeuralNetworks.Layers.SSM.HybridBlockScheduler<T>.CarriesStateAcrossCal
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ComputeGating(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ComputeTreeOutput(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! leafProbs, int treeIndex) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ComputeTreeRouting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! gatedFeatures, int treeIndex) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.CanRestoreBufferField(string! name) -> bool
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GetRegisteredBuffers() -> System.Collections.Generic.IReadOnlyList<(string! Name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Tensor)>!
-*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.TryRestoreBufferField(string! name, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tensor) -> bool
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.TabNetEncoderLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
@@ -29453,7 +29449,6 @@ AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.TrainRecognition(AiDotNet.Tenso
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.get -> double
 *REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.InitScale.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, double initScale = 0.01, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int outputSize = 1, int numTrees = 20, int treeDepth = 6, int gatingHiddenDim = 128, int numGatingLayers = 2, int leafDimension = 1, double temperature = 1, bool useBatchNorm = true, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.get -> int
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.NumAttentionHeads.set -> void
 *REMOVED*AiDotNet.MetaLearning.Options.ContextMetaRLOptions<T, TInput, TOutput>.ModulationStrength.get -> double
@@ -30648,3 +30643,116 @@ override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.EnsureInitialized() 
 override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.NeuralNetworks.Layers.InteractingLayer<T>.HasDeclaredSubLayerStructure.get -> bool
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultAutoIntLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.AutoIntOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Engine.get -> AiDotNet.Tensors.Engines.IEngine!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ForwardBackbone(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GANDALFBase(int numFeatures, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumFeatures -> int
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.NumOps -> AiDotNet.Tensors.Interfaces.INumericOperations<T>!
+*REMOVED*readonly AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.Options -> AiDotNet.Models.Options.GANDALFOptions<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.IParameterSource<T>!>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.GetParameters() -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ParameterCount.get -> long
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.ResetState() -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+*REMOVED*virtual AiDotNet.NeuralNetworks.Tabular.GANDALFBase<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ComputeCrossEntropyLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! probabilities, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.GANDALFClassifier(int numFeatures, int numClasses, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.NumClasses.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Vector<int>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.PredictProbabilities(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Vector<int>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFClassifier<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMAELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeMSELoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeR2Score(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ComputeRMSE(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> T
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression() -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.GANDALFRegression(int numFeatures, int outputDimension = 1, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.OutputDimension.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.TrainStep(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! features, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets, T learningRate) -> T
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.ResetState() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.Tabular.GANDALFRegression<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.GatingHiddenDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.LeafDimension.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumGatingLayers.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.NumTrees.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.Temperature.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.get -> int
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.TreeDepth.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.get -> bool
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.UseBatchNorm.set -> void
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.get -> double
+*REMOVED*AiDotNet.Models.Options.GANDALFOptions<T>.WeightDecay.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumTrees.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TreeDepth.get -> int
+*REMOVED*override AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.UpdateParameters(T learningRate) -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.get -> int
+AiDotNet.Models.Options.GANDALFOptions<T>.NumStages.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.InitialFeatureSparsity.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.LearnSparsity.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.UseInputBatchNorm.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.get -> int?
+AiDotNet.Models.Options.GANDALFOptions<T>.VirtualBatchSize.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.get -> int[]?
+AiDotNet.Models.Options.GANDALFOptions<T>.CategoricalEmbeddingDimensions.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.EmbeddingDropoutRate.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.get -> bool
+AiDotNet.Models.Options.GANDALFOptions<T>.StartFromTargetMean.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.GANDALFOptions<T>.LearningRate.set -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.GANDALFOptions(AiDotNet.Models.Options.GANDALFOptions<T>! other) -> void
+AiDotNet.Models.Options.GANDALFOptions<T>.Clone() -> AiDotNet.Models.Options.GANDALFOptions<T>!
+override AiDotNet.Models.Options.GANDALFOptions<T>.Validate(int columnCount) -> void
+AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.NumStages.get -> int
+override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultGANDALFLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.GandalfGFLULayer<T>.GandalfGFLULayer(int numFeatures, int numStages = 6, double dropoutRate = 0, double initialFeatureSparsity = 0.3, bool learnSparsity = true) -> void
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.TabularFeatureEncoderLayer(int columnCount, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, int[]? embeddingDimensions = null, bool normalizeNumbers = true, int virtualBatchSize = 0, double dropoutRate = 0) -> void
+AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>
+AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.OutputOffsetLayer(int outputCount) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void

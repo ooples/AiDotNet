@@ -1,3 +1,4 @@
+using AiDotNet.Optimizers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -8,44 +9,39 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// GANDALF (Gated Additive Neural Decision Forest) neural network for tabular data.
+/// GANDALF (Gated Adaptive Network for Deep Automated Learning of Features): a small, fast network for tables that learns in
+/// several stages which features to use and how to combine them.
 /// </summary>
 /// <remarks>
 /// <para>
-/// GANDALF combines gated feature selection with an ensemble of differentiable decision trees.
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Joseph and Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features". Layers, defaults,
+/// initial weights and optimizer follow the authors' <c>pytorch_tabular</c> package.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> GANDALF works like a smart forest of decision trees:
-///
-/// Architecture:
-/// 1. **Gating Network**: Learns which features are important (using FullyConnectedLayers)
-/// 2. **Neural Decision Trees**: Trees with learnable soft split decisions (SoftTreeLayers)
-/// 3. **Additive Ensemble**: Tree outputs are summed for final prediction
-///
-/// Key insight: Traditional trees have hard decisions (left or right).
-/// GANDALF uses soft decisions where a sample partially goes both ways,
-/// making the whole thing differentiable and trainable with gradient descent.
+/// <b>For Beginners:</b> Each stage picks the features it finds useful and mixes them into what the earlier stages built,
+/// with gates that decide how much to keep and how much to replace. The picks can be read afterwards:
+/// <see cref="GetFeatureImportance"/> shows how much each column was used.
 /// </para>
 /// <para>
-/// Reference: "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features" (2022)
+/// The architecture's task decides the output and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new GANDALFOptions&lt;double&gt; { NumFeatures = 20, NumTrees = 64, TreeDepth = 6 };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new GANDALFNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, color (3 colors) and income, and a yes/no answer.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, inputSize: 3, outputSize: 1);
+/// var options = new GANDALFOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1 },
+///     CategoricalCardinalities = new[] { 3 }
+/// };
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new GANDALFNetwork&lt;float&gt;(architecture, options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -53,18 +49,24 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelTask(ModelTask.Classification)]
 [ModelTask(ModelTask.Regression)]
-[ModelComplexity(ModelComplexity.High)]
+[ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("GANDALF: Gated Adaptive Network for Deep Automated Learning of Features",
     "https://arxiv.org/abs/2207.08548",
     Year = 2022,
-    Authors = "Joseph, R. & Raj, H.")]
+    Authors = "Joseph, M. & Raj, H.")]
+[PaperOptimizer(OptimizerKind.Adam,
+                LearningRate = 1e-3,
+                Source = "The defaults of pytorch_tabular, the authors' package: Adam, rate 1e-3, no weight decay, no clipping.")]
 public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
 {
-    private readonly GANDALFOptions<T> _options;
+    private GANDALFOptions<T> _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
+
+    // Saved with the network, so training that continues later keeps the offset it learned.
+    private bool _startedFromTargetMean;
 
     /// <summary>
     /// Gets the GANDALF-specific options.
@@ -72,43 +74,12 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     public new GANDALFOptions<T> Options => _options;
 
     /// <summary>
-    /// Gets the number of trees in the ensemble.
+    /// Gets the number of stages.
     /// </summary>
-    public int NumTrees => _options.NumTrees;
+    public int NumStages => _options.NumStages;
 
     /// <summary>
-    /// Gets the tree depth.
-    /// </summary>
-    public int TreeDepth => _options.TreeDepth;
-
-    /// <summary>
-    /// Initializes a new GANDALF network with the specified architecture.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture defining input/output dimensions and optional custom layers.</param>
-    /// <param name="options">GANDALF-specific options for tree ensemble configuration.</param>
-    /// <param name="optimizer">Gradient-based optimizer (defaults to Adam).</param>
-    /// <param name="lossFunction">Loss function (defaults based on task type).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This constructor creates a GANDALF network based on the architecture you provide.
-    ///
-    /// If you provide custom layers in the architecture, those will be used directly.
-    /// If not, the network will create industry-standard GANDALF layers based on the
-    /// original research paper specifications.
-    ///
-    /// Example usage:
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     inputFeatures: 10,
-    ///     outputSize: 1
-    /// );
-    /// var options = new GANDALFOptions&lt;double&gt; { NumTrees = 20, TreeDepth = 6 };
-    /// var network = new GANDALFNetwork&lt;double&gt;(architecture, options);
-    /// </code>
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
     public GANDALFNetwork()
         : this(new NeuralNetworkArchitecture<T>(
@@ -119,95 +90,67 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
     {
     }
 
+    /// <summary>
+    /// Initializes the network for a table.
+    /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the output and the loss.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the authors' Adam.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public GANDALFNetwork(NeuralNetworkArchitecture<T> architecture,
         GANDALFOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new GANDALFOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new GANDALFOptions<T>()).MaxGradNorm)
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        // WeightDecay is a published knob on GANDALFOptions; a bare AdamOptimizer
-        // ignored it entirely. AdamW applies it as decoupled decay, and its learning-rate
-        // default matches plain Adam's, so nothing else about training changes.
-        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                WeightDecay = _options.WeightDecay,
-            });
-
+        _lossFunction = lossFunction;
         InitializeLayers();
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate,
+                    UseAdaptiveLearningRate = false,
+                    UseAdaptiveBetas = false,
+                    EnableGradientClipping = false,
+                }));
     }
 
-    /// <summary>
-    /// Initializes the layers of the GANDALF network based on the provided architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method either uses custom layers provided in the architecture or creates
-    /// default GANDALF layers following the original paper specifications.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method sets up the network structure:
-    /// - If you provided custom layers, those are used
-    /// - Otherwise, it creates the standard GANDALF architecture:
-    ///   1. Gating network (learns feature importance)
-    ///   2. Soft decision tree ensemble
-    ///   3. Output projection layer
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            // Use the layers provided by the user
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
         }
         else
         {
-            // Use default GANDALF layer configuration based on original paper specs
-            Layers.AddRange(LayerHelper<T>.CreateDefaultGANDALFLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                outputSize: Architecture.OutputSize,
-                numTrees: _options.NumTrees,
-                treeDepth: _options.TreeDepth,
-                gatingHiddenDim: _options.GatingHiddenDimension,
-                numGatingLayers: _options.NumGatingLayers,
-                leafDimension: _options.LeafDimension,
-                temperature: _options.Temperature,
-                useBatchNorm: _options.UseBatchNorm,
-                dropoutRate: _options.DropoutRate));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultGANDALFLayers(Architecture, _options));
         }
     }
 
-    /// <summary>
-    /// Makes a prediction using the GANDALF network for the given input tensor.
-    /// </summary>
-    /// <param name="input">The input tensor to make a prediction for.</param>
-    /// <returns>The predicted output tensor after passing through all layers of the network.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs a forward pass through the network, transforming the input data through each layer
-    /// to produce a final prediction.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network processes new data to make predictions.
-    ///
-    /// The prediction process:
-    /// 1. Input features pass through the gating network to compute feature importance
-    /// 2. Weighted features are processed through soft decision trees
-    /// 3. Tree outputs are aggregated for the final prediction
-    ///
-    /// The output is the network's best guess based on its current learned parameters.
-    /// </para>
-    /// </remarks>
+    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is GandalfGFLULayer<T>;
+
+    /// <inheritdoc/>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        if (_startedFromTargetMean) return;
+        _startedFromTargetMean = true;
+        if (!_options.StartFromTargetMean || Architecture.TaskType != NeuralNetworkTaskType.Regression) return;
+        var offset = Layers.OfType<OutputOffsetLayer<T>>().LastOrDefault();
+        if (offset is null || target.Length % Architecture.OutputSize != 0) return;
+        offset.SetToMean(target);
+        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+    }
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
-        // CPU path: forward pass through each layer sequentially
         return Accelerate(input, () =>
         {
             Tensor<T> currentOutput = input;
@@ -220,46 +163,29 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
     /// <summary>
-    /// Gets the learned feature importance: the GFLU feature masks averaged over the stages.
+    /// Gets how much the stages use each column: the feature masks summed over the stages. A categorical column counts as the
+    /// average over its vector.
     /// </summary>
-    /// <returns>Feature importance dictionary mapping feature indices to importance scores.</returns>
+    /// <returns>One non-negative value per column, named <c>feature_0</c>, <c>feature_1</c> and so on in table order.</returns>
     /// <remarks>
+    /// <para>Joseph and Raj 2022, section 3.3. The values depend on the trained weights only, not on data.</para>
     /// <para>
-    /// <b>For Beginners:</b> GANDALF learns which features are important during training.
-    /// Each GFLU stage learns a softmax mask over the input features; averaging the masks
-    /// over the stages shows which input features matter most for predictions.
+    /// <b>For Beginners:</b> A column with a value near 0 is ignored in every stage. Compare the values with each other;
+    /// they have no unit.
     /// </para>
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The network has custom layers.</exception>
     public override Dictionary<string, T> GetFeatureImportance()
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-
-        // GANDALF's importance: the GFLU feature masks averaged over the stages. (This looked for SoftTreeLayers,
-        // which the GFLU backbone does not have, so it always reported a uniform importance.)
-        var gflu = Layers.OfType<GandalfGFLULayer<T>>().FirstOrDefault();
-        if (gflu is not null)
-        {
-            var averaged = gflu.FeatureImportance().ToArray();
-            for (int f = 0; f < numFeatures; f++)
-            {
-                importance[$"feature_{f}"] = f < averaged.Length ? averaged[f] : NumOps.Zero;
-            }
-        }
-        else
-        {
-            // Return uniform importance without a GFLU backbone
-            var uniformValue = NumOps.FromDouble(1.0 / numFeatures);
-            for (int f = 0; f < numFeatures; f++)
-            {
-                importance[$"feature_{f}"] = uniformValue;
-            }
-        }
-
-        return importance;
+        if (Layers.Count < 2 || Layers[0] is not TabularFeatureEncoderLayer<T> encoder || Layers[1] is not GandalfGFLULayer<T> stages)
+            throw new InvalidOperationException("The importance of columns can't be read from custom layers.");
+        var usage = stages.FeatureImportance().ToVector().ToArray();
+        return encoder.FeatureColumns
+            .Select((column, feature) => (column, value: NumOps.ToDouble(usage[feature])))
+            .GroupBy(entry => entry.column, entry => entry.value)
+            .OrderBy(group => group.Key)
+            .ToDictionary(group => $"feature_{group.Key}", group => NumOps.FromDouble(group.Average()));
     }
 
     /// <inheritdoc/>
@@ -272,19 +198,13 @@ public partial class GANDALFNetwork<T> : TabularNeuralNetworkBase<T>
                 { "Architecture", "GANDALF" },
                 { "NumFeatures", Architecture.CalculatedInputSize },
                 { "OutputDim", Architecture.OutputSize },
-                { "NumTrees", _options.NumTrees },
-                { "TreeDepth", _options.TreeDepth },
-                { "GatingLayers", _options.NumGatingLayers },
+                { "NumStages", _options.NumStages },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
+                { "UseInputBatchNorm", _options.UseInputBatchNorm },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

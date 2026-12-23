@@ -1,146 +1,108 @@
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for GANDALF (Gated Additive Neural Decision Forest).
+/// Settings of GANDALF, a small network for tables that learns in several stages which features to use.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// GANDALF combines gated feature selection with neural decision trees in an additive
-/// ensemble. It learns which features are important through attention-based gating
-/// and makes predictions through soft decision trees.
+/// Reference: Joseph and Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features". The defaults
+/// are those of the authors' <c>pytorch_tabular</c> package, which trains for 10 epochs with batches of 64 rows.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> GANDALF is like having a smart feature selector combined
-/// with a forest of decision trees.
-///
-/// Key ideas:
-/// 1. **Gated Feature Selection**: Learns which features matter for each prediction
-/// 2. **Soft Decision Trees**: Trees with smooth (differentiable) decisions
-/// 3. **Additive Ensemble**: Trees are combined by adding their predictions
-///
-/// Why this works well:
-/// - Automatic feature importance learning (no manual selection needed)
-/// - Interpretable structure (can see which features and paths are used)
-/// - Combines benefits of neural networks and decision trees
-/// - Good handling of both numerical and categorical features
-///
-/// Example:
-/// <code>
-/// var options = new GANDALFOptions&lt;double&gt;
-/// {
-///     NumTrees = 20,
-///     TreeDepth = 6,
-///     GatingHiddenDimension = 128
-/// };
-/// var model = new GANDALFClassifier&lt;double&gt;(numFeatures: 10, numClasses: 3, options);
-/// </code>
-/// </para>
-/// <para>
-/// Reference: "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features" (2022)
+/// <b>For Beginners:</b> The defaults work for most tables, and there is little to tune: try more or fewer
+/// <see cref="NumStages"/> first, then <see cref="DropoutRate"/> when the network fits the training data too closely.
 /// </para>
 /// </remarks>
-public class GANDALFOptions<T> : RiskModelOptions<T>
+public class GANDALFOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Gets or sets the number of trees in the ensemble.
-    /// </summary>
-    /// <value>The number of trees, defaulting to 20.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> More trees = more capacity but slower training:
-    /// - 10-20 trees: Good for smaller datasets
-    /// - 20-50 trees: Good for medium datasets
-    /// - 50-100 trees: Good for large, complex datasets
-    /// </para>
-    /// </remarks>
-    public int NumTrees { get; set; } = 20;
+    /// <summary>Initializes the settings with the authors' defaults.</summary>
+    public GANDALFOptions()
+    {
+        // The authors train without gradient clipping.
+        MaxGradNorm = 0.0;
+    }
+
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public GANDALFOptions(GANDALFOptions<T> other) : base(other)
+    {
+        NumStages = other.NumStages;
+        DropoutRate = other.DropoutRate;
+        InitialFeatureSparsity = other.InitialFeatureSparsity;
+        LearnSparsity = other.LearnSparsity;
+        UseInputBatchNorm = other.UseInputBatchNorm;
+        VirtualBatchSize = other.VirtualBatchSize;
+        CategoricalEmbeddingDimensions = other.CategoricalEmbeddingDimensions?.ToArray();
+        EmbeddingDropoutRate = other.EmbeddingDropoutRate;
+        StartFromTargetMean = other.StartFromTargetMean;
+        LearningRate = other.LearningRate;
+    }
 
     /// <summary>
-    /// Gets or sets the depth of each tree.
+    /// Gets or sets the number of stages. Each picks features and combines them with what the stages before it found.
     /// </summary>
-    /// <value>The tree depth, defaulting to 6.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Deeper trees can model more complex patterns:
-    /// - Depth 4-5: Simpler patterns, faster
-    /// - Depth 6-8: Good balance for most problems
-    /// - Depth 8+: Complex patterns but risk of overfitting
-    ///
-    /// Each tree has 2^depth leaf nodes.
-    /// </para>
-    /// </remarks>
-    public int TreeDepth { get; set; } = 6;
+    /// <value>Defaults to 6.</value>
+    public int NumStages { get; set; } = 6;
+
+    /// <summary>Gets or sets the dropout after every stage.</summary>
+    /// <value>Defaults to 0.</value>
+    public double DropoutRate { get; set; }
+
+    /// <summary>Gets or sets the share of the features each stage ignores at the start, from 0 to 1.</summary>
+    /// <value>Defaults to 0.3.</value>
+    public double InitialFeatureSparsity { get; set; } = 0.3;
+
+    /// <summary>Gets or sets whether training changes how many features each stage ignores.</summary>
+    /// <value>Defaults to true.</value>
+    public bool LearnSparsity { get; set; } = true;
+
+    /// <summary>Gets or sets whether the numeric columns are normalized over the batch.</summary>
+    /// <value>Defaults to true, so the columns need no scaling beforehand.</value>
+    public bool UseInputBatchNorm { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the hidden dimension for gating network.
+    /// Gets or sets the number of rows that are normalized together during training (ghost batch norm).
     /// </summary>
-    /// <value>The gating hidden dimension, defaulting to 128.</value>
-    public int GatingHiddenDimension { get; set; } = 128;
+    /// <value>Defaults to null, the whole batch. It has no effect without <see cref="UseInputBatchNorm"/>.</value>
+    public int? VirtualBatchSize { get; set; }
+
+    /// <summary>Gets or sets the length of the vector each categorical column becomes.</summary>
+    /// <value>
+    /// One length per categorical column, or null (the default) for half its number of categories rounded up, at most 50.
+    /// </value>
+    public int[]? CategoricalEmbeddingDimensions { get; set; }
+
+    /// <summary>Gets or sets the dropout on the features before the first stage.</summary>
+    /// <value>Defaults to 0.</value>
+    public double EmbeddingDropoutRate { get; set; }
 
     /// <summary>
-    /// Gets or sets the number of gating layers.
+    /// Gets or sets whether a regression network starts from the average target of the first training batch.
     /// </summary>
-    /// <value>The number of gating layers, defaulting to 2.</value>
-    public int NumGatingLayers { get; set; } = 2;
+    /// <value>Defaults to true. It has no effect on classification.</value>
+    public bool StartFromTargetMean { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets the temperature for soft tree decisions.
-    /// </summary>
-    /// <value>The temperature, defaulting to 1.0.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Controls how "soft" the tree decisions are:
-    /// - Lower temperature (&lt;1): Sharper decisions, closer to hard trees
-    /// - Higher temperature (&gt;1): Softer decisions, more uncertainty
-    ///
-    /// Start with 1.0 and adjust if needed.
-    /// </para>
-    /// </remarks>
-    public double Temperature { get; set; } = 1.0;
+    /// <summary>Gets or sets the learning rate of the default Adam optimizer.</summary>
+    /// <value>Defaults to 0.001.</value>
+    public double LearningRate { get; set; } = 1e-3;
 
-    /// <summary>
-    /// Gets or sets the dropout rate for regularization.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
-    public double DropoutRate { get; set; } = 0.1;
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
+    {
+        base.Validate(columnCount);
+        Require(NumStages, nameof(NumStages));
+        RequireRate(DropoutRate, nameof(DropoutRate));
+        if (!(InitialFeatureSparsity >= 0 && InitialFeatureSparsity <= 1))
+            throw new ArgumentException($"InitialFeatureSparsity is {InitialFeatureSparsity}, but it must be from 0 to 1.");
+        if (VirtualBatchSize is int rows && rows < 2)
+            throw new ArgumentException($"VirtualBatchSize is {rows}, but a batch norm needs at least 2 rows. Use null for the whole batch.");
+        NeuralNetworks.Layers.TabularFeatureEncoderLayer<T>.ResolveEmbeddingDimensions(CategoricalCardinalities, CategoricalEmbeddingDimensions);
+        RequireRate(EmbeddingDropoutRate, nameof(EmbeddingDropoutRate));
+        Require(LearningRate, nameof(LearningRate));
+    }
 
-    /// <summary>
-    /// Gets or sets whether to use batch normalization.
-    /// </summary>
-    /// <value>True to use batch normalization; false otherwise. Defaults to true.</value>
-    public bool UseBatchNorm { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the leaf dimension (output dimension per leaf).
-    /// </summary>
-    /// <value>The leaf dimension, defaulting to 1.</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Each leaf can output multiple values:
-    /// - LeafDimension = 1: Standard tree (one value per leaf)
-    /// - LeafDimension &gt; 1: Rich leaf representations (more expressive)
-    /// </para>
-    /// </remarks>
-    public int LeafDimension { get; set; } = 1;
-
-    // UseFeatureGating was declared here and never read, and is deleted rather than wired because
-    // it offers to switch off the mechanism the architecture is named for. GANDALF is a stack of
-    // Gated Feature Learning Units; GANDALFBase always builds the gating network and
-    // GandalfGFLULayer always gates. Neither has an ungated path, and adding one would produce a
-    // model that is not GANDALF while appearing to be one.
-
-    // InitScale was declared here with a remark about scaling split and leaf initialization, but the GFLU backbone
-    // (GandalfGFLULayer) has no such parameters and never read it. The reference GANDALF (pytorch_tabular GFLUs)
-    // uses the default nn.Linear initialization with no gain option, so the option is deleted rather than wired.
-
-    /// <summary>
-    /// Gets or sets the weight decay for regularization.
-    /// </summary>
-    /// <value>The weight decay, defaulting to 1e-5.</value>
-    public double WeightDecay { get; set; } = 1e-5;
-
-    // UseResidualGating was declared here and never read. Same reason: the gated residual update
-    // h <- (1-z)*h + z*h_out is the defining step of a GFLU (GandalfGFLULayer), not an
-    // option the layer has an alternative to.
+    /// <summary>Creates a copy of the settings.</summary>
+    /// <returns>A new instance with the same values.</returns>
+    public GANDALFOptions<T> Clone() => new(this);
 }

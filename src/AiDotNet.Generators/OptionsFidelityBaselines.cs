@@ -1166,7 +1166,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.FinDiffOptions<T>",
             "AiDotNet.Models.Options.FinancialAutoMLOptions<T>",
             "AiDotNet.Models.Options.FlowStateOptions<T>",
-            "AiDotNet.Models.Options.GANDALFOptions<T>",
             "AiDotNet.Models.Options.GARCHModelOptions<T>",
             "AiDotNet.Models.Options.GLMMOptions<T>",
             "AiDotNet.Models.Options.GOGGLEOptions<T>",

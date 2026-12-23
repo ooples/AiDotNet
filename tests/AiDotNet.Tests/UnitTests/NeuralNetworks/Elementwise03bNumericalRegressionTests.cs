@@ -38,30 +38,6 @@ public class Elementwise03bNumericalRegressionTests
     }
 
     [Fact]
-    public void HalfGandalfTraining_WrongExtremeLogitsHaveFiniteLossAndGradients()
-    {
-        var options = new GANDALFOptions<Half>
-        {
-            NumTrees = 1, TreeDepth = 1, LeafDimension = 2,
-            GatingHiddenDimension = 2, NumGatingLayers = 1,
-            DropoutRate = 0, UseBatchNorm = false
-        };
-        var model = new GANDALFClassifier<Half>(2, 2, options);
-        var head = (FullyConnectedLayer<Half>)model.GetType().GetField("_classificationHead", PrivateInstance)!.GetValue(model)!;
-        var parameters = new Vector<Half>(checked((int)head.ParameterCount));
-        Assert.Equal(6, parameters.Length);
-        parameters[4] = (Half)30;
-        parameters[5] = (Half)(-30);
-        head.SetParameters(parameters);
-        var input = new Tensor<Half>(new Half[] { (Half)1, (Half)0 }, new[] { 1, 2 });
-        var loss = model.TrainStep(input, new Vector<int>(new[] { 1 }), (Half)0.1);
-        Assert.InRange((double)loss, 59, 61);
-        Assert.All(model.GetParameters().ToArray(), value => Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(value)));
-        Assert.True(head.GetParameters()[4] < (Half)30);
-        Assert.True(head.GetParameters()[5] > (Half)(-30));
-    }
-
-    [Fact]
     public void SubpixelSigmoidBackward_MatchesCentralDifferencesAtTheInput()
     {
         var layer = new SubpixelConvolutionalLayer<double>(1, 1, 1, activation: new SigmoidActivation<double>());

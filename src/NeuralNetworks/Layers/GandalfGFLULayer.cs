@@ -30,7 +30,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// <c>t_softmax(m, t) = softmax(m - max m + log(relu(m - max m + t) + 1e-8))</c> zeroes the features whose mask
 /// logit sits more than <c>t</c> below the largest, so <c>t</c> is a learnable sparsity. The masks start as Beta
 /// samples (one Beta(a, b) per stage, a and b uniform in [0.5, 10]) and each stage's <c>t</c> starts where 30% of
-/// its features are masked out (pytorch_tabular's <c>gflu_feature_init_sparsity = 0.3</c>, <c>RSoftmax.calculate_t</c>).
+/// its features are masked out (pytorch_tabular's <c>gflu_feature_init_sparsity</c>, <c>RSoftmax.calculate_t</c>).
 /// </para>
 /// <para>
 /// Implemented as one composite layer held in a model's <c>Layers</c> list. The masks and sparsities are registered
@@ -47,94 +47,105 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [AutoParameters]
 public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
 {
-    /// <summary>The fraction of features each stage's initial sparsity masks out (pytorch_tabular's default).</summary>
-    private const double InitialFeatureSparsity = 0.3;
     private const double TSoftmaxEpsilon = 1e-8;
 
+    private readonly int _numFeatures;
     private readonly int _numStages;
-    private int _numFeatures = -1;
-    private bool _built;
+    private readonly double _dropoutRate;
+    private readonly double _initialFeatureSparsity;
+    private readonly bool _learnSparsity;
 
-    private Tensor<T>[]? _maskLogits;                  // per-stage [numFeatures] feature-mask logits M[d]
-    private Tensor<T>? _sparsity;                      // [numStages] t-softmax sparsities t (used as relu(t))
-    private FullyConnectedLayer<T>[]? _inTransform;    // per-stage W_in: 2*numFeatures -> 2*numFeatures (z, r)
-    private FullyConnectedLayer<T>[]? _outTransform;   // per-stage W_out: 2*numFeatures -> numFeatures (candidate)
+    private readonly Tensor<T>[] _maskLogits;            // per-stage [numFeatures] feature-mask logits M[d]
+    private readonly Tensor<T>? _sparsity;               // [numStages] t-softmax sparsities t (used as relu(t))
+    [Buffer]
+    private readonly Tensor<T>? _fixedSparsity;          // the same, when training leaves them alone
+    private readonly DenseLayer<T>[] _inTransform;       // per-stage W_in: 2*numFeatures -> 2*numFeatures (z, r)
+    private readonly DenseLayer<T>[] _outTransform;      // per-stage W_out: 2*numFeatures -> numFeatures (candidate)
+    private readonly DropoutLayer<T>? _dropout;
 
     /// <summary>Initializes a GFLU stack.</summary>
     /// <param name="numFeatures">Number of input features.</param>
     /// <param name="numStages">Number of GFLU stages (GANDALF default 6).</param>
+    /// <param name="dropoutRate">Dropout after every stage.</param>
+    /// <param name="initialFeatureSparsity">The fraction of the features each stage ignores at the start.</param>
+    /// <param name="learnSparsity">Whether training changes how many features a stage ignores.</param>
     public GandalfGFLULayer(
         [LayerState] int numFeatures,
-        [LayerState] int numStages = 6)
+        [LayerState] int numStages = 6,
+        [LayerState] double dropoutRate = 0.0,
+        [LayerState] double initialFeatureSparsity = 0.3,
+        [LayerState] bool learnSparsity = true)
         : base(new[] { numFeatures }, new[] { numFeatures })
     {
         if (numFeatures <= 0) throw new ArgumentOutOfRangeException(nameof(numFeatures));
         if (numStages <= 0) throw new ArgumentOutOfRangeException(nameof(numStages));
-        _numStages = numStages;
-        BuildComponents(numFeatures);
-    }
-
-    /// <inheritdoc/>
-    public override bool SupportsTraining => true;
-
-    private void BuildComponents(int numFeatures)
-    {
-        // A constant kept for the layer's lifetime: build it outside any caller's TensorArena, which would reissue
-        // an engine result's buffer after Reset/Dispose.
-        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        // On a rebuild (fed width differs from the eager ctor build), unregister the previous
-        // tensors and sub-layers before recreating: RegisterSubLayer / RegisterTrainableParameter
-        // only append, so without this a width change would leave stale entries in the registry.
-        if (_built)
-        {
-            if (_maskLogits is not null) foreach (var m in _maskLogits) UnregisterTrainableParameter(m);
-            if (_sparsity is not null) UnregisterTrainableParameter(_sparsity);
-            if (_inTransform is not null) foreach (var l in _inTransform) UnregisterSubLayer(l);
-            if (_outTransform is not null) foreach (var l in _outTransform) UnregisterSubLayer(l);
-        }
-
+        if (!(dropoutRate >= 0 && dropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(dropoutRate), dropoutRate, "A dropout rate is at least 0 and below 1.");
+        if (!(initialFeatureSparsity >= 0 && initialFeatureSparsity <= 1))
+            throw new ArgumentOutOfRangeException(nameof(initialFeatureSparsity), initialFeatureSparsity, "Must be from 0 to 1.");
         _numFeatures = numFeatures;
+        _numStages = numStages;
+        _dropoutRate = dropoutRate;
+        _initialFeatureSparsity = initialFeatureSparsity;
+        _learnSparsity = learnSparsity;
+
         var rand = RandomSeed.HasValue
             ? RandomHelper.CreateSeededRandom(RandomSeed.Value)
             : RandomHelper.CreateSecureRandom();
-
-        _maskLogits = new Tensor<T>[_numStages];
-        _inTransform = new FullyConnectedLayer<T>[_numStages];
-        _outTransform = new FullyConnectedLayer<T>[_numStages];
-        var sparsities = new double[_numStages];
+        _maskLogits = new Tensor<T>[numStages];
+        _inTransform = new DenseLayer<T>[numStages];
+        _outTransform = new DenseLayer<T>[numStages];
+        var sparsities = new double[numStages];
         var maskValues = new double[numFeatures];
-        for (int s = 0; s < _numStages; s++)
+        for (int s = 0; s < numStages; s++)
         {
             // pytorch_tabular _create_feature_mask: every feature of a stage draws from one Beta(a, b), a and b
             // uniform in [0.5, 10].
             double alpha = 0.5 + 9.5 * rand.NextDouble();
             double beta = 0.5 + 9.5 * rand.NextDouble();
             for (int f = 0; f < numFeatures; f++) maskValues[f] = SampleBeta(rand, alpha, beta);
-            sparsities[s] = InitialSparsity(maskValues, InitialFeatureSparsity);
+            sparsities[s] = InitialSparsity(maskValues, initialFeatureSparsity);
 
-            var logits = new Tensor<T>(new[] { numFeatures });
-            ConversionsHelper.FromDoubles<T>(maskValues, logits.AsWritableSpan());
-            _maskLogits[s] = logits;
-            RegisterTrainableParameter(logits, PersistentTensorRole.Weights);
-
-            _inTransform[s] = new FullyConnectedLayer<T>(2 * numFeatures, (IActivationFunction<T>?)null);
-            _outTransform[s] = new FullyConnectedLayer<T>(numFeatures, (IActivationFunction<T>?)null);
+            _maskLogits[s] = new Tensor<T>(new[] { numFeatures });
+            ConversionsHelper.FromDoubles<T>(maskValues, _maskLogits[s].AsWritableSpan());
+            RegisterTrainableParameter(_maskLogits[s], PersistentTensorRole.Weights);
+            _inTransform[s] = Linear(2 * numFeatures);
+            _outTransform[s] = Linear(numFeatures);
             RegisterSubLayer(_inTransform[s]);
             RegisterSubLayer(_outTransform[s]);
         }
 
-        _sparsity = new Tensor<T>(new[] { _numStages });
-        ConversionsHelper.FromDoubles<T>(sparsities, _sparsity.AsWritableSpan());
-        RegisterTrainableParameter(_sparsity, PersistentTensorRole.Weights);
+        var initial = new Tensor<T>(new[] { numStages });
+        ConversionsHelper.FromDoubles<T>(sparsities, initial.AsWritableSpan());
+        if (learnSparsity)
+        {
+            _sparsity = initial;
+            RegisterTrainableParameter(_sparsity, PersistentTensorRole.Weights);
+        }
+        else
+        {
+            _fixedSparsity = initial;
+            RegisterBuffer(_fixedSparsity, "fixedSparsity");
+        }
+        if (dropoutRate > 0)
+        {
+            _dropout = new DropoutLayer<T>(dropoutRate);
+            RegisterSubLayer(_dropout);
+        }
 
-        ResolveShapes(new[] { numFeatures }, new[] { numFeatures });
-        _built = true;
-
-        // Probe forward to resolve the lazy FullyConnectedLayer shapes so ParameterCount /
-        // GetParameters / Clone work before any real forward.
-        var probe = new Tensor<T>(new[] { 1, numFeatures });
-        Forward(probe);
+        DenseLayer<T> Linear(int width)
+        {
+            var layer = new DenseLayer<T>(width, (IActivationFunction<T>)new IdentityActivation<T>(),
+                new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+            layer.ResolveFromShape(new[] { 2 * numFeatures });
+            return layer;
+        }
     }
+
+    /// <inheritdoc/>
+    public override bool SupportsTraining => true;
+
+    private Tensor<T> Sparsity => _sparsity ?? _fixedSparsity ?? throw new InvalidOperationException("The layer has no sparsities.");
 
     /// <summary>
     /// pytorch_tabular <c>RSoftmax.calculate_t</c> for one mask row: the <c>t</c> at which t-softmax zeroes the fraction
@@ -194,8 +205,7 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     /// <summary>Stage <paramref name="stage"/>'s feature mask <c>t_softmax(M[d], relu(t[d]))</c>, <c>[1, numFeatures]</c>.</summary>
     private Tensor<T> StageMask(int stage, Tensor<T> relaxedSparsity)
     {
-        var logits = _maskLogits ?? throw new InvalidOperationException("The layer has not been built.");
-        var row = Engine.Reshape(logits[stage], new[] { 1, _numFeatures });
+        var row = Engine.Reshape(_maskLogits[stage], new[] { 1, _numFeatures });
         var max = Engine.ReduceMax(row, new[] { 1 }, keepDims: true, out _);                     // [1, 1]
         var shifted = Engine.TensorSubtract(row, Engine.TensorBroadcastTo(max, new[] { 1, _numFeatures }));
         var t = Engine.Reshape(Engine.TensorNarrow(relaxedSparsity, dim: 0, start: stage, length: 1), new[] { 1, 1 });
@@ -208,18 +218,12 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc/>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        int features = input.Shape[input.Rank - 1];
-        if (!_built || _numFeatures != features)
-        {
-            BuildLateSubLayers(() => BuildComponents(features));
-        }
-
-        int batch = features > 0 ? input.Length / features : 1;
-        var x = Engine.Reshape(input, new[] { batch, _numFeatures });
+        if (input.Shape[input.Rank - 1] != _numFeatures)
+            throw new ArgumentException(
+                $"Expected {_numFeatures} features per row; got [{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        var x = Engine.Reshape(input, new[] { input.Length / _numFeatures, _numFeatures });
         var h = x;
-        var relaxed = Engine.ReLU(_sparsity ?? throw new InvalidOperationException("The layer has not been built."));
-        var inTransform = _inTransform ?? throw new InvalidOperationException("The layer has not been built.");
-        var outTransform = _outTransform ?? throw new InvalidOperationException("The layer has not been built.");
+        var relaxed = Engine.ReLU(Sparsity);
 
         for (int s = 0; s < _numStages; s++)
         {
@@ -227,66 +231,39 @@ public partial class GandalfGFLULayer<T> : LayerBase<T>, IShapeContract
             var feature = Engine.TensorMultiply(x, StageMask(s, relaxed));                     // [batch, F]
 
             // Update and reset gates from [masked x, h].
-            var gates = inTransform[s].Forward(Engine.TensorConcatenate(new[] { feature, h }, 1));  // [batch, 2F]
+            var gates = _inTransform[s].Forward(Engine.TensorConcatenate(new[] { feature, h }, 1));  // [batch, 2F]
             var z = Engine.Sigmoid(Engine.TensorNarrow(gates, dim: 1, start: 0, length: _numFeatures));
             var r = Engine.Sigmoid(Engine.TensorNarrow(gates, dim: 1, start: _numFeatures, length: _numFeatures));
 
             // Candidate from [r * h, x], then h <- (1 - z) * h + z * h_out = h + z * (h_out - h).
-            var candidate = Engine.Tanh(outTransform[s].Forward(
+            var candidate = Engine.Tanh(_outTransform[s].Forward(
                 Engine.TensorConcatenate(new[] { Engine.TensorMultiply(r, h), x }, 1)));   // [batch, F]
             // The explicit blend (1 - z) * h + z * candidate keeps the candidate exact when z saturates at 1, which
             // h + z * (candidate - h) loses to cancellation for large h.
             var keep = Engine.TensorAddScalar(Engine.TensorNegate(z), NumOps.One);
             h = Engine.TensorAdd(Engine.TensorMultiply(keep, h), Engine.TensorMultiply(z, candidate));
+            if (_dropout is not null) h = _dropout.Forward(h);
         }
 
         return h;
     }
 
-    /// <inheritdoc/>
     /// <summary>
-    /// GANDALF's feature importance (Joseph and Raj 2022, sec. 3.3): the per-stage feature masks
-    /// (the t-softmax of the mask logits) averaged over the stages, a <c>[numFeatures]</c> distribution.
+    /// GANDALF's feature importance (Joseph and Raj 2022, sec. 3.3): the feature masks (the t-softmax of the mask logits)
+    /// summed over the stages, <c>[numFeatures]</c>.
     /// </summary>
     internal Tensor<T> FeatureImportance()
     {
-        var logits = _maskLogits ?? throw new InvalidOperationException("The layer has not been built.");
-        var sparsity = _sparsity ?? throw new InvalidOperationException("The layer has not been built.");
-        Tensor<T>? sum = null;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            var relaxed = Engine.ReLU(sparsity);
-            for (int s = 0; s < logits.Length; s++)
-            {
-                var mask = Engine.Reshape(StageMask(s, relaxed), new[] { _numFeatures });
-                sum = sum is null ? mask : Engine.TensorAdd(sum, mask);
-            }
-
-            return Engine.TensorDivideScalar(
-                sum ?? throw new InvalidOperationException("The layer has no stages."), NumOps.FromDouble(logits.Length));
-        }
-    }
-
-    public override void UpdateParameters(T learningRate)
-    {
-        // Mask logits are tape-updated (registered trainable tensors); the linear sub-layers update
-        // their own parameters.
-        foreach (var sub in GetSubLayers()) sub.UpdateParameters(learningRate);
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var relaxed = Engine.ReLU(Sparsity);
+        var sum = StageMask(0, relaxed);
+        for (int s = 1; s < _numStages; s++) sum = Engine.TensorAdd(sum, StageMask(s, relaxed));
+        return Engine.Reshape(sum, new[] { _numFeatures });
     }
 
     /// <inheritdoc/>
     public override void ResetState()
     {
         foreach (var sub in GetSubLayers()) sub.ResetState();
-    }
-
-    /// <inheritdoc/>
-    internal override Dictionary<string, string> GetMetadata()
-    {
-        var meta = base.GetMetadata();
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
-        meta["NumStages"] = _numStages.ToString(inv);
-        meta["NumFeatures"] = _numFeatures.ToString(inv);
-        return meta;
     }
 }

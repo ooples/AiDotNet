@@ -14,6 +14,7 @@ using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
+using static AiDotNet.Tests.UnitTests.NeuralNetworks.TabularReference;
 
 namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 
@@ -23,17 +24,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// </summary>
 public class AutoIntNetworkPaperTests
 {
-    private static readonly Lazy<JsonElement> Fixture = new(() =>
-    {
-        string relative = Path.Combine("tests", "AiDotNet.Tests", "NeuralNetworks", "ReferenceData", "autoint_reference.json");
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, relative))) dir = dir.Parent;
-        return JsonDocument.Parse(File.ReadAllText(Path.Combine(dir?.FullName ?? throw new FileNotFoundException(relative), relative))).RootElement;
-    });
-
-    private static double[] Values(JsonElement element) => element.EnumerateArray().Select(v => v.GetDouble()).ToArray();
-
-    private static int[] Integers(JsonElement element) => element.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+    private static readonly Lazy<JsonElement> Fixture = Load("autoint_reference.json");
 
     private static NeuralNetworkArchitecture<double> Architecture(NeuralNetworkTaskType task, int columns, int outputs)
         => new(InputType.OneDimensional, task, inputSize: columns, outputSize: outputs);
@@ -61,13 +52,6 @@ public class AutoIntNetworkPaperTests
 
     private static AutoIntNetwork<double> Classifier(AutoIntOptions<double>? options = null)
         => new(Architecture(NeuralNetworkTaskType.MultiClassClassification, 3, 3), options ?? Small());
-
-    private static void AssertClose(double[] expected, double[] actual, double tolerance, string what)
-    {
-        Assert.Equal(expected.Length, actual.Length);
-        for (int i = 0; i < expected.Length; i++)
-            Assert.True(Math.Abs(expected[i] - actual[i]) <= tolerance, $"{what}[{i}]: expected {expected[i]:G12}, got {actual[i]:G12}");
-    }
 
     public static TheoryData<int> Cases() => [.. Enumerable.Range(0, 6)];
 
@@ -97,7 +81,7 @@ public class AutoIntNetworkPaperTests
         var task = reference.GetProperty("task").GetString() == "regression"
             ? NeuralNetworkTaskType.Regression : NeuralNetworkTaskType.BinaryClassification;
         var network = new AutoIntNetwork<double>(Architecture(task, columns, 1), options);
-        network.SetParameters(new Vector<double>(Values(reference.GetProperty("weights"))));
+        SetTrainedWeights(network, Values(reference.GetProperty("weights")));
         var x = new Tensor<double>([rows, columns], new Vector<double>(Values(reference.GetProperty("x"))));
         var target = new Tensor<double>([rows, 1], new Vector<double>(Values(reference.GetProperty("target"))));
 
@@ -107,7 +91,7 @@ public class AutoIntNetworkPaperTests
             network.Train(x, target);
             Assert.Equal(loss, network.GetLastLoss(), 8);
         }
-        AssertClose(Values(reference.GetProperty("after")), network.GetParameters().ToArray(), 1e-7, "weights after three steps");
+        AssertClose(Values(reference.GetProperty("after")), TrainedWeights(network), 1e-7, "weights after three steps");
     }
 
     [Fact(Timeout = 60000)]

@@ -75,6 +75,30 @@ internal sealed class TabularColumnLayout<T>
         return engine.TensorAdd(codes, engine.TensorBroadcastTo(_offsets, codes._shape));
     }
 
+    /// <summary>
+    /// The entry of each categorical column's code in that column's own table, <c>[rows, width of the table]</c> each.
+    /// </summary>
+    /// <exception cref="ArgumentException">A code is not a whole number from 0 to the column's cardinality minus 1.</exception>
+    internal Tensor<T>[] Embed(IEngine engine, Tensor<T> rows, Tensor<T>[] tables)
+    {
+        if (tables.Length == 0) return tables;
+        var codes = Validated(engine, Select(engine, rows, CategoricalColumns));
+        int count = rows.Shape[0];
+        return tables.Select((table, i) => engine.Reshape(
+            Lookup(engine, table, engine.TensorSlice(codes, new[] { 0, i }, new[] { count, 1 })),
+            new[] { count, table.Shape[1] })).ToArray();
+    }
+
+    /// <summary>The rows of <paramref name="table"/> that <paramref name="indices"/> name.</summary>
+    internal static Tensor<T> Lookup(IEngine engine, Tensor<T> table, Tensor<T> indices)
+    {
+        // A recorded step replays with new rows, so the indices must stay part of the recording.
+        if (GraphMode.IsActive) return engine.TensorEmbeddingLookupFromFloatIndices(table, indices);
+        Tensor<int> codes;
+        using (new NoGradScope<T>()) codes = indices.Cast<int>();
+        return engine.TensorEmbeddingLookup<T, int>(table, codes);
+    }
+
     private Tensor<T> Select(IEngine engine, Tensor<T> rows, int[] columns)
     {
         if (rows.Rank != 2 || rows.Shape[1] != ColumnCount)

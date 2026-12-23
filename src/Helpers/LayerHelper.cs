@@ -17484,67 +17484,35 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a GANDALF (Gated Additive Neural Decision Forest) model.
+    /// Creates the layers of GANDALF: the feature encoder, the gated stages, the linear head with its offset, and the
+    /// activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="outputSize">Number of output dimensions.</param>
-    /// <param name="numTrees">Number of soft decision trees in the ensemble (default: 20).</param>
-    /// <param name="treeDepth">Depth of each decision tree (default: 6).</param>
-    /// <param name="gatingHiddenDim">Hidden dimension for gating network (default: 128).</param>
-    /// <param name="numGatingLayers">Number of gating network hidden layers (default: 2).</param>
-    /// <param name="leafDimension">Output dimension per leaf node (default: 1).</param>
-    /// <param name="temperature">Temperature for soft tree decisions (default: 1.0).</param>
-    /// <param name="useBatchNorm">Whether to use batch normalization (default: true).</param>
-    /// <param name="dropoutRate">Dropout rate for regularization (default: 0.1).</param>
-    /// <returns>A collection of layers forming the GANDALF network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the authors' defaults.</param>
+    /// <returns>The layers in order.</returns>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> GANDALF combines learned feature gating with soft decision trees:
-    ///
-    /// 1. **Gating Network**: Learns which features are important for each prediction
-    ///    - Multiple fully connected layers with ReLU activation
-    ///    - Final sigmoid layer produces [0,1] importance weights per feature
-    ///
-    /// 2. **Soft Decision Tree Ensemble**: Trees with differentiable splits
-    ///    - Each tree has learnable split weights and leaf values
-    ///    - "Soft" decisions allow partial paths (differentiable for backprop)
-    ///
-    /// 3. **Output Projection**: Aggregates tree outputs to final prediction
-    /// </para>
-    /// <para>
-    /// Reference: "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features" (2022)
-    /// </para>
+    /// Joseph and Raj 2022, "GANDALF: Gated Adaptive Network for Deep Automated Learning of Features", as in the authors'
+    /// <c>pytorch_tabular</c> package.
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultGANDALFLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int outputSize = 1,
-        int numTrees = 20,
-        int treeDepth = 6,
-        int gatingHiddenDim = 128,
-        int numGatingLayers = 2,
-        int leafDimension = 1,
-        double temperature = 1.0,
-        bool useBatchNorm = true,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.GANDALFOptions<T>? options = null)
     {
-        // GANDALF (Joseph & Raj 2022) is a stack of Gated Feature Learning Units (GFLUs) — NOT a
-        // soft-decision-tree ensemble (that is NODE). Each GFLU does learnable softmax feature
-        // selection + a GLU-gated transformation + a gated residual update of the running
-        // representation, so later stages build hierarchically on earlier feature selections.
-        // GandalfGFLULayer encapsulates the whole stack and emits a [batch, numFeatures]
-        // representation; a linear head maps it to the prediction. (The earlier design — a sigmoid
-        // gating MLP feeding a stack of SoftTreeLayers — was a NODE-style tree ensemble mislabeled
-        // as GANDALF, and the trees crashed on unbatched input.)
-        //
-        // treeDepth doubles as the GFLU stage count (its default of 6 matches GANDALF's default
-        // n_stages); the tree-specific parameters are not used by the GFLU backbone.
-        int numStages = Math.Max(2, treeDepth);
-        yield return new GandalfGFLULayer<T>(numFeatures, numStages);
-
-        // Linear prediction head (task-dependent output activation; linear for regression).
-        yield return new DenseLayer<T>(outputSize, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.GANDALFOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        var encoder = new TabularFeatureEncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.CategoricalEmbeddingDimensions, options.UseInputBatchNorm, options.VirtualBatchSize ?? 0, options.EmbeddingDropoutRate);
+        int features = encoder.FeatureColumns.Length;
+        yield return encoder;
+        yield return new GandalfGFLULayer<T>(features, options.NumStages, options.DropoutRate, options.InitialFeatureSparsity,
+            options.LearnSparsity);
+        var head = new DenseLayer<T>(architecture.OutputSize, (IActivationFunction<T>)new IdentityActivation<T>(),
+            new KaimingNormalInitializationStrategy<T>(), BiasMode.Always);
+        head.ResolveFromShape(new[] { features });
+        yield return head;
+        yield return new OutputOffsetLayer<T>(architecture.OutputSize);
+        var activation = GetTabularOutputActivation(architecture);
+        if (activation is not IdentityActivation<T>) yield return new ActivationLayer<T>(activation);
     }
 
     /// <summary>
