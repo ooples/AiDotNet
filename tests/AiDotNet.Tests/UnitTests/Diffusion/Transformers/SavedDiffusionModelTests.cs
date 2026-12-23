@@ -5,6 +5,7 @@ using AiDotNet.Diffusion.Schedulers;
 using AiDotNet.Diffusion.TextToImage;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
 using AiDotNet.Models.Results;
