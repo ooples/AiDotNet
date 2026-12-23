@@ -92,6 +92,10 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
     private readonly bool _useNativeMode;
     private bool _disposed;
 
+    // Whether the loaded file belongs to a model with its own watermark key, which files do not contain.
+    [Scratch]
+    private bool _ownWatermarkKeyNotLoaded;
+
     private LlamaNetwork<T>? _backbone;
     private LlamaNetwork<T>? _decoder;
     private BiasFreeLinearLayer<T>? _textEmbeddings;
@@ -154,6 +158,28 @@ public partial class CSM<T> : TtsModelBase<T>, ICodecTts<T>
         base.HiddenDim = o.HiddenDim;
         // Hugging Face's Trainer clips the gradient norm (max_grad_norm), which the optimizer does here.
         MaxGradNorm = NumOps.Zero;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // The key itself stays out of the file, but the file says that the model had its own.
+        state.Declare("CSM.OwnWatermarkKey",
+            () => new[] { _ownWatermarkKeyNotLoaded || !UsesReleaseWatermarkKey ? 1 : 0 },
+            value => _ownWatermarkKeyNotLoaded = value is { Length: 1 } && value[0] == 1);
+    }
+
+    private bool UsesReleaseWatermarkKey => _options.WatermarkKey is { } key && key.SequenceEqual(new CSMOptions().WatermarkKey);
+
+    // Audio must not carry the release's key when the saved model had its own.
+    private void RequireOwnWatermarkKey()
+    {
+        if (!_options.Watermark || !_ownWatermarkKeyNotLoaded || !UsesReleaseWatermarkKey) return;
+        throw new InvalidOperationException(
+            "This model was saved with its own watermark key, which is not part of the file. Set CSMOptions.WatermarkKey to that key "
+            + "before generating audio, or set CSMOptions.Watermark to false.");
     }
 
     int ITtsModel<T>.SampleRate => _options.SampleRate;

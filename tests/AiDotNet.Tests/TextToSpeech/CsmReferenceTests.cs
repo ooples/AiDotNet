@@ -206,6 +206,49 @@ public class CsmReferenceTests
         Assert.False(AiDotNet.Safety.Watermarking.SilentCipherWatermark.VerifyWithoutPhaseSearch(new AiDotNet.Tensors.Engines.CpuEngine(), model.Watermarker, plain, 24000, options.WatermarkKey));
     }
 
+    /// <summary>The watermark key is not saved. A loaded model that had its own refuses to speak until the key is set, also after
+    /// saving it again; one with the release's key speaks as before.</summary>
+    [Fact(Timeout = 600000)]
+    public async Task ALoadedModel_AsksForItsOwnWatermarkKey()
+    {
+        await Task.Yield();
+        var reference = Load("csm_reference.json");
+        CSM<double> Create(int[]? key)
+        {
+            var options = TinyOptions(reference, 1);
+            options.Watermark = true;
+            if (key is not null) options.WatermarkKey = key;
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
+            return new CSM<double>(architecture, options);
+        }
+
+        CSM<double> Loaded(CSM<double> saved)
+        {
+            var model = Create(null);
+            model.Deserialize(saved.Serialize());
+            return model;
+        }
+
+        // Without a watermark model, generating may still fail after the key has been accepted.
+        static bool AsksForKey(CSM<double> model)
+            => Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>())) is InvalidOperationException error
+                && error.Message.Contains("its own watermark key");
+
+        int[] own = { 1, 2, 3, 4, 5 };
+        var original = Create(own);
+        Assert.False(AsksForKey(original));
+        var loaded = Loaded(original);
+        Assert.Equal(new CSMOptions().WatermarkKey, Assert.IsType<CSMOptions>(loaded.GetOptions()).WatermarkKey);
+        Assert.True(AsksForKey(loaded));
+
+        var loadedTwice = Loaded(loaded);
+        Assert.True(AsksForKey(loadedTwice));
+        Assert.IsType<CSMOptions>(loadedTwice.GetOptions()).WatermarkKey = own;
+        Assert.False(AsksForKey(loadedTwice));
+
+        Assert.False(AsksForKey(Loaded(Create(null))));
+    }
+
     /// <summary>With the release's checkpoint (<c>CSM_DIR</c>: sesame/csm-1b's ckpt.pt, or a directory holding it), prompted
     /// as run_csm.py prompts it (tools/reference-data/csm_realweights_reference.py): the turns tokenize to the release's ids,
     /// the backbone's last hidden state and codebook-0 logits match, and greedy generation samples the same frames from the
