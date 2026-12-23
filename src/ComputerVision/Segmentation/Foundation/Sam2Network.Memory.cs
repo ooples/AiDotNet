@@ -421,6 +421,11 @@ internal sealed partial class Sam2Network<T>
     /// convolution.</summary>
     public Tensor<T> DownsampleMaskPrompt(Tensor<T> mask) => Convolve(MaskPromptDownsample!, mask, 4, 4, 0);
 
+    /// <summary>The norms over an image's channels, SAM 2's <c>LayerNorm2d</c>.</summary>
+    public IEnumerable<LayerBase<T>> ChannelNorms() =>
+        new LayerBase<T>?[] { MaskNorm1, MaskNorm2, UpscaleNorm, VitNeckNorm1, VitNeckNorm2 }.OfType<LayerBase<T>>()
+            .Concat(MaskDownsampler.Select(d => d.Norm)).Concat(Fuser.Select(f => f.Norm));
+
     /// <summary>The value layers that hold biases (the transposed convolutions' and the depthwise convolutions'), which the
     /// training recipe exempts from weight decay.</summary>
     public IEnumerable<LayerBase<T>> BiasValueLayers()

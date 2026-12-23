@@ -201,18 +201,20 @@ internal sealed partial class Sam2Network<T>
     /// <summary>
     /// Every output of the mask decoder for N prompts: the mask logits <c>[N, MaskTokens, 4·Grid, 4·Grid]</c>, the IoU
     /// predictions <c>[N, MaskTokens]</c>, the mask tokens after the two-way transformer <c>[N, MaskTokens, Dim]</c> (the
-    /// video model's object pointers come from them) and the object-score logits <c>[N, 1]</c>.
+    /// video model's object pointers come from them) and the object-score logits <c>[N, 1]</c>. A null
+    /// <paramref name="sparse"/> means no prompt token at all.
     /// </summary>
     public (Tensor<T> Masks, Tensor<T> Iou, Tensor<T> Tokens, Tensor<T> ObjectScore) DecodeAll(Tensor<T> embedding, Tensor<T>? highRes0, Tensor<T>? highRes1,
-        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense)
+        Tensor<T> positional, Tensor<T>? sparse, Tensor<T> dense)
     {
         var c = Configuration;
-        int n = sparse.Shape[0], p = c.Dim, g = c.Grid, hw = g * g, m = c.MaskTokens;
+        int n = (sparse ?? dense).Shape[0], p = c.Dim, g = c.Grid, hw = g * g, m = c.MaskTokens;
         var output = _engine.TensorConcatenate(new[]
         {
             _engine.Reshape(Value(ObjectToken), new[] { 1, 1, p }), _engine.Reshape(Value(IouToken), new[] { 1, 1, p }), _engine.Reshape(Value(MaskTokenTable), new[] { 1, m, p }),
         }, 1);
-        var tokens = _engine.TensorConcatenate(new[] { _engine.TensorBroadcastTo(output, new[] { n, 2 + m, p }), sparse }, 1);
+        var tokens = _engine.TensorBroadcastTo(output, new[] { n, 2 + m, p });
+        if (sparse is not null) tokens = _engine.TensorConcatenate(new[] { tokens, sparse }, 1);
         var src = _engine.TensorAdd(_engine.TensorBroadcastTo(embedding, new[] { n, p, g, g }), dense);
         Tensor<T> Sequence(Tensor<T> x) => _engine.TensorPermute(_engine.Reshape(x, new[] { x.Shape[0], p, hw }), new[] { 0, 2, 1 });
         var keys = Sequence(src);
@@ -284,42 +286,39 @@ internal sealed partial class Sam2Network<T>
     }
 
     /// <summary>
-    /// The reference initialization (Hugging Face <c>Sam2PreTrainedModel._init_weights</c>): linear and convolution
-    /// weights and embeddings N(0, 0.02²) with zero biases, layer norms unit, the Hiera position embeddings zero, and the
-    /// prompt encoder's random Fourier matrix N(0, 1) (scale 1), shared with the image positional encoding. The video
-    /// modules' learned tokens (no-object pointer, memory slot and occlusion encodings) start at zero, and the fuser's
-    /// layer scales at the official 1e-6 (Hugging Face's port zeroes them, which would leave the fuser untrainable).
+    /// Starts every weight as the official code's constructors do: PyTorch's defaults (linear and convolution weights and
+    /// biases uniform within 1/√fan-in, embeddings standard normal, norms at 1 and 0), zero position tables, the constants of
+    /// the memory fuser's layer scale, and the learned vectors <c>SAM2Base</c> draws with a deviation of 0.02. A plain ViT
+    /// backbone starts as ViTDet's.
     /// </summary>
     public void InitializeLikeReference(Random random)
     {
+        const string backbone = "vision_encoder.backbone.";
         double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         double[]? fourier = null;
+        var bounds = new Dictionary<string, double>(StringComparer.Ordinal);
         LoadTorchWeights((name, shape) =>
         {
             int count = shape.Aggregate(1, (a, s) => a * s);
-            var values = new double[count];
-            if (name.EndsWith("positional_embedding", StringComparison.Ordinal))
-                return (double[])(fourier ??= Enumerable.Range(0, count).Select(_ => Normal()).ToArray()).Clone();
-            if (name == "vision_encoder.backbone.pos_embed" && Configuration.PlainVit)
-            {
-                // ViTDet's absolute position table starts from trunc_normal(std 0.02).
-                for (int i = 0; i < count; i++) values[i] = 0.02 * Math.Max(-2.0, Math.Min(2.0, Normal()));
-                return values;
-            }
-            if (name.Contains("pos_embed") || name == "no_memory_embedding") return values;
-            if (name.EndsWith(".scale", StringComparison.Ordinal))
-            {
-                for (int i = 0; i < count; i++) values[i] = Configuration.Memory!.LayerScale;
-                return values;
-            }
+            double[] Draw(Func<double> value) => Enumerable.Range(0, count).Select(_ => value()).ToArray();
             bool weight = name.EndsWith(".weight", StringComparison.Ordinal);
-            if (name.Contains("layer_norm"))
-            {
-                if (weight) for (int i = 0; i < count; i++) values[i] = 1.0;
-                return values;
-            }
-            if (weight) for (int i = 0; i < count; i++) values[i] = 0.02 * Normal();
-            return values;
+            if (name.EndsWith("positional_embedding", StringComparison.Ordinal)) return (double[])(fourier ??= Draw(Normal)).Clone();
+            if (name.EndsWith(".scale", StringComparison.Ordinal)) return Draw(() => MemoryConfiguration.LayerScale);
+            if (name.Contains("layer_norm")) return Draw(() => weight ? 1.0 : 0.0);
+            if (Configuration.PlainVit && name.StartsWith(backbone, StringComparison.Ordinal))
+                return name.EndsWith("pos_embed", StringComparison.Ordinal) ? Draw(() => 0.02 * Math.Max(-2.0, Math.Min(2.0, Normal())))
+                    : weight ? Draw(() => 0.02 * Normal()) : new double[count];
+            if (name.StartsWith(backbone + "pos_embed", StringComparison.Ordinal)) return new double[count];
+            if (name is "no_memory_embedding" or "no_object_pointer" or "memory_temporal_positional_encoding" or "occlusion_spatial_embedding_parameter")
+                return Draw(() => 0.02 * Normal());
+            if (name.Contains("point_embed") || name.Contains("no_mask_embed") || name.EndsWith("_token.weight", StringComparison.Ordinal)
+                || name.EndsWith("mask_tokens.weight", StringComparison.Ordinal))
+                return Draw(Normal);
+            // A bias follows its weight and has the same bound.
+            string layer = name.Substring(0, name.LastIndexOf('.'));
+            if (weight) bounds[layer] = 1 / Math.Sqrt(count / shape[0]);
+            double bound = bounds[layer];
+            return Draw(() => bound * (2 * random.NextDouble() - 1));
         });
     }
 

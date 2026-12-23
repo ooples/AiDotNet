@@ -116,6 +116,10 @@ public class SAM2ModelTests
         Assert.Equal(1.0, decays[Offset(Weight(net.Blocks[0].Qkv))]);
         Assert.Equal(0.0, decays[Offset(Bias(net.Blocks[0].Qkv))]);
         Assert.Equal(0.0, decays[Offset(AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(new ILayer<double>[] { net.Blocks[0].Norm1 })[0])]);
+        // The official config exempts torch.nn.LayerNorm, not SAM 2's own LayerNorm2d.
+        var channelNorm = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(new ILayer<double>[] { net.Fuser[0].Norm });
+        Assert.Equal(1.0, decays[Offset(channelNorm[0])]);
+        Assert.Equal(0.0, decays[Offset(channelNorm[1])]);
         Assert.Equal(0.0, decays[Offset(Weight(net.Fuser[0].DepthwiseBias))]);
         Assert.Equal(1.0, decays[Offset(Weight(net.Fuser[0].DepthwiseWeight))]);
         Assert.Equal(0.1, options.WeightDecay);

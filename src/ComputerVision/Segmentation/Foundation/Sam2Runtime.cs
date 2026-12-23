@@ -468,13 +468,15 @@ internal sealed class Sam2Runtime<T>
             plans = prepared.Select(e => trainer.Draw(e.Masks, TrainingRandom)).ToList();
             (parameters, optimizer) = TrainingState();
         }
-        Network.TrainingRandom = TrainingRandom;
+        var random = new Sam2StepRandom(TrainingRandom);
+        Network.TrainingRandom = random;
         Tensor<T> Objective()
         {
+            random.Restart();
             Tensor<T>? total = null;
             for (int i = 0; i < prepared.Count; i++)
             {
-                var loss = trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], TrainingRandom);
+                var loss = trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], random);
                 total = total is null ? loss : _engine.TensorAdd(total, loss);
             }
             return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / prepared.Count));

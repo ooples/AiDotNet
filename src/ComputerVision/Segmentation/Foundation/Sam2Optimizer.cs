@@ -30,7 +30,8 @@ internal sealed record Sam2Recipe
 /// Builds SAM 2's optimizer: AdamW (β 0.9, 0.999) with one learning rate for the image encoder and another for the rest,
 /// the Hiera blocks' rates decayed layer-wise from the top (the official <c>layer_decay_param_modifier</c>: block i of B
 /// at decay^(B − i), the patch embedding at decay^(B + 1), the position embeddings undecayed), weight decay on every
-/// parameter but biases and LayerNorms, gradient-norm clipping, and a linear warmup into a cosine decay to a tenth.
+/// parameter but biases and the LayerNorms of the encoder and the transformers (the official config exempts
+/// <c>torch.nn.LayerNorm</c>, not SAM 2's own <c>LayerNorm2d</c>), gradient-norm clipping, and a linear warmup into a cosine decay to a tenth.
 /// </summary>
 internal static class Sam2Optimizer
 {
@@ -79,6 +80,7 @@ internal static class Sam2Optimizer
                      .Concat(network.NeckConvs))
             if (neck is not null) rate[neck] = encoder;
         var biasValues = new HashSet<LayerBase<T>>(network.BiasValueLayers());
+        var channelNorms = new HashSet<LayerBase<T>>(network.ChannelNorms());
 
         var parameters = new List<Tensor<T>>();
         var rates = new List<double>();
@@ -86,9 +88,11 @@ internal static class Sam2Optimizer
         foreach (var layer in layers)
         {
             double r = rate.TryGetValue(layer, out var v) ? v : 1.0;
+            bool scale = channelNorms.Contains(layer);                      // a norm's scale comes before its shift
             foreach (var p in Training.TapeTrainingStep<T>.CollectParameters(new ILayer<T>[] { layer }))
             {
-                bool exempt = layer is LayerNormalizationLayer<T> || biasValues.Contains(layer) || (layer is DenseLayer<T> && p.Rank == 1);
+                bool exempt = (layer is LayerNormalizationLayer<T> && !scale) || biasValues.Contains(layer) || (layer is DenseLayer<T> && p.Rank == 1);
+                scale = false;
                 parameters.Add(p);
                 for (int i = 0; i < p.Length; i++)
                 {

@@ -91,6 +91,11 @@ internal sealed class TrainingStepComparison
         return loss[0];
     }
 
+    /// <summary>Compares gradients the model computed itself. A tensor the fixture leaves out must have none.</summary>
+    public void Gradients(JToken expected, IReadOnlyDictionary<Tensor<double>, Tensor<double>> computed, string what) =>
+        Compare("gradients", what, _trained, expected,
+            t => computed.TryGetValue(t.Tensor, out var gradient) ? gradient.ToArray() : new double[t.Tensor.Length]);
+
     /// <summary>Compares how far <paramref name="update"/> moves every matched tensor, in units of <paramref name="rate"/>.
     /// A tensor the fixture leaves out must not move.</summary>
     /// <returns>What <paramref name="update"/> returned.</returns>
@@ -152,14 +157,16 @@ internal sealed class TrainingStepComparison
         foreach (var name in loaded.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
             var (values, shape) = loaded[name];
-            bool matrix = shape.Length == 2 && shape[0] > 1 && shape[1] > 1;
+            // A convolution's kernel may be stored as a matrix of its outputs by everything else.
+            int rows = shape.Length > 1 ? shape[0] : 1, columns = rows > 0 ? values.Length / rows : 0;
+            bool matrix = rows > 1 && columns > 1;
             var found = new List<Trained>();
             foreach (var parameter in parameters.Where(p => p.Length == values.Length && p.Length > 0 && p[0] == values[0]))
             {
                 var ours = parameter.ToArray();
                 if (ours.SequenceEqual(values)) found.Add(new Trained(name, parameter, 1, ours.Length, transposed: false));
-                else if (matrix && Transpose(ours, shape[0], shape[1]).SequenceEqual(values))
-                    found.Add(new Trained(name, parameter, shape[0], shape[1], transposed: true));
+                else if (matrix && Transpose(ours, rows, columns).SequenceEqual(values))
+                    found.Add(new Trained(name, parameter, rows, columns, transposed: true));
             }
 
             Assert.True(found.Count == 1, $"{name} matches {found.Count} of the model's tensors.");

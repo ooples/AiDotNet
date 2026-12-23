@@ -61,6 +61,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     private readonly MedicalSAM2Options _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
     private Sam2Runtime<T>? _runtime;
+    private MedicalSam2OfficialRecipe<T>? _official;
 
     private static readonly string[] Modalities = ["CT", "MRI", "Ultrasound", "Fundus", "Dermoscopy", "Microscopy", "X-ray"];
 
@@ -98,8 +99,12 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("Medical SAM 2 builds the paper's network; custom layers are not supported.");
         var bank = new Sam2BankSettings(_options.MemoryBankCapacity, _options.ConfidenceThreshold, _options.MemoryBankRule, _options.MemoryResampling);
-        _runtime = new Sam2Runtime<T>(Engine, _options, _options.ModelSize == MedicalSAM2ModelSize.Tiny ? 0 : 1, sam21: false,
-            _options.ImageSize ?? 256, new Sam2TrainingSettings(), _userOptimizer, bank);
+        bool official = _options.TrainingRecipe == MedicalSAM2TrainingRecipe.OfficialCode;
+        int size = _options.ModelSize == MedicalSAM2ModelSize.Tiny ? 0 : 1;
+        var configuration = Sam2Runtime<T>.Configuration(_options, size, sam21: false, _options.ImageSize ?? 256);
+        if (official) configuration = configuration with { DropPath = _options.DropPath ?? 0 };
+        _runtime = new Sam2Runtime<T>(Engine, _options, configuration, size, new Sam2TrainingSettings(), _userOptimizer, bank);
+        if (official) _official = new MedicalSam2OfficialRecipe<T>(Engine, this, _runtime, bank, _options, _userOptimizer);
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }
@@ -140,8 +145,11 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         var frames = images.Select(Rgb).ToList();
         int h = frames[0].Shape[2], w = frames[0].Shape[3];
         if (frames.Any(f => f.Shape[2] != h || f.Shape[3] != w)) throw new ArgumentException("Every image must have the same size.", nameof(images));
-        return Runtime.TrackImageSet(frames, prompts(h, w), Seed).Select(o => Runtime.VideoProbabilities(o, h, w)).ToList();
+        return TrackImageSet(frames, prompts(h, w)).Select(o => Runtime.VideoProbabilities(o, h, w)).ToList();
     }
+
+    private Sam2FrameOutput<T>[] TrackImageSet(IReadOnlyList<Tensor<T>> frames, IReadOnlyDictionary<int, Sam2Prompt<T>> prompts)
+        => _official is null ? Runtime.TrackImageSet(frames, prompts, Seed) : _official.Track(frames, prompts, Seed);
 
     /// <summary>
     /// Segments a structure through a set of images <c>[C, H, W]</c> (values in 0..1) from clicks on one of them (the
@@ -282,7 +290,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         for (int i = 0; i < b; i++)
         {
             var frame = Rgb(Engine.TensorSlice(input, new[] { i, 0, 0, 0 }, new[] { 1, input.Shape[1], h, w }));
-            var output = Runtime.TrackImageSet(new[] { frame }, new Dictionary<int, Sam2Prompt<T>>(), Seed)[0];
+            var output = TrackImageSet(new[] { frame }, new Dictionary<int, Sam2Prompt<T>>())[0];
             outputs[i] = SpatialResampling.Resize(Engine, output.LowRes, h, w);
         }
         var logits = b == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 0);
@@ -307,30 +315,43 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     /// <summary>
     /// One step of training on an image <c>[C, H, W]</c> or an image set <c>[B, C, H, W]</c> and its masks: the set is a
     /// pseudo-video with SAM 2's prompt simulation (Zhu et al. 2024, section 4.3), its memory the self-sorting bank. Volumes
-    /// train through <see cref="TrainOnVolume"/>.
+    /// train through <see cref="TrainOnVolume"/>. With <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> it is one pass of
+    /// the authors' training over the set, with an update per image.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {
         var (images, masks) = ImageSet(input, expectedOutput);
-        Step(new[] { (images, masks) }, bank: true);
+        if (_official is null) Step(new[] { (images, masks) }, bank: true);
+        else Step(() => _official.TrainImages(images, masks, gradients => PublishParameterGradients(gradients)));
         return true;
     }
 
     /// <summary>One step of SAM 2's video training on a structure through consecutive axial slices of a volume
-    /// <c>[C, D, H, W]</c> and its masks <c>[D, H, W]</c> (the paper samples 8-slice sequences).</summary>
+    /// <c>[C, D, H, W]</c> and its masks <c>[D, H, W]</c> (the paper samples 8-slice sequences). With
+    /// <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> it is one step of the authors' volume training, which skips a
+    /// volume whose prompted slices (every second one) all miss the structure.</summary>
     public void TrainOnVolume(Tensor<T> volume, Tensor<T> masks)
     {
         if (volume.Rank != 4) throw new ArgumentException("A volume is [C, D, H, W].", nameof(volume));
         var frames = Slices(volume, 0);
-        Step(new[] { (Engine.TensorConcatenate(frames.ToArray(), 0), masks) }, bank: false);
+        if (_official is null)
+        {
+            Step(new[] { (Engine.TensorConcatenate(frames.ToArray(), 0), masks) }, bank: false);
+            return;
+        }
+
+        Step(() => _official.TrainVolume(frames, masks, gradients => PublishParameterGradients(gradients), out T loss) ? loss : LastLoss);
     }
 
     private void Step(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> examples, bool bank)
+        => Step(() => Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank));
+
+    private void Step(Func<T?> train)
     {
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients), bank);
+            LastLoss = train();
         }
         finally
         {
@@ -349,7 +370,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
         var (images, masks) = ImageSet(input, target);
-        return Runtime.Evaluate(new[] { (images, masks) }, bank: true);
+        return _official is null ? Runtime.Evaluate(new[] { (images, masks) }, bank: true) : _official.EvaluateImages(images, masks, Seed);
     }
 
     /// <inheritdoc />

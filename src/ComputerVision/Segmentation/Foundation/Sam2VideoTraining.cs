@@ -32,8 +32,9 @@ internal sealed record Sam2TrainingSettings
     /// <summary>The most a box corner is moved, in pixels (SAM's 20); it is also capped at 10% of the box side.</summary>
     public double BoxNoiseBound { get; init; } = 20.0;
 
-    /// <summary>Whether a frame given corrective clicks joins the prompted frames in the memory (MedSAM2's recipe).</summary>
-    public bool CorrectedFramesAsPrompted { get; init; }
+    /// <summary>Whether a frame given corrective clicks joins the prompted frames in the memory (the training config's
+    /// <c>add_all_frames_to_correct_as_cond</c>).</summary>
+    public bool CorrectedFramesAsPrompted { get; init; } = true;
 
     /// <summary>A self-sorting memory bank for the sequence instead of the recent frames (Medical SAM 2's image sets), or
     /// null.</summary>
@@ -50,6 +51,38 @@ internal sealed record Sam2TrainingSettings
     public double FocalAlpha { get; init; } = 0.25;
 
     public double FocalGamma { get; init; } = 2.0;
+}
+
+/// <summary>
+/// The draws of one training step. The stepper may evaluate the objective more than once (to allocate lazy weights or to
+/// try a compiled plan); after <see cref="Restart"/> the same requests get the same answers, so every evaluation has the
+/// same clicks, dropout and drop path.
+/// </summary>
+internal sealed class Sam2StepRandom : Random
+{
+    private readonly Random _source;
+    private readonly List<(int Bound, double Value)> _drawn = new();
+    private int _next;
+
+    public Sam2StepRandom(Random source) => _source = source;
+
+    public void Restart() => _next = 0;
+
+    // Bound 0 stands for NextDouble. A request that differs from the recorded one starts a new record from there.
+    private double Draw(int bound, Func<double> draw)
+    {
+        if (_next < _drawn.Count && _drawn[_next].Bound != bound) _drawn.RemoveRange(_next, _drawn.Count - _next);
+        if (_next == _drawn.Count) _drawn.Add((bound, draw()));
+        return _drawn[_next++].Value;
+    }
+
+    public override double NextDouble() => Draw(0, _source.NextDouble);
+
+    public override int Next() => (int)Draw(int.MaxValue, () => _source.Next());
+
+    public override int Next(int maxValue) => (int)Draw(maxValue, () => _source.Next(maxValue));
+
+    public override int Next(int minValue, int maxValue) => minValue + Next(maxValue - minValue);
 }
 
 /// <summary>

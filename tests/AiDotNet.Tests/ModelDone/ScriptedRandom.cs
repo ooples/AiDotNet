@@ -38,7 +38,7 @@ internal sealed class ScriptedRandom : Random
     public override int Next() => 0;
 
     /// <inheritdoc />
-    public override int Next(int minValue, int maxValue) => throw new InvalidOperationException("The reference has no draw between two bounds.");
+    public override int Next(int minValue, int maxValue) => minValue + Next(maxValue - minValue);
 
     /// <summary>Puts this in place of the private field a model keeps its training draws in.</summary>
     public void Install(object model, string field)

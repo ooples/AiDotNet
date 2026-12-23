@@ -117,8 +117,18 @@ internal sealed class Sam2VideoTracker<T>
         var low = count == 1 ? multi : _engine.TensorSlice(multi, new[] { 0, best, 0, 0 }, new[] { 1, 1, side, side });
         var high = count == 1 ? multiHigh : _engine.TensorSlice(multiHigh, new[] { 0, best, 0, 0 }, new[] { 1, 1, size, size });
         var token = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, firstToken + best, 0 }, new[] { 1, 1, c.Dim }), new[] { 1, c.Dim });
-        var pointer = present ? _net.ObjectPointer(token) : _net.NoObjectPointerValue();
+        var pointer = Pointer(present, () => _net.ObjectPointer(token));
         return new Sam2Heads<T>(multi, multiHigh, ious, low, high, pointer, objectScore);
+    }
+
+    /// <summary>The object's pointer, or the learned one when no object is in view. Training computes the official
+    /// λ·pointer + (1 − λ)·no-object pointer, λ 0 or 1: the unused side's gradient is zero rather than absent, so AdamW still
+    /// decays its weights.</summary>
+    private Tensor<T> Pointer(bool present, Func<Tensor<T>> pointer)
+    {
+        if (!_net.Training) return present ? pointer() : _net.NoObjectPointerValue();
+        return _engine.TensorAdd(_engine.TensorMultiplyScalar(pointer(), present ? NumOps.One : NumOps.Zero),
+            _engine.TensorMultiplyScalar(_net.NoObjectPointerValue(), present ? NumOps.Zero : NumOps.One));
     }
 
     /// <summary>A mask prompt <c>[1, 1, S, S]</c> taken as the output (logits ±10), its pointer decoded from the raw features
@@ -132,9 +142,7 @@ internal sealed class Sam2VideoTracker<T>
         var iou = new Tensor<T>(new[] { 1, 1 });
         iou[0, 0] = NumOps.One;
         bool present = mask.ToArray().Any(v => NumOps.ToDouble(v) > 0);
-        var pointer = present
-            ? Heads(features, highRes0, highRes1, null, null, _net.DownsampleMaskPrompt(mask), multimask: false).Pointer
-            : _net.NoObjectPointerValue();
+        var pointer = Pointer(present, () => Heads(features, highRes0, highRes1, null, null, _net.DownsampleMaskPrompt(mask), multimask: false).Pointer);
         var score = new Tensor<T>(new[] { 1, 1 });
         score[0, 0] = NumOps.FromDouble(present ? 10.0 : -10.0);
         return new Sam2Heads<T>(low, high, iou, low, high, pointer, score);

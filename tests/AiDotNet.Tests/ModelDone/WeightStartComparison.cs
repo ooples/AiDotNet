@@ -122,8 +122,11 @@ internal sealed class WeightStartComparison
         if (_wrong.Count > 0) return;
 
         var groups = _official.Where(o => o.Rule is not null).GroupBy(o => o.Rule ?? "").ToDictionary(g => g.Key, _ => new Statistics());
-        for (int seed = 1; seed <= maximumSeeds && _wrong.Count == 0; seed++)
+        // Neighbouring seeds of .NET's Random give related first draws, so the seeds are scattered.
+        var seeds = new Random(1);
+        for (int i = 0; i < maximumSeeds && _wrong.Count == 0; i++)
         {
+            int seed = seeds.Next();
             Read(build(seed), places, groups, seed);
             if (groups.All(g => ScaleError(g.Value.Count, KurtosisOf(g.Key)) <= ScaleLimit)) break;
         }

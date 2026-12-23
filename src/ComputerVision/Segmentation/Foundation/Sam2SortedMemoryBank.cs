@@ -123,8 +123,8 @@ internal sealed class Sam2SortedMemoryBank<T>
     }
 
     /// <summary>The memories a frame with features <paramref name="features"/> attends to: <c>Capacity</c> draws with
-    /// replacement by similarity.</summary>
-    public List<Entry> Resample(Tensor<T> features, Random random)
+    /// replacement by similarity (<paramref name="count"/> draws, or the bank's capacity).</summary>
+    public List<Entry> Resample(Tensor<T> features, Random random, int? count = null)
     {
         if (Entries.Count == 0) throw new InvalidOperationException("The memory bank is empty.");
         var key = Key(features);
@@ -149,8 +149,9 @@ internal sealed class Sam2SortedMemoryBank<T>
                 ? weights.Select(w => w / total).ToArray()
                 : weights.Select(_ => 1.0 / weights.Length).ToArray();
         }
-        var drawn = new List<Entry>(_settings.Capacity);
-        for (int d = 0; d < _settings.Capacity; d++)
+        int draws = count ?? _settings.Capacity;
+        var drawn = new List<Entry>(draws);
+        for (int d = 0; d < draws; d++)
         {
             double u = random.NextDouble(), cumulative = 0;
             int pick = probabilities.Length - 1;

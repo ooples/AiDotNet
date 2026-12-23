@@ -2933,6 +2933,19 @@ AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.TrainingSteps.ge
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.WarmupSteps.get -> int
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.TrainingSteps.set -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.WarmupSteps.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe.Paper = 0 -> AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe.OfficialCode = 1 -> AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.TrainingRecipe.get -> AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2TrainingRecipe
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.TrainingRecipe.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialImageLearningRate.get -> double?
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialImageLearningRate.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialMaskDecoderLearningRate.get -> double?
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialMaskDecoderLearningRate.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialMemoryLearningRate.get -> double?
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialMemoryLearningRate.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialPositiveWeight.get -> double?
+AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.OfficialPositiveWeight.set -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.DropPath.get -> double?
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.DropPath.set -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.MaskFocalWeight.get -> double

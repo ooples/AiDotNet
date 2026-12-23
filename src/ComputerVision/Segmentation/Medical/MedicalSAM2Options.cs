@@ -13,6 +13,20 @@ public enum MedicalSAM2ModelSize
     Small,
 }
 
+/// <summary>How <see cref="MedicalSAM2{T}"/> is trained.</summary>
+/// <remarks><b>For Beginners:</b> The paper and the authors' published code train the model differently. Keep
+/// <see cref="Paper"/> unless you want to reproduce the published code.</remarks>
+public enum MedicalSAM2TrainingRecipe
+{
+    /// <summary>The paper's training, which is SAM 2's: focal, dice, IoU and occlusion losses, simulated clicks, and AdamW
+    /// with a warmup, a cosine decay, weight decay and clipping.</summary>
+    Paper = 0,
+
+    /// <summary>The training code the authors published: cross-entropy with the structure's pixels weighted, and plain Adam
+    /// at a fixed rate, without weight decay or clipping.</summary>
+    OfficialCode = 1,
+}
+
 /// <summary>
 /// Configuration options for <see cref="MedicalSAM2{T}"/>, Medical SAM 2 (Zhu et al. 2024): SAM 2 with a self-sorting memory
 /// bank for sets of medical images, and SAM 2's tracking for volumes.
@@ -23,11 +37,12 @@ public enum MedicalSAM2ModelSize
 /// resampling (draws in proportion to similarity), AdamW with a linear warmup into cosine decay, and SAM 2's prompt
 /// simulation. Where it is silent the defaults follow SAM 2's recipe (Ravi et al. 2024, Table 12b), which it builds on, and
 /// the official code (the Hiera-S model, a 16-memory bank). The code's own bank rule and resampling are available as
-/// <see cref="MemoryBankRule"/> and <see cref="MemoryResampling"/>.
+/// <see cref="MemoryBankRule"/> and <see cref="MemoryResampling"/>, and its training as <see cref="TrainingRecipe"/>.
 /// </para>
 /// <para><b>For Beginners:</b> Leave these at their defaults, which follow the paper; set <see cref="ConfidenceThreshold"/>
 /// only if you want low-quality predictions kept out of the bank. To reproduce the official code's behaviour instead,
-/// set <see cref="MemoryBankRule"/> and <see cref="MemoryResampling"/> to the code's choices.</para>
+/// set <see cref="TrainingRecipe"/>, <see cref="MemoryBankRule"/> and <see cref="MemoryResampling"/> to the code's choices
+/// and <see cref="ImageSize"/> to its 1024.</para>
 /// </remarks>
 public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
 {
@@ -111,6 +126,40 @@ public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
     /// <summary>The memory fuser's hidden width (null: 1024).</summary>
     public int? MemoryFuserDimension { get; set; }
 
+    /// <summary>How the model is trained (default: as the paper describes).</summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> follows the authors' scripts. An image set is one pass with an
+    /// update per image, all weights trained, and a click on the first image and every fifth one after it. A volume is one
+    /// update that trains only the mask decoder and the memory layers, with a box on every second slice; a volume whose
+    /// prompted slices all miss the structure is skipped. Without a value for <see cref="DropPath"/> there is no stochastic
+    /// depth.
+    /// </para>
+    /// <para>
+    /// Their image-set code also segments differently, so with this recipe image sets do too: images are not normalized,
+    /// each image attends to one drawn memory instead of <see cref="MemoryBankCapacity"/>, and an image without a prompt
+    /// gives the decoder no prompt token. One thing is not copied: their scripts swap a click's row and column.
+    /// </para>
+    /// <para>The settings of the other recipe have no effect, so <see cref="Validate"/> rejects them.</para>
+    /// </remarks>
+    public MedicalSAM2TrainingRecipe TrainingRecipe { get; set; } = MedicalSAM2TrainingRecipe.Paper;
+
+    /// <summary>The learning rate of image sets with <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> (null: the
+    /// authors' 1e-4). Zero trains nothing.</summary>
+    public double? OfficialImageLearningRate { get; set; }
+
+    /// <summary>The mask decoder's learning rate on volumes with <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> (null:
+    /// the authors' 1e-4). Zero keeps it fixed.</summary>
+    public double? OfficialMaskDecoderLearningRate { get; set; }
+
+    /// <summary>The memory layers' learning rate on volumes with <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> (null:
+    /// the authors' 1e-8). Zero keeps them fixed.</summary>
+    public double? OfficialMemoryLearningRate { get; set; }
+
+    /// <summary>The weight of the structure's pixels in the cross-entropy of
+    /// <see cref="MedicalSAM2TrainingRecipe.OfficialCode"/> (null: the authors' 2).</summary>
+    public double? OfficialPositiveWeight { get; set; }
+
     /// <summary>The learning rate of everything but the image encoder (paper: 3e-4).</summary>
     public double LearningRate { get; set; } = 3e-4;
 
@@ -168,6 +217,38 @@ public class MedicalSAM2Options : SegmentationModelOptions, ISam2Settings
         if (MemoryBankCapacity < 1) throw new ArgumentOutOfRangeException(nameof(MemoryBankCapacity));
         if (ConfidenceThreshold is { } c && (double.IsNaN(c) || c < 0 || c > 1)) throw new ArgumentOutOfRangeException(nameof(ConfidenceThreshold));
         Sam2SettingsValidation.Validate(this);
+        ValidateTrainingRecipe();
         ValidateIgnoreIndex();
+    }
+
+    private void ValidateTrainingRecipe()
+    {
+        foreach (var (value, name) in new[]
+        {
+            (OfficialImageLearningRate, nameof(OfficialImageLearningRate)), (OfficialMaskDecoderLearningRate, nameof(OfficialMaskDecoderLearningRate)),
+            (OfficialMemoryLearningRate, nameof(OfficialMemoryLearningRate)), (OfficialPositiveWeight, nameof(OfficialPositiveWeight)),
+        })
+        {
+            if (value is not { } given) continue;
+            if (TrainingRecipe != MedicalSAM2TrainingRecipe.OfficialCode)
+                throw new ArgumentException($"{name} belongs to the official code's training: set TrainingRecipe to OfficialCode.", name);
+            if (double.IsNaN(given) || double.IsInfinity(given) || given < 0 || (given == 0 && name == nameof(OfficialPositiveWeight)))
+                throw new ArgumentOutOfRangeException(name);
+        }
+
+        if (TrainingRecipe == MedicalSAM2TrainingRecipe.Paper) return;
+        if (TrainingRecipe != MedicalSAM2TrainingRecipe.OfficialCode) throw new ArgumentOutOfRangeException(nameof(TrainingRecipe));
+        var paper = new MedicalSAM2Options();
+        foreach (var (changed, name) in new[]
+        {
+            (LearningRate != paper.LearningRate, nameof(LearningRate)), (ImageEncoderLearningRate != paper.ImageEncoderLearningRate, nameof(ImageEncoderLearningRate)),
+            (LayerDecay != paper.LayerDecay, nameof(LayerDecay)), (WeightDecay != paper.WeightDecay, nameof(WeightDecay)),
+            (MaxGradientNorm != paper.MaxGradientNorm, nameof(MaxGradientNorm)), (TrainingSteps != paper.TrainingSteps, nameof(TrainingSteps)),
+            (WarmupSteps != paper.WarmupSteps, nameof(WarmupSteps)), (MaskFocalWeight != paper.MaskFocalWeight, nameof(MaskFocalWeight)),
+            (MaskDiceWeight != paper.MaskDiceWeight, nameof(MaskDiceWeight)), (IouLossWeight != paper.IouLossWeight, nameof(IouLossWeight)),
+            (OcclusionLossWeight != paper.OcclusionLossWeight, nameof(OcclusionLossWeight)), (FocalGamma != paper.FocalGamma, nameof(FocalGamma)),
+            (FocalAlpha != paper.FocalAlpha, nameof(FocalAlpha)), (CorrectionPoints != paper.CorrectionPoints, nameof(CorrectionPoints)),
+        })
+            if (changed) throw new ArgumentException($"{name} belongs to the paper's training and has no effect with TrainingRecipe = OfficialCode.", name);
     }
 }
