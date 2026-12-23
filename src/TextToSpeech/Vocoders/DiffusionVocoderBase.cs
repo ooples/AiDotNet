@@ -94,6 +94,29 @@ public abstract partial class DiffusionVocoderBase<T> : SegmentVocoderBase<T>
         return Mean(Engine.TensorMultiply(d, d));
     }
 
+    /// <summary>A random crop of the normalized recording and its mel spectrogram, as the PriorGrad and FreGrad data
+    /// loaders prepare a training item.</summary>
+    private protected (Tensor<T> Condition, Tensor<T> Audio) NormalizedCrop(Tensor<T> audio, int samples, Random random)
+    {
+        var normalized = NormalizeRecording(audio);
+        if (samples < UpsampleFactor || normalized.Length < samples)
+            throw new ArgumentException($"{GetType().Name}'s training recording must contain a complete configured crop.", nameof(audio));
+        int start = random.Next(0, normalized.Length - samples + 1);
+        var segment = Engine.TensorSlice(normalized, new[] { start }, new[] { samples });
+        return (ComputeMel(segment), segment);
+    }
+
+    // Released NumpyDataset: peak-normalize before trimming the incomplete trailing hop.
+    private protected Tensor<T> NormalizeRecording(Tensor<T> audio)
+    {
+        var flat = Flat(audio);
+        double peak = flat.Length == 0 ? 0 : NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorAbs(flat)));
+        double scale = peak >= 2.2250738585072014e-308 ? .95 / peak : .95;
+        int samples = flat.Length - flat.Length % UpsampleFactor;
+        if (samples == 0) throw new ArgumentException("The recording must contain at least one complete hop.", nameof(audio));
+        return Engine.TensorMultiplyScalar(Engine.TensorSlice(flat, new[] { 0 }, new[] { samples }), NumOps.FromDouble(scale));
+    }
+
     /// <summary>The waveform length synthesized for a conditioning tensor; the default is the spectrogram's frames times
     /// the hop.</summary>
     protected virtual int SynthesisSamples(Tensor<T> mel) => mel.Shape[2] * UpsampleFactor;

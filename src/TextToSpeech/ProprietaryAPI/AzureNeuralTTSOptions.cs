@@ -24,6 +24,8 @@ public class AzureNeuralTTSOptions : CloudTtsOptions
     }
 
     /// <summary>Creates the default options.</summary>
+    /// <remarks>The service documents no text limit, but it cuts the audio of a request off after 10 minutes without an
+    /// error. The default <see cref="CloudTtsOptions.MaxTextLength"/> of 5,000 characters stays below that for normal speech.</remarks>
     public AzureNeuralTTSOptions()
     {
         VoiceId = "en-US-JennyNeural";
@@ -33,12 +35,14 @@ public class AzureNeuralTTSOptions : CloudTtsOptions
     /// <summary>Gets or sets the resource's region (eastus).</summary>
     public string Region { get; set; } = "eastus";
 
-    /// <summary>Gets or sets a bearer token used instead of the resource key, or null.</summary>
+    /// <summary>Gets or sets a bearer token used instead of the resource key, or null. It is read from JSON but never
+    /// written to it.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string? BearerToken { get; set; }
 
     /// <summary>Gets or sets whether the text is a complete SSML document rather than plain text.</summary>
     public bool TextIsSsml { get; set; }
 
-    /// <summary>Gets or sets the application name sent as User-Agent (required by the service).</summary>
+    /// <summary>Gets or sets the application name sent as User-Agent (required by the service; fewer than 255 characters).</summary>
     public string UserAgent { get; set; } = "AiDotNet";
 }

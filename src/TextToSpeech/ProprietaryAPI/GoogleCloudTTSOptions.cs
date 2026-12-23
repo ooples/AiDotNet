@@ -32,13 +32,15 @@ public class GoogleCloudTTSOptions : CloudTtsOptions
         MaxTextLength = 5000;
     }
 
-    /// <summary>Gets or sets an OAuth access token used instead of the API key, or null.</summary>
+    /// <summary>Gets or sets an OAuth access token used instead of the API key, or null. It is read from JSON but never
+    /// written to it.</summary>
+    [Newtonsoft.Json.JsonConverter(typeof(CloudTtsSecretConverter))]
     public string? AccessToken { get; set; }
 
     /// <summary>Gets or sets the language code, or null to take it from the voice name.</summary>
     public string? LanguageCode { get; set; }
 
-    /// <summary>Gets or sets the speaking rate (0.25–4), or null for 1.</summary>
+    /// <summary>Gets or sets the speaking rate (0.25–2), or null for 1.</summary>
     public double? SpeakingRate { get; set; }
 
     /// <summary>Gets or sets the pitch in semitones (−20–20), or null for 0.</summary>

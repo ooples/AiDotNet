@@ -91,8 +91,6 @@ public partial class WaveRNN<T> : SegmentVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateNetwork()
     {
         var o = PaperOptions;
-        if (o.DropoutRate != 0.0)
-            throw new ArgumentException("WaveRNN's published recurrent network has no dropout; DropoutRate must be zero.", nameof(o.DropoutRate));
         if (o.RnnDim <= 0 || o.RnnDim % 2 != 0)
             throw new ArgumentOutOfRangeException(nameof(o.RnnDim), "WaveRNN needs two equal nonempty state halves.");
         if (o.UpsampleScales.Length == 0 || o.UpsampleScales.Any(s => s <= 0))

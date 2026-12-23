@@ -1,58 +1,53 @@
+using AiDotNet.Models.Options;
+using AiDotNet.Onnx;
+
 namespace AiDotNet.TextToSpeech.Vocoders;
 
-/// <summary>
-/// Base configuration options for neural vocoder models.
-/// </summary>
+/// <summary>The options every neural vocoder uses: its mel front end, its optimizer and its ONNX session.</summary>
 /// <remarks>
-/// <para><b>For Beginners:</b> These options configure the Vocoder model. Default values follow the original paper settings.</para>
+/// <para><b>For Beginners:</b> A vocoder turns a mel spectrogram into a waveform. These settings describe the spectrogram
+/// it reads and how it learns; the settings of one architecture are on that model's own options class.</para>
 /// </remarks>
-[AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
-public class VocoderOptions : TtsModelOptions
+public class VocoderOptions : ModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
-    public VocoderOptions()
-    {
-        // Neural vocoder generators (HiFi-GAN, MelGAN, BigVGAN, UnivNet, Vocos,
-        // WaveGlow, ParallelWaveGAN, WaveNet, …) contain NO dropout in their
-        // generation path — they use weight normalization on the conv weights
-        // instead (Kong et al. 2020; Kumar et al. 2019; Lee et al. 2023; etc.).
-        // The TtsModelOptions default of 0.1 inserts DropoutLayers that are both
-        // non-paper-faithful AND destabilize training: dropout draws from a
-        // process-shared RNG, so on a small fixed-target task the per-step mask
-        // noise prevents the generator from converging (it plateaus at the
-        // dropout noise floor instead of memorizing), and the outcome becomes
-        // order-dependent on other models' RNG draws. Default to 0 here.
-        DropoutRate = 0.0;
-    }
+    public VocoderOptions() { }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public VocoderOptions(VocoderOptions other)
-        : base(other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        UpsampleRates = other.UpsampleRates;
-        UpsampleInitialChannels = other.UpsampleInitialChannels;
-        ResblockKernelSizes = other.ResblockKernelSizes;
-        NumDiffusionSteps = other.NumDiffusionSteps;
+        SampleRate = other.SampleRate;
+        MelChannels = other.MelChannels;
+        // A derived hop is the product of strides its own copy constructor restores later, so only the slot is copied.
+        _hopSize = other.HopSize;
+        FftSize = other.FftSize;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
     }
 
-    /// <summary>Gets or sets the upsample rates for each upsampling block.</summary>
-    public int[] UpsampleRates { get; set; } = [8, 8, 2, 2];
+    /// <summary>Gets or sets the audio sample rate in Hz.</summary>
+    public int SampleRate { get; set; } = 22050;
 
-    /// <summary>Gets or sets the initial upsample channel count.</summary>
-    public int UpsampleInitialChannels { get; set; } = 512;
+    /// <summary>Gets or sets the number of mel-spectrogram frequency channels.</summary>
+    public int MelChannels { get; set; } = 80;
 
-    /// <summary>The factor the upsampling stages halve <see cref="UpsampleInitialChannels"/> by (2 per stage), which
-    /// it must therefore be a multiple of for the last stage to keep a channel.</summary>
-    public int UpsampleChannelDivisor => 1 << UpsampleRates.Length;
+    /// <summary>Gets or sets the waveform samples per mel frame.</summary>
+    public virtual int HopSize { get => _hopSize; set => _hopSize = value; }
+    private int _hopSize = 256;
 
-    /// <summary>Gets or sets the resblock kernel sizes.</summary>
-    public int[] ResblockKernelSizes { get; set; } = [3, 7, 11];
+    /// <summary>Gets or sets the FFT size of the mel spectrogram.</summary>
+    public int FftSize { get; set; } = 1024;
 
-    /// <summary>Gets or sets the number of diffusion steps (for diffusion vocoders).</summary>
-    public int NumDiffusionSteps { get; set; } = 50;
+    /// <summary>Gets or sets the learning rate.</summary>
+    public double LearningRate { get; set; } = 1e-4;
+
+    /// <summary>Gets or sets the weight decay.</summary>
+    public double WeightDecay { get; set; } = 0.01;
+
+    /// <summary>Gets or sets the ONNX runtime options.</summary>
+    public OnnxModelOptions OnnxOptions { get; set; } = new();
 }

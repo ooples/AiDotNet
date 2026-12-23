@@ -8,6 +8,23 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <summary>Waveform operations the GAN vocoders share.</summary>
 internal static class VocoderOps
 {
+    /// <summary>Runs <paramref name="build"/> with every layer it constructs drawing its default weights from
+    /// <paramref name="initialization"/>, so the vocoder's seeds decide them; the construction scope is put back
+    /// afterwards.</summary>
+    public static TResult Seeded<TResult>(Random initialization, Func<TResult> build)
+    {
+        var enclosing = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResumeSequence(initialization);
+        try
+        {
+            return build();
+        }
+        finally
+        {
+            LayerInitializationSeedScope.RestoreScope(enclosing);
+        }
+    }
+
     /// <summary>Reflection padding of <c>[1, C, T]</c> along time (PyTorch <c>ReflectionPad1d</c>).</summary>
     public static Tensor<T> ReflectPad<T>(IEngine engine, Tensor<T> x, int left, int right)
     {
@@ -86,9 +103,9 @@ internal static class VocoderOps
 /// residual stack of three dilated blocks (dilations 1, 3, 9); finally a leaky ReLU, a 7-wide convolution to one channel
 /// and tanh. Every convolution is weight-normalized; the 7-wide convolutions and the dilated ones reflect-pad their input.
 /// </summary>
-/// <remarks>Each residual block is <c>x + [lReLU → 3×1 conv (dilation d) → lReLU → 3×1 conv (dilation 1)](x)</c> through
-/// a weight-normalized 1×1 shortcut (reference <c>ResnetBlock</c>; the paper's Fig. 4 gives the second convolution a
-/// 3-wide kernel, the reference a 1-wide one). Leaky ReLU slope 0.2.</remarks>
+/// <remarks>Each residual block is <c>x + [lReLU → 3×1 conv (dilation d) → lReLU → conv](x)</c> through a
+/// weight-normalized 1×1 shortcut (reference <c>ResnetBlock</c>). The second convolution is 1 wide in the reference and 3
+/// wide in the paper's Fig. 4. Leaky ReLU slope 0.2.</remarks>
 internal sealed class MelGanGenerator<T>
 {
     private const double Slope = 0.2;
@@ -97,6 +114,7 @@ internal sealed class MelGanGenerator<T>
     private readonly NormedConv1DLayer<T> _pre;
     private readonly List<(NormedConv1DLayer<T> Up, List<(int Dilation, NormedConv1DLayer<T> Conv1, NormedConv1DLayer<T> Conv2, NormedConv1DLayer<T> Shortcut)> Stack)> _stages = new();
     private readonly NormedConv1DLayer<T> _post;
+    private readonly int _residualOutputPadding;
 
     /// <param name="engine">The engine.</param>
     /// <param name="melChannels">Input mel bands.</param>
@@ -105,8 +123,13 @@ internal sealed class MelGanGenerator<T>
     /// <param name="ratios">Upsampling ratios.</param>
     /// <param name="residualLayers">Dilated blocks per residual stack (dilations 1, 3, 9, ...).</param>
     /// <param name="outChannels">Output channels (1, or the sub-bands of Multi-band MelGAN).</param>
-    public MelGanGenerator(IEngine engine, int melChannels, int initialChannels, int[] ratios, int residualLayers, int outChannels = 1)
+    /// <param name="residualOutputKernel">The odd kernel of each residual block's second convolution.</param>
+    public MelGanGenerator(IEngine engine, int melChannels, int initialChannels, int[] ratios, int residualLayers, int outChannels = 1,
+        int residualOutputKernel = 1)
     {
+        if (residualOutputKernel < 1 || residualOutputKernel % 2 == 0)
+            throw new ArgumentOutOfRangeException(nameof(residualOutputKernel), residualOutputKernel, "The residual output kernel must be positive and odd.");
+        _residualOutputPadding = residualOutputKernel / 2;
         _engine = engine;
         int channels = initialChannels;
         _pre = Add(new NormedConv1DLayer<T>(melChannels, channels, 7, 1, 1, 1, 0, false, ConvolutionNormalization.Weight));
@@ -121,7 +144,7 @@ internal sealed class MelGanGenerator<T>
                 int d = (int)Math.Pow(3, j);
                 stack.Add((d,
                     Add(new NormedConv1DLayer<T>(next, next, 3, 1, d, 1, 0, false, ConvolutionNormalization.Weight)),
-                    Add(new NormedConv1DLayer<T>(next, next, 3, 1, 1, 1, 0, false, ConvolutionNormalization.Weight)),
+                    Add(new NormedConv1DLayer<T>(next, next, residualOutputKernel, 1, 1, 1, 0, false, ConvolutionNormalization.Weight)),
                     Add(new NormedConv1DLayer<T>(next, next, 1, 1, 1, 1, 0, false, ConvolutionNormalization.Weight))));
             }
             _stages.Add((up, stack));
@@ -148,7 +171,9 @@ internal sealed class MelGanGenerator<T>
             foreach (var (d, conv1, conv2, shortcut) in stack)
             {
                 var y = conv1.Forward(VocoderOps.ReflectPad(_engine, VocoderOps.LeakyRelu(_engine, x, Slope), d, d));
-                y = conv2.Forward(VocoderOps.ReflectPad(_engine, VocoderOps.LeakyRelu(_engine, y, Slope), 1, 1));
+                y = VocoderOps.LeakyRelu(_engine, y, Slope);
+                if (_residualOutputPadding > 0) y = VocoderOps.ReflectPad(_engine, y, _residualOutputPadding, _residualOutputPadding);
+                y = conv2.Forward(y);
                 x = _engine.TensorAdd(shortcut.Forward(x), y);
             }
         }

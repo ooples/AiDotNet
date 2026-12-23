@@ -105,7 +105,8 @@ public partial class ISTFTNet<T> : GanVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateDiscriminators()
     {
         var o = PaperOptions;
-        _discriminators = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 3, true, o.DiscriminatorWidthDivisor);
+        _discriminators = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 3, true, o.DiscriminatorWidthDivisor,
+            initialization: AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13));
         return _discriminators.Layers;
     }
 
@@ -129,6 +130,11 @@ public partial class ISTFTNet<T> : GanVocoderBase<T>
         var rows = _inputMel!.Forward(audio);
         return Engine.Reshape(Engine.TensorTranspose(rows), new[] { 1, PaperOptions.MelChannels, rows.Shape[0] });
     }
+
+    /// <inheritdoc />
+    /// <remarks>The recording is scaled to a peak of 0.95 before the crop.</remarks>
+    protected override (Tensor<T> Mel, Tensor<T> Audio) RecordingPair(Tensor<T> audio, Random random)
+        => base.RecordingPair(PeakNormalized(audio), random);
 
     /// <inheritdoc />
     protected override Tensor<T> DiscriminatorLoss(Tensor<T> real, Tensor<T> generated)
@@ -170,16 +176,20 @@ public partial class ISTFTNet<T> : GanVocoderBase<T>
         var o = PaperOptions;
         int perEpoch = Math.Max(1, o.UpdatesPerEpoch);
         var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.LearningRate, step => Math.Pow(o.LearningRateDecay, Math.Truncate(step / (double)perEpoch)));
-        return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = o.LearningRate,
-                Beta1 = o.Beta1,
-                Beta2 = o.Beta2,
-                UseAdaptiveBetas = false,
-                LearningRateScheduler = scheduler,
-                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-            }));
+        var settings = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = o.LearningRate,
+            Beta1 = o.Beta1,
+            Beta2 = o.Beta2,
+            UseAdaptiveBetas = false,
+            LearningRateScheduler = scheduler,
+            SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
+            EnableGradientClipping = false,
+        };
+        if (o.WeightDecay > 0)
+            settings.Regularization = new AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>>(
+                new AiDotNet.Models.RegularizationOptions { Strength = o.WeightDecay, L1Ratio = 0.0 });
+        return PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, settings));
     }
 
     /// <inheritdoc />

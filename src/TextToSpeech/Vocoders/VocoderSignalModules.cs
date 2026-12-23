@@ -281,6 +281,7 @@ internal sealed class CenteredLogMel<T>
     private readonly bool _logarithm;
     private readonly bool _constantPadding;
     private readonly bool _exactMagnitude;
+    private readonly double _powerEpsilon;
     private readonly Tensor<T> _cos;
     private readonly Tensor<T> _sin;
     private readonly Tensor<T> _mel;
@@ -292,12 +293,14 @@ internal sealed class CenteredLogMel<T>
     /// <param name="naturalLog">Natural log (Vocos's <c>safe_log</c>) instead of log10.</param>
     /// <param name="normalizedWindow">Divide the STFT by √Σw² (torchaudio <c>Spectrogram(normalized=True)</c>,
     /// DiffWave's features).</param>
+    /// <param name="powerEpsilon">Added to the power before its root (APNet's references: 1e-9).</param>
     public CenteredLogMel(IEngine engine, int sampleRate, int fftSize, int hopSize, int windowSize, int melChannels, double fMin, double fMax, double floor,
         bool htkScale = false, bool naturalLog = false, bool normalizedWindow = false,
         double spectrumPower = 1.0, bool htkAreaNormalization = false, bool logarithm = true, bool constantPadding = false,
-        bool exactMagnitude = false)
+        bool exactMagnitude = false, double powerEpsilon = 1e-20)
     {
         _logarithm = logarithm;
+        _powerEpsilon = powerEpsilon;
         _constantPadding = constantPadding;
         _exactMagnitude = exactMagnitude;
         if (fftSize < 1) throw new ArgumentOutOfRangeException(nameof(fftSize));
@@ -380,7 +383,7 @@ internal sealed class CenteredLogMel<T>
         // sqrt's derivative finite at zero without perturbing the nonzero spectrum.
         var stable = _exactMagnitude
             ? _engine.TensorAddScalar(_engine.ReLU(_engine.TensorAddScalar(squared, NumOps.FromDouble(-1e-30))), NumOps.FromDouble(1e-30))
-            : _engine.TensorAddScalar(squared, NumOps.FromDouble(1e-20));
+            : _engine.TensorAddScalar(squared, NumOps.FromDouble(_powerEpsilon));
         var magnitude = _engine.TensorPow(stable, NumOps.FromDouble(0.5 * _spectrumPower));
         var mel = _engine.TensorMatMul(magnitude, _mel);
         if (!_logarithm)

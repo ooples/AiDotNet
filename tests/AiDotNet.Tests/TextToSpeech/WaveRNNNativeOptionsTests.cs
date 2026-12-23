@@ -51,12 +51,12 @@ public class WaveRNNNativeOptionsTests
     public void PublishedDefaults_Keep896Units_Exact960Samples_AndTheSparseSchedule()
     {
         var o = new WaveRNNOptions();
-        Assert.Equal((896, 896, 960, 24000, 300), (o.RnnDim, o.HiddenDim, o.SequenceSamples, o.SampleRate, o.HopSize));
+        Assert.Equal((896, 960, 24000, 300), (o.RnnDim, o.SequenceSamples, o.SampleRate, o.HopSize));
         Assert.Equal(new[] { 5, 5, 4, 3 }, o.UpsampleScales);
         Assert.Equal(80, o.MelChannels);
         Assert.Equal((0.0, 1000, 200000, 500, 1, 1),
             (o.SparsityTarget, o.PruningStartStep, o.PruningSteps, o.PruningInterval, o.PruneBlockRows, o.PruneBlockColumns));
-        Assert.Equal((0.0, 4.0, 1e-4, 0.0), (o.DropoutRate, o.MaxGradientNorm, o.LearningRate, o.WeightDecay));
+        Assert.Equal((4.0, 1e-4, 0.0), (o.MaxGradientNorm, o.LearningRate, o.WeightDecay));
     }
 
     [Theory]
@@ -67,7 +67,7 @@ public class WaveRNNNativeOptionsTests
     [InlineData(32)]
     public void SharedHop_ReconfiguresAllRealConditioningStages_AndTrains(int hop)
     {
-        var o = Options(); TtsModelOptions shared = o; shared.HopSize = hop;
+        var o = Options(); VocoderOptions shared = o; shared.HopSize = hop;
         Assert.Equal(2, o.UpsampleScales.Length); Assert.All(o.UpsampleScales, s => Assert.True(s > 0));
         Assert.Equal(hop, o.UpsampleScales.Aggregate(1, (a, b) => a * b));
         var copy = new WaveRNNOptions(o);
@@ -86,30 +86,30 @@ public class WaveRNNNativeOptionsTests
     [InlineData(8)]
     [InlineData(16)]
     [InlineData(32)]
-    public void SharedWidth_ControlsTheActualRecurrentStateAndLearning(int width)
+    public void RecurrentWidth_ControlsTheActualRecurrentStateAndLearning(int width)
     {
-        var o = Options(); o.HiddenDim = width;
+        var o = Options(); o.RnnDim = width;
         using var model = new Probe(o);
-        Assert.Equal(width, Core(model).Hidden); Assert.Equal(width, new WaveRNNOptions(o).HiddenDim);
+        Assert.Equal(width, Core(model).Hidden); Assert.Equal(width, new WaveRNNOptions(o).RnnDim);
         Assert.True(TtsPaperNumerics.IsFinite(model.Train(Sample())));
-        Assert.Throws<ArgumentOutOfRangeException>(() => o.HiddenDim = 3);
+        o.RnnDim = 3;
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Probe(o));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NativeSavedDimensions_WinOverLegacyAliases_InEitherOrder(bool nativeFirst)
+    public void SavedScales_WinOverASavedHop_InEitherOrder(bool nativeFirst)
     {
         const string native = "\"RnnDim\":16,\"UpsampleScales\":[4,4]";
-        const string aliases = "\"HiddenDim\":256,\"HopSize\":300";
+        const string aliases = "\"HopSize\":300";
         string json = "{" + (nativeFirst ? native + "," + aliases : aliases + "," + native) + "}";
         foreach (var type in new[] { typeof(WaveRNNOptions), typeof(DerivedOptions) })
         {
             var o = (WaveRNNOptions)JsonConvert.DeserializeObject(json, type)!;
-            Assert.Equal((16, 16, 16), (o.RnnDim, o.HiddenDim, o.HopSize));
+            Assert.Equal((16, 16), (o.RnnDim, o.HopSize));
         }
-        var legacy = JsonConvert.DeserializeObject<WaveRNNOptions>("{\"HiddenDim\":32,\"HopSize\":128}")!;
-        Assert.Equal((32, 128), (legacy.RnnDim, legacy.HopSize));
+        Assert.Equal(128, JsonConvert.DeserializeObject<WaveRNNOptions>("{\"HopSize\":128}")!.HopSize);
     }
 
     [Theory]
@@ -158,16 +158,6 @@ public class WaveRNNNativeOptionsTests
         Assert.Equal(33, pair.Audio.Length); Assert.Equal(3, pair.Condition.Shape[2]);
         var before = model.GetParameters().ToArray(); model.Train(mel, audio);
         Assert.False(before.SequenceEqual(model.GetParameters().ToArray()));
-    }
-
-    [Theory]
-    [InlineData(.1)]
-    [InlineData(-.1)]
-    [InlineData(double.NaN)]
-    public void NonpaperDropout_IsRejectedByTheActualConstructor(double dropout)
-    {
-        var o = Options(); o.DropoutRate = dropout;
-        Assert.Equal("DropoutRate", Assert.Throws<ArgumentException>(() => new Probe(o)).ParamName);
     }
 
     [Theory]

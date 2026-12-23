@@ -91,8 +91,6 @@ public partial class WaveNet<T> : SegmentVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateNetwork()
     {
         var o = PaperOptions;
-        if (o.DropoutRate != 0)
-            throw new ArgumentException("The selected WaveNet gated residual architecture uses zero dropout.", nameof(o.DropoutRate));
         if (o.UpsampleScales.Length == 0 || o.UpsampleScales.Any(s => s <= 0))
             throw new ArgumentException("WaveNet needs positive conditioning factors.", nameof(o.UpsampleScales));
         _network = new WaveNetNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),

@@ -25,6 +25,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
 {
     private CenteredLogMel<T>? _features;
+    private CenteredLogMel<T>? _lossFeatures;
     private CenteredComplexStft<T>? _stft;
     private InverseStft<T>? _istft;
 
@@ -82,7 +83,10 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
         var layers = new List<LayerBase<T>>();
         CreatePredictors(layers, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7));
         _features = new CenteredLogMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, 0.0, o.MelMaxFrequency, 1e-5,
-            naturalLog: true);
+            naturalLog: true, powerEpsilon: 1e-9);
+        double lossMaximum = LossMelMaxFrequency;
+        _lossFeatures = lossMaximum == o.MelMaxFrequency ? _features : new CenteredLogMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize,
+            o.WindowSize, o.MelChannels, 0.0, lossMaximum, 1e-5, naturalLog: true, powerEpsilon: 1e-9);
         _stft = new CenteredComplexStft<T>(Engine, o.FftSize, o.HopSize, o.WindowSize);
         _istft = new InverseStft<T>(Engine, o.FftSize, o.HopSize, o.WindowSize);
         return layers;
@@ -161,11 +165,15 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
         return (loss, generated);
     }
 
-    private Tensor<T> MelLoss(Tensor<T> mel, Tensor<T> generated)
+    /// <summary>The highest frequency of the mel loss's filterbank; by default the input features' own.</summary>
+    private protected virtual double LossMelMaxFrequency => Settings.MelMaxFrequency;
+
+    private Tensor<T> MelLoss(Tensor<T> mel, Tensor<T> real, Tensor<T> generated)
     {
+        var features = _lossFeatures ?? throw new InvalidOperationException("The mel loss transform has not been built.");
         Tensor<T> target;
-        using (new NoGradScope<T>()) target = Detached(mel);
-        return Engine.TensorMultiplyScalar(Mean(Engine.TensorAbs(Engine.TensorSubtract(_features!.Forward(generated), target))),
+        using (new NoGradScope<T>()) target = Detached(ReferenceEquals(features, _features) ? mel : features.Forward(real));
+        return Engine.TensorMultiplyScalar(Mean(Engine.TensorAbs(Engine.TensorSubtract(features.Forward(generated), target))),
             NumOps.FromDouble(Settings.MelLossWeight));
     }
 
@@ -176,7 +184,7 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
     {
         var target = Flat(real);
         var (frameLevel, generated) = FrameLevelLosses(mel, target);
-        var loss = Engine.TensorAdd(frameLevel, MelLoss(mel, generated));
+        var loss = Engine.TensorAdd(frameLevel, MelLoss(mel, target, generated));
         return adversarial ? Engine.TensorAdd(loss, AdversarialTerms(generated, target)) : loss;
     }
 
@@ -184,8 +192,9 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
     /// <remarks>The generator loss without its adversarial and feature-matching terms.</remarks>
     protected override Tensor<T> ReconstructionObjective(Tensor<T> mel, Tensor<T> real)
     {
-        var (frameLevel, generated) = FrameLevelLosses(mel, Flat(real));
-        return Engine.TensorAdd(frameLevel, MelLoss(mel, generated));
+        var target = Flat(real);
+        var (frameLevel, generated) = FrameLevelLosses(mel, target);
+        return Engine.TensorAdd(frameLevel, MelLoss(mel, target, generated));
     }
 
     /// <inheritdoc />
@@ -206,6 +215,7 @@ public abstract partial class AmplitudePhaseVocoderBase<T> : GanVocoderBase<T>
                 WeightDecay = o.WeightDecay,
                 LearningRateScheduler = scheduler,
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
+                EnableGradientClipping = false,
             }));
     }
 }

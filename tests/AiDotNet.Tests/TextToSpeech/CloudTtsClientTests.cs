@@ -50,6 +50,18 @@ public class CloudTtsClientTests
         }
     }
 
+    private sealed class FailingHandler : HttpMessageHandler
+    {
+        private readonly Func<int, CancellationToken, Task<HttpResponseMessage>> _send;
+
+        public FailingHandler(Func<int, CancellationToken, Task<HttpResponseMessage>> send) => _send = send;
+
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => _send(++Requests, cancellationToken);
+    }
+
     private static byte[] Pcm16(params short[] samples)
     {
         var bytes = new byte[samples.Length * 2];
@@ -221,9 +233,11 @@ public class CloudTtsClientTests
         var (request, body) = handler.Requests.Single();
         Assert.Equal("https://api.wellsaidlabs.com/v1/tts/stream", request.RequestUri!.ToString());
         Assert.Equal("w", Header(request, "X-Api-Key"));
-        Assert.Contains("audio/mpeg", Header(request, "Accept"));
         var json = JObject.Parse(Encoding.UTF8.GetString(body));
-        Assert.Equal("3", (string?)json["speaker_id"]);
+        Assert.Equal(JTokenType.Integer, json["speaker_id"]?.Type);
+        Assert.Equal(3, (int?)json["speaker_id"]);
+        Assert.Equal("wav", (string?)json["audio_configs"]?["file_format"]);
+        Assert.Equal(16000, (int?)json["audio_configs"]?["sample_rate"]);
         // Half a second of 24 kHz audio (plus the encoder's padding) resampled to 16 kHz.
         Assert.InRange(wave.Length, 8000, 8000 + 2400);
         double peak = wave.ToVector().ToArray().Max(Math.Abs);
@@ -279,5 +293,111 @@ public class CloudTtsClientTests
         using var google = new GoogleCloudTTS<double>(new GoogleCloudTTSOptions { ApiKey = "g" }, new HttpClient(handler));
         await Assert.ThrowsAsync<ArgumentException>(() => google.SynthesizeAsync(new string('a', 5001)));
         Assert.Empty(handler.Requests);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task WellSaid_DecodesAWavBody_WhateverTheHeaderSays()
+    {
+        var handler = new FakeHandler().Respond(HttpStatusCode.OK, Wav(24000, 16384, 0), "audio/mpeg");
+        using var client = new WellSaidLabs<double>(new WellSaidLabsOptions { ApiKey = "w" }, new HttpClient(handler));
+        Assert.Equal(new[] { 0.5, 0.0 }, (await client.SynthesizeAsync("Hi")).ToVector().ToArray());
+
+        using var named = new WellSaidLabs<double>(new WellSaidLabsOptions { ApiKey = "w", VoiceId = "Ava" }, new HttpClient(handler));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => named.SynthesizeAsync("Hi"));
+        Assert.Single(handler.Requests);
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData(500)]
+    [InlineData(502)]
+    [InlineData(504)]
+    public async Task AnErrorAfterWhichTheTextMayHaveBeenBilled_IsNotRepeated(int status)
+    {
+        var handler = new FakeHandler().Respond((HttpStatusCode)status, Encoding.UTF8.GetBytes("failed"), "text/plain");
+        using var client = new ElevenLabsTTS<double>(new ElevenLabsTTSOptions { ApiKey = "k", InitialRetryDelayMs = 0 }, new HttpClient(handler));
+        var error = await Assert.ThrowsAsync<CloudTtsException>(() => client.SynthesizeAsync("Hello"));
+        Assert.Equal(status, (int)error.StatusCode);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ATimeout_IsReportedAndNotRepeated()
+    {
+        var handler = new FailingHandler(async (_, token) =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var client = new ElevenLabsTTS<double>(new ElevenLabsTTSOptions { ApiKey = "k", TimeoutSeconds = 0.1 }, new HttpClient(handler));
+        var error = await Assert.ThrowsAsync<TimeoutException>(() => client.SynthesizeAsync("Hello"));
+        Assert.Contains("ElevenLabs", error.Message);
+        Assert.Equal(1, handler.Requests);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task OnlyAConnectionThatWasNeverMade_IsRepeated()
+    {
+        HttpResponseMessage Ok() => new(HttpStatusCode.OK) { Content = new ByteArrayContent(Pcm16(16384)) };
+        HttpRequestException Failure(System.Net.Sockets.SocketError error)
+            => new("send failed", new System.Net.Sockets.SocketException((int)error));
+
+        var refused = new FailingHandler((n, _) => n == 1 ? throw Failure(System.Net.Sockets.SocketError.ConnectionRefused) : Task.FromResult(Ok()));
+        var options = new ElevenLabsTTSOptions { ApiKey = "k", InitialRetryDelayMs = 0 };
+        using var client = new ElevenLabsTTS<double>(options, new HttpClient(refused));
+        Assert.Equal(0.5, (await client.SynthesizeAsync("Hello"))[0]);
+        Assert.Equal(2, refused.Requests);
+
+        var reset = new FailingHandler((_, _) => throw Failure(System.Net.Sockets.SocketError.ConnectionReset));
+        using var broken = new ElevenLabsTTS<double>(options, new HttpClient(reset));
+        await Assert.ThrowsAsync<HttpRequestException>(() => broken.SynthesizeAsync("Hello"));
+        Assert.Equal(1, reset.Requests);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Credentials_AppearNeitherInErrorsNorInSavedOptions()
+    {
+        var handler = new FakeHandler().Respond(HttpStatusCode.Forbidden, Encoding.UTF8.GetBytes("no access for AKID1 / secret1 / token1"), "text/plain");
+        var polly = new AmazonPollyOptions { AccessKeyId = "AKID1", SecretAccessKey = "secret1", SessionToken = "token1" };
+        using var client = new AmazonPolly<double>(polly, new HttpClient(handler));
+        var error = await Assert.ThrowsAsync<CloudTtsException>(() => client.SynthesizeAsync("Hello"));
+        Assert.Contains("no access for [redacted] / [redacted] / [redacted]", error.ToString());
+        Assert.DoesNotContain("secret1", error.ResponseBody);
+
+        foreach (CloudTtsOptions options in new CloudTtsOptions[]
+        {
+            polly, new AzureNeuralTTSOptions { ApiKey = "secret1", BearerToken = "secret1" }, new ElevenLabsTTSOptions { ApiKey = "secret1" },
+            new GoogleCloudTTSOptions { ApiKey = "secret1", AccessToken = "secret1" }, new MurfOptions { ApiKey = "secret1" },
+            new NVIDIARivaTTSOptions { ApiKey = "secret1" }, new WellSaidLabsOptions { ApiKey = "secret1" },
+        })
+        {
+            string json = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+            Assert.DoesNotContain("secret1", json);
+            Assert.DoesNotContain("AKID1", json);
+            Assert.DoesNotContain("token1", json);
+        }
+        Assert.Equal("typed", Newtonsoft.Json.JsonConvert.DeserializeObject<MurfOptions>("{\"ApiKey\":\"typed\"}")?.ApiKey);
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task Polly_CountsSsmlTagsOnlyAgainstTheTotalLimit()
+    {
+        var handler = new FakeHandler().Respond(HttpStatusCode.OK, Pcm16(1), "audio/pcm");
+        using var client = new AmazonPolly<double>(new AmazonPollyOptions { AccessKeyId = "a", SecretAccessKey = "b", UseSsml = true }, new HttpClient(handler));
+        string tags = string.Concat(Enumerable.Repeat("<break/>", 100));
+        await client.SynthesizeAsync($"<speak>{tags}{new string('a', 3000)}</speak>");
+        await Assert.ThrowsAsync<ArgumentException>(() => client.SynthesizeAsync($"<speak>{new string('a', 3001)}</speak>"));
+        await Assert.ThrowsAsync<ArgumentException>(() => client.SynthesizeAsync(string.Concat(Enumerable.Repeat("<break/>", 751))));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public void TextLimits_AreTheVendorsDocumentedOnes()
+    {
+        Assert.Equal(3000, new AmazonPollyOptions().MaxTextLength);
+        Assert.Equal(5000, new GoogleCloudTTSOptions().MaxTextLength);
+        Assert.Equal(10000, new ElevenLabsTTSOptions().MaxTextLength);
+        Assert.Equal(3000, new MurfOptions().MaxTextLength);
+        Assert.Equal(2000, new NVIDIARivaTTSOptions().MaxTextLength);
+        Assert.Equal(999, new WellSaidLabsOptions().MaxTextLength);
     }
 }

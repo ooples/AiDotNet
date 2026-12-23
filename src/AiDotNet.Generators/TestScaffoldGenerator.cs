@@ -11371,7 +11371,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.TextToSpeech.Vocoders.VocosOptions { MelChannels = 8, ConvNeXtDim = 16, " +
                     "NumBackboneBlocks = 2, IntermediateDim = 32, FftSize = 16, HopSize = 4, SampleRate = 4000, " +
                     "DiscriminatorPeriods = [2, 3], DiscriminatorWidthDivisor = 32, ResolutionDiscriminatorChannels = 4, " +
-                    "ResolutionFftSizes = [16, 32], ResolutionHopSizes = [2, 4], ResolutionWindowSizes = [8, 16], SegmentSize = 64 }" +
+                    "ResolutionFftSizes = [32, 64], ResolutionHopSizes = [8, 16], ResolutionWindowSizes = [32, 64], SegmentSize = 64 }" +
                     // The paper's AdamW at 2e-4 follows a cosine; the probes measure learning at a constant Adam rate.
                     ", optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, AiDotNet.Tensors.LinearAlgebra.Tensor<double>, AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(null))";
             }

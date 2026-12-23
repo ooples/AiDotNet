@@ -79,8 +79,6 @@ public class WaveGradOptions : VocoderOptions
         LearningRate = 2e-4;
         WeightDecay = 0.0;
         // Appendix A's convolutional UBlocks, DBlocks and FiLM modules contain no dropout.
-        DropoutRate = 0.0;
-        NumDiffusionSteps = 1000;
     }
 
     /// <summary>WaveGrad Large (§4): every UBlock and DBlock followed by one that does not resample, dilations

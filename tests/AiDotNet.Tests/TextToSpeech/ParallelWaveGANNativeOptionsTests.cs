@@ -61,7 +61,7 @@ public class ParallelWaveGANNativeOptionsTests
     public void SharedHop_ChangesRealConditioningGeometry_WhileKeepingEveryLearnedStage(int hop)
     {
         var o = ParallelWaveGANPaperTests.Options();
-        TtsModelOptions shared = o; shared.HopSize = hop;
+        VocoderOptions shared = o; shared.HopSize = hop;
         Assert.Equal(2, o.UpsampleRates.Length);
         Assert.All(o.UpsampleRates, s => Assert.True(s >= 1));
         Assert.Equal(hop, o.UpsampleRates.Aggregate(1, (a, b) => a * b));

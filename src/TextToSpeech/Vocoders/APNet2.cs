@@ -137,9 +137,11 @@ public partial class APNet2<T> : AmplitudePhaseVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateDiscriminators()
     {
         var o = PaperOptions;
-        _periods = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 0, useScaleDiscriminator: false, widthDivisor: o.DiscriminatorWidthDivisor);
-        _resolutions = new ApNet2ResolutionDiscriminators<T>(Engine, o.ResolutionFftSizes, o.ResolutionHopSizes, o.ResolutionWindowSizes,
-            Math.Max(1, o.ResolutionDiscriminatorChannels / o.DiscriminatorWidthDivisor));
+        _periods = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 0, useScaleDiscriminator: false, widthDivisor: o.DiscriminatorWidthDivisor,
+            initialization: AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13));
+        _resolutions = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 17), () =>
+            new ApNet2ResolutionDiscriminators<T>(Engine, o.ResolutionFftSizes, o.ResolutionHopSizes, o.ResolutionWindowSizes,
+                Math.Max(1, o.ResolutionDiscriminatorChannels / o.DiscriminatorWidthDivisor)));
         return _periods.Layers.Concat(_resolutions.Layers).ToList();
     }
 
@@ -150,17 +152,29 @@ public partial class APNet2<T> : AmplitudePhaseVocoderBase<T>
         => Mean(Engine.ReLU(Engine.TensorAddScalar(Engine.TensorMultiplyScalar(x, NumOps.FromDouble(sign)), NumOps.One)));
 
     /// <inheritdoc />
-    /// <remarks><c>(1/L) Σ_l max(0, 1 − D_l(x)) + max(0, 1 + D_l(x̂))</c> over the MPD's and MRD's sub-discriminators (Eq. 3).</remarks>
+    /// <remarks><c>Σ_l max(0, 1 − D_l(x)) + max(0, 1 + D_l(x̂))</c> over the MPD's sub-discriminators plus 0.1 times the same
+    /// sum over the MRD's: the official training code's weighting of Eq. 3.</remarks>
     protected override Tensor<T> DiscriminatorLoss(Tensor<T> real, Tensor<T> generated)
     {
         var r = Discriminate(real);
         var g = Discriminate(generated);
-        return Engine.TensorMultiplyScalar(Sum(Enumerable.Range(0, r.Count).Select(k => Engine.TensorAdd(Hinge(r[k].Score, -1), Hinge(g[k].Score, 1)))),
-            NumOps.FromDouble(1.0 / r.Count));
+        return WeightedTerms(Enumerable.Range(0, r.Count).Select(k => Engine.TensorAdd(Hinge(r[k].Score, -1), Hinge(g[k].Score, 1))).ToList());
+    }
+
+    // The period discriminators' terms come first and count fully; the resolution discriminators' are scaled.
+    private Tensor<T> WeightedTerms(IReadOnlyList<Tensor<T>> terms)
+    {
+        int periods = PaperOptions.DiscriminatorPeriods.Length;
+        var resolutions = Engine.TensorMultiplyScalar(Sum(terms.Skip(periods)), NumOps.FromDouble(PaperOptions.ResolutionAdversarialWeight));
+        return periods == 0 ? resolutions : Engine.TensorAdd(Sum(terms.Take(periods)), resolutions);
     }
 
     /// <inheritdoc />
-    /// <remarks><c>(1/L) Σ_l max(0, 1 − D_l(x̂))</c> (Eq. 2) plus the feature-matching loss, the MRD's maps weighted
+    /// <remarks>The mel loss covers the whole band up to Nyquist (reference <c>meloss: null</c>).</remarks>
+    private protected override double LossMelMaxFrequency => PaperOptions.SampleRate / 2.0;
+
+    /// <inheritdoc />
+    /// <remarks><c>Σ_l max(0, 1 − D_l(x̂))</c> (Eq. 2), weighted like the discriminators' loss, plus the feature-matching loss, the MRD's maps weighted
     /// 0.1 (reference).</remarks>
     protected override Tensor<T> AdversarialTerms(Tensor<T> generated, Tensor<T> real)
     {
@@ -169,7 +183,7 @@ public partial class APNet2<T> : AmplitudePhaseVocoderBase<T>
         List<(Tensor<T> Score, List<Tensor<T>> Features)> realOut;
         using (new NoGradScope<T>()) realOut = Discriminate(real);
         int periods = o.DiscriminatorPeriods.Length;
-        var adversarial = Engine.TensorMultiplyScalar(Sum(fake.Select(f => Hinge(f.Score, -1))), NumOps.FromDouble(1.0 / fake.Count));
+        var adversarial = WeightedTerms(fake.Select(f => Hinge(f.Score, -1)).ToList());
         T periodWeight = NumOps.One, resolutionWeight = NumOps.FromDouble(o.ResolutionFeatureMatchingWeight);
         var featureMatching = Sum(Enumerable.Range(0, fake.Count).Select(k =>
             Engine.TensorMultiplyScalar(FeatureMatching(realOut[k].Features, fake[k].Features), k < periods ? periodWeight : resolutionWeight)));

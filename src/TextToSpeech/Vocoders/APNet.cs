@@ -99,7 +99,8 @@ public partial class APNet<T> : AmplitudePhaseVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateDiscriminators()
     {
         var o = PaperOptions;
-        _discriminators = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 3, true, o.DiscriminatorWidthDivisor);
+        _discriminators = new HiFiGanDiscriminators<T>(Engine, o.DiscriminatorPeriods, 3, true, o.DiscriminatorWidthDivisor,
+            initialization: AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13));
         return _discriminators.Layers;
     }
 
@@ -116,9 +117,10 @@ public partial class APNet<T> : AmplitudePhaseVocoderBase<T>
     /// <remarks>Σ_k (D_k(x̂) − 1)² + 2 L_FM (reference <c>generator_loss</c>, <c>feature_loss</c>).</remarks>
     protected override Tensor<T> AdversarialTerms(Tensor<T> generated, Tensor<T> real)
     {
-        var fake = _discriminators!.Forward(generated);
+        // The real audio first, as the reference: spectral normalization advances its state on every pass.
         List<(Tensor<T> Score, List<Tensor<T>> Features)> realOut;
-        using (new NoGradScope<T>()) realOut = _discriminators.Forward(real);
+        using (new NoGradScope<T>()) realOut = _discriminators!.Forward(real);
+        var fake = _discriminators.Forward(generated);
         return Engine.TensorAdd(Sum(fake.Select(f => LeastSquaresGenerator(f.Score))),
             Engine.TensorMultiplyScalar(Sum(Enumerable.Range(0, fake.Count).Select(k => FeatureMatching(realOut[k].Features, fake[k].Features))),
                 NumOps.FromDouble(PaperOptions.FeatureMatchingWeight)));

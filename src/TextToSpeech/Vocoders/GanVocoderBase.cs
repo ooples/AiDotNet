@@ -85,7 +85,6 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             throw new ArgumentException("Model path required.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _vocoder.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _vocoder.OnnxOptions);
         InitializeLayers();
     }
@@ -329,6 +328,36 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         return LastLoss ?? NumOps.Zero;
     }
 
+    /// <inheritdoc />
+    /// <remarks>The objective of a training segment whose position and noise are fixed by the sampling seed, so two calls
+    /// on one recording are comparable.</remarks>
+    public override T EvaluateTrainingObjective(TtsTrainingSample<T> sample)
+    {
+        ThrowIfDisposed();
+        Guard.NotNull(sample);
+        if (IsOnnxMode)
+            throw new NotSupportedException("The training objective is not available in ONNX mode.");
+        var audio = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on recordings; set Audio.", nameof(sample));
+        var (input, target) = RecordingPair(audio, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed + 11));
+        return ((ITrainingObjectiveProvider<T>)this).EvaluateTrainingObjective(input, target);
+    }
+
+    /// <summary>The recording scaled to a peak of 0.95, as HiFi-GAN's data loader (and those built on it) does before it
+    /// crops; a silent recording stays silent.</summary>
+    private protected Tensor<T> PeakNormalized(Tensor<T> audio)
+    {
+        var samples = ConversionsHelper.ToDoubles<T>(Flat(audio).ToArray());
+        double peak = 0;
+        foreach (double value in samples)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new ArgumentException("Recording samples must be finite.", nameof(audio));
+            peak = Math.Max(peak, Math.Abs(value));
+        }
+        for (int i = 0; i < samples.Length; i++) samples[i] = peak > 0 ? samples[i] / peak * .95 : 0;
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(samples), new[] { samples.Length });
+    }
+
     /// <summary>The real recording segment and its input mel features for a training step.</summary>
     protected virtual (Tensor<T> Mel, Tensor<T> Audio) RecordingPair(Tensor<T> audio, Random random)
     {
@@ -358,6 +387,8 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
     // A segment of SegmentSize samples (rounded down to whole frames) and its frames, from a random frame on.
     private (Tensor<T> Mel, Tensor<T> Audio) AlignedSegment(Tensor<T> mel, Tensor<T> audio, Random random)
     {
+        if (mel.Shape[0] != 1)
+            throw new ArgumentException($"{GetType().Name} trains on one recording per call, a mel spectrogram [1, {_vocoder.MelChannels}, frames]; got {mel.Shape[0]}.", nameof(mel));
         int hop = UpsampleFactor, frames = mel.Shape[2];
         // A centred head needs two frames for one hop of audio.
         int segmentFrames = Math.Max(KeepsCentredFrame ? Math.Min(2, frames) : 1,

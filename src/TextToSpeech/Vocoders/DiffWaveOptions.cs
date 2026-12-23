@@ -35,13 +35,6 @@ public enum DiffWaveConditioner
 [Newtonsoft.Json.JsonConverter(typeof(DiffWaveOptionsConverter))]
 public class DiffWaveOptions : VocoderOptions
 {
-    /// <summary>The actual residual denoiser width (64 for vocoding, 256 for the paper's utterance models).</summary>
-    public override int HiddenDim
-    {
-        get => ResChannels;
-        set => ResChannels = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
-    }
-
     /// <summary>The product of the mel conditioner's even transposed-convolution strides.</summary>
     public override int HopSize
     {
@@ -103,7 +96,6 @@ public class DiffWaveOptions : VocoderOptions
         ResChannels = 256,
         DilationCycle = 12,
         NoiseSchedule = Linear(1e-4, 0.02, 200),
-        NumDiffusionSteps = 200,
         UseFastSampling = false,
     };
 
@@ -144,7 +136,6 @@ public class DiffWaveOptions : VocoderOptions
         FftSize = 1024;
         LearningRate = 2e-4;
         WeightDecay = 0.0;
-        NumDiffusionSteps = 50;
     }
 
     /// <summary>Gets or sets the residual layers N (30).</summary>

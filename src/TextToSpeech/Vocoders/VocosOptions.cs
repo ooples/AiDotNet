@@ -7,25 +7,20 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// Defaults are the paper's (§3.2–3.3, §4.1): 24 kHz LibriTTS audio with 100-band mel input from a 1024-point FFT with
 /// hop 256; a 512-wide backbone of 8 ConvNeXt blocks with a 1536-wide bottleneck; the hinge loss, feature matching and
 /// the mel L1; AdamW (β = 0.9, 0.999) at 2e-4 with a cosine decay over 1M steps per network; 16,384-sample segments,
-/// batch 16; the multi-resolution discriminator of Jang et al. 2021 (UnivNet's resolutions (1024, 120, 600),
-/// (2048, 240, 1200), (512, 50, 240)) and HiFi-GAN's multi-period discriminator.
+/// batch 16; HiFi-GAN's multi-period discriminator.
 /// </para>
 /// <para>What the paper leaves open follows gemelo-ai/vocos (<c>configs/vocos.yaml</c>, <c>experiment.py</c>): λ_mel = 45;
-/// the multi-resolution terms weighted 0.1; adversarial and feature-matching terms averaged per discriminator family;
+/// the multi-resolution terms weighted 0.1; adversarial and feature-matching terms averaged per discriminator family.
+/// Where that code differs from the paper on the discriminators, the defaults follow the code the released models were
+/// trained with: five-band complex resolution discriminators and feature matching summed over the layers
+/// (<see cref="MultiBandResolutionDiscriminators"/>, <see cref="AverageFeatureLayers"/>). It also trains with β = 0.8, 0.9
+/// at 5e-4;
 /// mel features from torchaudio's <c>MelSpectrogram</c> (centred, magnitude, HTK scale) with <c>log(max(x, 1e-7))</c>;
 /// the magnitude clipped at 100.</para>
 /// <para><b>For Beginners:</b> These options configure the Vocos model. Default values follow the original paper settings.</para>
 /// </remarks>
-[Newtonsoft.Json.JsonConverter(typeof(VocosOptionsConverter))]
 public class VocosOptions : VocoderOptions
 {
-    /// <summary>The width of the actual ConvNeXt backbone.</summary>
-    public override int HiddenDim
-    {
-        get => ConvNeXtDim;
-        set => ConvNeXtDim = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
-    }
-
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
@@ -43,6 +38,8 @@ public class VocosOptions : VocoderOptions
         ResolutionWindowSizes = (int[])other.ResolutionWindowSizes.Clone();
         MelLossWeight = other.MelLossWeight;
         ResolutionLossWeight = other.ResolutionLossWeight;
+        MultiBandResolutionDiscriminators = other.MultiBandResolutionDiscriminators;
+        AverageFeatureLayers = other.AverageFeatureLayers;
         Beta1 = other.Beta1;
         Beta2 = other.Beta2;
         CosineSteps = other.CosineSteps;
@@ -79,14 +76,25 @@ public class VocosOptions : VocoderOptions
     /// <summary>Gets or sets the resolution discriminators' channels (32).</summary>
     public int ResolutionDiscriminatorChannels { get; set; } = 32;
 
-    /// <summary>Gets or sets the resolution discriminators' FFT sizes (1024, 2048, 512).</summary>
-    public int[] ResolutionFftSizes { get; set; } = [1024, 2048, 512];
+    /// <summary>Gets or sets the resolution discriminators' FFT sizes (2048, 1024, 512).</summary>
+    public int[] ResolutionFftSizes { get; set; } = [2048, 1024, 512];
 
-    /// <summary>Gets or sets the resolution discriminators' hops (120, 240, 50).</summary>
-    public int[] ResolutionHopSizes { get; set; } = [120, 240, 50];
+    /// <summary>Gets or sets the resolution discriminators' hops (512, 256, 128: a quarter of the FFT
+    /// sizes).</summary>
+    public int[] ResolutionHopSizes { get; set; } = [512, 256, 128];
 
-    /// <summary>Gets or sets the resolution discriminators' windows (600, 1200, 240).</summary>
-    public int[] ResolutionWindowSizes { get; set; } = [600, 1200, 240];
+    /// <summary>Gets or sets the resolution discriminators' windows (2048, 1024, 512).</summary>
+    public int[] ResolutionWindowSizes { get; set; } = [2048, 1024, 512];
+
+    /// <summary>Gets or sets whether each resolution discriminator reads the real and imaginary parts of the spectrogram in
+    /// five frequency bands, as the official code does (true), instead of the whole magnitude spectrogram, as the paper
+    /// describes by citing UnivNet. UnivNet's own resolutions are FFT sizes 1024, 2048, 512, hops 120, 240, 50 and windows
+    /// 600, 1200, 240.</summary>
+    public bool MultiBandResolutionDiscriminators { get; set; } = true;
+
+    /// <summary>Gets or sets whether the feature-matching loss averages over a discriminator's layers, as the paper's
+    /// formula does, instead of summing over them, as the official code does (false).</summary>
+    public bool AverageFeatureLayers { get; set; }
 
     /// <summary>Gets or sets λ_mel (45).</summary>
     public double MelLossWeight { get; set; } = 45.0;

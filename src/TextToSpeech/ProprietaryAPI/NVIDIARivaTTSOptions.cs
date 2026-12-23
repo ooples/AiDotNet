@@ -25,6 +25,7 @@ public class NVIDIARivaTTSOptions : CloudTtsOptions
         ApiEndpoint = "http://localhost:9000";
         VoiceId = "Magpie-Multilingual.EN-US.Aria";
         SampleRate = 22050;
+        MaxTextLength = 2000;
     }
 
     /// <summary>Gets or sets the BCP-47 language code (en-US).</summary>

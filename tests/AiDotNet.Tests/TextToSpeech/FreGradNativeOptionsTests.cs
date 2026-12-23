@@ -38,7 +38,7 @@ public class FreGradNativeOptionsTests
         Assert.Equal((30, 32, 7, 80), (options.NumResLayers, options.ResChannels, options.DilationCycle, options.MelChannels));
         Assert.Equal(80, options.MelMinFrequency); // Primary paper Section 4.1; the released params.py uses zero.
         Assert.Equal(8000, options.MelMaxFrequency);
-        Assert.Equal(0, options.DropoutRate);
+        Assert.True(options.FilterPrior && options.FilterSubBands);
         Assert.Equal(DiffWaveConditioner.MelSpectrogram, options.Conditioner);
         Assert.Equal(0, options.NumClasses);
     }
@@ -50,7 +50,7 @@ public class FreGradNativeOptionsTests
     public void SharedWaveformHop_UpdatesBothRealSubBandResolutions_AndTrains(int hop)
     {
         var options = FreGradPaperTests.Options();
-        TtsModelOptions shared = options;
+        VocoderOptions shared = options;
         shared.HopSize = hop;
         Assert.Equal(hop / 2, options.UpsampleStrides.Aggregate(1, (a, b) => a * b));
         Assert.Equal(2, options.UpsampleStrides.Length);
@@ -105,12 +105,10 @@ public class FreGradNativeOptionsTests
     }
 
     [Fact]
-    public void UnsupportedLabelEmbedding_DropoutAndOddTransposeStride_AreRejected()
+    public void UnsupportedLabelEmbedding_AndOddTransposeStride_AreRejected()
     {
         var options = FreGradPaperTests.Options(); options.NumClasses = 10;
         Assert.Equal("NumClasses", Assert.Throws<ArgumentException>(() => Create(options)).ParamName);
-        options = FreGradPaperTests.Options(); options.DropoutRate = .1;
-        Assert.Equal("DropoutRate", Assert.Throws<ArgumentException>(() => Create(options)).ParamName);
         options = FreGradPaperTests.Options(); options.UpsampleStrides = new[] { 3, 2 };
         Assert.Equal("UpsampleStrides", Assert.Throws<ArgumentException>(() => Create(options)).ParamName);
     }

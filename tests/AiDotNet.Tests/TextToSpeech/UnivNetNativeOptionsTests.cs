@@ -54,7 +54,7 @@ public class UnivNetNativeOptionsTests
     public void SharedHop_ChangesTheActualLvcResolutions_AndTrainsWithoutRemovingStages(int hop)
     {
         var options = UnivNetPaperTests.Options();
-        TtsModelOptions shared = options;
+        VocoderOptions shared = options;
         shared.HopSize = hop;
         options.SegmentSize = 8 * hop;
         Assert.Equal(hop, options.UpsampleRates.Aggregate(1, (a, b) => a * b));

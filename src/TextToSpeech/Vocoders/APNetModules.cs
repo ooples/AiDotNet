@@ -66,8 +66,8 @@ internal sealed class CenteredComplexStft<T>
 /// </summary>
 /// <remarks>The ASP has one output (the log amplitude spectrum); the PSP two (the pseudo real and imaginary parts
 /// whose two-argument arctangent is the phase, Eq. 5). The subblocks' slope is 0.1 and the slope after the average
-/// PyTorch's default 0.01 (reference); the blocks and output convolutions start from N(0, 0.01)
-/// (<c>init_weights</c>).</remarks>
+/// PyTorch's default 0.01 (reference); every convolution starts from PyTorch's default
+/// draw, because the reference's <c>init_weights</c> runs after <c>weight_norm</c> and so changes only a derived tensor.</remarks>
 internal sealed class ApNetPredictor<T>
 {
     private const double SubblockSlope = 0.1;
@@ -82,30 +82,23 @@ internal sealed class ApNetPredictor<T>
         int inputKernel, int outputKernel, int bins, int outputCount, List<LayerBase<T>> owner)
     {
         _engine = engine;
-        Func<double> normal = () =>
-        {
-            double u1 = 1.0 - initialization.NextDouble(), u2 = initialization.NextDouble();
-            return 0.01 * Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
-        };
-        NormedConv1DLayer<T> Conv(int input, int output, int kernel, int dilation, bool reinitialize)
+        NormedConv1DLayer<T> Conv(int input, int output, int kernel, int dilation)
         {
             var conv = new NormedConv1DLayer<T>(input, output, kernel, 1, dilation, 1, (kernel * dilation - dilation) / 2, false,
-                ConvolutionNormalization.Weight);
-            // init_weights touches only the weight; the bias keeps its default draw.
-            if (reinitialize) conv.Reinitialize(normal, keepBias: true);
+                ConvolutionNormalization.Weight, 0, true, initialization);
             owner.Add(conv);
             _layers.Add(conv);
             return conv;
         }
-        _input = Conv(melChannels, channels, inputKernel, 1, false);
+        _input = Conv(melChannels, channels, inputKernel, 1);
         for (int b = 0; b < kernels.Length; b++)
         {
             int k = kernels[b];
             var block = new List<(NormedConv1DLayer<T>, NormedConv1DLayer<T>)>();
-            foreach (int d in dilations[b]) block.Add((Conv(channels, channels, k, d, true), Conv(channels, channels, k, 1, true)));
+            foreach (int d in dilations[b]) block.Add((Conv(channels, channels, k, d), Conv(channels, channels, k, 1)));
             _blocks.Add(block);
         }
-        for (int i = 0; i < outputCount; i++) _outputs.Add(Conv(channels, bins, outputKernel, 1, true));
+        for (int i = 0; i < outputCount; i++) _outputs.Add(Conv(channels, bins, outputKernel, 1));
     }
 
     public IReadOnlyList<LayerBase<T>> Layers => _layers;

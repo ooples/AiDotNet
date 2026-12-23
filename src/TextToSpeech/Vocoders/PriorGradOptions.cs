@@ -19,13 +19,6 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 [Newtonsoft.Json.JsonConverter(typeof(PriorGradOptionsConverter))]
 public class PriorGradOptions : DiffWaveOptions
 {
-    /// <summary>The width of the published residual denoiser (64 channels in the base model).</summary>
-    public override int HiddenDim
-    {
-        get => ResChannels;
-        set => ResChannels = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
-    }
-
     /// <summary>The waveform hop, given by the actual mel upsampler's even transposed-convolution strides.</summary>
     public override int HopSize
     {
@@ -71,7 +64,8 @@ public class PriorGradOptions : DiffWaveOptions
         MelMinFrequency = 80;
     }
 
-    /// <summary>Gets or sets the highest mel frequency (7.6 kHz).</summary>
+    /// <summary>Gets or sets the highest mel frequency (7.6 kHz). The paper's features cover 80–7600 Hz; the official
+    /// configuration's cover 0–8000 Hz, which a model compared with its checkpoints needs.</summary>
     public double MelMaxFrequency { get; set; } = 7600;
 
     /// <summary>Gets or sets the training set's lowest frame energy, or null for the energy of silence.</summary>

@@ -83,10 +83,12 @@ public class ParallelWaveGANOptions : VocoderOptions
         MelChannels = 80;
         HopSize = 300;
         FftSize = 2048;
-        UpsampleRates = [4, 5, 3, 5];
         LearningRate = 1e-4;
         WeightDecay = 0.0;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [4, 5, 3, 5];
 
     /// <summary>Gets or sets the mel frames of context on each side of the input convolution (2).</summary>
     public int AuxContextWindow { get; set; } = 2;

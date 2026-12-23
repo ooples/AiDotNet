@@ -96,7 +96,7 @@ public partial class BigVGAN<T> : GanVocoderBase<T>
     {
         var o = PaperOptions;
         _generator = new BigVganGenerator<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
-            o.MelChannels, o.UpsampleInitialChannels, o.UpsampleRates, o.UpsampleKernelSizes, o.ResblockKernelSizes, o.ResblockDilationSizes);
+            o.MelChannels, o.UpsampleInitialChannels, o.UpsampleRates, o.UpsampleKernelSizes, o.ResblockKernelSizes, o.ResblockDilationSizes, o.SnakeBeta);
         _inputMel = new DifferentiableMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, 0.0, o.MelMaxFrequency);
         _lossMel = new DifferentiableMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels, 0.0, o.SampleRate / 2.0);
         return _generator.Layers;
@@ -127,6 +127,11 @@ public partial class BigVGAN<T> : GanVocoderBase<T>
 
     private List<(Tensor<T> Score, List<Tensor<T>> Features)> Discriminate(Tensor<T> audio)
         => _periods!.Forward(audio).Concat(_resolutions!.Forward(audio)).ToList();
+
+    /// <inheritdoc />
+    /// <remarks>The recording is scaled to a peak of 0.95 before the crop.</remarks>
+    protected override (Tensor<T> Mel, Tensor<T> Audio) RecordingPair(Tensor<T> audio, Random random)
+        => base.RecordingPair(PeakNormalized(audio), random);
 
     /// <inheritdoc />
     protected override Tensor<T> DiscriminatorLoss(Tensor<T> real, Tensor<T> generated)
@@ -177,6 +182,8 @@ public partial class BigVGAN<T> : GanVocoderBase<T>
                 WeightDecay = o.WeightDecay,
                 LearningRateScheduler = scheduler,
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
+                // The model clips each network at GradientClipNorm itself.
+                EnableGradientClipping = false,
             }));
     }
 

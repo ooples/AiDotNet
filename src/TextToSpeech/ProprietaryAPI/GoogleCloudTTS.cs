@@ -41,14 +41,27 @@ public class GoogleCloudTTS<T> : CloudTtsClientBase<T>
             throw new InvalidOperationException("Google Cloud Text-to-Speech needs an ApiKey or an AccessToken.");
         if (o.SampleRate < 8000 || o.SampleRate > 48000)
             throw new InvalidOperationException($"Google Cloud Text-to-Speech resamples to 8–48 kHz; {o.SampleRate} Hz is outside it.");
+        if (o.SpeakingRate is { } rate && !(rate >= 0.25 && rate <= 2))
+            throw new InvalidOperationException($"Google Cloud Text-to-Speech speaks at 0.25 to 2 times the normal rate; got {rate}.");
+        if (o.Pitch is { } pitch && !(pitch >= -20 && pitch <= 20))
+            throw new InvalidOperationException($"Google Cloud Text-to-Speech shifts the pitch by -20 to 20 semitones; got {pitch}.");
+    }
+
+    /// <inheritdoc />
+    private protected override IEnumerable<string?> Secrets => [Options.ApiKey, Options.AccessToken];
+
+    /// <summary>Google counts UTF-8 bytes, not characters.</summary>
+    private protected override void ValidateText(string text)
+    {
+        base.ValidateText(text);
+        if (Encoding.UTF8.GetByteCount(text) > 5000)
+            throw new ArgumentException("Google Cloud Text-to-Speech accepts at most 5,000 bytes of input per request.", nameof(text));
     }
 
     /// <inheritdoc />
     protected override HttpRequestMessage CreateRequest(string text)
     {
         var o = Options;
-        if (Encoding.UTF8.GetByteCount(text) > 5000)
-            throw new ArgumentException("Google Cloud Text-to-Speech accepts at most 5,000 bytes of input per request.", nameof(text));
         var parts = o.VoiceId.Split('-');
         string language = o.LanguageCode ?? (parts.Length >= 2 ? $"{parts[0]}-{parts[1]}" : "en-US");
         var audio = new JObject { ["audioEncoding"] = "LINEAR16", ["sampleRateHertz"] = o.SampleRate };

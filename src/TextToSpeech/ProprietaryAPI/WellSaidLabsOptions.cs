@@ -24,6 +24,8 @@ public class WellSaidLabsOptions : CloudTtsOptions
     {
         VoiceId = "3";
         SampleRate = 24000;
+        // The API's schema allows 1,000 characters, its error message fewer than 1,000.
+        MaxTextLength = 999;
     }
 
     /// <summary>Gets or sets the model, or null for the service's default.</summary>

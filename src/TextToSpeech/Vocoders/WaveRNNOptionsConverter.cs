@@ -13,7 +13,7 @@ internal sealed class WaveRNNOptionsConverter : JsonConverter
     {
         if (reader.TokenType == JsonToken.Null) return null;
         var data = JObject.Load(reader);
-        foreach (var pair in new[] { ("UpsampleScales", "HopSize"), ("RnnDim", "HiddenDim") })
+        foreach (var pair in new[] { ("UpsampleScales", "HopSize") })
             if (data.GetValue(pair.Item1, StringComparison.OrdinalIgnoreCase) is not null)
                 foreach (var alias in data.Properties().Where(p => p.Name.Equals(pair.Item2, StringComparison.OrdinalIgnoreCase)).ToArray())
                     alias.Remove();

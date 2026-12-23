@@ -36,6 +36,7 @@ public class NVIDIARivaTTS<T> : CloudTtsClientBase<T>
     {
         if (string.IsNullOrWhiteSpace(Options.ApiEndpoint))
             throw new InvalidOperationException("NVIDIA Riva is self-hosted: set ApiEndpoint to the TTS NIM server.");
+        RequireSampleRate(8000, 16000, 22050, 44100, 48000);
     }
 
     /// <inheritdoc />

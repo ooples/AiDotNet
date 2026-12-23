@@ -41,14 +41,14 @@ public class PriorGradNativeOptionsTests
     public void PublishedDefaults_KeepTheMelEnergyPriorAndBaseDenoiser()
     {
         var o = new PriorGradOptions();
-        Assert.Equal((22050, 80, 1024, 1024, 256, 64, 64, 30, 10),
-            (o.SampleRate, o.MelChannels, o.FftSize, o.WindowSize, o.HopSize, o.HiddenDim, o.ResChannels, o.NumResLayers, o.DilationCycle));
+        Assert.Equal((22050, 80, 1024, 1024, 256, 64, 30, 10),
+            (o.SampleRate, o.MelChannels, o.FftSize, o.WindowSize, o.HopSize, o.ResChannels, o.NumResLayers, o.DilationCycle));
         Assert.Equal(new[] { 16, 16 }, o.UpsampleStrides);
-        Assert.Equal((80.0, 7600.0, .1, 4.0, 2e-4, 0.0),
-            (o.MelMinFrequency, o.MelMaxFrequency, o.MinStd, o.EnergyMax, o.LearningRate, o.DropoutRate));
+        Assert.Equal((80.0, 7600.0, .1, 4.0, 2e-4),
+            (o.MelMinFrequency, o.MelMaxFrequency, o.MinStd, o.EnergyMax, o.LearningRate));
         Assert.Equal(50, o.NoiseSchedule.Length);
         Assert.Equal(DiffWaveConditioner.MelSpectrogram, o.Conditioner); Assert.Equal(0, o.NumClasses);
-        Assert.Equal(32, new FreGradOptions().HiddenDim);
+        Assert.Equal(32, new FreGradOptions().ResChannels);
     }
 
     [Theory]
@@ -59,7 +59,7 @@ public class PriorGradNativeOptionsTests
     [InlineData(64)]
     public void SharedHop_ReconfiguresEveryRealEvenConditioningStage_AndTrains(int hop)
     {
-        var o = PriorGradPaperTests.Options(fast: true); TtsModelOptions shared = o; shared.HopSize = hop;
+        var o = PriorGradPaperTests.Options(fast: true); VocoderOptions shared = o; shared.HopSize = hop;
         Assert.Equal(2, o.UpsampleStrides.Length);
         Assert.All(o.UpsampleStrides, s => Assert.True(s >= 2 && s % 2 == 0));
         Assert.Equal(hop, o.UpsampleStrides.Aggregate(1, (a, b) => a * b));
@@ -79,12 +79,11 @@ public class PriorGradNativeOptionsTests
     [InlineData(4)]
     [InlineData(8)]
     [InlineData(12)]
-    public void SharedWidth_ChangesTheActualResidualNetwork_AndSurvivesCopyAndJson(int width)
+    public void ResidualWidth_ChangesTheActualResidualNetwork_AndSurvivesCopyAndJson(int width)
     {
-        var o = PriorGradPaperTests.Options(fast: true); TtsModelOptions shared = o; shared.HiddenDim = width;
-        Assert.Equal(width, o.ResChannels);
+        var o = PriorGradPaperTests.Options(fast: true); o.ResChannels = width;
         foreach (var result in new[] { new PriorGradOptions(o), JsonConvert.DeserializeObject<PriorGradOptions>(JsonConvert.SerializeObject(o))! })
-            Assert.Equal((width, width), (result.HiddenDim, result.ResChannels));
+            Assert.Equal(width, result.ResChannels);
         using var model = Create(o);
         var baseline = PriorGradPaperTests.Options(fast: true); baseline.ResChannels = width + 4;
         using var wider = Create(baseline);
@@ -95,19 +94,18 @@ public class PriorGradNativeOptionsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NativeDimensionsAndStrides_WinOverBothLegacyAliases_InEitherOrderAndFreGrad(bool nativeFirst)
+    public void SavedStrides_WinOverASavedHop_InEitherOrderAndFreGrad(bool nativeFirst)
     {
         const string native = "\"ResChannels\":8,\"UpsampleStrides\":[4,4]";
-        const string aliases = "\"HiddenDim\":256,\"HopSize\":256";
+        const string aliases = "\"HopSize\":256";
         string json = "{" + (nativeFirst ? native + "," + aliases : aliases + "," + native) + "}";
         foreach (var type in new[] { typeof(PriorGradOptions), typeof(DerivedOptions), typeof(FreGradOptions) })
         {
             var o = (PriorGradOptions)JsonConvert.DeserializeObject(json, type)!;
-            Assert.Equal((8, 8), (o.HiddenDim, o.ResChannels));
+            Assert.Equal(8, o.ResChannels);
             Assert.Equal(type == typeof(FreGradOptions) ? 32 : 16, o.HopSize);
         }
-        var legacy = JsonConvert.DeserializeObject<PriorGradOptions>("{\"HiddenDim\":12,\"HopSize\":128}")!;
-        Assert.Equal((12, 128), (legacy.ResChannels, legacy.HopSize));
+        Assert.Equal(128, JsonConvert.DeserializeObject<PriorGradOptions>("{\"HopSize\":128}")!.HopSize);
     }
 
     [Theory]
@@ -116,12 +114,11 @@ public class PriorGradNativeOptionsTests
     [InlineData(2)]
     [InlineData(5)]
     [InlineData(257)]
-    public void InvalidHopsAndWidths_AreRejectedWithoutRemovingNativeStages(int hop)
+    public void InvalidHops_AreRejectedWithoutRemovingNativeStages(int hop)
     {
         var o = new PriorGradOptions();
         Assert.Throws<ArgumentOutOfRangeException>(() => o.HopSize = hop);
         Assert.Equal(new[] { 16, 16 }, o.UpsampleStrides);
-        Assert.Throws<ArgumentOutOfRangeException>(() => o.HiddenDim = 0);
     }
 
     [Theory]
@@ -129,10 +126,7 @@ public class PriorGradNativeOptionsTests
     [InlineData("class", "Conditioner")]
     [InlineData("labels", "NumClasses")]
     [InlineData("negative-labels", "NumClasses")]
-    [InlineData("dropout", "DropoutRate")]
-    [InlineData("negative-dropout", "DropoutRate")]
-    [InlineData("nan-dropout", "DropoutRate")]
-    public void InheritedNonpaperTasksAndDropout_AreRejectedByTheRealConstructor(string invalid, string parameter)
+    public void InheritedNonpaperTasks_AreRejectedByTheRealConstructor(string invalid, string parameter)
     {
         var o = PriorGradPaperTests.Options();
         switch (invalid)
@@ -141,9 +135,6 @@ public class PriorGradNativeOptionsTests
             case "class": o.Conditioner = DiffWaveConditioner.ClassLabel; break;
             case "labels": o.NumClasses = 10; break;
             case "negative-labels": o.NumClasses = -1; break;
-            case "dropout": o.DropoutRate = .1; break;
-            case "negative-dropout": o.DropoutRate = -.1; break;
-            case "nan-dropout": o.DropoutRate = double.NaN; break;
         }
         Assert.Equal(parameter, Assert.Throws<ArgumentException>(() => Create(o)).ParamName);
     }

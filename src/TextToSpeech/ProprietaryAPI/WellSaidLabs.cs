@@ -39,28 +39,39 @@ public class WellSaidLabs<T> : CloudTtsClientBase<T>
     protected override void ValidateConfiguration()
     {
         RequireApiKey();
-        if (string.IsNullOrWhiteSpace(Options.VoiceId)) throw new InvalidOperationException("WellSaid Labs needs a speaker id.");
-        if (Options.SampleRate <= 0) throw new InvalidOperationException("The sample rate must be positive.");
+        if (!TrySpeakerId(out _)) throw new InvalidOperationException("WellSaid Labs needs a speaker id, which is a whole number.");
+        RequireSampleRate(8000, 16000, 22050, 24000, 44100, 48000, 96000);
     }
+
+    private bool TrySpeakerId(out int id)
+        => int.TryParse(Options.VoiceId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out id);
 
     /// <inheritdoc />
     protected override HttpRequestMessage CreateRequest(string text)
     {
         var o = Options;
-        var body = new JObject { ["text"] = text, ["speaker_id"] = o.VoiceId };
+        TrySpeakerId(out int speaker);
+        var body = new JObject
+        {
+            ["text"] = text,
+            ["speaker_id"] = speaker,
+            ["audio_configs"] = new JObject { ["file_format"] = "wav", ["sample_rate"] = o.SampleRate },
+        };
         if (!string.IsNullOrWhiteSpace(o.Model)) body["model"] = o.Model;
         var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl("https://api.wellsaidlabs.com")}/v1/tts/stream")
         {
             Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json"),
         };
         request.Headers.Add("X-Api-Key", o.ApiKey);
-        request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("audio/mpeg"));
         return request;
     }
 
     /// <inheritdoc />
     protected override Tensor<T> DecodeAudio(byte[] body, string? mediaType)
     {
+        // The API documents only audio/mpeg as its response type, so the bytes decide, not the header.
+        if (body.Length >= 4 && body[0] == (byte)'R' && body[1] == (byte)'I' && body[2] == (byte)'F' && body[3] == (byte)'F')
+            return FromWav(body);
         var decoded = Mp3Decoder.Decode(body);
         int channels = decoded.Channels, n = decoded.Samples.Length / channels;
         // The decoder's interleaved float frames [n, channels] as T, averaged over the channels.

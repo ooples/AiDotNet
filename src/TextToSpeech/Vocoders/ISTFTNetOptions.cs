@@ -15,6 +15,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the iSTFTNet model. Default values follow the original paper settings.</para>
 /// </remarks>
+[AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
 public class ISTFTNetOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -23,6 +24,9 @@ public class ISTFTNetOptions : VocoderOptions
     public ISTFTNetOptions(ISTFTNetOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        UpsampleRates = (int[])other.UpsampleRates.Clone();
+        UpsampleInitialChannels = other.UpsampleInitialChannels;
+        ResblockKernelSizes = (int[])other.ResblockKernelSizes.Clone();
         UpsampleKernelSizes = (int[])other.UpsampleKernelSizes.Clone();
         ResblockDilationSizes = other.ResblockDilationSizes.Select(d => (int[])d.Clone()).ToArray();
         ResblockType = other.ResblockType;
@@ -50,13 +54,23 @@ public class ISTFTNetOptions : VocoderOptions
         MelChannels = 80;
         HopSize = 256;
         FftSize = 1024;
-        UpsampleRates = [8, 8];
         UpsampleKernelSizes = [16, 16];
-        UpsampleInitialChannels = 512;
-        ResblockKernelSizes = [3, 7, 11];
         LearningRate = 2e-4;
         WeightDecay = 0.0;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [8, 8];
+
+    /// <summary>Gets or sets the channels before the first upsampling stage.</summary>
+    public int UpsampleInitialChannels { get; set; } = 512;
+
+    /// <summary>The factor the upsampling stages divide <see cref="UpsampleInitialChannels"/> by (2 per stage), which
+    /// it must be a multiple of for the last stage to keep a channel.</summary>
+    public int UpsampleChannelDivisor => 1 << UpsampleRates.Length;
+
+    /// <summary>Gets or sets the kernel size of each parallel residual block.</summary>
+    public int[] ResblockKernelSizes { get; set; } = [3, 7, 11];
 
     /// <summary>Gets or sets the transposed-convolution kernels before the inverse STFT (16, 16).</summary>
     public int[] UpsampleKernelSizes { get; set; } = [16, 16];

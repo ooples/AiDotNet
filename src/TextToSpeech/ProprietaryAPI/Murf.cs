@@ -57,7 +57,7 @@ public class Murf<T> : CloudTtsClientBase<T>
         if (!string.IsNullOrWhiteSpace(o.Style)) body["style"] = o.Style;
         if (o.Rate is int rate) body["rate"] = rate;
         if (o.Pitch is int pitch) body["pitch"] = pitch;
-        if (!string.IsNullOrWhiteSpace(o.Locale)) body["multiNativeLocale"] = o.Locale;
+        if (!string.IsNullOrWhiteSpace(o.Locale)) body["locale"] = o.Locale;
         var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl("https://api.murf.ai")}/v1/speech/generate")
         {
             Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json"),

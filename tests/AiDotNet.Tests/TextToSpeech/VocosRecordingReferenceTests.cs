@@ -136,42 +136,28 @@ public class VocosRecordingReferenceTests
     public void PublishedDefaults_KeepThePrimaryPapersStatedRecipe()
     {
         var o = new VocosOptions();
-        Assert.Equal((512, 512, 1536, 8), (o.HiddenDim, o.ConvNeXtDim, o.IntermediateDim, o.NumBackboneBlocks));
+        Assert.Equal((512, 1536, 8), (o.ConvNeXtDim, o.IntermediateDim, o.NumBackboneBlocks));
         Assert.Equal((24000, 100, 1024, 256, 16384), (o.SampleRate, o.MelChannels, o.FftSize, o.HopSize, o.SegmentSize));
-        Assert.Equal((.9, .999, 2e-4, .01, 1000000, 0.0), (o.Beta1, o.Beta2, o.LearningRate, o.WeightDecay, o.CosineSteps, o.DropoutRate));
+        Assert.Equal((.9, .999, 2e-4, .01, 1000000), (o.Beta1, o.Beta2, o.LearningRate, o.WeightDecay, o.CosineSteps));
     }
 
     [Theory]
     [InlineData(8)]
     [InlineData(16)]
     [InlineData(32)]
-    public void SharedWidth_ConfiguresTheActualConvNextEmbeddingAndLearning(int width)
+    public void BackboneWidth_ConfiguresTheActualConvNextEmbeddingAndLearning(int width)
     {
-        var o = Options(); TtsModelOptions shared = o; shared.HiddenDim = width;
+        var o = Options(); o.ConvNeXtDim = width;
         using var model = new Probe(o);
         var generator = (VocosGenerator<double>)typeof(Vocos<double>).GetField("_generator", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
         Assert.Equal(new[] { width, 8, 1, 7 }, generator.Layers[0].GetTrainableParameters()[0].Shape.ToArray());
         var copy = new VocosOptions(o);
         var restored = JsonConvert.DeserializeObject<VocosOptions>(JsonConvert.SerializeObject(o))!;
-        Assert.Equal((width, width), (copy.HiddenDim, restored.ConvNeXtDim));
+        Assert.Equal((width, width), (copy.ConvNeXtDim, restored.ConvNeXtDim));
         Assert.NotSame(o.DiscriminatorPeriods, copy.DiscriminatorPeriods);
         using var document = Reference();
         Assert.True(TtsPaperNumerics.IsFinite(model.Train(new TtsTrainingSample<double>
         { Tokens = new Tensor<double>(new[] { 1 }), Audio = Raw(document.RootElement.GetProperty("cases")[2]) })));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SavedNativeWidth_WinsOverLegacyWidth_InEitherOrder(bool nativeFirst)
-    {
-        string json = nativeFirst ? "{\"ConvNeXtDim\":16,\"HiddenDim\":256}" : "{\"HiddenDim\":256,\"ConvNeXtDim\":16}";
-        foreach (var type in new[] { typeof(VocosOptions), typeof(DerivedOptions) })
-        {
-            var o = (VocosOptions)JsonConvert.DeserializeObject(json, type)!;
-            Assert.Equal((16, 16), (o.ConvNeXtDim, o.HiddenDim));
-        }
-        Assert.Equal(8, JsonConvert.DeserializeObject<VocosOptions>("{\"HiddenDim\":8}")!.ConvNeXtDim);
     }
 
     [Fact]
@@ -205,20 +191,25 @@ public class VocosRecordingReferenceTests
         }
     }
 
-    [Fact]
-    public void FeatureMatching_AveragesLayersAsThePrimaryPaperSpecifies_WithCorrectGradients()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FeatureMatching_SumsTheLayersAsTheReleasedTrainer_OrAveragesThemAsThePaper(bool average)
     {
         using var document = Reference(); var item = document.RootElement.GetProperty("feature_matching");
         Tensor<double>[] Tensors(string property) => item.GetProperty(property).EnumerateArray()
             .Select(x => new Tensor<double>(new[] { x.GetArrayLength() }, new Vector<double>(Values(x)))).ToArray();
         var real = Tensors("real"); var fake = Tensors("fake");
-        using var model = new Probe(Options()); using var tape = new GradientTape<double>();
-        var loss = model.MeanFeatureMatching(real, fake);
-        Assert.Equal(item.GetProperty("author_sum").GetDouble() / 3, item.GetProperty("paper_mean").GetDouble(), 14);
-        Close(loss, new[] { item.GetProperty("paper_mean").GetDouble() }, 1e-12, "primary 1/L feature matching");
+        var options = Options(); options.AverageFeatureLayers = average;
+        using var model = new Probe(options); using var tape = new GradientTape<double>();
+        var loss = model.LayerFeatureMatching(real, fake);
+        Close(loss, new[] { item.GetProperty(average ? "paper_mean" : "author_sum").GetDouble() }, 1e-12, "feature matching");
         var gradients = tape.ComputeGradients(loss, sources: fake.ToList());
+        // The fixture stores the gradients of the mean over the three layers.
+        double scale = average ? 1 : fake.Length;
         var expected = item.GetProperty("gradients").EnumerateArray().ToArray();
-        for (int i = 0; i < fake.Length; i++) Close(gradients[fake[i]], Values(expected[i]), 1e-12, $"feature layer {i} gradient");
+        for (int i = 0; i < fake.Length; i++)
+            Close(gradients[fake[i]], Values(expected[i]).Select(g => g * scale).ToArray(), 1e-12, $"feature layer {i} gradient");
     }
 
     [Fact]
@@ -246,16 +237,6 @@ public class VocosRecordingReferenceTests
             model.Train(sample); Assert.Equal(2, Optimizers(model).Count);
             foreach (var optimizer in Optimizers(model).Values) Assert.Equal(rate.GetDouble(), optimizer.GetCurrentLearningRate(), 14);
         }
-    }
-
-    [Theory]
-    [InlineData(.1)]
-    [InlineData(-.1)]
-    [InlineData(double.NaN)]
-    public void UnsupportedDropout_IsRejectedByTheActualConstructor(double dropout)
-    {
-        var o = Options(); o.DropoutRate = dropout;
-        Assert.Equal("DropoutRate", Assert.Throws<ArgumentException>(() => new Probe(o)).ParamName);
     }
 
     [Theory]

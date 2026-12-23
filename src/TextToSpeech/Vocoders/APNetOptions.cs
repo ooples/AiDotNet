@@ -22,6 +22,7 @@ public class APNetOptions : AmplitudePhaseVocoderOptions
     public APNetOptions(APNetOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        ResblockKernelSizes = (int[])other.ResblockKernelSizes.Clone();
         Channels = other.Channels;
         ResblockDilationSizes = other.ResblockDilationSizes.Select(d => (int[])d.Clone()).ToArray();
         FeatureMatchingWeight = other.FeatureMatchingWeight;
@@ -35,9 +36,10 @@ public class APNetOptions : AmplitudePhaseVocoderOptions
         WindowSize = 320;
         SegmentSize = 8000;
         UpdatesPerEpoch = 655;
-        // The parallel residual blocks' kernels are VocoderOptions.ResblockKernelSizes (3, 7, 11).
-        ResblockKernelSizes = [3, 7, 11];
     }
+
+    /// <summary>Gets or sets the kernel size of each parallel residual block.</summary>
+    public int[] ResblockKernelSizes { get; set; } = [3, 7, 11];
 
     /// <summary>Gets or sets the channels of the ASP and PSP networks (512).</summary>
     public int Channels { get; set; } = 512;

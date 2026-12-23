@@ -39,9 +39,14 @@ public class AzureNeuralTTS<T> : CloudTtsClientBase<T>
         var o = Options;
         if (string.IsNullOrWhiteSpace(o.ApiKey) && string.IsNullOrWhiteSpace(o.BearerToken))
             throw new InvalidOperationException("Azure AI Speech needs a resource key (ApiKey) or a BearerToken.");
+        if (string.IsNullOrWhiteSpace(o.UserAgent) || o.UserAgent.Length >= 255)
+            throw new InvalidOperationException("Azure AI Speech needs a UserAgent of 1 to 254 characters.");
         RequireSampleRate(8000, 16000, 22050, 24000, 44100, 48000);
         if (!o.TextIsSsml && string.IsNullOrWhiteSpace(o.VoiceId)) throw new InvalidOperationException("Azure AI Speech needs a voice name.");
     }
+
+    /// <inheritdoc />
+    private protected override IEnumerable<string?> Secrets => [Options.ApiKey, Options.BearerToken];
 
     /// <summary>The <c>X-Microsoft-OutputFormat</c> of a sample rate.</summary>
     internal static string OutputFormat(int sampleRate) => sampleRate switch

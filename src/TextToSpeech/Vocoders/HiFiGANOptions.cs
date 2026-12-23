@@ -11,6 +11,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the HiFiGAN model. Default values follow the original paper settings.</para>
 /// </remarks>
+[AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
 public class HiFiGANOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -19,6 +20,9 @@ public class HiFiGANOptions : VocoderOptions
     public HiFiGANOptions(HiFiGANOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        UpsampleRates = (int[])other.UpsampleRates.Clone();
+        UpsampleInitialChannels = other.UpsampleInitialChannels;
+        ResblockKernelSizes = (int[])other.ResblockKernelSizes.Clone();
         UpsampleKernelSizes = (int[])other.UpsampleKernelSizes.Clone();
         ResblockDilationSizes = other.ResblockDilationSizes.Select(d => (int[])d.Clone()).ToArray();
         ResblockType = other.ResblockType;
@@ -37,18 +41,27 @@ public class HiFiGANOptions : VocoderOptions
     /// <summary>Creates HiFi-GAN V1.</summary>
     public HiFiGANOptions()
     {
-        UpsampleRates = [8, 8, 2, 2];
         UpsampleKernelSizes = [16, 16, 4, 4];
-        UpsampleInitialChannels = 512;
-        ResblockKernelSizes = [3, 7, 11];
         SampleRate = 22050;
         MelChannels = 80;
         HopSize = 256;
         FftSize = 1024;
         LearningRate = 2e-4;
         WeightDecay = 0.01;
-        DropoutRate = 0.0;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [8, 8, 2, 2];
+
+    /// <summary>Gets or sets the channels before the first upsampling stage.</summary>
+    public int UpsampleInitialChannels { get; set; } = 512;
+
+    /// <summary>The factor the upsampling stages divide <see cref="UpsampleInitialChannels"/> by (2 per stage), which
+    /// it must be a multiple of for the last stage to keep a channel.</summary>
+    public int UpsampleChannelDivisor => 1 << UpsampleRates.Length;
+
+    /// <summary>Gets or sets the kernel size of each parallel residual block.</summary>
+    public int[] ResblockKernelSizes { get; set; } = [3, 7, 11];
 
     /// <summary>Gets or sets the transposed-convolution kernels (16, 16, 4, 4 for HiFi-GAN V1).</summary>
     public int[] UpsampleKernelSizes { get; set; } = [16, 16, 4, 4];

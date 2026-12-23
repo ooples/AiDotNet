@@ -53,11 +53,11 @@ public class WaveNetNativeOptionsTests
     public void Defaults_KeepThePaperArchitectureAndExplicitReferenceRecipe()
     {
         var o = new WaveNetOptions();
-        Assert.Equal((128, 128, 128, 128, 256), (o.HiddenDim, o.ResidualChannels, o.GateChannels, o.SkipChannels, o.MuLawLevels));
+        Assert.Equal((128, 128, 128, 256), (o.ResidualChannels, o.GateChannels, o.SkipChannels, o.MuLawLevels));
         Assert.Equal((30, 10, 2, 10240), (o.NumDilatedLayers, o.DilationCycle, o.KernelSize, o.SegmentSamples));
         Assert.Equal((22050, 80, 1024, 1024, 256), (o.SampleRate, o.MelChannels, o.FftSize, o.WindowSize, o.HopSize));
         Assert.Equal(new[] { 4, 4, 4, 4 }, o.UpsampleScales);
-        Assert.Equal((0.0, 1e-3, 0.0, 200000), (o.DropoutRate, o.LearningRate, o.WeightDecay, o.LearningRateHalvingSteps));
+        Assert.Equal((1e-3, 0.0, 200000), (o.LearningRate, o.WeightDecay, o.LearningRateHalvingSteps));
     }
 
     [Theory]
@@ -68,7 +68,7 @@ public class WaveNetNativeOptionsTests
     [InlineData(32)]
     public void SharedHop_ReconfiguresRealConditioningStages_AndTrains(int hop)
     {
-        var o = Options(); TtsModelOptions shared = o; shared.HopSize = hop;
+        var o = Options(); VocoderOptions shared = o; shared.HopSize = hop;
         Assert.Equal(2, o.UpsampleScales.Length); Assert.All(o.UpsampleScales, s => Assert.True(s > 0));
         Assert.Equal(hop, o.UpsampleScales.Aggregate(1, (a, b) => a * b));
         foreach (var candidate in new[] { new WaveNetOptions(o), JsonConvert.DeserializeObject<WaveNetOptions>(JsonConvert.SerializeObject(o))! })
@@ -85,32 +85,31 @@ public class WaveNetNativeOptionsTests
     [InlineData(1)]
     [InlineData(8)]
     [InlineData(16)]
-    public void SharedWidth_ChangesTheActualResidualConvolution(int width)
+    public void ResidualWidth_ChangesTheActualResidualConvolution(int width)
     {
-        var o = Options(); o.HiddenDim = width;
+        var o = Options(); o.ResidualChannels = width;
         using var model = new Probe(o);
         var network = (WaveNetNetwork<double>)typeof(WaveNet<double>).GetField("_network", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(model)!;
         var input = (NormedConv1DLayer<double>)network.Layers[o.UpsampleScales.Length];
         Assert.Equal(new[] { width, o.MuLawLevels, 1, o.KernelSize }, input.GetTrainableParameters().First().Shape.ToArray());
-        Assert.Equal(width, new WaveNetOptions(o).HiddenDim);
+        Assert.Equal(width, new WaveNetOptions(o).ResidualChannels);
         Assert.True(TtsPaperNumerics.IsFinite(model.Train(Sample())));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NativeSavedDimensions_WinOverLegacyAliases_InEitherOrder(bool nativeFirst)
+    public void SavedScales_WinOverASavedHop_InEitherOrder(bool nativeFirst)
     {
         const string native = "\"ResidualChannels\":4,\"UpsampleScales\":[4,4]";
-        const string aliases = "\"HiddenDim\":256,\"HopSize\":256";
+        const string aliases = "\"HopSize\":256";
         string json = "{" + (nativeFirst ? native + "," + aliases : aliases + "," + native) + "}";
         foreach (var type in new[] { typeof(WaveNetOptions), typeof(DerivedOptions) })
         {
             var o = (WaveNetOptions)JsonConvert.DeserializeObject(json, type)!;
-            Assert.Equal((4, 4, 16), (o.ResidualChannels, o.HiddenDim, o.HopSize));
+            Assert.Equal((4, 16), (o.ResidualChannels, o.HopSize));
         }
-        var legacy = JsonConvert.DeserializeObject<WaveNetOptions>("{\"HiddenDim\":8,\"HopSize\":128}")!;
-        Assert.Equal((8, 128), (legacy.ResidualChannels, legacy.HopSize));
+        Assert.Equal(128, JsonConvert.DeserializeObject<WaveNetOptions>("{\"HopSize\":128}")!.HopSize);
     }
 
     [Fact]
@@ -128,16 +127,6 @@ public class WaveNetNativeOptionsTests
         Assert.Equal(control.GetParameters().ToArray(), candidate.GetParameters().ToArray());
         control.Train(Sample()); candidate.Train(Sample());
         Assert.False(control.GetParameters().ToArray().SequenceEqual(candidate.GetParameters().ToArray()));
-    }
-
-    [Theory]
-    [InlineData(.1)]
-    [InlineData(-.1)]
-    [InlineData(double.NaN)]
-    public void NonpaperDropout_IsRejectedByTheActualConstructor(double dropout)
-    {
-        var o = Options(); o.DropoutRate = dropout;
-        Assert.Equal("DropoutRate", Assert.Throws<ArgumentException>(() => new Probe(o)).ParamName);
     }
 
     [Theory]
