@@ -304,13 +304,16 @@ def vector_method(name, seed):
 
 def vit_state(vit):
     s = vit.state_dict()
-    out = {"class": stored(s["cls_token"]), "positions": stored(s["pos_embed"]),
+    out = {"class": stored(s["cls_token"].reshape(1, -1)), "positions": stored(s["pos_embed"].reshape(1, -1)),
            "patch.weight": stored(s["patch_embed.proj.weight"].flatten(1), True), "patch.bias": stored(s["patch_embed.proj.bias"]),
            "norm.weight": stored(s["norm.weight"]), "norm.bias": stored(s["norm.bias"])}
     for i in range(len(vit.blocks)):
-        for ours, theirs in (("qkv", "attn.qkv"), ("out", "attn.proj"), ("fc1", "mlp.fc1"), ("fc2", "mlp.fc2")):
+        for ours, theirs in (("out", "attn.proj"), ("fc1", "mlp.fc1"), ("fc2", "mlp.fc2")):
             out[f"{i}.{ours}.weight"] = stored(s[f"blocks.{i}.{theirs}.weight"], True)
             out[f"{i}.{ours}.bias"] = stored(s[f"blocks.{i}.{theirs}.bias"])
+        for kind in ("weight", "bias"):
+            for ours, part in zip("qkv", s[f"blocks.{i}.attn.qkv.{kind}"].chunk(3)):
+                out[f"{i}.{ours}.{kind}"] = stored(part, kind == "weight")
         for norm in ("norm1", "norm2"):
             out[f"{i}.{norm}.weight"] = stored(s[f"blocks.{i}.{norm}.weight"])
             out[f"{i}.{norm}.bias"] = stored(s[f"blocks.{i}.{norm}.bias"])
@@ -486,8 +489,9 @@ def masked_autoencoder(seed, normalize):
     def block(out, prefix, name, layer):
         a = layer.attention
         q, k, v = a.attention.query, a.attention.key, a.attention.value
-        out[f"{prefix}{name}.qkv.weight"] = stored(torch.cat([q.weight, k.weight, v.weight]), True)
-        out[f"{prefix}{name}.qkv.bias"] = stored(torch.cat([q.bias, k.bias, v.bias]))
+        for ours, part in (("q", q), ("k", k), ("v", v)):
+            out[f"{prefix}{name}.{ours}.weight"] = stored(part.weight, True)
+            out[f"{prefix}{name}.{ours}.bias"] = stored(part.bias)
         for ours, m in (("out", a.output.dense), ("fc1", layer.intermediate.dense), ("fc2", layer.output.dense)):
             out[f"{prefix}{name}.{ours}.weight"], out[f"{prefix}{name}.{ours}.bias"] = stored(m.weight, True), stored(m.bias)
         for ours, m in (("norm1", layer.layernorm_before), ("norm2", layer.layernorm_after)):
@@ -495,7 +499,7 @@ def masked_autoencoder(seed, normalize):
 
     def state():
         e, d = model.vit, model.decoder
-        out = {"class": stored(e.embeddings.cls_token),
+        out = {"class": stored(e.embeddings.cls_token.reshape(1, -1)),
                "patch.weight": stored(e.embeddings.patch_embeddings.projection.weight.flatten(1), True),
                "patch.bias": stored(e.embeddings.patch_embeddings.projection.bias),
                "norm.weight": stored(e.layernorm.weight), "norm.bias": stored(e.layernorm.bias)}

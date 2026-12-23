@@ -239,9 +239,13 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
             _config.Beta1 ?? recipe.Beta1,
             _config.Beta2 ?? recipe.Beta2,
             _config.GradientClipNorm ?? recipe.GradientClipNorm,
-            _config.ClipPerParameter ?? recipe.ClipPerParameter));
+            _config.ClipPerParameter ?? recipe.ClipPerParameter), ClippedTogether());
         if (_encoder is NeuralNetworkBase<T> network) network.InvalidateLayerWeightCaches();
     }
+
+    /// <summary>The tensors that count as one when each tensor is clipped on its own.</summary>
+    private protected virtual IEnumerable<IReadOnlyList<Tensor<T>>> ClippedTogether()
+        => _encoder is SelfSupervisedVisionTransformer<T> transformer ? VisionTransformerInitialization.JointProjections(transformer.Tower) : [];
 
     private List<Tensor<T>> AcrossWorkers(List<Tensor<T>> gradients)
     {

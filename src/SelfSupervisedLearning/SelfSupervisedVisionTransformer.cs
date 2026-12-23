@@ -2,6 +2,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -32,12 +33,12 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
 {
     private readonly SelfSupervisedVisionTransformerOptions _options;
 
-    [TrainableParameter]
-    private Tensor<T> _classToken;
+    // Computes with the layers of this network's own list.
+    private VisionTower<T>? _tower;
 
-    // Learned positions of the class token and of every patch; the fixed ones are calculated.
-    [TrainableParameter(Optional = true)]
-    private Tensor<T>? _positions;
+    // Together they decide what a training step drops, so a loaded or copied network goes on with the same draws.
+    private int _dropSeed;
+    private long _dropDraws;
 
     /// <summary>Creates the network.</summary>
     /// <param name="options">The settings; null for MAE's ViT-Base/16.</param>
@@ -46,9 +47,7 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
     {
         _options = options;
         Options = _options;
-        _classToken = new Tensor<T>(new[] { 1, 1, options.EmbeddingDimension });
-        if (options.PositionEncoding == PatchPositionEncoding.Learned)
-            _positions = new Tensor<T>(new[] { 1, 1 + Rows * Columns, options.EmbeddingDimension });
+        _dropSeed = options.Seed ?? RandomHelper.CreateSecureRandom().Next();
         InitializeLayers();
     }
 
@@ -78,11 +77,8 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
 
-    internal DenseLayer<T> PatchProjection => (DenseLayer<T>)Layers[0];
-    internal IEnumerable<PreNormTransformerBlockLayer<T>> Blocks => Layers.OfType<PreNormTransformerBlockLayer<T>>();
-    internal LayerNormalizationLayer<T> FinalNormalization => (LayerNormalizationLayer<T>)Layers[^1];
-    internal Tensor<T> ClassToken => _classToken;
-    internal Tensor<T>? LearnedPositions => _positions;
+    /// <summary>The shared vision transformer that computes this encoder.</summary>
+    internal VisionTower<T> Tower => _tower ?? throw new InvalidOperationException("The encoder has no layers yet.");
 
     /// <inheritdoc />
     protected override void InitializeLayers()
@@ -90,22 +86,31 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
         // The base constructor may call this before the settings are there.
         if (_options is null) return;
         ClearLayers();
-        int width = _options.EmbeddingDimension;
-        var projection = new DenseLayer<T>(width, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
-        VisionTransformerInitialization.Linear(Engine, projection, _options.Channels * PatchSize * PatchSize, width,
-            _options.UniformInitialization, Random);
-        Layers.Add(projection);
-        for (int i = 0; i < _options.Depth; i++)
-        {
-            double dropPath = _options.Depth > 1 ? _options.DropPathRate * i / (_options.Depth - 1) : 0;
-            Layers.Add(new PreNormTransformerBlockLayer<T>(width, _options.Heads, (int)(width * _options.FeedForwardRatio),
-                _options.DropoutRate, _options.AttentionDropoutRate, dropPath, _options.LayerNormEpsilon, _options.UniformInitialization));
-        }
-
-        Layers.Add(new LayerNormalizationLayer<T>(width, _options.LayerNormEpsilon));
-        VisionTransformerInitialization.Normal(_classToken, Random);
-        if (_positions is not null) VisionTransformerInitialization.Normal(_positions, Random);
+        var layers = new List<LayerBase<T>>();
+        _tower = new VisionTower<T>(Engine, layers, Configuration);
+        Layers.AddRange(layers);
+        VisionTransformerInitialization.Draw(_tower, _options.UniformInitialization, Random);
     }
+
+    private VisionTowerConfiguration Configuration => new()
+    {
+        ImageHeight = _options.ImageHeight,
+        ImageWidth = _options.ImageWidth,
+        PatchSize = _options.PatchSize,
+        Channels = _options.Channels,
+        Hidden = _options.EmbeddingDimension,
+        Layers = _options.Depth,
+        Heads = _options.Heads,
+        Intermediate = (int)(_options.EmbeddingDimension * _options.FeedForwardRatio),
+        NormEpsilon = _options.LayerNormEpsilon,
+        Positions = _options.PositionEncoding == PatchPositionEncoding.Learned ? VisionPositions.ClassAndPatches : VisionPositions.None,
+        PositionResize = VisionPositionResize.BicubicOffset,
+        Dropout = _options.DropoutRate,
+        AttentionDropout = _options.AttentionDropoutRate,
+        DropPathRate = _options.DropPathRate,
+        DropPathIncreases = true,
+        Pooling = VisionPooling.None,
+    };
 
     /// <inheritdoc />
     public Tensor<T> EmbedPatches(Tensor<T> images)
@@ -113,38 +118,31 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
         Guard.NotNull(images);
         if (images.Rank != 4 || images.Shape[1] != Channels)
             throw new ArgumentException($"Expected images [batch, {Channels}, height, width]; got [{string.Join(", ", images.Shape.ToArray())}].", nameof(images));
-        return PatchProjection.Forward(ImagePatches.Split(images, PatchSize, channelsLast: false));
+        if (images.Shape[2] % PatchSize != 0 || images.Shape[3] % PatchSize != 0)
+            throw new ArgumentException($"An image of {images.Shape[2]} by {images.Shape[3]} pixels does not divide into patches of {PatchSize} pixels.", nameof(images));
+        return Tower.EmbedPatches(images);
     }
 
     /// <inheritdoc />
     public Tensor<T> AddPositions(Tensor<T> tokens, int rows, int columns)
     {
         Guard.NotNull(tokens);
-        int width = EmbeddingDimension;
-        if (_positions is null)
-            return Engine.TensorAdd(tokens, Engine.Reshape(
-                ImagePatches.SineCosinePositions<T>(rows, columns, width), new[] { 1, rows * columns, width }));
-
-        var table = Engine.TensorSlice(_positions, new[] { 0, 1, 0 }, new[] { 1, Rows * Columns, width });
-        if (rows != Rows || columns != Columns)
-            table = Engine.Reshape(Engine.TensorMatMul(
-                ImagePatches.BicubicTableResize<T>(Rows, Columns, rows, columns),
-                Engine.Reshape(table, new[] { Rows * Columns, width })), new[] { 1, rows * columns, width });
-        return Engine.TensorAdd(tokens, table);
+        return _options.PositionEncoding == PatchPositionEncoding.Learned
+            ? Tower.AddPositions(tokens, rows, columns)
+            : Engine.TensorAdd(tokens, Engine.TensorBroadcastTo(Engine.Reshape(
+                ImagePatches.SineCosinePositions<T>(rows, columns, EmbeddingDimension), new[] { 1, rows * columns, EmbeddingDimension }), tokens.Shape.ToArray()));
     }
 
     /// <inheritdoc />
     public Tensor<T> EncodeTokens(Tensor<T> tokens)
     {
         Guard.NotNull(tokens);
-        int batch = tokens.Shape[0], width = EmbeddingDimension;
-        var first = _positions is null
-            ? _classToken
-            : Engine.TensorAdd(_classToken, Engine.TensorSlice(_positions, new[] { 0, 0, 0 }, new[] { 1, 1, width }));
-        var sequence = Engine.TensorConcatenate(
-            new[] { Engine.TensorBroadcastTo(first, new[] { batch, 1, width }), tokens }, axis: 1);
-        for (int i = 1; i < Layers.Count; i++) sequence = Layers[i].Forward(sequence);
-        return sequence;
+        bool drops = IsTrainingMode && (_options.DropoutRate > 0 || _options.AttentionDropoutRate > 0 || _options.DropPathRate > 0);
+        // Neither the positions nor the attention look at the grid here, so any subset of the patches passes as one row.
+        return Tower.Encode(tokens, 1, tokens.Shape[1], new VisionTowerCall<T>
+        {
+            DropPath = drops ? RandomHelper.CreateSeededRandom(unchecked(_dropSeed * 31 + (int)_dropDraws++)) : null,
+        }).Tokens;
     }
 
     /// <inheritdoc />
@@ -189,23 +187,31 @@ public partial class SelfSupervisedVisionTransformer<T> : NeuralNetworkBase<T>, 
     };
 }
 
-/// <summary>Starting weights of vision transformers.</summary>
+/// <summary>Draws the untrained weights the way MAE, or DINO and iBOT, do.</summary>
 internal static class VisionTransformerInitialization
 {
-    /// <summary>Draws a linear layer's weights from Glorot's uniform or a normal (0.02) distribution; its bias is zero.</summary>
-    internal static void Linear<T>(IEngine engine, DenseLayer<T> layer, int inputs, int outputs, bool uniform, Random random)
-    {
-        double limit = Math.Sqrt(6.0 / (inputs + outputs));
-        TorchParameters.Linear(engine, layer, inputs, outputs,
-            uniform ? () => (2 * random.NextDouble() - 1) * limit : () => 0.02 * random.NextGaussian(), () => 0);
-    }
+    /// <summary>Glorot's uniform distribution for projections, or a normal one of deviation 0.02; tokens and positions are always normal.</summary>
+    internal static void Draw<T>(VisionTower<T> tower, bool uniform, Random random)
+        => tower.LoadTorchWeights(TorchTensorSource.From((name, shape) =>
+        {
+            var values = new double[shape.Aggregate(1, (product, length) => product * length)];
+            if (name.EndsWith(".bias", StringComparison.Ordinal)) return values;
+            bool norm = name.Contains("norm"), projection = name.EndsWith(".weight", StringComparison.Ordinal);
+            double limit = Math.Sqrt(6.0 / (shape[0] + (double)values.Length / shape[0]));
+            for (int i = 0; i < values.Length; i++)
+                values[i] = norm ? 1 : uniform && projection ? (2 * random.NextDouble() - 1) * limit : 0.02 * random.NextGaussian();
+            return values;
+        }), VisionTowerNames.Timm);
 
-    /// <summary>Fills a tensor from a normal distribution with standard deviation 0.02.</summary>
-    internal static void Normal<T>(Tensor<T> tensor, Random random)
+    /// <summary>The query, key and value projections of every block, which the official code clips as one tensor.</summary>
+    internal static IEnumerable<IReadOnlyList<Tensor<T>>> JointProjections<T>(VisionTower<T> tower)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var values = tensor.AsWritableSpan();
-        for (int i = 0; i < values.Length; i++) values[i] = numOps.FromDouble(0.02 * random.NextGaussian());
+        foreach (var block in tower.Blocks)
+        {
+            var parts = new[] { block.Query, block.Key, block.Value }.Cast<DenseLayer<T>>().ToList();
+            yield return parts.Select(part => part.GetWeights()).ToList();
+            yield return parts.Select(part => part.GetBiases()).ToList();
+        }
     }
 }
 
@@ -251,44 +257,6 @@ internal static class ImagePatches
                 }
 
         return table;
-    }
-
-    /// <summary>
-    /// The matrix <c>[toRows * toColumns, fromRows * fromColumns]</c> that resizes a table of positions as DINO does: PyTorch's
-    /// bicubic interpolation with 0.1 added to the wanted size.
-    /// </summary>
-    internal static Tensor<T> BicubicTableResize<T>(int fromRows, int fromColumns, int toRows, int toColumns)
-    {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var alongRows = Weights(fromRows, toRows);
-        var alongColumns = Weights(fromColumns, toColumns);
-        var matrix = new Tensor<T>(new[] { toRows * toColumns, fromRows * fromColumns });
-        var values = matrix.AsWritableSpan();
-        for (int i = 0; i < toRows; i++)
-            for (int j = 0; j < toColumns; j++)
-                for (int r = 0; r < fromRows; r++)
-                    for (int c = 0; c < fromColumns; c++)
-                        values[(i * toColumns + j) * fromRows * fromColumns + r * fromColumns + c] =
-                            numOps.FromDouble(alongRows[i, r] * alongColumns[j, c]);
-        return matrix;
-    }
-
-    private static double[,] Weights(int from, int to)
-    {
-        var weights = new double[to, from];
-        double scale = from / (to + 0.1);
-        for (int i = 0; i < to; i++)
-        {
-            double centre = (i + 0.5) * scale - 0.5;
-            int start = (int)Math.Floor(centre);
-            for (int k = -1; k <= 2; k++)
-            {
-                int source = Math.Min(from - 1, Math.Max(0, start + k));
-                weights[i, source] += Cubic(centre - (start + k), -0.75);
-            }
-        }
-
-        return weights;
     }
 
     /// <summary>Keys' cubic interpolation kernel.</summary>

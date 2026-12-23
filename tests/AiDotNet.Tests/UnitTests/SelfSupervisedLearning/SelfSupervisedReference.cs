@@ -241,55 +241,54 @@ internal static class SelfSupervisedReference
 
     private static Dictionary<string, Tensor<double>> Named(SelfSupervisedVisionTransformer<double> encoder)
     {
-        var named = new Dictionary<string, Tensor<double>>
-        {
-            ["class"] = encoder.ClassToken,
-            ["patch.weight"] = encoder.PatchProjection.GetWeights(),
-            ["patch.bias"] = encoder.PatchProjection.GetBiases(),
-            ["norm.weight"] = encoder.FinalNormalization.GetGammaTensor(),
-            ["norm.bias"] = encoder.FinalNormalization.GetBetaTensor(),
-        };
-        if (encoder.LearnedPositions is { } positions) named["positions"] = positions;
-        AddBlocks(named, encoder.Blocks);
+        var named = Named(encoder.Tower, "patch");
+        named["class"] = Weights(encoder.Tower.ClassToken);
+        if (encoder.Tower.Positions is { } positions) named["positions"] = positions.Weights;
         return named;
     }
 
     private static Dictionary<string, Tensor<double>> Named(MAEDecoder<double> decoder)
     {
-        var named = new Dictionary<string, Tensor<double>>
-        {
-            ["mask"] = decoder.MaskToken,
-            ["narrow.weight"] = decoder.Narrowing.GetWeights(),
-            ["narrow.bias"] = decoder.Narrowing.GetBiases(),
-            ["norm.weight"] = decoder.FinalNormalization.GetGammaTensor(),
-            ["norm.bias"] = decoder.FinalNormalization.GetBetaTensor(),
-            ["predict.weight"] = decoder.Prediction.GetWeights(),
-            ["predict.bias"] = decoder.Prediction.GetBiases(),
-        };
-        AddBlocks(named, decoder.Blocks);
+        var named = Named(decoder.Tower, "narrow");
+        named["mask"] = Weights(decoder.Tower.MaskToken);
+        Add(named, "predict", decoder.Prediction);
         return named;
     }
 
-    private static void AddBlocks(Dictionary<string, Tensor<double>> named, IEnumerable<PreNormTransformerBlockLayer<double>> blocks)
+    private static Dictionary<string, Tensor<double>> Named(VisionTower<double> tower, string first)
     {
-        string[] linear = { "qkv", "out", "fc1", "fc2" }, norms = { "norm1", "norm2" };
-        int index = 0;
-        foreach (var block in blocks)
+        var named = new Dictionary<string, Tensor<double>>();
+        Add(named, first, tower.PatchEmbedding);
+        for (int i = 0; i < tower.Blocks.Count; i++)
         {
-            for (int i = 0; i < linear.Length; i++)
+            var block = tower.Blocks[i];
+            foreach (var (name, layer) in new[]
             {
-                named[$"{index}.{linear[i]}.weight"] = block.Linear[i].GetWeights();
-                named[$"{index}.{linear[i]}.bias"] = block.Linear[i].GetBiases();
-            }
-
-            for (int i = 0; i < norms.Length; i++)
+                ("q", block.Query), ("k", block.Key), ("v", block.Value), ("out", block.Output), ("fc1", block.Up), ("fc2", block.Down),
+                ("norm1", block.Norm1), ("norm2", block.Norm2),
+            })
             {
-                named[$"{index}.{norms[i]}.weight"] = block.Norms[i].GetGammaTensor();
-                named[$"{index}.{norms[i]}.bias"] = block.Norms[i].GetBetaTensor();
+                Add(named, $"{i}.{name}", layer);
             }
-
-            index++;
         }
+
+        Add(named, "norm", tower.FinalNorm ?? throw new InvalidOperationException("The transformer has no final norm."));
+        return named;
+    }
+
+    private static Tensor<double> Weights(BiasFreeLinearLayer<double>? token)
+        => (token ?? throw new InvalidOperationException("The transformer lacks a token.")).Weights;
+
+    private static void Add(Dictionary<string, Tensor<double>> named, string name, LayerBase<double> layer)
+    {
+        var (weight, bias) = layer switch
+        {
+            DenseLayer<double> dense => (dense.GetWeights(), dense.GetBiases()),
+            LayerNormalizationLayer<double> norm => (norm.GetGammaTensor(), norm.GetBetaTensor()),
+            _ => throw new NotSupportedException(layer.GetType().Name),
+        };
+        named[$"{name}.weight"] = weight;
+        named[$"{name}.bias"] = bias;
     }
 
     private static double[] Values(JsonElement stored) => stored.GetProperty("values").EnumerateArray().Select(value => value.GetDouble()).ToArray();

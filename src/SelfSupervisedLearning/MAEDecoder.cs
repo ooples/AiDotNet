@@ -4,6 +4,7 @@ using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.SelfSupervisedLearning;
 
@@ -20,8 +21,8 @@ internal sealed partial class MAEDecoder<T> : NeuralNetworkBase<T>
     private readonly double _feedForwardRatio;
     private readonly int _patchValues;
 
-    [TrainableParameter]
-    private Tensor<T> _maskToken;
+    // Computes with the layers of this network's own list.
+    private VisionTower<T>? _tower;
 
     internal MAEDecoder(int encoderWidth, int width, int depth, int heads, double feedForwardRatio, int patchValues, int? seed = null)
         : base(new NeuralNetworkArchitecture<T>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Medium,
@@ -33,37 +34,48 @@ internal sealed partial class MAEDecoder<T> : NeuralNetworkBase<T>
         _heads = heads;
         _feedForwardRatio = feedForwardRatio;
         _patchValues = patchValues;
-        _maskToken = new Tensor<T>(new[] { 1, width });
         InitializeLayers();
     }
 
     public override bool SupportsTraining => true;
 
-    internal DenseLayer<T> Narrowing => (DenseLayer<T>)Layers[0];
-    internal IEnumerable<PreNormTransformerBlockLayer<T>> Blocks => Layers.OfType<PreNormTransformerBlockLayer<T>>();
-    internal LayerNormalizationLayer<T> FinalNormalization => (LayerNormalizationLayer<T>)Layers[^2];
+    /// <summary>The shared vision transformer, with the encoded tokens as its patches.</summary>
+    internal VisionTower<T> Tower => _tower ?? throw new InvalidOperationException("The decoder has no layers yet.");
+    private Tensor<T> MaskToken => (Tower.MaskToken ?? throw new InvalidOperationException("The decoder has no mask token."))
+        .Forward(Tensor<T>.CreateDefault(new[] { 1, 1 }, NumOps.One));
+
     internal DenseLayer<T> Prediction => (DenseLayer<T>)Layers[^1];
-    internal Tensor<T> MaskToken => _maskToken;
 
     protected override void InitializeLayers()
     {
         // The base constructor may call this before the settings are there.
         if (_width == 0) return;
         ClearLayers();
-        Layers.Add(Linear(_encoderWidth, _width));
-        for (int i = 0; i < _depth; i++)
-            Layers.Add(new PreNormTransformerBlockLayer<T>(_width, _heads, (int)(_width * _feedForwardRatio), 0, 0, 0, 1e-6, true));
-        Layers.Add(new LayerNormalizationLayer<T>(_width, 1e-6));
-        Layers.Add(Linear(_width, _patchValues));
-        VisionTransformerInitialization.Normal(_maskToken, Random);
+        var layers = new List<LayerBase<T>>();
+        _tower = new VisionTower<T>(Engine, layers, Configuration);
+        Layers.AddRange(layers);
+        VisionTransformerInitialization.Draw(_tower, uniform: true, Random);
+        var prediction = new DenseLayer<T>(_patchValues, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
+        double limit = Math.Sqrt(6.0 / (_width + _patchValues));
+        TorchParameters.Linear(Engine, prediction, _width, _patchValues, () => (2 * Random.NextDouble() - 1) * limit, () => 0);
+        Layers.Add(prediction);
     }
 
-    private DenseLayer<T> Linear(int inputs, int outputs)
+    private VisionTowerConfiguration Configuration => new()
     {
-        var layer = new DenseLayer<T>(outputs, new IdentityActivation<T>() as IActivationFunction<T>, biasMode: BiasMode.Always);
-        VisionTransformerInitialization.Linear(Engine, layer, inputs, outputs, uniform: true, Random);
-        return layer;
-    }
+        ImageHeight = 1,
+        ImageWidth = 1,
+        PatchSize = 1,
+        Channels = _encoderWidth,
+        Hidden = _width,
+        Layers = _depth,
+        Heads = _heads,
+        Intermediate = (int)(_width * _feedForwardRatio),
+        ClassToken = false,
+        MaskToken = true,
+        Positions = VisionPositions.None,
+        Pooling = VisionPooling.None,
+    };
 
     /// <summary>Predicts all patches, <c>[B, rows * columns, values]</c>.</summary>
     /// <param name="encoded">The encoder's output, <c>[B, 1 + visible, E]</c>, the class token first.</param>
@@ -73,10 +85,10 @@ internal sealed partial class MAEDecoder<T> : NeuralNetworkBase<T>
     internal Tensor<T> Reconstruct(Tensor<T> encoded, int[][] visible, int rows, int columns)
     {
         int batch = encoded.Shape[0], tokens = encoded.Shape[1], patches = rows * columns;
-        var narrowed = Engine.Reshape(Narrowing.Forward(encoded), new[] { batch * tokens, _width });
+        var narrowed = Tower.PatchEmbedding.Forward(Engine.Reshape(encoded, new[] { batch * tokens, _encoderWidth }));
 
         // Every place of the full sequence reads its row of the encoded tokens, or the mask token behind them.
-        var source = Engine.TensorConcatenate(new[] { narrowed, _maskToken }, axis: 0);
+        var source = Engine.TensorConcatenate(new[] { narrowed, MaskToken }, axis: 0);
         var places = new int[batch * (patches + 1)];
         for (int b = 0; b < batch; b++)
         {
@@ -95,7 +107,8 @@ internal sealed partial class MAEDecoder<T> : NeuralNetworkBase<T>
             new Tensor<T>(new[] { 1, _width }), ImagePatches.SineCosinePositions<T>(rows, columns, _width),
         }, axis: 0);
         sequence = Engine.TensorAdd(sequence, Engine.Reshape(positions, new[] { 1, patches + 1, _width }));
-        for (int i = 1; i < Layers.Count; i++) sequence = Layers[i].Forward(sequence);
+        sequence = Tower.Encode(sequence, 1, patches + 1).Tokens;
+        sequence = Engine.Reshape(Prediction.Forward(Engine.Reshape(sequence, new[] { batch * (patches + 1), _width })), new[] { batch, patches + 1, _patchValues });
         return Engine.TensorSlice(sequence, new[] { 0, 1, 0 }, new[] { batch, patches, _patchValues });
     }
 

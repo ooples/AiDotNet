@@ -30,16 +30,28 @@ internal sealed class SelfSupervisedLearningUpdater<T>
     private const double TrustCoefficient = 0.001;
     private readonly Dictionary<Tensor<T>, State> _states = new(TensorReferenceComparer<Tensor<T>>.Instance);
 
-    internal void Step(IReadOnlyList<(Tensor<T> Parameter, Tensor<T> Gradient, double Rate)> updates, Settings settings)
+    internal void Step(IReadOnlyList<(Tensor<T> Parameter, Tensor<T> Gradient, double Rate)> updates, Settings settings,
+        IEnumerable<IReadOnlyList<Tensor<T>>>? clippedTogether = null)
     {
         using var noGrad = new NoGradScope<T>();
         double shared = settings.ClipNorm > 0 && !settings.ClipPerParameter
             ? ClipFactor(Math.Sqrt(updates.Sum(update => SquaredNorm(update.Gradient))), settings.ClipNorm)
             : 1;
+        var joint = new Dictionary<Tensor<T>, double>(TensorReferenceComparer<Tensor<T>>.Instance);
+        if (settings.ClipNorm > 0 && settings.ClipPerParameter && clippedTogether is not null)
+        {
+            var gradientOf = updates.ToDictionary(update => update.Parameter, update => update.Gradient, TensorReferenceComparer<Tensor<T>>.Instance);
+            foreach (var group in clippedTogether)
+            {
+                double factor = ClipFactor(Math.Sqrt(group.Where(gradientOf.ContainsKey).Sum(tensor => SquaredNorm(gradientOf[tensor]))), settings.ClipNorm);
+                foreach (var tensor in group) joint[tensor] = factor;
+            }
+        }
+
         foreach (var (parameter, given, rate) in updates)
         {
             double clip = settings.ClipNorm > 0 && settings.ClipPerParameter
-                ? ClipFactor(Math.Sqrt(SquaredNorm(given)), settings.ClipNorm)
+                ? joint.TryGetValue(parameter, out double together) ? together : ClipFactor(Math.Sqrt(SquaredNorm(given)), settings.ClipNorm)
                 : shared;
             var gradient = clip < 1 ? Scale(given, clip) : given;
             if (!_states.TryGetValue(parameter, out var state)) _states[parameter] = state = new State();

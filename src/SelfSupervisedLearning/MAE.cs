@@ -111,6 +111,10 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
         return ComputeObjective(view1, visible);
     }
 
+    /// <inheritdoc />
+    private protected override IEnumerable<IReadOnlyList<Tensor<T>>> ClippedTogether()
+        => base.ClippedTogether().Concat(VisionTransformerInitialization.JointProjections(_decoder.Tower));
+
     /// <summary>The loss when the encoder sees the given patches of every image.</summary>
     internal Tensor<T> ComputeObjective(Tensor<T> images, int[][] visible)
     {
