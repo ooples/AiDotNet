@@ -34,6 +34,7 @@ public class FRCRNOptions : ModelOptions, IConfigurationCopyCompletion
 
     /// <summary>Gets or sets the expected audio sample rate in Hz.</summary>
     [AiDotNet.Attributes.PaperDefault(16000, Source = "The released FRCRN_SE_16K configuration (modelscope/ClearerVoice-Studio).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a stream reads it: a chunk is enhanced with the second before it. FRCRNPaperTests.SampleRate_SetsHowMuchAStreamRemembers checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size.</summary>

@@ -26,6 +26,7 @@ public class DemucsNoiseOptions : ModelOptions
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
     [AiDotNet.Attributes.PaperDefault(16000, Source = "The released dns48 configuration (facebookresearch/denoiser).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a stream reads it: a chunk is enhanced with the second before it. DemucsNoisePaperTests.SampleRate_SetsHowMuchAStreamRemembers checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>

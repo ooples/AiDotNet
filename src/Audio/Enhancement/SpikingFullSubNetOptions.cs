@@ -37,6 +37,7 @@ public class SpikingFullSubNetOptions : ModelOptions, IConfigurationCopyCompleti
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
     [AiDotNet.Attributes.PaperDefault(16000, Source = "The network the authors released (haoxiangsnr/spiking-fullsubnet).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a stream reads it: a chunk is enhanced with the second before it. SpikingFullSubNetPaperTests.SampleRate_SetsHowMuchAStreamRemembers checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the FFT size.</summary>

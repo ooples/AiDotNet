@@ -196,4 +196,22 @@ public class DemucsNoisePaperTests
         Assert.Equal(new[] { 2, 300 }, model.Enhance(new Tensor<double>(new[] { 2, 300 })).Shape.ToArray());
         Assert.Throws<ArgumentException>(() => model.Enhance(new Tensor<double>(new[] { 3, 300 })));
     }
+
+    [Fact]
+    public void SampleRate_SetsHowMuchAStreamRemembers()
+    {
+        double[] Second(int rate)
+        {
+            using var model = Create(("Seed", 5), ("SampleRate", rate));
+            var recording = BandSplitRNNReference.Recording(2400).ToArray();
+            Tensor<double> Part(int start) => new(recording.Skip(start).Take(1200).ToArray(), new[] { 1200 });
+            model.ProcessChunk(Part(0));
+            return model.ProcessChunk(Part(1200)).ToArray();
+        }
+
+        var (brief, whole) = (Second(40), Second(16000));
+        Assert.Equal(1200, whole.Length);
+        Assert.Equal(1200, brief.Length);
+        Assert.NotEqual(whole, brief);
+    }
 }

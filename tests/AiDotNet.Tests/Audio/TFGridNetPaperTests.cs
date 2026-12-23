@@ -241,4 +241,42 @@ public class TFGridNetPaperTests
         copy.FftSize = 128;
         Assert.Equal(65, copy.NumFreqBins);
     }
+
+    [Fact]
+    public void SampleRate_SetsHowMuchAStreamRemembers()
+    {
+        double[] Second(int rate)
+        {
+            using var model = Create(("Seed", 5), ("SampleRate", rate));
+            var recording = BandSplitRNNReference.Recording(2400).ToArray();
+            Tensor<double> Part(int start) => new(recording.Skip(start).Take(1200).ToArray(), new[] { 1200 });
+            model.ProcessChunk(Part(0));
+            return model.ProcessChunk(Part(1200)).ToArray();
+        }
+
+        var (brief, whole) = (Second(40), Second(16000));
+        Assert.Equal(1200, whole.Length);
+        Assert.Equal(1200, brief.Length);
+        Assert.NotEqual(whole, brief);
+    }
+
+    [Fact]
+    public void EnhancementStrength_MixesTheRecordingIn()
+    {
+        var recording = BandSplitRNNReference.Recording(405);
+        double[] Enhanced(double strength)
+        {
+            using var model = Create(("Seed", 5), ("EnhancementStrength", strength));
+            return model.Enhance(recording).ToArray();
+        }
+
+        var (none, half, full) = (Enhanced(0), Enhanced(0.5), Enhanced(1));
+        for (int n = 0; n < 405; n++)
+        {
+            Assert.Equal(recording[n], none[n], 12);
+            Assert.Equal((recording[n] + full[n]) / 2, half[n], 12);
+        }
+
+        Assert.NotEqual(none, full);
+    }
 }

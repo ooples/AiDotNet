@@ -46,6 +46,7 @@ public class FullSubNetPlusOptions : ModelOptions, IConfigurationCopyCompletion
     /// Gets or sets the audio sample rate in Hz.
     /// </summary>
     [AiDotNet.Attributes.PaperDefault(16000, Source = "The authors' train.toml (RookieJunChen/FullSubNet-plus).")]
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a stream reads it: a chunk is enhanced with the second before it. FullSubNetPlusPaperTests.SampleRate_SetsHowMuchAStreamRemembers checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>

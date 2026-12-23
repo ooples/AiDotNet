@@ -46,6 +46,7 @@ public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the audio sample rate in Hz.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a stream reads it: a chunk is enhanced with the second before it. TFGridNetPaperTests.SampleRate_SetsHowMuchAStreamRemembers checks it.")]
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>
@@ -129,6 +130,7 @@ public class TFGridNetOptions : ModelOptions, IConfigurationCopyCompletion
     /// <summary>
     /// Gets or sets the enhancement strength (0.0 = no enhancement, 1.0 = maximum).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only enhancing a recording reads it; Predict takes spectrograms. TFGridNetPaperTests.EnhancementStrength_MixesTheRecordingIn checks it.")]
     public double EnhancementStrength { get; set; } = 1.0;
 
     /// <summary>
