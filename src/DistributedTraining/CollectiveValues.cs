@@ -101,6 +101,7 @@ internal static class CollectiveValues<T>
         return result;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Packs one number into at most ten elements")]
     private static void Write(Span<T> destination, ulong bits)
     {
         for (int i = 0; i < destination.Length; i++)
@@ -109,6 +110,7 @@ internal static class CollectiveValues<T>
         }
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Unpacks one number from at most ten elements")]
     private static ulong Read(ReadOnlySpan<T> source)
     {
         ulong bits = 0;

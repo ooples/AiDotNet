@@ -37,6 +37,12 @@ internal sealed class FailureSharingBackend<T> : CommunicationBackendBase<T>
     /// <inheritdoc/>
     public override int WorldSize => _inner.WorldSize;
 
+    /// <summary>
+    /// The wrapped backend when the processes share memory, for exchanges that work directly in it. They skip the failure
+    /// exchange, so one that goes through this backend has to come first in the same step.
+    /// </summary>
+    public SharedMemoryCommunicationBackend<T>? SharedMemory => _inner as SharedMemoryCommunicationBackend<T>;
+
     /// <summary>Stops this process if another one failed.</summary>
     public void Check()
     {
@@ -142,6 +148,7 @@ internal sealed class FailureSharingBackend<T> : CommunicationBackendBase<T>
     }
 
     // Seven bits for the length and one byte per element: every element type holds these exactly.
+    [AiDotNet.Attributes.ScalarKernel("Sends one short error text, once per failure")]
     private string ShareText(int root, Exception? own)
     {
         byte[] text = Rank == root && own is not null
