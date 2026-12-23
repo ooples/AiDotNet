@@ -91,6 +91,17 @@ public static class DataSplitter
             "Supported: (Matrix<T>, Vector<T>) or (Tensor<T>, Tensor<T>).");
     }
 
+    /// <summary>The smallest number of rows of which a split with these ratios gives every part at least one.</summary>
+    internal static int SmallestCountForEveryPart(double trainRatio, double validationRatio)
+    {
+        for (int count = 1; ; count++)
+        {
+            var (training, validation, test) = ComputeSplitSizes(count, trainRatio, validationRatio);
+            if (training > 0 && (validation > 0 || validationRatio <= 0.0) && (test > 0 || 1.0 - trainRatio - validationRatio <= 0.0))
+                return count;
+        }
+    }
+
     /// <summary>
     /// Computes train/validation/test partition sizes that always sum to
     /// <paramref name="totalSamples"/> and never leave a requested partition empty
