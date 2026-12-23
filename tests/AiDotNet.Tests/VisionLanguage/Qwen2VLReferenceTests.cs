@@ -1,0 +1,213 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Agentic.Models;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.ModelLoading.Pretrained;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Generation;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.VisionLanguage.InstructionTuned;
+using Newtonsoft.Json.Linq;
+using Xunit;
+using ChatMessage = AiDotNet.Agentic.Models.ChatMessage;
+
+namespace AiDotNet.Tests.VisionLanguage;
+
+/// <summary>
+/// Qwen2-VL against Hugging Face's network and image processor (tools/reference-data/qwen2_vl_reference.py): patches,
+/// visual tokens, scores, a training step, and the answer to a conversation with two images.
+/// </summary>
+public sealed class Qwen2VLReferenceTests : IDisposable
+{
+    private static readonly string[] Pieces = 
+    {
+        "<unk>", "<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>", "<|video_pad|>", "\n",
+    };
+    private readonly VisualChatReference _reference = new("qwen2_vl_reference.json");
+
+    public void Dispose() => _reference.Dispose();
+
+    private static VisualChatReference.CharacterPieces Characters() => new(Pieces, "<|im_end|>");
+
+    private static Qwen2VLOptions Small(PretrainedSource? source = null, ITokenizer? tokenizer = null) => new()
+    {
+        VisionDim = 16, VisionNumHeads = 2, VisionFfnDim = 32, NumVisionLayers = 2, PatchSize = 4, MinPixels = 256, MaxPixels = 1600,
+        DecoderDim = 24, DecoderNumHeads = 2, DecoderNumKeyValueHeads = 1, DecoderFfnDim = 20, NumDecoderLayers = 2,
+        RoPETheta = 500, RotarySections = new[] { 2, 2, 2 }, VocabSize = 104, MaxSequenceLength = 1024, MaxGenerationLength = 8,
+        Pretrained = source, Tokenizer = tokenizer,
+    };
+
+    private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> Sgd() => new(null,
+        new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.1, MaxIterations = 1, BatchSize = 2 });
+
+    private static Qwen2VL<double> Create(Qwen2VLOptions options) => new(
+        new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.TextGeneration,
+            inputHeight: 30, inputWidth: 41, inputDepth: 3, outputSize: 104), options, Sgd());
+
+    private Tensor<double> Batch() => new(_reference.Image(0).ToArray().Concat(_reference.Image(1).ToArray()).ToArray(), new[] { 2, 3, 30, 41 });
+
+    private Tensor<double> Answers() => new(
+        VisualChatReference.Get<JArray>(_reference.Fixture, "answers").SelectMany(row => row).Select(v => (double)v).ToArray(), new[] { 2, 4 });
+
+    [Fact(Timeout = 600000)]
+    public async Task PatchesAndVisualTokens_MatchHuggingFace()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint()));
+        var options = Small();
+        for (int i = 0; i < VisualChatReference.Get<JArray>(_reference.Fixture, "images").Count; i++)
+        {
+            var image = _reference.Image(i);
+            var (patches, rows, columns) = model.Network.Patches(image);
+            Assert.Equal(new[] { 1.0, rows, columns }, VisualChatReference.Values(_reference.Case(i), "grid"));
+            // The fixture has one of a patch's two equal frames: [patches, 3, 16].
+            var bytes = VisualChatReference.Values(_reference.Case(i), "patches");
+            var expected = Enumerable.Range(0, rows * columns * 96).Select(at =>
+            {
+                int channel = at / 32 % 3;
+                return (bytes[at / 96 * 48 + channel * 16 + at % 16] / 255 - options.ImageMean[channel]) / options.ImageStd[channel];
+            }).ToArray();
+            VisualChatReference.Same(expected, patches, $"patches of image {i}");
+            VisualChatReference.Same(VisualChatReference.Values(_reference.Case(i), "features"), model.EncodeImage(image), $"visual tokens of image {i}");
+        }
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Scores_MatchHuggingFace()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "logits"), model.Predict(Batch()), "scores");
+        // Without a tokenizer the answer follows the image alone.
+        using var bare = Create(Small(_reference.Checkpoint()));
+        VisualChatReference.Same(VisualChatReference.Values(_reference.Fixture, "bare_logits"), bare.Predict(_reference.Image(0)), "scores without a prompt");
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task TrainingStep_MatchesHuggingFace()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        model.Train(Batch(), Answers());
+        Assert.Equal((double)VisualChatReference.Get<JValue>(_reference.Fixture, "loss"), model.GetLastLoss(), 10);
+        using var expected = Create(Small(_reference.Checkpoint("updated")));
+        VisualChatReference.Same(expected.GetParameters().ToArray(), new Tensor<double>(model.GetParameters().ToArray(), new[] { (int)model.ParameterCount }), "weights", 1e-9);
+        model.Train(Batch(), Answers());
+        Assert.Equal((double)VisualChatReference.Get<JValue>(_reference.Fixture, "loss_after"), model.GetLastLoss(), 9);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Conversation_IsLaidOutAndAnsweredAsHuggingFaceDoes()
+    {
+        await Task.Yield();
+        var tokenizer = Characters();
+        using var model = Create(Small(_reference.Checkpoint(), tokenizer));
+        var messages = new[]
+        {
+            ChatMessage.System("Be brief."),
+            new ChatMessage(ChatRole.User, new AiContent[] { _reference.Bitmap(1), new TextContent("What is\nthis? ") }),
+            ChatMessage.Assistant("A cat."),
+            new ChatMessage(ChatRole.User, new AiContent[] { new TextContent("Both: "), _reference.Bitmap(2), _reference.Bitmap(4), new TextContent("same?") }),
+        };
+        var response = await model.GetResponseAsync(messages);
+        Assert.Equal((string?)_reference.Fixture["answer"], response.Message.Text);
+        Assert.Contains((string?)_reference.Fixture["prompt"], tokenizer.Texts);
+
+        // Text that spells the placeholder would shift the images.
+        Assert.Throws<ArgumentException>(() => model.Answer(new[] { _reference.Image(0) }, "What does <|image_pad|> mean?"));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task SavedAndClonedModels_PredictTheSame()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint()));
+        var expected = model.Predict(_reference.Image(2)).ToArray();
+        using var loaded = Create(Small());
+        Assert.NotEqual(expected, loaded.Predict(_reference.Image(2)).ToArray());
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(expected, loaded.Predict(_reference.Image(2)).ToArray());
+        Assert.Equal(expected, model.Clone().Predict(_reference.Image(2)).ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Builder_TakesTheSameStepAndAnswers()
+    {
+        await Task.Yield();
+        using var direct = Create(Small(_reference.Checkpoint(), Characters()));
+        direct.Train(Batch(), Answers());
+        using var model = Create(Small(_reference.Checkpoint(), Characters()));
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(Sgd())
+            .ConfigureDataLoader(DataLoaders.Streaming<double, Tensor<double>, Tensor<double>>(2, (index, _) => Task.FromResult(
+                (_reference.Image(index), new Tensor<double>(Answers().ToArray().Skip(index * 4).Take(4).ToArray(), new[] { 4 }))), batchSize: 2))
+            .BuildAsync();
+        VisualChatReference.Same(direct.GetParameters().ToArray(), new Tensor<double>(model.GetParameters().ToArray(), new[] { (int)model.ParameterCount }), "weights", 1e-12);
+        string expected = direct.Answer(new[] { _reference.Image(0) }, "What is this?");
+        Assert.Equal(expected, result.AnswerQuestion(_reference.Image(0), "What is this?"));
+        Assert.Equal(expected, (await result.AsChatClient().GetResponseAsync(new[]
+        {
+            new ChatMessage(ChatRole.User, new AiContent[] { _reference.Bitmap(0), new TextContent("What is this?") }),
+        })).Message.Text);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task OtherFileLayoutsLoad_AndWrongOnesAreRefused()
+    {
+        await Task.Yield();
+        using var model = Create(Small(_reference.Checkpoint()));
+        // The names of the current Hugging Face classes.
+        using var current = Create(Small(_reference.Checkpoint(rename: name =>
+            name == "lm_head.weight" ? name
+            : name.StartsWith("model.", StringComparison.Ordinal) ? "model.language_model." + name.Substring(6)
+            : "model." + name)));
+        Assert.Equal(model.GetParameters().ToArray(), current.GetParameters().ToArray());
+
+        Assert.Contains("rope_theta", Assert.Throws<ArgumentException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["rope_theta"] = 1e4)))).Message);
+        Assert.Contains("rotary sections", Assert.Throws<ArgumentException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["rope_scaling"] = JObject.Parse("{\"mrope_section\": [1, 2, 3]}"))))).Message);
+        Assert.Contains("tie_word_embeddings", Assert.Throws<ArgumentException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["tie_word_embeddings"] = true)))).Message);
+        Assert.Contains("qwen2_5_vl", Assert.Throws<NotSupportedException>(
+            () => Create(Small(_reference.Checkpoint(config: c => c["model_type"] = "qwen2_5_vl")))).Message);
+        Assert.Throws<InvalidDataException>(() => Create(Small(_reference.Checkpoint(rename: name => name == "visual.merger.ln_q.bias" ? null : name))));
+    }
+
+    [Fact]
+    public void Options_AreUsedOrRefused()
+    {
+        var few = Small(_reference.Checkpoint());
+        few.MaxVisualTokens = 8;
+        using var model = Create(few);
+        Assert.Equal((16, 32), model.Network.Resolution(20, 40));
+        Assert.Throws<ArgumentException>(() => model.Network.Resolution(1, 201));
+        Assert.Throws<InvalidOperationException>(() => model.Answer(new[] { _reference.Image(0) }, "What is this?"));
+
+        // The 2B model's layout: the token table scores the tokens, and there is no output layer to load.
+        var tied = Small(_reference.Checkpoint(rename: name => name == "lm_head.weight" ? null : name, config: c => c["tie_word_embeddings"] = true));
+        tied.TieWordEmbeddings = true;
+        using var small = Create(tied);
+        Assert.Equal(new[] { 1, 104 }, small.Predict(_reference.Image(0)).Shape.ToArray());
+
+        void Refused(Action<Qwen2VLOptions> change)
+        {
+            var options = Small();
+            change(options);
+            Assert.ThrowsAny<ArgumentException>(() => Create(options));
+        }
+        Refused(o => o.NumHeads = 4);
+        Refused(o => o.ImageSize = 448);
+        Refused(o => o.MaxPixels = 100);
+        Refused(o => o.VisionNumHeads = 3);
+        Refused(o => o.RotarySections = new[] { 2, 2, 3 });
+        Refused(o => o.DropoutRate = 1);
+    }
+}

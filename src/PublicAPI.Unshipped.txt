@@ -30442,3 +30442,155 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.get -> bool
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.UseT5.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.get -> int
 AiDotNet.Diffusion.TextToImage.StableDiffusion3Options<T>.T5SequenceLength.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.TextGenerationOptions() -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.MaxNewTokens.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.MaxNewTokens.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.MinNewTokens.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.MinNewTokens.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Sample.get -> bool?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Sample.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Temperature.get -> double?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Temperature.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.TopK.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.TopK.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.TopP.get -> double?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.TopP.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.BeamCount.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.BeamCount.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.LengthPenalty.get -> double?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.LengthPenalty.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopBeamsEarly.get -> bool?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopBeamsEarly.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.RepetitionPenalty.get -> double?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.RepetitionPenalty.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.NoRepeatNGramSize.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.NoRepeatNGramSize.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Seed.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.Seed.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopSequences.get -> System.Collections.Generic.IReadOnlyList<string!>?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopSequences.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopTokenIds.get -> System.Collections.Generic.IReadOnlyList<int>?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.StopTokenIds.set -> void
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.AlternativeTokenCount.get -> int?
+AiDotNet.NeuralNetworks.Generation.TextGenerationOptions.AlternativeTokenCount.set -> void
+AiDotNet.NeuralNetworks.Generation.GeneratedText
+AiDotNet.NeuralNetworks.Generation.GeneratedText.Text.get -> string!
+AiDotNet.NeuralNetworks.Generation.GeneratedText.TokenCount.get -> int
+AiDotNet.NeuralNetworks.Generation.GeneratedText.LogProbability.get -> double
+AiDotNet.NeuralNetworks.Generation.GeneratedText.AverageLogProbability.get -> double
+AiDotNet.NeuralNetworks.Generation.GeneratedText.StopReason.get -> AiDotNet.Serving.ContinuousBatching.StopReason
+AiDotNet.NeuralNetworks.Generation.GeneratedText.Tokens.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedToken!>!
+AiDotNet.NeuralNetworks.Generation.GeneratedToken
+AiDotNet.NeuralNetworks.Generation.GeneratedToken.Id.get -> int
+AiDotNet.NeuralNetworks.Generation.GeneratedToken.LogProbability.get -> double
+AiDotNet.NeuralNetworks.Generation.GeneratedToken.TextStart.get -> int
+AiDotNet.NeuralNetworks.Generation.GeneratedToken.TextLength.get -> int
+AiDotNet.NeuralNetworks.Generation.GeneratedToken.Alternatives.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.AlternativeToken!>!
+AiDotNet.NeuralNetworks.Generation.AlternativeToken
+AiDotNet.NeuralNetworks.Generation.AlternativeToken.Id.get -> int
+AiDotNet.NeuralNetworks.Generation.AlternativeToken.Text.get -> string!
+AiDotNet.NeuralNetworks.Generation.AlternativeToken.LogProbability.get -> double
+AiDotNet.NeuralNetworks.Generation.IVisualQuestionAnswerer<T>
+AiDotNet.NeuralNetworks.Generation.IVisualQuestionAnswerer<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.NeuralNetworks.Generation.IVisualQuestionAnswerer<T>.AnswerAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AnswerQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AnswerQuestion(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! frames, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AnswerQuestionAlternatives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AnswerQuestionAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! frames, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateText(string! prompt, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions! options) -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateTextAlternatives(string! prompt, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions! options) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AsChatClient() -> AiDotNet.Agentic.Models.IChatClient<T>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.AnswerAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
+virtual AiDotNet.VisionLanguage.VisualChatModelBase<T>.ModelId.get -> string!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.Dispose(bool disposing) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.ImageGridPinpoints.get -> int[]![]!
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.ImageGridPinpoints.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.PatchSize.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.PatchSize.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.RoPETheta.get -> double
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.RoPETheta.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionFfnDim.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionFfnDim.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MaxPixels.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MaxPixels.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MinPixels.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MinPixels.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.PatchSize.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.PatchSize.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.Pretrained.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.RoPETheta.get -> double
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.RoPETheta.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.RotarySections.get -> int[]!
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.RotarySections.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.SpatialMergeSize.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.SpatialMergeSize.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.TemporalPatchSize.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.TemporalPatchSize.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.TieWordEmbeddings.get -> bool
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.TieWordEmbeddings.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.Tokenizer.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionFfnDim.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionFfnDim.set -> void
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionNumHeads.get -> int
+AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.VisionNumHeads.set -> void
+override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.SupportsParameterMutation.get -> bool
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.Chat(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IEnumerable<(string! Role, string! Content)>! conversationHistory, string! userMessage) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.DecoderEmbeddingDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.GenerateFromImage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string? prompt = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.EnableAnyRes.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.EnableAnyRes.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.MaxImageTiles.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.MaxImageTiles.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.EnableMRoPE.get -> bool
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.EnableMRoPE.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerHeads.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerHeads.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerLayers.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.NumResamplerLayers.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.ResamplerDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.ResamplerDim.set -> void

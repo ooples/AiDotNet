@@ -18,7 +18,6 @@ public class NativePerceiverTokenInputTests
     [InlineData("MPLUGOwl2")]
     [InlineData("MPLUGOwl3")]
     [InlineData("QwenVL")]
-    [InlineData("Qwen2VL")]
     [InlineData("Qwen25VL")]
     [InlineData("Qwen3VL")]
     public void NativeTokens_PredictAndTrainingDoNotApplyImageNormalization(string name)
@@ -35,7 +34,6 @@ public class NativePerceiverTokenInputTests
             "MPLUGOwl2" => new MPLUGOwl2<double>(architecture, Bounded(new MPLUGOwl2Options())),
             "MPLUGOwl3" => new MPLUGOwl3<double>(architecture, Bounded(new MPLUGOwl3Options())),
             "QwenVL" => new QwenVL<double>(architecture, Bounded(new QwenVLOptions())),
-            "Qwen2VL" => new Qwen2VL<double>(architecture, Bounded(new Qwen2VLOptions())),
             "Qwen25VL" => new Qwen25VL<double>(architecture, Bounded(new Qwen25VLOptions())),
             "Qwen3VL" => new Qwen3VL<double>(architecture, Bounded(new Qwen3VLOptions())),
             _ => throw new ArgumentOutOfRangeException(nameof(name))
