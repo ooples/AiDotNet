@@ -195,6 +195,8 @@ public partial class OneVsOneClassifier<T> : MetaClassifierBase<T>
             return new Vector<T>(0);
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         var engine = Engine;
         var samples = LeadingColumns(input, NumFeatures);
         var half = NumOps.FromDouble(0.5);

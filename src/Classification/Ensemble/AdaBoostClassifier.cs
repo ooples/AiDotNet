@@ -267,6 +267,8 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             return new Vector<T>(0);
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         // Class with the maximum weighted vote
         return ClassIndicesToLabels(ArgMaxRows(ComputeDecision(input).ToMatrix()));
     }

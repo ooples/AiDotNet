@@ -50,8 +50,9 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
     /// <para>
     /// This implementation uses the argmax of the probability distribution to determine
     /// the predicted class, and returns that class's original label, as scikit-learn's predict returns
-    /// classes_[argmax]. Probability column k belongs to ClassLabels[k]. For binary classification with a custom decision threshold,
-    /// you may want to use PredictProbabilities() directly and apply your own threshold.
+    /// classes_[argmax]. Probability column k belongs to ClassLabels[k]. With two classes and a
+    /// <see cref="ClassifierOptions{T}.DecisionThreshold"/> other than 0.5, the second class is predicted when its probability
+    /// is at least that threshold.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b>
@@ -79,7 +80,7 @@ public abstract class ProbabilisticClassifierBase<T> : ClassifierBase<T>, IProba
         var classScores = probabilities.Columns == NumClasses
             ? probabilities
             : probabilities.GetSubMatrix(0, 0, probabilities.Rows, NumClasses);
-        return ClassIndicesToLabels(ArgMaxRows(classScores));
+        return LabelsFromProbabilities(classScores);
     }
 
     /// <summary>

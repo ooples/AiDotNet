@@ -124,6 +124,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
         }
 
         NumFeatures = x.Columns;
+        RequireUsableDecisionThreshold(2);
         NumClasses = yMultiLabel.Columns;
         TaskType = ClassificationTaskType.MultiLabel;
 
@@ -173,7 +174,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("ClassLabels has not been initialized.");
         }
 
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <summary>
@@ -188,7 +189,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        var half = NumOps.FromDouble(0.5);
+        var threshold = NumOps.FromDouble(Options.DecisionThreshold);
         var predictions = new Vector<T>[NumClasses];
 
         // Predict for each output independently
@@ -199,7 +200,7 @@ public partial class MultiOutputClassifier<T> : MetaClassifierBase<T>
             {
                 // Use probability of positive class (column 1 for binary classifiers)
                 var probs = probClassifier.PredictProbabilities(input);
-                predictions[c] = AtLeast(PositiveClassProbability.Extract(_classifiers[c], probs), half);
+                predictions[c] = AtLeast(PositiveClassProbability.Extract(_classifiers[c], probs), threshold);
             }
             else
             {

@@ -213,6 +213,9 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         TrainOnSequences(new Tensor<T>(new[] { x.Rows, x.Columns }, x), y);
     }
 
+    // The ridge head gives decision values, not probabilities.
+    private protected override bool HasThresholdProbabilities => false;
+
     private void FitHead(Matrix<T> x, Vector<T> y)
     {
         NumFeatures = x.Columns;

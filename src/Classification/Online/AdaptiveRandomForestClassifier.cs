@@ -156,9 +156,9 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public AdaptiveRandomForestClassifier(AdaptiveRandomForestOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new AdaptiveRandomForestOptions<T>())
     {
-        _options = options ?? new AdaptiveRandomForestOptions<T>();
+        _options = options;
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -405,6 +405,12 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
             return _knownClasses[0];
         }
 
+        if (UsesDecisionThreshold)
+        {
+            double second = voteWeights.TryGetValue(1, out double votes) ? votes / voteWeights.Values.Sum() : 0.0;
+            return _knownClasses[second >= Options.DecisionThreshold ? 1 : 0];
+        }
+
         // Find majority vote
         int winningClass = 0;
         double maxWeight = double.MinValue;
@@ -535,6 +541,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
             return existing;
         }
 
+        RequireUsableDecisionThreshold(_knownClasses.Count + 1);
         _knownClasses.Add(label);
         NumClasses = _knownClasses.Count;
         ClassLabels = Vector<T>.Wrap(_knownClasses.ToArray());

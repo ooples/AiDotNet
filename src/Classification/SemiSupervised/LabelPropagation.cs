@@ -464,7 +464,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
 
         // Weighted label distribution from normalized similarities, then the best class per row
         var distributions = PropagatedDistributions(_kernel, input, _allFeatures, _labelDistributions);
-        return ClassIndicesToLabels(ArgMaxRows(distributions));
+        return LabelsFromProbabilities(distributions);
     }
 
     /// <summary>

@@ -221,9 +221,9 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public HoeffdingTreeClassifier(HoeffdingTreeOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new HoeffdingTreeOptions<T>())
     {
-        _options = options ?? new HoeffdingTreeOptions<T>();
+        _options = options;
 
         if (_options.GracePeriod <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "GracePeriod must be > 0.");
@@ -552,6 +552,13 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             return _knownClasses[0];
         }
 
+        if (UsesDecisionThreshold)
+        {
+            // The probability of a class is its share of the leaf's rows.
+            double second = node.ClassCounts.TryGetValue(1, out var count) ? (double)count / node.ClassCounts.Values.Sum() : 0.0;
+            return _knownClasses[second >= Options.DecisionThreshold ? 1 : 0];
+        }
+
         int majorityIdx = 0;
         double maxCount = 0;
         foreach (var kv in node.ClassCounts)
@@ -600,6 +607,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
             }
         }
 
+        RequireUsableDecisionThreshold(_knownClasses.Count + 1);
         _knownClasses.Add(label);
         NumClasses = _knownClasses.Count;
         ClassLabels = Vector<T>.Wrap(_knownClasses.ToArray());

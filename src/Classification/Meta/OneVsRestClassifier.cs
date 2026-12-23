@@ -122,6 +122,7 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
         }
 
         NumFeatures = x.Columns;
+        RequireUsableDecisionThreshold(2);
         NumClasses = yMultiLabel.Columns;
         TaskType = ClassificationTaskType.MultiLabel;
 
@@ -173,7 +174,7 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
         }
 
         var probs = PredictProbabilities(input);
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <inheritdoc/>
@@ -219,7 +220,7 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        // For multi-label, each classifier's prediction is independent; threshold at 0.5
+        // For multi-label, each classifier's prediction is independent; one decision threshold for all
         var scores = GetAllEstimatorScores(input);
         if (scores.Rows == 0 || scores.Columns == 0)
         {
@@ -228,9 +229,9 @@ public partial class OneVsRestClassifier<T> : MetaClassifierBase<T>
 
         var engine = Engine;
         var scoreTensor = Tensor<T>.FromMatrix(scores);
-        var half = new Tensor<T>(new[] { scores.Rows, scores.Columns });
-        engine.TensorFill(half, NumOps.FromDouble(0.5));
-        return engine.TensorGreaterEqual(scoreTensor, half).ToMatrix();
+        var threshold = new Tensor<T>(new[] { scores.Rows, scores.Columns });
+        engine.TensorFill(threshold, NumOps.FromDouble(Options.DecisionThreshold));
+        return engine.TensorGreaterEqual(scoreTensor, threshold).ToMatrix();
     }
 
     /// <inheritdoc/>

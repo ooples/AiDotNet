@@ -488,7 +488,7 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
         }
 
         // Class with highest probability
-        return ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <summary>

@@ -57,14 +57,18 @@ public class ClassifierOptions<T> : ModelOptions
     /// Gets or sets the decision threshold for binary classification.
     /// </summary>
     /// <value>
-    /// A value between 0 and 1, defaulting to 0.5. Samples with probability above this
-    /// threshold are classified as the positive class.
+    /// A value between 0 and 1, defaulting to 0.5, which leaves the model's normal rule in place. At any other value, the
+    /// second class is predicted when its probability is at least this threshold.
     /// </value>
     /// <remarks>
     /// <para>
     /// The decision threshold affects the trade-off between precision and recall.
     /// A higher threshold means fewer false positives but more false negatives,
     /// while a lower threshold has the opposite effect.
+    /// </para>
+    /// <para>
+    /// It applies to two classes. Training on more classes, or a model without probabilities, throws unless it is 0.5. A
+    /// multi-label model applies it to every label.
     /// </para>
     /// <para><b>For Beginners:</b> This sets the "cutoff" for making yes/no decisions in binary classification.
     ///

@@ -446,7 +446,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             return new Vector<T>(0);
         }
 
-        return ClassIndicesToLabels(ArgMaxRows(PredictProbabilities(input)));
+        return LabelsFromProbabilities(PredictProbabilities(input));
     }
 
     /// <inheritdoc/>

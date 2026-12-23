@@ -341,6 +341,7 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
         var metaFeatures = CreatePredictionMetaFeatures(input);
         return _finalEstimator.Predict(metaFeatures);
     }

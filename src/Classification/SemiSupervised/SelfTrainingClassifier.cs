@@ -458,7 +458,9 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        return _baseClassifier.Predict(input);
+        return UsesDecisionThreshold && _baseClassifier is IProbabilisticClassifier<T> probabilistic
+            ? LabelsFromProbabilities(probabilistic.PredictProbabilities(input))
+            : _baseClassifier.Predict(input);
     }
 
     /// <summary>

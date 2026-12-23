@@ -173,9 +173,9 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
     /// </para>
     /// </remarks>
     public OrdinalRegression(OrdinalRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization, new CrossEntropyWithLogitsLoss<T>())
+        : base(options ??= new OrdinalRegressionOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
     {
-        _options = options ?? new OrdinalRegressionOptions<T>();
+        _options = options;
         TaskType = ClassificationTaskType.Ordinal;
     }
 
@@ -631,7 +631,7 @@ public partial class OrdinalRegression<T> : ClassifierBase<T>, IProbabilisticCla
 
         // Class with maximum probability (the first one wins ties)
         var probs = ComputeClassProbabilities(input);
-        return ClassIndicesToLabels(Engine.TensorArgMax(probs, 1));
+        return LabelsFromProbabilities(probs.ToMatrix());
     }
 
     /// <summary>

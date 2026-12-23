@@ -130,9 +130,9 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public TimeSeriesForestClassifier(TimeSeriesForestOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new TimeSeriesForestOptions<T>())
     {
-        _options = options ?? new TimeSeriesForestOptions<T>();
+        _options = options;
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -217,6 +217,8 @@ public partial class TimeSeriesForestClassifier<T> : ClassifierBase<T>, ITimeSer
     {
         var probabilities = PredictSequenceProbabilities(sequences);
         var classes = ClassLabels ?? throw new InvalidOperationException("Model has not been fitted.");
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(probabilities);
+
         var engine = AiDotNetEngine.Current;
         var rows = new Tensor<T>(new[] { probabilities.Rows, probabilities.Columns }, probabilities);
         return engine.TensorTake(classes.AsTensor(), FirstArgMaxPerRow(rows)).ToVector();

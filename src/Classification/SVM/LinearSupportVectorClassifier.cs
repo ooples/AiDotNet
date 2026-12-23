@@ -372,6 +372,9 @@ public partial class LinearSupportVectorClassifier<T> : SVMBase<T>
         return scores.ToMatrix();
     }
 
+    // Its decision values are not probabilities.
+    private protected override bool HasThresholdProbabilities => false;
+
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {

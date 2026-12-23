@@ -137,6 +137,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
         }
 
         NumFeatures = x.Columns;
+        RequireUsableDecisionThreshold(2);
         NumClasses = yMultiLabel.Columns;
         TaskType = ClassificationTaskType.MultiLabel;
 
@@ -264,7 +265,7 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("ClassLabels has not been initialized.");
         }
 
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <summary>
@@ -277,6 +278,15 @@ public partial class ClassifierChain<T> : MetaClassifierBase<T>
         if (_classifiers is null || _order is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        if (Options.DecisionThreshold != 0.5)
+        {
+            var probabilities = PredictMultiLabelProbabilities(input);
+            var threshold = NumOps.FromDouble(Options.DecisionThreshold);
+            return NumClasses == 0
+                ? probabilities
+                : StackColumns(Enumerable.Range(0, NumClasses).Select(c => AtLeast(probabilities.GetColumn(c), threshold)).ToArray());
         }
 
         var half = NumOps.FromDouble(0.5);

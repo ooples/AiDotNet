@@ -225,6 +225,9 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
+        // A threshold applies to the averaged probability, not to the votes.
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         // Count votes from each estimator, using the same feature indices used during training
         // (in int: a sum of T one-hot rows stops growing at 2048 for Half). Every classifier's Predict returns
         // the original class labels (issue #2886), so a member's predictions are matched against ClassLabels

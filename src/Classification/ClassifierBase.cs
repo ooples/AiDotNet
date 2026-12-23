@@ -290,14 +290,56 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     /// </summary>
     /// <param name="y">The target labels vector.</param>
     /// <returns>A sorted vector of unique class labels.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="ClassifierOptions{T}.DecisionThreshold"/> is outside 0 to 1, or is set for a model or a number of classes it
+    /// can't apply to.
+    /// </exception>
     protected virtual Vector<T> ExtractClassLabels(Vector<T> y)
     {
-        if (y.Length == 0)
+        var labels = y.Length == 0 ? new Vector<T>(0) : Engine.TensorUnique(y.AsTensor(), sorted: true).AsVector();
+        RequireUsableDecisionThreshold(labels.Length);
+        return labels;
+    }
+
+    /// <summary>Whether the model has class probabilities a decision threshold can apply to.</summary>
+    private protected virtual bool HasThresholdProbabilities => true;
+
+    /// <summary>Whether predictions follow a decision threshold of the caller instead of the model's normal rule.</summary>
+    private protected bool UsesDecisionThreshold => NumClasses == 2 && Options.DecisionThreshold != 0.5;
+
+    /// <summary>Refuses a decision threshold that can't be applied to this model or this many classes.</summary>
+    private protected void RequireUsableDecisionThreshold(int classes)
+    {
+        double threshold = Options.DecisionThreshold;
+        if (threshold == 0.5) return;
+        if (!(threshold >= 0.0 && threshold <= 1.0))
         {
-            return new Vector<T>(0);
+            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {threshold}.");
         }
 
-        return Engine.TensorUnique(y.AsTensor(), sorted: true).AsVector();
+        if (!HasThresholdProbabilities)
+        {
+            throw new InvalidOperationException("DecisionThreshold is a probability, and this model has none. Leave it at 0.5.");
+        }
+
+        if (classes > 2)
+        {
+            throw new InvalidOperationException(
+                $"DecisionThreshold applies to two classes, but the target has {classes}. Leave it at 0.5.");
+        }
+    }
+
+    /// <summary>
+    /// The label of the most likely class of every row (the first one on ties). With two classes and a decision threshold
+    /// other than 0.5, the second class when its probability is at least the threshold, else the first.
+    /// </summary>
+    /// <param name="probabilities">A [samples, classes] matrix, with the columns in the order of ClassLabels.</param>
+    private protected Vector<T> LabelsFromProbabilities(Matrix<T> probabilities)
+    {
+        if (probabilities.Rows == 0) return new Vector<T>(0);
+        return ClassIndicesToLabels(UsesDecisionThreshold
+            ? ZeroOneToInt(AtLeast(probabilities.GetColumn(1), NumOps.FromDouble(Options.DecisionThreshold)).AsTensor())
+            : ArgMaxRows(probabilities));
     }
 
     /// <summary>
@@ -1347,6 +1389,8 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
         {
             return new Vector<T>(0);
         }
+
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(probabilities);
 
         var engine = Engine;
         var below = engine.TensorLessThan(probabilities.GetColumn(1).AsTensor(), NumOps.FromDouble(0.5));

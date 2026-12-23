@@ -177,7 +177,7 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
         {
             // Soft voting: use probabilities
             var probs = PredictProbabilities(input);
-            return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+            return LabelsFromProbabilities(probs);
         }
         else
         {
@@ -209,8 +209,9 @@ public partial class VotingClassifier<T> : MetaClassifierBase<T>
                 engine.TensorMultiplyScalar(ClassMembership(pred), NumOps.FromDouble(_weights[e])));
         }
 
-        // Class with most weighted votes (first class wins ties)
-        return MajorityVoteLabels(votes);
+        // Class with most weighted votes (first class wins ties). The weights add up to one, so a threshold applies to the
+        // share of the votes.
+        return UsesDecisionThreshold ? LabelsFromProbabilities(votes.ToMatrix()) : MajorityVoteLabels(votes);
     }
 
     /// <inheritdoc/>

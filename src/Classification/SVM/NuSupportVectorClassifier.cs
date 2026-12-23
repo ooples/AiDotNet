@@ -429,6 +429,8 @@ public partial class NuSupportVectorClassifier<T> : SVMBase<T>
             return LabelsOfLargest(decisions);
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         // Non-negative decision -> positive class, otherwise the first class
         var isPositive = AtLeast(decisions.GetColumn(0), NumOps.Zero);
         var positive = FilledVector(input.Rows, ClassLabels[ClassLabels.Length - 1]).AsTensor();

@@ -237,6 +237,11 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
     public void Train(Matrix<T> features, Matrix<T> labels)
     {
         ThrowIfDisposed();
+        if (!(Options.DecisionThreshold >= 0.0 && Options.DecisionThreshold <= 1.0))
+        {
+            throw new InvalidOperationException($"DecisionThreshold must be between 0 and 1, but is {Options.DecisionThreshold}.");
+        }
+
         NumFeatures = features.Columns;
         NumLabels = labels.Columns;
         NumClasses = 2; // Binary classification per label
@@ -269,9 +274,12 @@ public abstract partial class MultiLabelClassifierBase<T> : IMultiLabelClassifie
             return new Matrix<T>(features.Rows, NumLabels);
         }
 
-        // Label present when its probability is strictly above 0.5
+        // Label present when its probability is strictly above 0.5, or at least the threshold of the options
         var probs = LeadingBlock(Tensor<T>.FromMatrix(probabilities), features.Rows, NumLabels);
-        return Engine.TensorGreaterThan(probs, NumOps.FromDouble(0.5)).ToMatrix();
+        if (Options.DecisionThreshold == 0.5) return Engine.TensorGreaterThan(probs, NumOps.FromDouble(0.5)).ToMatrix();
+        var threshold = new Tensor<T>(new[] { features.Rows, NumLabels });
+        Engine.TensorFill(threshold, NumOps.FromDouble(Options.DecisionThreshold));
+        return Engine.TensorGreaterEqual(probs, threshold).ToMatrix();
     }
 
     /// <summary>

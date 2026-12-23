@@ -284,7 +284,7 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
             throw new InvalidOperationException("Model has not been fitted.");
         }
 
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <inheritdoc/>

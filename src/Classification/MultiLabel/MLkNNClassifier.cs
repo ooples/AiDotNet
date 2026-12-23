@@ -94,9 +94,9 @@ public partial class MLkNNClassifier<T> : MultiLabelClassifierBase<T>
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public MLkNNClassifier(MLkNNOptions<T>? options = null)
-        : base()
+        : base(options ??= new MLkNNOptions<T>())
     {
-        _options = options ?? new MLkNNOptions<T>();
+        _options = options;
         _random = _options.RandomSeed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.RandomSeed.Value)
             : RandomHelper.CreateSecureRandom();

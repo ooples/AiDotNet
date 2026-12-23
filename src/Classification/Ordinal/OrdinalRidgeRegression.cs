@@ -294,6 +294,8 @@ public partial class OrdinalRidgeRegression<T> : OrdinalClassifierBase<T>,
             return new Vector<T>(0);
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         // Class = 1 + the last threshold the prediction exceeds (0 when it exceeds none):
         // score 0.5 for class 0 and (j + 1) for class j + 1 when pred > threshold_j, so argmax picks it
         var engine = Engine;

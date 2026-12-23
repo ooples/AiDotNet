@@ -183,9 +183,9 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
     /// </summary>
     /// <param name="options">Configuration options for MiniRocket.</param>
     public MiniRocketClassifier(MiniRocketOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new MiniRocketOptions<T>())
     {
-        _options = options ?? new MiniRocketOptions<T>();
+        _options = options;
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -243,6 +243,9 @@ public partial class MiniRocketClassifier<T> : ClassifierBase<T>, ITimeSeriesCla
         _isFitted = false;
         TrainOnSequences(new Tensor<T>(new[] { x.Rows, x.Columns }, x), y);
     }
+
+    // The ridge head gives decision values, not probabilities.
+    private protected override bool HasThresholdProbabilities => false;
 
     private void FitHead(Matrix<T> x, Vector<T> y)
     {

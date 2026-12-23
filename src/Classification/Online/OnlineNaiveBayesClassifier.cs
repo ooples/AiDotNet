@@ -124,9 +124,9 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
     /// </summary>
     /// <param name="options">Configuration options.</param>
     public OnlineNaiveBayesClassifier(OnlineNaiveBayesOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new OnlineNaiveBayesOptions<T>())
     {
-        _options = options ?? new OnlineNaiveBayesOptions<T>();
+        _options = options;
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -237,6 +237,12 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
             throw new InvalidOperationException("No known classes available for prediction. The classifier must be trained first.");
         }
 
+        if (UsesDecisionThreshold)
+        {
+            double second = NumOps.ToDouble(PredictProbabilities(features)[1]);
+            return _knownClasses[second >= Options.DecisionThreshold ? 1 : 0];
+        }
+
         // Class with the highest log posterior (the first one wins ties)
         var logPosteriors = ComputeLogPosteriors(features);
         int bestClass = Engine.TensorArgMax(logPosteriors.AsTensor().Reshape(1, logPosteriors.Length), 1).ToArray()[0];
@@ -338,6 +344,7 @@ public partial class OnlineNaiveBayesClassifier<T> : ClassifierBase<T>, IOnlineC
             }
         }
 
+        RequireUsableDecisionThreshold(_knownClasses.Count + 1);
         _knownClasses.Add(label);
         NumClasses = _knownClasses.Count;
         ClassLabels = Vector<T>.Wrap(_knownClasses.ToArray());

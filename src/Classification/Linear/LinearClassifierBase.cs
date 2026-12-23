@@ -160,6 +160,8 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
             return new Vector<T>(0);
         }
 
+        if (UsesDecisionThreshold) return LabelsFromProbabilities(PredictProbabilities(input));
+
         // For binary classification: non-negative decision -> last class, negative -> first class
         var engine = Engine;
         var negative = engine.TensorLessThan(DecisionFunctionBatch(input).AsTensor(), NumOps.Zero);

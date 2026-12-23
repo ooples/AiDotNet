@@ -120,9 +120,9 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     /// deterministic and needs no optimizer, learning rate or seed.
     /// </remarks>
     public OrdinalLogisticRegression(OrdinalLogisticRegressionOptions<T>? options = null)
-        : base(options)
+        : base(options ??= new OrdinalLogisticRegressionOptions<T>())
     {
-        _options = options ?? new OrdinalLogisticRegressionOptions<T>();
+        _options = options;
         ValidateOptions(_options);
     }
 
@@ -892,7 +892,7 @@ public partial class OrdinalLogisticRegression<T> : OrdinalClassifierBase<T>,
     public override Vector<T> Predict(Matrix<T> input)
     {
         var probs = PredictProbabilities(input);
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        return LabelsFromProbabilities(probs);
     }
 
     /// <summary>
