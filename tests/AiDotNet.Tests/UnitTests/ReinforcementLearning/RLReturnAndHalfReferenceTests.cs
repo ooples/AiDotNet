@@ -273,7 +273,7 @@ public class RLReturnAndHalfReferenceTests
         agent.StoreExperience(S0, Action0, 1.0, S1, false);
         agent.StoreExperience(S1, Action0, 2.0, S2, true);
 
-        Assert.Equal(2.0, agent.GetMetrics()["buffer_size"], 12);
+        Assert.Equal(2.0, agent.GetMetrics()["ReplayBufferSize"], 12);
     }
 
     // ── Half guards ───────────────────────────────────────────────────────────────────────────────────────────
