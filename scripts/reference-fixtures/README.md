@@ -47,6 +47,12 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
 tiny-target data. `LinearModelReferenceTests` reads it.
 
+## Bayesian and isotonic regression
+
+`bayesian_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/bayesian_isotonic.json`: scikit-learn 1.10.0's
+`BayesianRidge` with estimated and fixed precisions on the data of `linear_models.py`, and its `IsotonicRegression` with every
+direction, bounds, weights and ties. `BayesianRegressionPaperTests` and `IsotonicRegressionPaperTests` read it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

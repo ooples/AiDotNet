@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -20,38 +22,50 @@ namespace AiDotNet.Models.Options;
 public class BayesianRegressionOptions<T> : RegressionOptions<T>
 {
     /// <summary>
-    /// Gets or sets the alpha parameter, which controls the precision of the prior distribution.
+    /// Gets or sets the precision (one over the variance) of the coefficients' prior, or null to estimate it from the data.
     /// </summary>
-    /// <value>The alpha value, defaulting to 1.0.</value>
+    /// <value>The prior precision, defaulting to null: estimated.</value>
     /// <remarks>
     /// <para>
-    /// In Bayesian statistics, alpha is a hyperparameter for the prior distribution that represents
-    /// your initial belief about the model parameters before seeing any data.
+    /// The estimate maximizes the evidence, as in Bishop (2006, Sec. 3.5), MacKay (1992) and Tipping (2001), and equals <c>lambda_</c> of
+    /// scikit-learn's <c>BayesianRidge</c>. The intercept is not part of the prior.
     /// </para>
-    /// <para><b>For Beginners:</b> Think of alpha as how strongly you believe in your initial guess before 
-    /// seeing any data. A higher value (greater than 1.0) means you're more confident in your prior beliefs, 
-    /// while a lower value means you're more willing to let the data speak for itself. The default value of 1.0 
-    /// represents a balanced approach that doesn't strongly favor either prior beliefs or the observed data. If you're 
-    /// unsure, it's best to start with this default value.</para>
+    /// <para><b>For Beginners:</b> This is how strongly you believe that the coefficients are close to zero before seeing
+    /// any data. Leave it empty and the model finds the value that explains your data best. Set it only when you know it.</para>
     /// </remarks>
-    public double Alpha { get; set; } = 1.0;
+    public double? Alpha { get; set; }
 
     /// <summary>
-    /// Gets or sets the beta parameter, which controls the precision of the likelihood function.
+    /// Gets or sets the precision (one over the variance) of the noise in the targets, or null to estimate it from the data.
     /// </summary>
-    /// <value>The beta value, defaulting to 1.0.</value>
+    /// <value>The noise precision, defaulting to null: estimated.</value>
     /// <remarks>
-    /// <para>
-    /// Beta represents the precision (inverse of variance) of the noise in the observed data.
-    /// Higher values indicate lower noise levels and more confidence in the observed data.
-    /// </para>
-    /// <para><b>For Beginners:</b> Beta represents how much you trust your data measurements. A higher beta value 
-    /// (greater than 1.0) means you believe your data has less noise or random error, so the algorithm will fit more 
-    /// closely to the observed points. A lower value suggests your data might be noisy, so the algorithm will create 
-    /// a smoother fit that doesn't necessarily pass through every data point. The default value of 1.0 provides a 
-    /// balanced approach for most datasets.</para>
+    /// <para>The estimate equals <c>alpha_</c> of scikit-learn's <c>BayesianRidge</c>.</para>
+    /// <para><b>For Beginners:</b> This is how much you trust your measurements. If you know that your targets are off by
+    /// about 0.5, the precision is 1 / (0.5 * 0.5) = 4. Leave it empty and the model works the noise out itself.</para>
     /// </remarks>
-    public double Beta { get; set; } = 1.0;
+    public double? Beta { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many times the estimates of <see cref="Alpha"/> and <see cref="Beta"/> are updated at most.
+    /// </summary>
+    /// <value>The iteration limit, defaulting to 300 as in scikit-learn.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> The model improves its two estimates step by step. It usually needs fewer than 20
+    /// steps; this is the safety limit.</para>
+    /// </remarks>
+    public int MaxIterations { get; set; } = 300;
+
+    /// <summary>
+    /// Gets or sets how small the change of the coefficients (the sum of absolute differences) between two updates must be
+    /// to stop.
+    /// </summary>
+    /// <value>The tolerance, defaulting to 0.001 as in scikit-learn.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> When another step hardly changes the coefficients, the model stops. The value is in
+    /// the units of the coefficients, so use a smaller one when your targets are very small numbers.</para>
+    /// </remarks>
+    public double Tolerance { get; set; } = 1e-3;
 
     /// <summary>
     /// Gets or sets the type of kernel function to use in the regression model.
@@ -72,6 +86,7 @@ public class BayesianRegressionOptions<T> : RegressionOptions<T>
     /// If you're not sure which to use, start with Linear for simplicity, then try RBF if you suspect the relationship 
     /// might be more complex than a straight line.</para>
     /// </remarks>
+    [PaperDefault(KernelType.Linear, Source = "Bishop 2006, Sec. 3.3: Bayesian linear regression")]
     public KernelType KernelType { get; set; } = KernelType.Linear;
 
     /// <summary>

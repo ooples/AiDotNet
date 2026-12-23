@@ -1114,7 +1114,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.AutoDiffTabOptions<T>",
             "AiDotNet.Models.Options.AutoIntOptions<T>",
             "AiDotNet.Models.Options.AutoformerOptions<T>",
-            "AiDotNet.Models.Options.BayesianRegressionOptions<T>",
             "AiDotNet.Models.Options.BayesianStructuralTimeSeriesOptions<T>",
             "AiDotNet.Models.Options.BlackLittermanNeuralOptions<T>",
             "AiDotNet.Models.Options.CCDMOptions<T>",

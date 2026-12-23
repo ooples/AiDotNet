@@ -5,7 +5,7 @@ namespace AiDotNet.Regression;
 
 /// <summary>
 /// Implements an Isotonic Regression model, which fits a free-form line to data with the constraint
-/// that the fitted line must be non-decreasing (monotonically increasing).
+/// that the fitted line only goes one way: never down by default, or never up.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -15,7 +15,7 @@ namespace AiDotNet.Regression;
 /// particularly useful for calibrating probability estimates from other models or for situations where
 /// a monotonic relationship is expected between the input and output variables.
 /// </para>
-/// <para><b>For Beginners:</b> Isotonic Regression creates a "stair-step" function that only goes up, never down.
+/// <para><b>For Beginners:</b> Isotonic Regression fits a line that only goes up, never down (or the reverse, if you ask for it).
 /// 
 /// Imagine you're drawing a line through points on a graph, but with two key rules:
 /// - The line can go up or stay flat, but it can never go down
@@ -24,7 +24,7 @@ namespace AiDotNet.Regression;
 /// This model is useful when you know that as one value increases, the other should never decrease.
 /// For example:
 /// - As study time increases, test scores shouldn't decrease
-/// - As price increases, demand shouldn't increase
+/// - As price increases, demand shouldn't increase (set Direction to Decreasing)
 /// - As age increases, height (for children) shouldn't decrease
 /// 
 /// Unlike a straight line (linear regression), Isotonic Regression can capture more complex relationships
@@ -55,21 +55,13 @@ namespace AiDotNet.Regression;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-    [ResearchPaper("Isotonic Regression Under Lipschitz Constraint", "https://doi.org/10.1080/01621459.1972.10482387")]
+[ResearchPaper("The Isotonic Regression Problem and Its Dual", "https://doi.org/10.1080/01621459.1972.10481216")]
 public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
 {
-    /// <summary>
-    /// The sorted input values from the training data.
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _xValues;
-
-    /// <summary>
-    /// The target values corresponding to the sorted input values.
-    /// </summary>
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _yValues;
+    private readonly IsotonicRegressionOptions _options;
     private int _trainingFeatureCount;
+
+    /// <summary>With several features, the weights that combine them into the one the line is fitted over.</summary>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _olsCoefficients;
     private T _olsIntercept;
@@ -77,7 +69,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>
     /// Initializes a new instance of the <see cref="IsotonicRegression{T}"/> class.
     /// </summary>
-    /// <param name="options">Optional configuration options for the nonlinear regression algorithm.</param>
+    /// <param name="options">The direction, the bounds and what to do outside the training range. If null, the defaults are used.</param>
     /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <remarks>
     /// <para>
@@ -89,7 +81,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// 
     /// The constructor is quite simple because Isotonic Regression doesn't have many configuration options
     /// compared to more complex models. You can specify:
-    /// - Options: General settings for nonlinear regression
+    /// - Options: Which way the line goes, its bounds and what to answer outside the training range
     /// - Regularization: Helps prevent the model from being too sensitive to small variations in the data
     /// 
     /// If you don't specify these parameters, the model will use reasonable default settings.
@@ -101,13 +93,18 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public IsotonicRegression(NonLinearRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+    public IsotonicRegression(IsotonicRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
+        : base(null, regularization)
     {
-        _xValues = Vector<T>.Empty();
-        _yValues = Vector<T>.Empty();
+        _options = options ?? new IsotonicRegressionOptions();
         _olsIntercept = NumOps.Zero;
     }
+
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
 
     /// <summary>
     /// Isotonic regression learns a monotonic step function — no optimizer parameter injection.
@@ -150,46 +147,42 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    /// <remarks>A row of weight 0 is left out, so it does not widen the range of the training inputs either.</remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidateInputs(x, y);
-        _trainingFeatureCount = x.Columns;
+        if (_options.LowerBound is { } lower && double.IsNaN(lower)) throw new ArgumentException("LowerBound is not a number.");
+        if (_options.UpperBound is { } upper && double.IsNaN(upper)) throw new ArgumentException("UpperBound is not a number.");
+        if (_options.LowerBound > _options.UpperBound)
+            throw new ArgumentException($"LowerBound {_options.LowerBound} is above UpperBound {_options.UpperBound}.");
+        if (x.Columns > 1 && _options.Direction == IsotonicDirection.Decreasing)
+        {
+            throw new ArgumentException(
+                "Several features are combined into the one that rises with the target, so a decreasing line cannot be fitted " +
+                "over it. Use Increasing or Auto, or train on one feature.");
+        }
 
-        // Compute 1D projection using OLS for ordering (handles multi-feature data)
-        // For single-feature data this degenerates to using that feature directly
-        Vector<T> xProjection;
+        _trainingFeatureCount = x.Columns;
+        _olsCoefficients = null;
+        _olsIntercept = NumOps.Zero;
+        Vector<T> projection;
         if (x.Columns == 1)
         {
-            xProjection = x.GetColumn(0);
-            _olsCoefficients = null;
-            _olsIntercept = NumOps.Zero;
+            projection = x.GetColumn(0);
         }
         else
         {
-            // Compute OLS coefficients: beta = (X'X + λI)^-1 X'y
-            var xWithInt = x.AddConstantColumn(NumOps.One);
-            var engine = AiDotNetEngine.Current;
-            var xTx = xWithInt.Transpose().Multiply(xWithInt);
-            var xTy = xWithInt.Transpose().Multiply(y);
-            xTx = engine.MatrixAdd(xTx, Matrix<T>.CreateDiagonal(engine.Fill(xTx.Rows, NumOps.FromDouble(1e-10))));
-            var solution = xTx.Inverse().Multiply(xTy);
-            _olsIntercept = solution[0];
-            _olsCoefficients = solution.Slice(1, x.Columns);
-
-            // Project training data: x_proj = X * beta + intercept
-            xProjection = ProjectRows(x, _olsCoefficients, x.Columns);
+            var fit = PenalizedLeastSquares.Fit(x, y, fitIntercept: true, weights: sampleWeights);
+            _olsIntercept = NumOps.FromDouble(fit.Intercept);
+            _olsCoefficients = new Vector<T>(ConversionsHelper.FromDoubles<T>(fit.Coefficients));
+            projection = ProjectRows(x, _olsCoefficients, x.Columns);
         }
 
-        // Sort by projected x values for PAV algorithm (stable: tied values keep sample order)
-        var indices = xProjection
-            .Select((value, index) => (Value: value, Index: index))
-            .OrderBy(p => p.Value, Comparer<T>.Default)
-            .Select(p => p.Index)
-            .ToArray();
-        _xValues = RegressionEngineOps.Gather(xProjection, indices);
-        _yValues = RegressionEngineOps.Gather(y, indices);
-
-        OptimizeModel(x, _yValues);
+        FitLine(ConversionsHelper.ToDoubles<T>(projection.ToArray()), ConversionsHelper.ToDoubles<T>(y.ToArray()),
+            sampleWeights is null ? null : ConversionsHelper.ToDoubles<T>(sampleWeights.ToArray()));
     }
 
     /// <summary>
@@ -217,66 +210,95 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// monotonically increasing function that best fits your data.
     /// </para>
     /// </remarks>
-    [AiDotNet.Attributes.ScalarKernel("Pool-adjacent-violators is a sequential stack merge over the sorted points.")]
-    protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
+    protected override void OptimizeModel(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>Fits the line over one input and keeps its corner points.</summary>
+    private void FitLine(double[] x, double[] y, double[]? weights)
     {
-        // Single-pass Pool Adjacent Violators (PAV) algorithm using block sums
-        // to avoid weight overflow that occurs with repeated multi-pass merging
-        var n = y.Length;
-        if (n == 0)
+        double sign = _options.Direction switch
         {
-            SupportVectors = new Matrix<T>(0, 1);
-            Alphas = new Vector<T>(0);
-            return;
-        }
+            IsotonicDirection.Increasing => 1.0,
+            IsotonicDirection.Decreasing => -1.0,
+            IsotonicDirection.Auto => RankCovariance(x, y) >= 0.0 ? 1.0 : -1.0,
+            _ => throw new ArgumentException($"Unknown direction {_options.Direction}."),
+        };
 
-        // Rows that share an x value are one point: their mean, weighted by how many there are (the "secondary"
-        // treatment of ties, as in scikit-learn). They were separate points before, so the fit at a repeated x
-        // depended on the order the tied rows happened to arrive in, and could step up between two equal x values.
-        var blocks = new List<(int start, int end, double sum, int count)>();
-        for (int i = 0; i < n; i++)
+        // Rows that share an input are one point: their mean, weighted by their total weight (the "secondary" treatment
+        // of ties, as in scikit-learn).
+        var points = new List<(double X, double Sum, double Weight)>(x.Length);
+        foreach (int i in Enumerable.Range(0, x.Length).OrderBy(i => x[i]))
         {
-            double yi = NumOps.ToDouble(y[i]);
-            if (i > 0 && NumOps.Equals(_xValues[i], _xValues[i - 1]))
+            double weight = weights is null ? 1.0 : weights[i];
+            if (weight == 0.0) continue;
+            double sum = sign * weight * y[i];
+            if (points.Count > 0 && points[^1].X == x[i])
             {
-                var tie = blocks[^1];
-                blocks[^1] = (tie.start, i, tie.sum + yi, tie.count + 1);
-                continue;
+                points[^1] = (x[i], points[^1].Sum + sum, points[^1].Weight + weight);
             }
-
-            blocks.Add((i, i, yi, 1));
-        }
-
-        // Single-pass PAV over the pooled points: scan left-to-right, merge backward when a violation is found.
-        var pooled = new List<(int start, int end, double sum, int count)>(blocks.Count);
-        foreach (var point in blocks)
-        {
-            pooled.Add(point);
-            while (pooled.Count > 1)
+            else
             {
-                var last = pooled[^1];
-                var prev = pooled[^2];
-                if (prev.sum / prev.count <= last.sum / last.count)
-                    break;
-
-                pooled.RemoveAt(pooled.Count - 1);
-                pooled[^1] = (prev.start, last.end, prev.sum + last.sum, prev.count + last.count);
+                points.Add((x[i], sum, weight));
             }
         }
 
-        SupportVectors = new Matrix<T>(n, 1);
-        var alphas = new Vector<T>(n);
-        foreach (var (start, end, sum, count) in pooled)
+        // Pool adjacent violators: scan from left to right and merge backwards while the line would go down.
+        var pools = new List<(int Last, double Sum, double Weight)>(points.Count);
+        for (int i = 0; i < points.Count; i++)
         {
-            T mean = NumOps.FromDouble(sum / count);
-            for (int i = start; i <= end; i++)
+            pools.Add((i, points[i].Sum, points[i].Weight));
+            while (pools.Count > 1 && pools[^2].Sum / pools[^2].Weight > pools[^1].Sum / pools[^1].Weight)
             {
-                SupportVectors[i, 0] = _xValues[i];
-                alphas[i] = mean;
+                var (last, sum, weight) = pools[^1];
+                pools.RemoveAt(pools.Count - 1);
+                pools[^1] = (last, pools[^1].Sum + sum, pools[^1].Weight + weight);
             }
         }
 
-        Alphas = alphas;
+        // The line is flat within a pool, so the pool's two ends describe it.
+        var corners = new List<double>();
+        var values = new List<double>();
+        int first = 0;
+        foreach (var (last, sum, weight) in pools)
+        {
+            double value = sign * sum / weight;
+            if (_options.LowerBound is { } lower) value = Math.Max(value, lower);
+            if (_options.UpperBound is { } upper) value = Math.Min(value, upper);
+            corners.Add(points[first].X);
+            values.Add(value);
+            if (last > first)
+            {
+                corners.Add(points[last].X);
+                values.Add(value);
+            }
+
+            first = last + 1;
+        }
+
+        SupportVectors = RegressionEngineOps2.FromRowMajor(new Vector<T>(ConversionsHelper.FromDoubles<T>(corners.ToArray())), corners.Count, 1);
+        Alphas = new Vector<T>(ConversionsHelper.FromDoubles<T>(values.ToArray()));
+    }
+
+    /// <summary>A number with the sign of the Spearman correlation, with tied values at their mean rank.</summary>
+    private static double RankCovariance(double[] x, double[] y)
+    {
+        double[] left = Ranks(x), right = Ranks(y);
+        double middle = (x.Length + 1) / 2.0;
+        return left.Zip(right, (a, b) => (a - middle) * (b - middle)).Sum();
+    }
+
+    private static double[] Ranks(double[] values)
+    {
+        int[] order = Enumerable.Range(0, values.Length).OrderBy(i => values[i]).ToArray();
+        var ranks = new double[values.Length];
+        for (int start = 0; start < order.Length;)
+        {
+            int end = start;
+            while (end + 1 < order.Length && values[order[end + 1]] == values[order[start]]) end++;
+            for (int i = start; i <= end; i++) ranks[order[i]] = ((start + end) / 2.0) + 1.0;
+            start = end + 1;
+        }
+
+        return ranks;
     }
 
     /// <summary>
@@ -287,8 +309,8 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method interpolates linearly between the fitted values of the two training points around each input, as
-    /// scikit-learn does. Below the first and above the last training point it returns the first or last fitted value. Since Isotonic Regression typically works with 1D input,
-    /// only the first column of the input matrix is used for predictions.
+    /// scikit-learn does. Below the first and above the last training point
+    /// <see cref="IsotonicRegressionOptions.OutOfRange"/> decides.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
     /// 
@@ -312,6 +334,12 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
         if (Alphas.Length == 0 || input.Rows == 0)
         {
             return new Vector<T>(input.Rows);
+        }
+
+        if (_trainingFeatureCount > 0 && input.Columns != _trainingFeatureCount)
+        {
+            throw new ArgumentException(
+                $"The input has {input.Columns} features, but the model was trained on {_trainingFeatureCount}.", nameof(input));
         }
 
         // Project every row to 1D using the same OLS projection used during training
@@ -340,7 +368,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
 
     /// <summary>
     /// The fitted value at every projected input: linear interpolation between the training points on either side, and
-    /// the first or last fitted value outside their range.
+    /// what the options say outside their range.
     /// </summary>
     private Vector<T> PredictProjected(Vector<T> xs)
     {
@@ -348,7 +376,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
         int last = SupportVectors.Rows - 1;
         var supportPoints = SupportVectors.GetColumn(0);
 
-        // The first training point above each input. Tied points share one fitted value, so any of them will do below.
+        // The first training point above each input.
         int[] above = engine.TensorSearchSorted(
             Tensor<T>.FromVector(supportPoints), Tensor<T>.FromVector(xs), right: true).ToArray();
         int[] lower = above.Select(k => Math.Max(k - 1, 0)).ToArray();
@@ -365,7 +393,29 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
             between, Tensor<T>.FromVector(width), Tensor<T>.FromVector(engine.Fill(width.Length, NumOps.One))).ToVector();
         var share = engine.Divide(engine.Subtract(xs, lowerX), safeWidth);
         var interpolated = engine.Add(lowerY, engine.Multiply(share, rise));
-        return engine.TensorWhere(between, Tensor<T>.FromVector(interpolated), Tensor<T>.FromVector(lowerY)).ToVector();
+        var predictions = engine.TensorWhere(between, Tensor<T>.FromVector(interpolated), Tensor<T>.FromVector(lowerY)).ToVector();
+        return _options.OutOfRange == IsotonicOutOfRange.Clip ? predictions : MarkOutside(xs, predictions, supportPoints);
+    }
+
+    private Vector<T> MarkOutside(Vector<T> xs, Vector<T> predictions, Vector<T> corners)
+    {
+        double[] inputs = ConversionsHelper.ToDoubles<T>(xs.ToArray());
+        double[] range = ConversionsHelper.ToDoubles<T>(corners.ToArray());
+        double low = range[0], high = range[^1];
+        bool[] outside = inputs.Select(value => !(value >= low && value <= high)).ToArray();
+        int first = Array.IndexOf(outside, true);
+        if (first < 0) return predictions;
+        if (_options.OutOfRange == IsotonicOutOfRange.Throw)
+        {
+            throw new ArgumentOutOfRangeException(
+                "input", inputs[first], $"Row {first} lies outside the training range from {low} to {high}.");
+        }
+
+        T unknown = NumOps.FromDouble(double.NaN);
+        if (!double.IsNaN(NumOps.ToDouble(unknown)))
+            throw new NotSupportedException($"{typeof(T).Name} cannot hold NaN. Set OutOfRange to Clip or Throw.");
+        return AiDotNetEngine.Current.TensorWhere(outside,
+            Tensor<T>.FromVector(AiDotNetEngine.Current.Fill(predictions.Length, unknown)), Tensor<T>.FromVector(predictions)).ToVector();
     }
 
     /// <summary>
@@ -416,6 +466,6 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new IsotonicRegression<T>(Options, Regularization);
+        return new IsotonicRegression<T>(_options, Regularization);
     }
 }

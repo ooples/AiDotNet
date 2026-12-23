@@ -30841,3 +30841,36 @@ AiDotNet.Diffusion.StyleTransfer.UniVSTModel<T>.PropagateMask(AiDotNet.Tensors.L
 AiDotNet.Interfaces.IVideoMaskPropagation<T>
 AiDotNet.Interfaces.IVideoMaskPropagation<T>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PropagateMask(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! frames, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, int maskFrame = 0) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Models.Options.BayesianRegressionOptions<T>.Alpha.get -> double
+*REMOVED*AiDotNet.Models.Options.BayesianRegressionOptions<T>.Beta.get -> double
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Alpha.get -> double?
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Beta.get -> double?
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.MaxIterations.get -> int
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.MaxIterations.set -> void
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Tolerance.get -> double
+AiDotNet.Models.Options.BayesianRegressionOptions<T>.Tolerance.set -> void
+override AiDotNet.Regression.BayesianRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.BayesianRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.NonLinearRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.IsotonicRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicDirection.Increasing = 0 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicDirection.Decreasing = 1 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicDirection.Auto = 2 -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Enums.IsotonicOutOfRange.Clip = 0 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicOutOfRange.NaN = 1 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Enums.IsotonicOutOfRange.Throw = 2 -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Models.Options.IsotonicRegressionOptions
+AiDotNet.Models.Options.IsotonicRegressionOptions.IsotonicRegressionOptions() -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.Direction.get -> AiDotNet.Enums.IsotonicDirection
+AiDotNet.Models.Options.IsotonicRegressionOptions.Direction.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.LowerBound.get -> double?
+AiDotNet.Models.Options.IsotonicRegressionOptions.LowerBound.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.UpperBound.get -> double?
+AiDotNet.Models.Options.IsotonicRegressionOptions.UpperBound.set -> void
+AiDotNet.Models.Options.IsotonicRegressionOptions.OutOfRange.get -> AiDotNet.Enums.IsotonicOutOfRange
+AiDotNet.Models.Options.IsotonicRegressionOptions.OutOfRange.set -> void
+override AiDotNet.Regression.IsotonicRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+override AiDotNet.Regression.IsotonicRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.IsotonicRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
