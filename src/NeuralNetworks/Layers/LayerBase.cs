@@ -807,14 +807,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return unchecked((int)mixed);
     }
 
+    internal void AssignModelSeed(int? seed)
+    {
+        int? fallback = StochasticFallbackSeed;
+        RandomSeed = seed;
+        StochasticFallbackSeed = fallback;
+        RandomSeedCameFromConstructionScope = seed.HasValue;
+    }
+
     public int? RandomSeed
     {
         get => _randomSeed;
         set
         {
-            // Anyone setting the seed directly chose it; only AssignInitializationSeedFromScope marks a scope draw and
-            // only AssignInheritedSeed marks one handed down by a composed parent.
+            // A direct assignment wins even if the value is unchanged. Internal wiring restores its provenance.
             RandomSeedCameFromConstructionScope = false;
+            StochasticFallbackSeed = null;
             _randomSeedInherited = false;
             if (_randomSeed == value) return;
             _randomSeed = value;
@@ -1004,7 +1012,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         if (RandomSeed.HasValue && !RandomSeedCameFromConstructionScope && !_randomSeedInherited)
             return;
-        RandomSeed = seed;
+        AssignModelSeed(seed);
         _randomSeedInherited = true;
     }
 

@@ -2829,7 +2829,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 
         // Save version for future compatibility
-        writer.Write(1); // Version 1
+        writer.Write(2); // Version 2 adds the recorded seed after the weights.
 
         // Save architecture info
         writer.Write(InputChannels);
@@ -2840,6 +2840,8 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
         // Per-tensor, not GetParameters(): the flat vector is a second resident copy of every weight and
         // cannot exist past int.MaxValue scalars. The reader below has accepted this block all along.
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Write(UsedSeed.HasValue);
+        if (UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         stream.Flush();
     }
@@ -2857,7 +2859,7 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
 
         // Read version
         var version = reader.ReadInt32();
-        if (version != 1)
+        if (version is not (1 or 2))
             throw new InvalidOperationException($"Unsupported model version: {version}");
 
         // Read and validate architecture info
@@ -2903,6 +2905,9 @@ public abstract partial class NoisePredictorBase<T> : INoisePredictor<T>, IOwnTr
 
             SetParameters(parameters);
         }
+
+        // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
+        UsedSeed = version >= 2 && reader.ReadBoolean() ? reader.ReadInt32() : null;
     }
 
     #endregion

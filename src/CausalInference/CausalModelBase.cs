@@ -1081,6 +1081,8 @@ public abstract partial class CausalModelBase<T> : IRecordsUsedSeed, ICausalMode
             // Built outside the catch: a copy that cannot be configured is a fault of this model, not a degenerate
             // resample, and must not be skipped as one.
             var model = (TModel)CreateNewInstance();
+            // Refits use distinct streams without advancing the row sampler.
+            model.RestoreRandomSeed(AiDotNet.Helpers.FitSeed.Derive(usedSeed, $"bootstrap/{attempts}"));
             try
             {
                 model.FitResample(xBoot, treatmentBoot, outcomeBoot, indices);

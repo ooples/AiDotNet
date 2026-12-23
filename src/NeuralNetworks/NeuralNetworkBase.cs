@@ -11428,9 +11428,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         RecordConstructionScope(value);
     }
 
-    // The caller-built layers this model gave a seed, so a later options seed can replace those seeds and no others.
-    private HashSet<ILayer<T>>? _layersSeededAtConstruction;
-
     /// <summary>
     /// Gives every caller-built layer (<see cref="NeuralNetworkArchitecture{T}.Layers"/>) whose seed nobody chose the
     /// next seed of this model's construction scope.
@@ -11535,25 +11532,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (!visited.Add(layer) || layer is not Layers.LayerBase<T> baseLayer)
             return;
 
-        bool seededHere = _layersSeededAtConstruction is not null && _layersSeededAtConstruction.Contains(layer);
-        if (baseLayer.RandomSeed is null || baseLayer.RandomSeedCameFromConstructionScope || seededHere)
+        if (baseLayer.RandomSeed is null || baseLayer.RandomSeedCameFromConstructionScope)
         {
             int? seed = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextSeedOrNull();
-            if (seed is int drawn)
-            {
-                baseLayer.RandomSeed = drawn;
-                (_layersSeededAtConstruction ??= new HashSet<ILayer<T>>(Helpers.TensorReferenceComparer<ILayer<T>>.Instance))
-                    .Add(layer);
-            }
-            else if ((_layersSeededAtConstruction is { } seededLayers && seededLayers.Remove(layer))
-                || baseLayer.RandomSeedCameFromConstructionScope)
-            {
-                // The model has no seed (any more), so neither the seed it gave this layer nor one the layer drew from
-                // a scope an earlier model left armed on this thread stays: an unseeded model's layers are unseeded.
-                // Keeping the stale one tied this model's dropout masks to whichever model was last built on the
-                // thread, so the same run drew different masks depending on what had run before it.
-                baseLayer.RandomSeed = null;
-            }
+            baseLayer.AssignModelSeed(seed);
         }
 
         foreach (var sub in baseLayer.GetSubLayers())
@@ -11612,8 +11594,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var layer = pending.Pop();
             if (!visited.Add(layer) || layer is not Layers.LayerBase<T> baseLayer)
                 continue;
-            bool seededHere = _layersSeededAtConstruction is not null && _layersSeededAtConstruction.Contains(layer);
-            if (baseLayer.RandomSeed is not null && !baseLayer.RandomSeedCameFromConstructionScope && !seededHere)
+            if (baseLayer.RandomSeed is not null && !baseLayer.RandomSeedCameFromConstructionScope)
                 chosen.Add(layer);
             foreach (var sub in baseLayer.GetSubLayers())
                 if (sub is not null) pending.Push(sub);
@@ -11651,7 +11632,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             int next = seedRng.Next();
             if ((callerChosen is null || !callerChosen.Contains(layer))
                 && !(keepConstructionSeeds && baseLayer.RandomSeed.HasValue))
-                baseLayer.RandomSeed = next;
+                baseLayer.AssignModelSeed(next);
             foreach (var sub in baseLayer.GetSubLayers())
             {
                 WireLayerRandomSeedRecursive(sub, seedRng, visited, callerChosen, keepConstructionSeeds);

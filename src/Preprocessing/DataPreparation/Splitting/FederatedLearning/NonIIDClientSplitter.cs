@@ -190,6 +190,7 @@ public class NonIIDClientSplitter<T> : DataSplitterBase<T>
             // Each client randomly selects _classesPerClient classes
             for (int c = 0; c < _numClients; c++)
             {
+                UsedSeed = _randomSeed;
                 var shuffledClasses = classes.OrderBy(_ => _random.Next()).ToList();
                 clientClasses.Add(shuffledClasses.Take(_classesPerClient).ToList());
             }

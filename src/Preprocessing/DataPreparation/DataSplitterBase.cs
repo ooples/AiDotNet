@@ -61,7 +61,7 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
     {
         _shuffle = shuffle;
         _random = AiDotNet.Helpers.FitSeed.Start(randomSeed, out _randomSeed);
-        UsedSeed = _randomSeed;
+        UsedSeed = shuffle ? _randomSeed : null;
     }
 
     /// <inheritdoc/>

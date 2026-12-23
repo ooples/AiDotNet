@@ -1,4 +1,3 @@
-using System.Globalization;
 using AiDotNet.Models;
 
 namespace AiDotNet.Helpers;
@@ -48,10 +47,7 @@ internal static class FitSeed
     /// </summary>
     public static void Declare<T>(ModelStateRegistry<T> state, string name, Func<int?> get, Action<int?> set)
     {
-        state.DeclareString(
-            name,
-            () => get()?.ToString(CultureInfo.InvariantCulture),
-            seed => set(seed is null ? null : int.Parse(seed, CultureInfo.InvariantCulture)));
+        state.DeclareSeed(name, get, set);
         state.ResetWhenAbsent(name, () => set(null));
     }
 }

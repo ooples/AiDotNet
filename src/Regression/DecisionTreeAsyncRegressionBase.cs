@@ -166,9 +166,18 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// Random number generator used for tree building and sampling.
     /// </summary>
     private Random? _random;
-    protected Random Random => _random ??= Options.Seed.HasValue
-        ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-        : RandomHelper.CreateSeededRandom(42);
+    protected Random Random
+    {
+        get
+        {
+            if (_random is null)
+            {
+                _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+                UsedSeed = usedSeed;
+            }
+            return _random;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the feature names.

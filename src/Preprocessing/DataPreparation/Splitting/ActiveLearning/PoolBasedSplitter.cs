@@ -163,6 +163,7 @@ public class PoolBasedSplitter<T> : DataSplitterBase<T>
         var points = Tensor<T>.FromMatrix(X);
 
         // Start with a random sample
+        UsedSeed = _randomSeed;
         int first = _random.Next(nSamples);
 
         // Half and BFloat16 coordinates are compared in float: the difference of two finite Half coordinates

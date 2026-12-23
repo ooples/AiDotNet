@@ -135,7 +135,13 @@ public class CallerBuiltLayerSeedingTests
                 var unseeded = new SuppliedStack(Architecture(new List<ILayer<double>> { dropout }, seed: null));
 
                 Assert.NotNull(unseeded.UsedSeed);
+                Assert.NotNull(dropout.RandomSeed);
                 Assert.NotEqual(stale, dropout.RandomSeed);
+                Assert.True(unseeded.LayerSeedIsUnchosen(dropout));
+                dropout.StochasticFallbackSeed = 123;
+                dropout.RandomSeed = 7;
+                Assert.Null(dropout.StochasticFallbackSeed);
+                Assert.False(unseeded.LayerSeedIsUnchosen(dropout));
             }
             catch (Exception e) { failure = e; }
         });
