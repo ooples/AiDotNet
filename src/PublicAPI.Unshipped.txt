@@ -24891,7 +24891,6 @@ AiDotNet.VisionLanguage.Grounding.GroundedSegment<T>.GroundedSegment(AiDotNet.Vi
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.LISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.LISAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.OMGLLaVA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions? options = null) -> void
-*REMOVED*override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SegmentFromExpression(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! expression) -> AiDotNet.Interfaces.ReferringSegmentationResult<T>!
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.PixelLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.PixelLM<T>.PixelLM(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! onnxModelPath, AiDotNet.ComputerVision.Segmentation.Referring.PixelLMOptions? options = null) -> void
 *REMOVED*AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.VideoLISA(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Referring.VideoLISAOptions? options = null) -> void
@@ -25166,7 +25165,6 @@ AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.TrainPanoptic(AiDotNet.Ten
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Panoptic.CUPS<T>.RegisterComponents() -> void
-override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
 override AiDotNet.ComputerVision.Segmentation.Common.OpenVocabSegmentationBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Common.OpenVocabSegmentationBase<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.ComputerVision.Segmentation.Common.ReferringSegmentationBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -30413,6 +30411,352 @@ AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Pr
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.Interfaces.IRecordsUsedSeed
+AiDotNet.Interfaces.IRecordsUsedSeed.UsedSeed.get -> int?
+AiDotNet.Models.ModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Regression.RegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.NonLinearRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.ClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.TimeSeries.TimeSeriesModelBase<T>.UsedSeed.get -> int?
+AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.DiffusionModelBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.UsedSeed.get -> int?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalInference.CausalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalDiscovery.CausalDiscoveryBase<T>.UsedSeed.get -> int?
+AiDotNet.OnlineLearning.OnlineLearningModelBase<T>.UsedSeed.get -> int?
+AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.UsedSeed.get -> int?
+AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.TransformerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.UsedSeed.get -> int?
+AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Genetics.GeneticBase<T, TInput, TOutput>.UsedSeed.get -> int?
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithKFold(int k = 5, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithKFold(int k = 5, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedKFold(int k = 5, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedKFold(int k = 5, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainValTestSplit(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainValTestSplit(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.PoolBasedSplitter(double initialLabeledRatio = 0.1, int minLabeledSamples = 10, AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy strategy = AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy.Random, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.PoolBasedSplitter(double initialLabeledRatio = 0.1, int minLabeledSamples = 10, AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy strategy = AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy.Random, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.QueryByCommitteeSplitter<T>.QueryByCommitteeSplitter(int committeeSize = 5, double subsampleRatio = 0.7, double initialLabeledRatio = 0.1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.QueryByCommitteeSplitter<T>.QueryByCommitteeSplitter(int committeeSize = 5, double subsampleRatio = 0.7, double initialLabeledRatio = 0.1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.HoldoutSplitter<T>.HoldoutSplitter(int numHoldouts = 5, double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.HoldoutSplitter<T>.HoldoutSplitter(int numHoldouts = 5, double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.RandomSplitter<T>.RandomSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.RandomSplitter<T>.RandomSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.ShuffleSplitter<T>.ShuffleSplitter(int nSplits = 10, double testSize = 0.2, double? trainSize = null, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.ShuffleSplitter<T>.ShuffleSplitter(int nSplits = 10, double testSize = 0.2, double? trainSize = null, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<T>.TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<T>.TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainValTestSplitter<T>.TrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainValTestSplitter<T>.TrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632PlusSplitter<T>.Bootstrap632PlusSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632PlusSplitter<T>.Bootstrap632PlusSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632Splitter<T>.Bootstrap632Splitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632Splitter<T>.Bootstrap632Splitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.BootstrapSplitter<T>.BootstrapSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.BootstrapSplitter<T>.BootstrapSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.StratifiedBootstrapSplitter<T>.StratifiedBootstrapSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.StratifiedBootstrapSplitter<T>.StratifiedBootstrapSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.KFoldSplitter<T>.KFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.KFoldSplitter<T>.KFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedKFoldSplitter<T>.RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedKFoldSplitter<T>.RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedStratifiedKFoldSplitter<T>.RepeatedStratifiedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedStratifiedKFoldSplitter<T>.RepeatedStratifiedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedKFoldSplitter<T>.StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedKFoldSplitter<T>.StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedRepeatedKFoldSplitter<T>.StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedRepeatedKFoldSplitter<T>.StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedShuffleSplitter<T>.StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedShuffleSplitter<T>.StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitter(double testSize = 0.2, AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType splitType = AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType.Node, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitter(double testSize = 0.2, AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType splitType = AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType.Node, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.ImagePatchSplitter<T>.ImagePatchSplitter(double testSize = 0.2, int patchSize = 64, int overlap = 0, int imageIdColumn = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.ImagePatchSplitter<T>.ImagePatchSplitter(double testSize = 0.2, int patchSize = 64, int overlap = 0, int imageIdColumn = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.MultiTaskSplitter<T>.MultiTaskSplitter(double testSize = 0.2, int taskColumn = -1, bool stratifyByTask = false, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.MultiTaskSplitter<T>.MultiTaskSplitter(double testSize = 0.2, int taskColumn = -1, bool stratifyByTask = false, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SequenceSplitter<T>.SequenceSplitter(double testSize = 0.2, int sequenceColumn = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SequenceSplitter<T>.SequenceSplitter(double testSize = 0.2, int sequenceColumn = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SpatialSplitter<T>.SpatialSplitter(double testSize = 0.2, int nBlocksX = 5, int nBlocksY = 5, int xColumn = 0, int yColumn = 1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SpatialSplitter<T>.SpatialSplitter(double testSize = 0.2, int nBlocksX = 5, int nBlocksY = 5, int xColumn = 0, int yColumn = 1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.TemporalSpatialSplitter<T>.TemporalSpatialSplitter(double testSize = 0.2, double temporalWeight = 0.5, double spatialWeight = 0.5, int timeColumn = 0, int xColumn = 1, int yColumn = 2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.TemporalSpatialSplitter<T>.TemporalSpatialSplitter(double testSize = 0.2, double temporalWeight = 0.5, double spatialWeight = 0.5, int timeColumn = 0, int xColumn = 1, int yColumn = 2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.DirichletSplitter<T>.DirichletSplitter(int numClients = 10, double alpha = 0.5, double testRatio = 0.1, int minSamplesPerClient = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.DirichletSplitter<T>.DirichletSplitter(int numClients = 10, double alpha = 0.5, double testRatio = 0.1, int minSamplesPerClient = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.IIDClientSplitter<T>.IIDClientSplitter(int numClients = 10, double[]? clientRatios = null, double testRatio = 0.1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.IIDClientSplitter<T>.IIDClientSplitter(int numClients = 10, double[]? clientRatios = null, double testRatio = 0.1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.NonIIDClientSplitter<T>.NonIIDClientSplitter(int numClients = 10, int classesPerClient = 2, double testRatio = 0.1, bool allowOverlap = true, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.NonIIDClientSplitter<T>.NonIIDClientSplitter(int numClients = 10, int classesPerClient = 2, double testRatio = 0.1, bool allowOverlap = true, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupKFoldSplitter<T>.GroupKFoldSplitter(int[]! groups, int? k = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupKFoldSplitter<T>.GroupKFoldSplitter(int[]! groups, int? k = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupShuffleSplitter<T>.GroupShuffleSplitter(int[]! groups, int nSplits = 10, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupShuffleSplitter<T>.GroupShuffleSplitter(int[]! groups, int nSplits = 10, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.LeavePGroupsOutSplitter<T>.LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.LeavePGroupsOutSplitter<T>.LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.StratifiedGroupKFoldSplitter<T>.StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.StratifiedGroupKFoldSplitter<T>.StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.DoubleCVSplitter<T>.DoubleCVSplitter(int folds = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.DoubleCVSplitter<T>.DoubleCVSplitter(int folds = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.HierarchicalSplitter<T>.HierarchicalSplitter(double testSize = 0.2, int splitLevel = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.HierarchicalSplitter<T>.HierarchicalSplitter(double testSize = 0.2, int splitLevel = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.NestedCVSplitter<T>.NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.NestedCVSplitter<T>.NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.LandmarkWindowSplitter<T>.LandmarkWindowSplitter(int landmarkPosition = 0, int initialTestPosition = 100, int stepSize = 50, int testWindowSize = 50, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.LandmarkWindowSplitter<T>.LandmarkWindowSplitter(int landmarkPosition = 0, int initialTestPosition = 100, int stepSize = 50, int testWindowSize = 50, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.OnlineSlidingWindowSplitter<T>.OnlineSlidingWindowSplitter(int windowSize = 500, int stepSize = 100, int testSize = 100, int gapSize = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.OnlineSlidingWindowSplitter<T>.OnlineSlidingWindowSplitter(int windowSize = 500, int stepSize = 100, int testSize = 100, int gapSize = 0, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.PrequentialSplitter<T>.PrequentialSplitter(int initialTrainSize = 100, int batchSize = 1, bool forgetOldSamples = false, int maxTrainSize = 1000, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.PrequentialSplitter<T>.PrequentialSplitter(int initialTrainSize = 100, int batchSize = 1, bool forgetOldSamples = false, int maxTrainSize = 1000, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AdversarialValidationSplitter<T>.AdversarialValidationSplitter(double[]! testProbabilities, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AdversarialValidationSplitter<T>.AdversarialValidationSplitter(double[]! testProbabilities, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AntiClusteringSplitter<T>.AntiClusteringSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AntiClusteringSplitter<T>.AntiClusteringSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.ClusterBasedSplitter<T>.ClusterBasedSplitter(int[]! clusterLabels, double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.ClusterBasedSplitter<T>.ClusterBasedSplitter(int[]! clusterLabels, double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.CovariateShiftSplitter<T>.CovariateShiftSplitter(double testSize = 0.2, double shiftStrength = 0.5, int shiftDimension = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.CovariateShiftSplitter<T>.CovariateShiftSplitter(double testSize = 0.2, double shiftStrength = 0.5, int shiftDimension = 0, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.OutOfDistributionSplitter<T>.OutOfDistributionSplitter(double testSize = 0.2, double oodPercentile = 0.9, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.OutOfDistributionSplitter<T>.OutOfDistributionSplitter(double testSize = 0.2, double oodPercentile = 0.9, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.SimilarityBasedSplitter<T>.SimilarityBasedSplitter(double testSize = 0.2, double threshold = 0.5, bool testSimilar = false, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.SimilarityBasedSplitter<T>.SimilarityBasedSplitter(double testSize = 0.2, double threshold = 0.5, bool testSimilar = false, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.BalancedSplitter<T>.BalancedSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.BalancedSplitter<T>.BalancedSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.DistributionPreservingSplitter<T>.DistributionPreservingSplitter(double testSize = 0.2, int nBins = 10, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.DistributionPreservingSplitter<T>.DistributionPreservingSplitter(double testSize = 0.2, int nBins = 10, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.IterativeStratificationSplitter<T>.IterativeStratificationSplitter(double testSize = 0.2, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? labelMatrix = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.IterativeStratificationSplitter<T>.IterativeStratificationSplitter(double testSize = 0.2, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? labelMatrix = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainTestSplitter<T>.StratifiedTrainTestSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainTestSplitter<T>.StratifiedTrainTestSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainValTestSplitter<T>.StratifiedTrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainValTestSplitter<T>.StratifiedTrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int? randomSeed = null) -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderChannels.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderLayers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Panoptic.KMaXDeepLabOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.CustomLayerRole.set -> void
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomBackboneSegmentationOptions() -> void
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.CustomLayerRole.set -> void
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.CustomLayerRole.get -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.CustomLayerRole.set -> void
+AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.Backbone = 0 -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.Enums.CustomLayerRole.WholeNetwork = 1 -> AiDotNet.Enums.CustomLayerRole
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Video.UniVSOptions.NumQueries.set -> void
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateKMaXDeepLabDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateKMaXDeepLabEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateQueryMeldNetDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateQueryMeldNetEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.CreateDefaultOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Video.UniVS<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniVSDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateUniVSEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ChannelDimensions.get -> int[]!
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ChannelDimensions.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderDimension.get -> int
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderDimension.set -> void
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.StageDepths.get -> int[]!
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.StageDepths.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISESegmentationDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISESegmentationEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGLLaVADecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGLLaVAEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeChannelMultipliers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.VaeChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetBaseChannels.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetBaseChannels.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetChannelMultipliers.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetChannelMultipliers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetAttentionHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.UNetAttentionHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ContextDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ContextDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DiffusionTimestep.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DiffusionTimestep.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipPatchSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipPatchSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipIntermediateDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipIntermediateDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipEmbeddingDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClipEmbeddingDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ProjectionDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ProjectionDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.HiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.HiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.NumQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.NumQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.DecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.PixelDecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ImageSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.ImageSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneWidth.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneWidth.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneDepths.get -> int[]!
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegBackboneDepths.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegHiddenDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegHiddenDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegQueries.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegQueries.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFeedForwardDimension.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.SegPixelDecoderFeedForwardDimension.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClasses.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.PerceptionClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmVocabSize.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHidden.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHidden.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmLayers.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmLayers.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmKeyValueHeads.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmKeyValueHeads.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmIntermediate.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmIntermediate.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmRopeTheta.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LlmRopeTheta.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraRank.get -> int
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraRank.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraAlpha.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraAlpha.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraDropout.get -> double
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.LoraDropout.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.get -> string?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerPath.set -> void
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.get -> byte[]?
+AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVAOptions.TokenizerModel.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ODISESegmentation(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentationOptions? options) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Video.DEVA<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateEoMTEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int embedDim, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateEoMTDecoderLayers(int embedDim, int decoderDim, int numClasses, int featureHeight = 32, int featureWidth = 32) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMask2FormerEncoderLayers(int inputChannels = 3, int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateMask2FormerDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOneFormerEncoderLayers(int inputHeight = 512, int inputWidth = 512, int[]? channelDims = null, int[]? depths = null, double dropPathRate = 0.3, int[]? numHeads = null, int windowSize = 7, int patchSize = 4, int mlpRatio = 4) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOneFormerDecoderLayers(int encoderOutputChannels, int decoderDim = 256, int numClasses = 150, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGSegEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateOMGSegDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateXDecoderEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateXDecoderDecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight = 16, int featureWidth = 16) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDEVAEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate, bool useGroupNormalization = false) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDEVADecoderLayers(int encoderOutputChannels, int decoderDim, int numClasses, int featureHeight, int featureWidth) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.DefaultLearningRate.get -> double
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.DefaultWeightDecay.get -> double
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.ComputerVision.Segmentation.Foundation.EoMT<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.RegisterComponents() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! candidates) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.SetTrainingMode(bool isTraining) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg<T>.CreateDefaultOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.get -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.ComputerVision.Segmentation.Video.DEVAOptions.TrainingStage.set -> void
+AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.ImageSegmentation = 0 -> AiDotNet.Enums.DEVATrainingStage
+AiDotNet.Enums.DEVATrainingStage.TemporalPropagation = 1 -> AiDotNet.Enums.DEVATrainingStage
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ModelSize.get -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.ComputerVision.Segmentation.Panoptic.ODISEOptions.ModelSize.set -> void
+*REMOVED*AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.Enums.ODISEModelSize.Base = 0 -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*AiDotNet.Enums.ODISEModelSize.Large = 1 -> AiDotNet.Enums.ODISEModelSize
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.InitializeLayers() -> void
+*REMOVED*override AiDotNet.ComputerVision.Segmentation.Panoptic.ODISE<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEDecoderLayers(int[]! channelDims, int decoderDim, int numClasses) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateODISEEncoderLayers(int inputChannels, int inputHeight, int inputWidth, int[]! channelDims, int[]! depths, double dropRate) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.get -> string![]?
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions.ClassNames.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.XDecoder(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Interfaces.ITextEncoder<T>! textEncoder, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, AiDotNet.ComputerVision.Segmentation.Foundation.XDecoderOptions? options) -> void
+override AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.ComputerVision.Segmentation.Referring.OMGLLaVA<T>.UsesSharedSegProjection.get -> bool
 AiDotNet.Models.Options.HistGradientBoostingOptions.CategoricalFeatures.get -> int[]?
 AiDotNet.Models.Options.HistGradientBoostingOptions.CategoricalFeatures.set -> void
 AiDotNet.Models.Options.HistGradientBoostingOptions.InteractionConstraints.get -> int[]![]?

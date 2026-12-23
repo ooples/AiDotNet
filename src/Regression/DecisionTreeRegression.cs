@@ -68,7 +68,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator used for feature selection and other randomized operations.
     /// </summary>
-    private readonly Random _random;
+    private Random _random = null!;
 
     /// <summary>
     /// When true, each node draws ONE threshold per candidate feature uniformly between that feature's minimum and
@@ -139,7 +139,6 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     {
         _options = options;
         _featureImportances = Vector<T>.Empty();
-        _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -181,6 +180,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+        // Both builders index targets by feature row. A short y would leave the fast builder's copied
+        // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
         if (x.Rows != y.Length)
         {
             throw new ArgumentException(
@@ -379,6 +382,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// </remarks>
     public void TrainWithWeights(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
     {
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         // Validate inputs
         if (x.Rows != y.Length || x.Rows != sampleWeights.Length)
         {

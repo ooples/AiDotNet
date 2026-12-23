@@ -28,8 +28,16 @@ namespace AiDotNet.Regression;
 /// questions and answers based on numerical data.
 /// </para>
 /// </remarks>
-public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBasedModel<T>, IConfigurableModel<T>, IModelShape, IDirectFitModel
+public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedSeed, IAsyncTreeBasedModel<T>, IConfigurableModel<T>, IModelShape, IDirectFitModel
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
 
@@ -49,6 +57,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -145,9 +154,18 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IAsyncTreeBas
     /// Random number generator used for tree building and sampling.
     /// </summary>
     private Random? _random;
-    protected Random Random => _random ??= Options.Seed.HasValue
-        ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-        : RandomHelper.CreateSeededRandom(42);
+    protected Random Random
+    {
+        get
+        {
+            if (_random is null)
+            {
+                _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+                UsedSeed = usedSeed;
+            }
+            return _random;
+        }
+    }
 
     /// <summary>
     /// Gets or sets the feature names.

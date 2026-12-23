@@ -44,8 +44,8 @@ public class NestedCVSplitter<T> : DataSplitterBase<T>
     /// <param name="outerFolds">Number of outer folds for evaluation. Default is 5.</param>
     /// <param name="innerFolds">Number of inner folds for model selection. Default is 3.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (outerFolds < 2)
