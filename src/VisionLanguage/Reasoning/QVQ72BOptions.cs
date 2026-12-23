@@ -40,7 +40,6 @@ public class QVQ72BOptions : ReasoningVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         ReasoningApproach = other.ReasoningApproach;
-        MaxReasoningTokens = other.MaxReasoningTokens;
         EnableThinkingSteps = other.EnableThinkingSteps;
         TotalParameters = other.TotalParameters;
     }
@@ -56,7 +55,6 @@ public class QVQ72BOptions : ReasoningVLMOptions
         ImageSize = 448;
         VocabSize = 152064;
         LanguageModelName = "Qwen2.5";
-        MaxReasoningTokens = 2048;
         ReasoningApproach = "RL-Aligned";
     }
 
