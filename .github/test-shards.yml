@@ -1520,6 +1520,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AutomaticGradientCheckpointingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.FrozenSubLayerTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.GroupedQueryAttentionStepTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.TorchStartingWeightsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MoEPackedExpertsTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelLoading.SafetensorsFloatDecodeTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.AttentionSinkFreeSigmoidGateTests.|
