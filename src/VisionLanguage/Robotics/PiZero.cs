@@ -6,8 +6,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Robotics;
@@ -22,6 +20,10 @@ namespace AiDotNet.VisionLanguage.Robotics;
 /// with a dedicated action expert for general robot control. It uses flow matching to generate
 /// continuous robot actions, trained across 8 different robot embodiments for dexterous
 /// manipulation including folding, assembly, and bin-picking tasks.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "pi0: A Vision-Language-Action Flow Model for General Robot Control (Black et al., 2024)"</item></list></para>
@@ -39,7 +41,7 @@ namespace AiDotNet.VisionLanguage.Robotics;
 ///
 /// var model = new PiZero&lt;double&gt;(architecture, new PiZeroOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; action = model.PredictAction(image, "pick up the red cup");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -61,7 +63,6 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
     private readonly PiZeroOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -86,7 +87,6 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -105,7 +105,6 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -135,157 +134,19 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from image using pi-zero's PaliGemma VLM backbone + flow matching conditioning.
-    /// The VLM processes visual observation and instruction to produce a conditioning signal
-    /// that the action expert uses for flow matching action generation.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Predicts action using pi-zero's flow matching formulation. Per the paper
-    /// (Physical Intelligence 2024), the VLM backbone (PaliGemma) produces a
-    /// conditioning signal, and a separate action expert generates actions via
-    /// flow matching. Flow matching learns to transport samples from a noise
-    /// distribution to the action distribution by integrating a learned velocity
-    /// field. At inference, noise is iteratively denoised through NumFlowSteps
-    /// ODE integration steps to produce smooth action trajectories. The action
-    /// expert runs at high frequency (50Hz) independent of VLM inference.
-    /// </summary>
-    public Tensor<T> PredictAction(Tensor<T> observation, string instruction)
-    {
-        ThrowIfDisposed();
-        int actionDim = _options.ActionDimension;
-        int horizon = _options.PredictionHorizon;
-        int flowSteps = _options.NumFlowSteps;
-
-        // Step 1: Encode visual observation through VLM vision encoder
-        var visualFeatures = EncodeImage(observation);
-        int dim = visualFeatures.Length;
-
-        // Step 2: Encode instruction through VLM text encoder
-        var instrTokens = TokenizeText(instruction);
-        int instrLen = instrTokens.Length;
-
-        // Step 3: VLM backbone produces conditioning representation
-        var engine = Engine;
-        // vis[d] * (0.5 + sigmoid(instr[d % instrLen] / 100)).
-        var visFlat = visualFeatures.Reshape([dim]);
-        var condInput = instrLen > 0
-            ? engine.TensorMultiply(
-                visFlat,
-                engine.TensorAddScalar(
-                    engine.TensorSigmoid(engine.TensorDivideScalar(CyclicTake(instrTokens, dim), NumOps.FromDouble(100.0))),
-                    NumOps.FromDouble(0.5)))
-            : visFlat.Clone();
-
-        var conditioningRepr = condInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            conditioningRepr = Layers[i].Forward(conditioningRepr);
-
-        // Step 4: Extract per-action-dimension conditioning from VLM output: the mean of
-        // block a = [a * blockSize, min(a * blockSize + blockSize, length)) (0 for an empty block).
-        int totalActions = actionDim * horizon;
-        if (totalActions == 0)
-            return new Tensor<T>([totalActions]);
-
-        int condLength = conditioningRepr.Length;
-        Tensor<T> condPerDim;
-        if (condLength == 0)
-        {
-            condPerDim = new Tensor<T>([actionDim]);
-        }
-        else
-        {
-            int blockSize = Math.Max(1, condLength / actionDim);
-            var positions = engine.TensorAdd(
-                engine.TensorBroadcastTo(
-                    engine.TensorMultiplyScalar(engine.TensorArange<int>(0, actionDim, 1), blockSize).Reshape([actionDim, 1]),
-                    [actionDim, blockSize]),
-                engine.TensorBroadcastTo(engine.TensorArange<int>(0, blockSize, 1).Reshape([1, blockSize]), [actionDim, blockSize]));
-            var inBlock = engine.TensorLessThan(positions, condLength).Cast<T>();
-            var blockValues = engine.TensorWhere(
-                inBlock,
-                engine.TensorTake(conditioningRepr.Reshape([condLength]), engine.TensorMin(positions, condLength - 1)),
-                new Tensor<T>([actionDim, blockSize]));
-            condPerDim = engine.TensorDivide(
-                engine.ReduceSum(blockValues, [1], false),
-                engine.TensorMax(engine.ReduceSum(inBlock, [1], false), NumOps.One));
-        }
-
-        // Step 5: Flow matching action expert
-        // Initialize from noise (t=0) and integrate velocity field to t=1
-        var tiledCond = engine.TensorBroadcastTo(condPerDim.Reshape([1, actionDim]), [horizon, actionDim]);
-        var stepNumber = engine.TensorArange<T>(0, horizon, 1).Reshape([horizon, 1]);
-
-        // Initialize noise at t=0: structured initial noise seeded by conditioning,
-        // cond[dimIdx] * 0.01 * sin((stepIdx + 1) pi / (horizon + 1)).
-        var noisePhase = engine.TensorSin(engine.TensorMultiplyScalar(
-            engine.TensorAddScalar(stepNumber, NumOps.One), NumOps.FromDouble(Math.PI / (horizon + 1))));
-        var actionTrajectory = engine.TensorMultiply(
-            engine.TensorMultiplyScalar(tiledCond, NumOps.FromDouble(0.01)), noisePhase).Reshape([totalActions]);
-
-        // Learned velocity field: v(x_t, t, c). Direction: toward the conditioned target
-        // cond[dimIdx] * exp(-0.05 stepIdx) (temporal decay).
-        var target = engine.TensorMultiply(
-            tiledCond, engine.TensorExp(engine.TensorMultiplyScalar(stepNumber, NumOps.FromDouble(-0.05)))).Reshape([totalActions]);
-
-        // ODE integration: Euler method over flow steps from t=0 to t=1. Optimal transport velocity
-        // (target - current) / max(1e-6, 1 - t) with t = s / flowSteps.
-        if (flowSteps > 0)
-        {
-            T dt = NumOps.FromDouble(1.0 / flowSteps);
-            var remainingTime = engine.TensorMax(
-                engine.ScalarMinusTensor(NumOps.One, engine.TensorDivideScalar(
-                    engine.TensorArange<T>(0, flowSteps, 1), NumOps.FromDouble(flowSteps))),
-                NumOps.FromDouble(1e-6));
-            for (int s = 0; s < flowSteps; s++)
-            {
-                var velocity = engine.TensorDivide(
-                    engine.TensorSubtract(target, actionTrajectory),
-                    engine.TensorBroadcastTo(Pick(remainingTime, s), [totalActions]));
-
-                // Euler step
-                actionTrajectory = engine.TensorAdd(actionTrajectory, engine.TensorMultiplyScalar(velocity, dt));
-            }
-        }
-
-        // Step 6: Bound actions and package result
-        var actions = engine.TensorTanh(actionTrajectory);
-
-        return actions;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> PredictAction(Tensor<T> observation, string instruction) =>
+        throw NotImplementedToPaper(nameof(PredictAction));
 
     protected override void InitializeLayers()
     {
@@ -320,14 +181,6 @@ public partial class PiZero<T> : VisionLanguageModelBase<T>, IVisionLanguageActi
         _encoderLayerEnd = 1 + _options.NumVisionLayers * lpb + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

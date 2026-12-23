@@ -40,7 +40,6 @@ public class SkyworkR1V2Options : ReasoningVLMOptions
         MaxVisualTokens = other.MaxVisualTokens;
         SystemPrompt = other.SystemPrompt;
         ReasoningApproach = other.ReasoningApproach;
-        MaxReasoningTokens = other.MaxReasoningTokens;
         EnableThinkingSteps = other.EnableThinkingSteps;
         EnableHybridRL = other.EnableHybridRL;
     }
@@ -57,7 +56,6 @@ public class SkyworkR1V2Options : ReasoningVLMOptions
         VocabSize = 152064;
         LanguageModelName = "Qwen2.5";
         ReasoningApproach = "HybridRL";
-        MaxReasoningTokens = 4096;
     }
 
     /// <summary>Gets or sets whether to use hybrid RL alignment (MPO + GRPO).</summary>
