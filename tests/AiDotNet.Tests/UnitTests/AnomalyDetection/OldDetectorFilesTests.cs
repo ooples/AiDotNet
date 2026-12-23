@@ -1,0 +1,148 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Threading.Tasks;
+using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.ClusterBased;
+using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.Ensemble;
+using AiDotNet.AnomalyDetection.Linear;
+using AiDotNet.AnomalyDetection.NeuralNetwork;
+using AiDotNet.AnomalyDetection.TimeSeries;
+using AiDotNet.AnomalyDetection.TreeBased;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Results;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
+
+/// <summary>
+/// Files written by release 0.236.1 (scripts/reference-fixtures/saved-detectors-0.236.1) of the detectors whose scoring changed
+/// since. They load with the predictions of that release, or are refused with what was wrong.
+/// </summary>
+public class OldDetectorFilesTests
+{
+    [Theory(Timeout = 120000)]
+    [InlineData("AutoencoderDetector")]
+    [InlineData("EllipticEnvelopeDetector")]
+    [InlineData("FairCutForest")]
+    public async Task FileWithValidScores_PredictsAsTheReleaseDid(string name)
+    {
+        await Task.Yield();
+        string[] expected = File.ReadAllLines(PathOf(name + ".expected.txt")).Where(line => line.Length > 0).ToArray();
+        var rows = Rows(int.Parse(expected[0].Split(' ')[0], CultureInfo.InvariantCulture));
+        double[] labels = expected.Skip(1).Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+
+        var loaded = Create(name);
+        loaded.Deserialize(Saved(name));
+        Assert.Equal(labels, loaded.Predict(rows).ToArray());
+
+        // Nothing of an earlier training may remain, such as the means and deviations the old autoencoder did not have
+        var refilled = Create(name);
+        refilled.Fit(Rows(3));
+        refilled.Deserialize(Saved(name));
+        Assert.Equal(loaded.ScoreAnomalies(rows).ToArray(), refilled.ScoreAnomalies(rows).ToArray());
+
+        // Saved again, the file has the present version and still the old scores
+        var again = Create(name);
+        again.Deserialize(loaded.Serialize());
+        Assert.Equal(loaded.ScoreAnomalies(rows).ToArray(), again.ScoreAnomalies(rows).ToArray());
+        Assert.Equal(labels, again.Predict(rows).ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData("HDBSCANDetector", "applied to a different one")]
+    [InlineData("KMeansDetector", "penalty for small clusters")]
+    [InlineData("LDCOFDetector", "nearest-neighbour densities")]
+    [InlineData("XGBODDetector", "weights were reversed")]
+    [InlineData("RobustPCADetector", "shifted mean")]
+    [InlineData("DeepSVDDDetector", "centre was moved after training")]
+    [InlineData("DevNetDetector", "random numbers")]
+    [InlineData("SpectralResidualDetector", "padded with zeros")]
+    [InlineData("ARIMADetector", "simplified estimate")]
+    public async Task FileWithWrongScores_IsRefusedWithTheReason(string name, string reason)
+    {
+        await Task.Yield();
+        var detector = Create(name);
+
+        var error = Assert.Throws<InvalidDataException>(() => detector.Deserialize(Saved(name)));
+
+        Assert.StartsWith(name + ":", error.Message);
+        Assert.Contains(reason, error.Message);
+        Assert.Contains("Refit", error.Message);
+        Assert.False(detector.IsFitted);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OldFairCutForest_AdvisesTrainingAgain_UntilItIsTrainedAgain()
+    {
+        await Task.Yield();
+        var forest = new FairCutForest<double>();
+        forest.Deserialize(Saved("FairCutForest"));
+        Assert.Contains("Train it again", Assert.Single(Notices(forest)));
+
+        // The notice reaches the caller through the result, also when the forest was saved again
+        byte[] result = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = forest }.Serialize();
+        var restored = new AiModelResult<double, Matrix<double>, Vector<double>> { Model = new FairCutForest<double>() };
+        restored.Deserialize(result);
+        Assert.Contains("Train it again", Assert.Single(restored.TrainingNotices));
+
+        forest.Fit(Rows(2));
+        Assert.Empty(Notices(forest));
+        var trained = new FairCutForest<double>();
+        trained.Deserialize(Saved("FairCutForest"));
+        trained.Deserialize(forest.Serialize());
+        Assert.Empty(Notices(trained));
+    }
+
+    private static IReadOnlyList<string> Notices(FairCutForest<double> forest) => ((ITrainingNoticeSource)forest).TrainingNotices;
+
+    private static AnomalyDetectorBase<double> Create(string name) => name switch
+    {
+        "AutoencoderDetector" => new AutoencoderDetector<double>(),
+        "EllipticEnvelopeDetector" => new EllipticEnvelopeDetector<double>(),
+        "FairCutForest" => new FairCutForest<double>(),
+        "HDBSCANDetector" => new HDBSCANDetector<double>(),
+        "KMeansDetector" => new KMeansDetector<double>(),
+        "LDCOFDetector" => new LDCOFDetector<double>(),
+        "XGBODDetector" => new XGBODDetector<double>(),
+        "RobustPCADetector" => new RobustPCADetector<double>(),
+        "DeepSVDDDetector" => new DeepSVDDDetector<double>(),
+        "DevNetDetector" => new DevNetDetector<double>(),
+        "SpectralResidualDetector" => new SpectralResidualDetector<double>(),
+        "ARIMADetector" => new ARIMADetector<double>(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    // The rows the release trained on and predicted
+    private static Matrix<double> Rows(int columns)
+    {
+        var rows = new Matrix<double>(48, columns);
+        for (int i = 0; i < rows.Rows; i++)
+            for (int j = 0; j < columns; j++)
+                rows[i, j] = 2 + j + Math.Sin(0.37 * i + 1.3 * j) + 0.02 * i;
+        return rows;
+    }
+
+    private static byte[] Saved(string name)
+    {
+        using var file = new GZipStream(File.OpenRead(PathOf(name + ".bin.gz")), CompressionMode.Decompress);
+        using var bytes = new MemoryStream();
+        file.CopyTo(bytes);
+        return bytes.ToArray();
+    }
+
+    private static string PathOf(string name)
+    {
+        string relative = Path.Combine("UnitTests", "AnomalyDetection", "ReferenceData", "saved-detectors-0.236.1", name);
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            string path = Path.Combine(folder.FullName, relative);
+            if (File.Exists(path)) return path;
+            path = Path.Combine(folder.FullName, "tests", "AiDotNet.Tests", relative);
+            if (File.Exists(path)) return path;
+        }
+
+        throw new FileNotFoundException(relative);
+    }
+}

@@ -87,29 +87,48 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     /// <remarks>
     /// A detector whose scores change meaning (a different algorithm, or fitted state that now means something
     /// else) raises this, and a checkpoint written with another version, or with none, is refused on load instead of
-    /// comparing the new scores against a threshold the old ones calibrated.
+    /// comparing the new scores against a threshold the old ones calibrated, unless <see cref="CanLoad"/> accepts it.
     /// </remarks>
     private protected virtual int ScoringVersion => 0;
+
+    /// <summary>
+    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one.
+    /// </summary>
+    private protected virtual bool CanLoad(int savedVersion) => false;
+
+    /// <summary>
+    /// What was wrong with the scores of an older scoring version, in past tense, for the message that refuses the file, or null.
+    /// </summary>
+    private protected virtual string? RetrainReason(int savedVersion) => null;
+
+    /// <summary>The scoring version of the file being loaded, for state that older files lack.</summary>
+    private protected int LoadedScoringVersion { get; private set; }
 
     /// <inheritdoc/>
     /// <remarks>
     /// For a detector that versions its scoring, a checkpoint whose scoring version differs from the current one
     /// (including a checkpoint saved before the version was recorded) is refused with an
     /// <see cref="System.IO.InvalidDataException"/> before any state is restored: its threshold was calibrated on
-    /// scores the current algorithm no longer computes, so the detector must be refitted.
+    /// scores the current algorithm no longer computes, so the detector must be refitted. The message says what was wrong.
+    /// Older files whose scores are still computed the same way load.
     /// </remarks>
     public override void Deserialize(byte[] data)
     {
         if (data is not null && ScoringVersion > 0)
         {
             int? saved = SavedScoringVersion(data, GetType().FullName ?? GetType().Name, out bool isThisModelsState);
-            if (isThisModelsState && saved != ScoringVersion)
+            int version = saved ?? 0;
+            if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
+                string? reason = version < ScoringVersion ? RetrainReason(version) : null;
                 throw new System.IO.InvalidDataException(
-                    $"{GetType().Name}: this checkpoint was saved with scoring version {saved ?? 0}, and this version " +
-                    $"scores with version {ScoringVersion}. Its threshold was calibrated on scores that are no longer " +
-                    "computed, so it would mislabel points. Refit the detector on the training data and save it again.");
+                    $"{GetType().Name.Split('`')[0]}: this checkpoint was saved with scoring version {version}, and this version " +
+                    $"scores with version {ScoringVersion}. {(reason is null ? "" : reason + " ")}Its threshold was calibrated on " +
+                    "scores that are no longer computed, so it would mislabel points. Refit the detector on the training data and " +
+                    "save it again.");
             }
+
+            LoadedScoringVersion = version;
         }
 
         base.Deserialize(data!);

@@ -53,6 +53,10 @@ public partial class XGBODDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Version 1: AdaBoost stump weights 0.5 ln((1 - error) / error).</remarks>
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The boosting weights were reversed: the best base score got the smallest weight.";
+
     private readonly int _nEstimators;
     private readonly int _boostingRounds;
     private List<IAnomalyDetector<T>>? _baseDetectors;

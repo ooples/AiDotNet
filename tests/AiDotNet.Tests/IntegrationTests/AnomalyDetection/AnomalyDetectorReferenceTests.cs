@@ -312,7 +312,7 @@ public class AnomalyDetectorReferenceTests
 
     public static TheoryData<string> RescoredDetectors => new TheoryData<string>
     {
-        "RobustPCA", "KMeans", "LDCOF", "FairCutForest", "HDBSCAN", "EllipticEnvelope"
+        "RobustPCA", "KMeans", "LDCOF", "HDBSCAN"
     };
 
     private static AiDotNet.AnomalyDetection.AnomalyDetectorBase<double> CreateDetector(string name) => name switch
@@ -320,9 +320,7 @@ public class AnomalyDetectorReferenceTests
         "RobustPCA" => new RobustPCADetector<double>(),
         "KMeans" => new KMeansDetector<double>(k: 3),
         "LDCOF" => new LDCOFDetector<double>(new AiDotNet.Models.Options.LDCOFDetectorOptions { NumClusters = 3 }),
-        "FairCutForest" => new FairCutForest<double>(numTrees: 10),
         "HDBSCAN" => new HDBSCANDetector<double>(),
-        "EllipticEnvelope" => new EllipticEnvelopeDetector<double>(),
         _ => throw new ArgumentOutOfRangeException(nameof(name))
     };
 

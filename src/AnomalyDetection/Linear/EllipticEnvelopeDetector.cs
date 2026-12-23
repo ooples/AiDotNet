@@ -60,8 +60,12 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _precisionMatrix;
 
     // Version 1: the FastMCD estimate of scikit-learn's MinCovDet (raw, consistency-corrected, reweighted) and
-    // scikit-learn's percentile threshold replaced a single-start C-step estimate, so older checkpoints are refused.
+    // scikit-learn's percentile threshold replaced a single-start C-step estimate.
     private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    /// <remarks>Only the estimates changed after version 0. The saved ones still give the scores its threshold was set on.</remarks>
+    private protected override bool CanLoad(int savedVersion) => true;
 
     /// <summary>
     /// Gets the support fraction (proportion of data for robust estimation).

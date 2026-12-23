@@ -82,6 +82,10 @@ public partial class HDBSCANDetector<T> : AnomalyDetectorBase<T>
     // distance with a threshold calibrated on a different score, so their checkpoints are refused.
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The threshold was set on one score and applied to a different one; the score is now GLOSH.";
+
     /// <summary>
     /// Gets the minimum cluster size.
     /// </summary>

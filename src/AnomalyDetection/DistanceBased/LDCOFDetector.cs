@@ -72,6 +72,10 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Version 1: the score is Amer and Goldstein's LDCOF (was a k-NN density ratio).</remarks>
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "It computed a ratio of nearest-neighbour densities, not the published LDCOF score.";
+
     /// <summary>
     /// Gets the number of clusters.
     /// </summary>

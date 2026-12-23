@@ -6343,6 +6343,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin())
                         Model.Deserialize(modelBytes);
                     OptimizationResult.BestSolution = Model;
+
+                    // A model can have something to say about an older file it just loaded
+                    if (Model is ITrainingNoticeSource source)
+                        TrainingNotices = TrainingNotices.Union(source.TrainingNotices).ToArray();
                 }
 
                 // Recompute layer metadata from the live model (serialized snapshots may be stale)

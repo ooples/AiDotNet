@@ -54,6 +54,10 @@ public partial class KMeansDetector<T> : AnomalyDetectorBase<T>
     /// <remarks>Version 1: the score is the distance to the nearest centroid (no unitless size penalty).</remarks>
     private protected override int ScoringVersion => 1;
 
+    /// <inheritdoc/>
+    private protected override string? RetrainReason(int savedVersion) =>
+        "The distance to the nearest centre was multiplied by a made-up penalty for small clusters.";
+
     /// <summary>
     /// Gets the number of clusters.
     /// </summary>
