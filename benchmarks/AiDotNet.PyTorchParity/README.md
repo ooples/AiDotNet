@@ -72,7 +72,7 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 
 ### A-6 family rows (#2395)
 
-`--models families` (or `all`, or any of the row names) adds eight rows. Each runs at its paper's input shape, so it carries its own batch sizes; the heavy rows time fewer updates and inference calls per launch:
+`--models families` (or `all`, or any of the row names) adds thirteen rows. Each runs at its paper's input shape, so it carries its own batch sizes; the heavy rows time fewer updates and inference calls per launch:
 
 | Row | Family | Training batch | Inference batches | Updates per epoch | Inference calls |
 | --- | --- | ---: | --- | ---: | ---: |
@@ -84,8 +84,15 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 | `faster-rcnn` | detection (ResNet-50 FPN, vs torchvision) | 1 | 1 | 10 | 10 |
 | `gcn` | GNN, graph convolution | 64 | 1, 8, 16 | 20 | 100 |
 | `gat` | GNN, graph attention (Cora-sized graph) | 1 | 1 | 20 | 100 |
+| `deep-coral` | domain adaptation (Sun and Saenko 2016) | 128 | 1, 128 | 1 fit | 100 |
+| `pheme-t2s` | TTS, Pheme's text to semantic T5 (vs transformers) | 1 | 1 | 10 | 20 |
+| `pheme-s2a` | TTS, Pheme's semantic to acoustic conformer | 1 | 1 | 20 | 20 |
+| `vevo-ar` | TTS, Vevo's autoregressive transformer (vs transformers' Llama) | 1 | 1 | 5 | 10 |
+| `vevo-flow` | TTS, Vevo's flow-matching transformer | 1 | 1 | 20 | 10 |
 
 Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. Both faster-rcnn models use two objectness logits per anchor. The PyTorch twin feeds their foreground-minus-background logit to torchvision’s sigmoid and binary cross-entropy. Each model has 41,809,177 trainable parameters.
+
+The last five rows are in `PilotRows.cs` and `pytorch/pilot_rows.py`. `test_pilot_twins.py` compares each twin with the reference fixture that AiDotNet's own test of the model uses, and checks that its step compiles to one graph. `deep-coral` times whole fits of 2,000 updates, because `DeepCoralClassifier.Train` always starts from new weights. The speech rows train on ten seconds of speech without the papers' warm-up, and their inference is the training objective in evaluation mode, not synthesis. In `pheme-s2a` AiDotNet also computes the speaker embedding in every step, while the twin gets it ready made.
 
 ### Locked GPU clocks
 

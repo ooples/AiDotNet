@@ -54,7 +54,15 @@ FAMILIES = {
     "faster-rcnn": dict(family="detection", batch=1, inference=[1], train_batches=10, iterations=10),
     "gcn": dict(family="GNN (GCN)"),
     "gat": dict(family="GNN (GAT)", batch=1, inference=[1]),
+    # PilotRows.cs and pytorch/pilot_rows.py. A deep-coral step is one whole fit of 2,000 updates.
+    "deep-coral": dict(family="domain adaptation", batch=128, inference=[1, 128], train_batches=1),
+    "pheme-t2s": dict(family="TTS (text to semantic)", batch=1, inference=[1], train_batches=10, iterations=20),
+    "pheme-s2a": dict(family="TTS (semantic to acoustic)", batch=1, inference=[1], train_batches=20, iterations=20),
+    "vevo-ar": dict(family="TTS (autoregressive)", batch=1, inference=[1], train_batches=5, iterations=10),
+    "vevo-flow": dict(family="TTS (flow matching)", batch=1, inference=[1], train_batches=20, iterations=10),
 }
+# Rows whose model trains on one example per step.
+SINGLE_BATCH = ("hifigan-v1", "gat", "faster-rcnn", "pheme-t2s", "pheme-s2a", "vevo-ar", "vevo-flow")
 MODELS = CORE_MODELS + list(FAMILIES)
 # --models accepts these group names as well as row names.
 GROUPS = {"core": CORE_MODELS, "families": list(FAMILIES), "all": MODELS}
@@ -1089,7 +1097,7 @@ def parse_arguments(argv=None):
         if args.batch_size is not None and args.batch_size < 1:
             parser.error("--batch-size must be positive.")
         model = args.models[0]
-        if model in ("hifigan-v1", "gat", "faster-rcnn") and args.batch_size is not None and args.batch_size > 1:
+        if model in SINGLE_BATCH and args.batch_size is not None and args.batch_size > 1:
             parser.error(f"{model} supports training only at batch size 1.")
         if args.inference_batches is not None:
             try:
@@ -1098,7 +1106,7 @@ def parse_arguments(argv=None):
                 parser.error("--inference-batches requires comma-separated integers.")
             if min(args.inference_batches) < 1 or len(set(args.inference_batches)) != len(args.inference_batches):
                 parser.error("--inference-batches requires distinct positive sizes.")
-            if model in ("gat", "faster-rcnn") and max(args.inference_batches) > 1:
+            if model in SINGLE_BATCH and model != "hifigan-v1" and max(args.inference_batches) > 1:
                 parser.error(f"{model} supports inference only at batch size 1.")
     if (args.slot_end is None) != (args.hold_file is None) or (args.slot_end and args.slot_end.tzinfo is None):
         parser.error("--slot-end needs an offset and --hold-file, and the other way round.")

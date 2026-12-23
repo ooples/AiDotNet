@@ -483,7 +483,7 @@ internal sealed class BenchmarkRunner(BenchmarkOptions options)
                 model.Backward();
                 gradientTimer.Stop();
                 // The first step's loss is read once, in the untimed-for-steady-state epoch 0, as proof the step trains.
-                firstLoss ??= model.LastLoss;
+                firstLoss ??= model.FirstLoss ?? model.LastLoss;
                 if (model.ReportsGradientTime) gradientSeconds.Add(gradientTimer.Elapsed.TotalSeconds);
                 model.Step();
                 if (Environment.GetEnvironmentVariable("BENCH_MEMSTEP") == "1")
@@ -626,6 +626,8 @@ internal interface IBenchmarkModel
     bool ReportsGradientTime => true;
     /// <summary>The loss of the most recent training step, or null for a model with no training step.</summary>
     double? LastLoss => null;
+    /// <summary>The loss before training, for a row whose training step is a whole fit; null when the first step's loss is it.</summary>
+    double? FirstLoss => null;
     /// <summary>The batch the next Forward/Backward consumes; settable so the training loop can replay pre-generated batches.</summary>
     (Tensor<float> Input, Tensor<float> Label) CurrentBatch { get; set; }
     /// <summary>The per-sample input shape a classifier reads in large-data mode, or null for a row without that mode.</summary>
@@ -696,6 +698,12 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "panns-cnn14" => new AiDotNetPannsCnn14Model(seed),
         "wav2vec2-base" => new AiDotNetWav2Vec2BaseModel(seed),
         "hifigan-v1" => new AiDotNetHifiGanV1Model(seed, hifiFixture),
+        // PilotRows.cs: Deep CORAL at the paper's layer size, and the networks Pheme and Vevo train, on ten seconds of speech.
+        "deep-coral" => new AiDotNetDeepCoralRow(seed),
+        "pheme-t2s" => new AiDotNetPhemeRow(seed, AiDotNet.TextToSpeech.CodecBased.PhemeTrainingStage.TextToSemantic),
+        "pheme-s2a" => new AiDotNetPhemeRow(seed, AiDotNet.TextToSpeech.CodecBased.PhemeTrainingStage.SemanticToAcoustic),
+        "vevo-ar" => new AiDotNetVevoRow(seed, AiDotNet.TextToSpeech.CodecBased.VevoStage.TextToContentStyle),
+        "vevo-flow" => new AiDotNetVevoRow(seed, AiDotNet.TextToSpeech.CodecBased.VevoStage.Acoustic),
         _ => throw new ArgumentException($"Unknown model '{model}'.")
     };
 }

@@ -275,6 +275,8 @@ MODEL_NOTES = {
     "dcgan": "One training step updates the discriminator then the generator; the loss is the discriminator's.",
     "wav2vec2-base": "Feature encoder frozen and LayerDrop 0 on both sides; CTC loss averaged per utterance (not "
                      "transformers' sum or target-length reduction).",
+    "deep-coral": "One training step is one whole fit of 2,000 updates; the batch is the source rows per update.",
+    "pheme-s2a": "AiDotNet also computes the speaker embedding from the recording in every step.",
     "hifigan-v1": "One utterance per step: run at --batch-size 1. A step updates the discriminators then the "
                   "generator; the loss is the generator's (adversarial + 2 x feature matching + 45 x mel L1).",
 }
@@ -1968,6 +1970,9 @@ def make_vision_model(name: str) -> nn.Module:
 VISION_MODELS = ("resnet18", "resnet50", "vgg11", "mobilenetv2", "densenet121", "vit")
 
 
+PILOT_ROWS = ("deep-coral", "pheme-t2s", "pheme-s2a", "vevo-ar", "vevo-flow")
+
+
 def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
     if name == "gru":
         return GRUClassifier(), (32, 32)
@@ -1997,6 +2002,10 @@ def make_model(name: str) -> tuple[nn.Module, tuple[int, ...]]:
         return HifiGanV1(), (HIFI_MELS, HIFI_FRAMES)
     if name in VISION_MODELS:
         return make_vision_model(name), (3, 32, 32)
+    if name in PILOT_ROWS:
+        import pilot_rows
+
+        return pilot_rows.ROWS[name](), ()
     if name in TIME_SERIES_MODELS:
         factory, shape = TIME_SERIES_MODELS[name]
         return factory(), shape
@@ -2134,7 +2143,10 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
                     synchronize(device)
                     gradient_seconds.append(time.perf_counter() - start_grad)
                 # Same global-norm clip AiDotNet applies by default (MaxGradNorm 1.0).
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=True if device.type == "cuda" else None)
+                # A row whose model trains with another limit, or none, names it.
+                limit = getattr(model, "max_gradient_norm", 1.0)
+                if limit is not None:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), limit, foreach=True if device.type == "cuda" else None)
                 optimizer.step()
                 if model_name == "lstm" and fixture is not None:
                     fixture.trained(x, y)
@@ -2144,6 +2156,8 @@ def benchmark_training(model: nn.Module, shape: tuple[int, ...], device: torch.d
             if profile_epoch:
                 torch.cuda.profiler.stop()
     total = time.perf_counter() - start_total
+    if hasattr(model, "final_loss"):  # a row whose step is a whole fit states its loss after the clock stops
+        loss = model.final_loss()
     first_loss_value = json_loss(float(first_loss.item())) if first_loss is not None else None
     last_loss_value = json_loss(float(loss.item())) if first_loss is not None else None
     # Steady state excludes epoch 0 (warmup), exactly as the AiDotNet twin does.
@@ -2182,7 +2196,12 @@ def benchmark_inference(model: nn.Module, shape: tuple[int, ...], device: torch.
     for batch_size in batch_sizes:
         mark_phase(model_name, f"inference-b{batch_size}-prepare")
         fixture = getattr(model, "_benchmark_fixture", None)
-        x = fixture.inference(batch_size) if fixture is not None else synthetic_batch(batch_size, shape, device, model)[0]
+        if fixture is not None:
+            x = fixture.inference(batch_size)
+        else:
+            batch = synthetic_batch(batch_size, shape, device, model)
+            # A row whose inference reads more than the training input picks it from the batch.
+            x = model.inference_input(batch) if hasattr(model, "inference_input") else batch[0]
 
         mark_phase(model_name, f"inference-b{batch_size}-warmup")
         warmup_times: list[float] = []

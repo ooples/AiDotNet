@@ -37,6 +37,9 @@ ROWS = {
     "AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1": ["wav2vec2-base"],
     "AiDotNet.TextToSpeech.Vocoders.HiFiGAN`1": ["hifigan-v1"],
     "AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.FasterRCNN`1": ["faster-rcnn"],
+    "AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1": ["deep-coral"],
+    "AiDotNet.TextToSpeech.CodecBased.Pheme`1": ["pheme-t2s", "pheme-s2a"],
+    "AiDotNet.TextToSpeech.CodecBased.Vevo`1": ["vevo-ar", "vevo-flow"],
 }
 # The upper limit seen for one model; none starts later than this before the end.
 MODEL_MINUTES = 30

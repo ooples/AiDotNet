@@ -141,7 +141,7 @@ public partial class Vevo<T>
     }
 
     /// <summary>The layers the current stage trains.</summary>
-    private IReadOnlyList<LayerBase<T>> StageLayers() => _options.CurrentStage switch
+    internal IReadOnlyList<LayerBase<T>> StageLayers() => _options.CurrentStage switch
     {
         VevoStage.TextToContentStyle => _textArLayers,
         VevoStage.ContentToContentStyle => _voiceAr is not null ? _voiceArLayers
