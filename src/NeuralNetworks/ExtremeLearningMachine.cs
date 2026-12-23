@@ -357,16 +357,18 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
         var design = Engine.Reshape(hidden, new[] { rows, units }).Cast<double>();
         var targets = Engine.Reshape(expectedOutput, new[] { rows, Architecture.OutputSize }).Cast<double>();
         var transposed = Engine.TensorTranspose(design);
-        var hiddenProducts = RidgeReadout.Add(Engine, _hiddenProducts, Engine.TensorMatMul(transposed, design));
-        var targetProducts = RidgeReadout.Add(Engine, _targetProducts, Engine.TensorMatMul(transposed, targets));
+        var previousHidden = _hiddenProducts is null ? null : new Tensor<double>(_hiddenProducts, [units, units]);
+        var previousTarget = _targetProducts is null ? null : new Tensor<double>(_targetProducts, [units, Architecture.OutputSize]);
+        var hiddenProducts = RidgeReadout.Add(Engine, previousHidden, Engine.TensorMatMul(transposed, design));
+        var targetProducts = RidgeReadout.Add(Engine, previousTarget, Engine.TensorMatMul(transposed, targets));
         var weights = RidgeReadout.Solve(
             Engine, hiddenProducts, targetProducts, regularizationFactor, nameof(ExtremeLearningMachineOptions.Regularization)).Cast<T>();
 
         // The dense readout stores its weights and then its biases; the method has no output bias, so those stay zero.
         var readout = Layers[Layers.Count - 1].ParameterCount > 0 ? Layers[Layers.Count - 1] : Layers[Layers.Count - 2];
         readout.SetParameters(Vector<T>.Concatenate(weights.ToVector(), new Vector<T>(Architecture.OutputSize)));
-        _hiddenProducts = hiddenProducts;
-        _targetProducts = targetProducts;
+        _hiddenProducts = hiddenProducts.ToArray();
+        _targetProducts = targetProducts.ToArray();
 
         var prediction = hidden;
         for (int i = encoderEnd; i < Layers.Count; i++)
@@ -377,18 +379,17 @@ public partial class ExtremeLearningMachine<T> : VectorModelLayoutBase<T>
         LastLoss = LossFunction.CalculateLoss(prediction.ToVector(), expectedOutput.ToVector());
     }
 
-    // H'H and H'T of all training data so far, so that every batch counts.
-    [Scratch]
-    private Tensor<double>? _hiddenProducts;
-
-    [Scratch]
-    private Tensor<double>? _targetProducts;
+    // The state registry persists double arrays at native precision even for a float model.
+    // H'H is [units, units] and H'T is [units, outputs].
+    private double[]? _hiddenProducts;
+    private double[]? _targetProducts;
 
     /// <inheritdoc />
-    protected override void OnMutableConstructorConfigurationRestored()
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.OnMutableConstructorConfigurationRestored();
-        _hiddenProducts = null;
-        _targetProducts = null;
+        base.RegisterState(state);
+        // Older files did not retain the sufficient statistics. Do not mix in batches from the destination.
+        state.ResetWhenAbsent("ExtremeLearningMachine._hiddenProducts", () => _hiddenProducts = null);
+        state.ResetWhenAbsent("ExtremeLearningMachine._targetProducts", () => _targetProducts = null);
     }
 }

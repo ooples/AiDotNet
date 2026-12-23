@@ -5,8 +5,8 @@ through TensorFlow's v1 compatibility layer: three Adam steps with the loss of e
 the test graph every node has four neighbours and the sampler asks for four, so it returns all of them and the run has
 no randomness. The pooling width, fixed at 512 in the source, is replaced by a small one.
 
-The layer cases run torch_geometric.nn.SAGEConv in double precision: the output, and the gradient of the sum of its
-squares. Its LSTM aggregator has no counterpart here in TensorFlow 2, where tf.contrib is gone.
+The layer cases run torch_geometric.nn.SAGEConv in double precision with a nonuniform upstream gradient, so
+normalization has a nonzero derivative. Its LSTM aggregator has no counterpart here in TensorFlow 2, where tf.contrib is gone.
 
 Usage: python graphsage_reference.py --source <checkout of williamleif/GraphSAGE>
 """
@@ -141,12 +141,13 @@ def layer_case(name, **settings):
         out = torch.stack(rows)
     parameters.append(conv.lin_l.bias)
     transpose.append(False)
-    gradients = torch.autograd.grad((out ** 2).sum(), parameters)
+    upstream = torch.arange(1, out.numel() + 1, dtype=out.dtype).reshape_as(out) / out.numel()
+    gradients = torch.autograd.grad(out, parameters, grad_outputs=upstream)
     lay = lambda t, turn: flat((t.t() if turn else t).detach().numpy())
     return {"name": name, "aggregator": settings["aggr"], "project": bool(settings.get("project")),
             "normalize": bool(settings.get("normalize")), "edges": [list(e) for e in edges],
             "weights": sum((lay(p, t) for p, t in zip(parameters, transpose)), []),
-            "output": flat(out.detach().numpy()),
+            "output": flat(out.detach().numpy()), "upstream": flat(upstream.numpy()),
             "gradients": sum((lay(g, t) for g, t in zip(gradients, transpose)), [])}
 
 
