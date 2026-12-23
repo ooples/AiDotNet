@@ -105,6 +105,19 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
     [FittedParameter]
     private int[]? _kernelShapeTable;
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A file of 0.237.1 or earlier carries its kernels but not their tables. Tables left from this instance's earlier fit
+    /// must not stand in for them.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("RocketClassifier._kernelWeightTable", () => _kernelWeightTable = null);
+        state.ResetWhenAbsent("RocketClassifier._kernelBiasTable", () => _kernelBiasTable = null);
+        state.ResetWhenAbsent("RocketClassifier._kernelShapeTable", () => _kernelShapeTable = null);
+    }
+
     /// <summary>
     /// Gets or sets the expected sequence length.
     /// </summary>
@@ -234,6 +247,14 @@ public partial class RocketClassifier<T> : ClassifierBase<T>, ITimeSeriesClassif
         if (_internalWeights is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        // A model saved by 0.237.1 or earlier after Train(Matrix, Vector): its head has one weight per time step, not two per
+        // kernel.
+        EnsureKernels();
+        if (NumFeatures != 2 * _kernels.Count)
+        {
+            return RidgeClassifierCv<T>.PredictTimeSteps(sequences, _internalWeights, ClassLabels ?? ClassIndexLabels(), NumFeatures);
         }
 
         var transformed = TransformSequences(sequences);
