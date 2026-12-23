@@ -7,6 +7,7 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -40,9 +41,9 @@ public abstract class PolicyReferenceTestBase
     /// <summary>The fixture's cases of the policy, without the "_mse" ending.</summary>
     protected abstract string[] Kinds { get; }
 
-    private static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+    private protected static double[] Values(JsonElement e) => e.EnumerateArray().Select(v => v.GetDouble()).ToArray();
 
-    private static Vector<double> Row(double[] values, int row, int width) => new(values.Skip(row * width).Take(width).ToArray());
+    private protected static Vector<double> Row(double[] values, int row, int width) => new(values.Skip(row * width).Take(width).ToArray());
 
     private static NeuralNetwork<double> Network(double[] weights)
     {

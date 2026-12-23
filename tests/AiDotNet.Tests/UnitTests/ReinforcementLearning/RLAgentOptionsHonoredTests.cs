@@ -714,27 +714,27 @@ public class RLAgentOptionsHonoredTests
                 Assert.False(ReferenceEquals(used[i], used[j]), $"{agent}: networks {i} and {j} share one optimizer instance.");
     }
 
-    [Fact]
-    public void A3C_GivesEveryNetworkItsOwnOptimizer_IncludingEachWorkersLocalNetworks()
+    /// <summary>
+    /// One optimizer trains A3C's policy and value network on the sum of their losses; a value learning rate gives the
+    /// value network an optimizer of its own.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData(1e-3, 2)]
+    public void A3C_MakesOneOptimizerPerStep(double? valueLearningRate, int expected)
     {
         var factory = new CountingFactory();
-        var agent = new A3CAgent<double>(new A3COptions<double>
+        _ = new A3CAgent<double>(new A3COptions<double>
         {
             StateSize = StateSize,
             ActionSize = 2,
             PolicyHiddenLayers = new List<int> { 8 },
             ValueHiddenLayers = new List<int> { 8 },
+            ValueLearningRate = valueLearningRate,
             OptimizerFactory = factory.Create,
         });
-        AssertOneOptimizerPerNetwork("A3C", factory, agent.GetNetworks());
-
-        var first = agent.WorkerNetworks(0);
-        var second = agent.WorkerNetworks(1);
-        var again = agent.WorkerNetworks(0);
-        Assert.Same(first.Policy, again.Policy);
-
-        var all = agent.GetNetworks().Concat(new[] { first.Policy, first.Value, second.Policy, second.Value }).ToList();
-        AssertOneOptimizerPerNetwork("A3C", factory, all);
+        Assert.Equal(expected, factory.Created.Distinct().Count());
+        Assert.Equal(expected, factory.Created.Count);
     }
 
     [Fact]
