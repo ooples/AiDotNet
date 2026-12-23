@@ -987,6 +987,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         IReadOnlyList<Tensor<T>>? skipResiduals, Tensor<T>? middleResidual,
         Func<Tensor<T>, Tensor<T>>? inputFeatureTransform)
     {
+        RequireInputChannels(noisySample);
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
             _preserveMaterializedParameters = true;
@@ -1228,6 +1229,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
     private Tensor<T> PredictNoiseCore(Tensor<T> noisySample, int timestep, Tensor<T>? conditioning, Tensor<T>? addedTimeEmbedding)
     {
+        RequireInputChannels(noisySample);
         EnsureLayersInitialized();
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
@@ -1471,6 +1473,7 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
     /// <inheritdoc />
     public override Tensor<T> PredictNoiseWithEmbedding(Tensor<T> noisySample, Tensor<T> timeEmbedding, Tensor<T>? conditioning = null)
     {
+        RequireInputChannels(noisySample);
         EnsureLayersInitialized();
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
@@ -1487,6 +1490,17 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
 
         _lastOutput = output;
         return streaming is null ? output : streaming.Complete(output);
+    }
+
+    // The first convolution would otherwise adapt to, or misread, another number of channels.
+    private void RequireInputChannels(Tensor<T> sample)
+    {
+        if (sample is null) throw new ArgumentNullException(nameof(sample));
+        int axis = sample.Rank == 3 ? 0 : 1;
+        if (sample.Rank < 3 || sample.Shape[axis] != _inputChannels)
+            throw new ArgumentException(
+                $"This U-Net reads [batch, {_inputChannels}, height, width]; got [{string.Join(", ", sample._shape)}]. A network with "
+                + "more channels than the latent reads its mask or image in the others.", nameof(sample));
     }
 
     /// <summary>SiLU(GroupNorm(h)): the normalization and activation ahead of the output convolution.</summary>

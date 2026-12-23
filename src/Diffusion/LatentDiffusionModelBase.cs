@@ -410,6 +410,13 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// expected output. Without captions the sample is the input, and the denoiser is trained without text.
     /// </para>
     /// <para>
+    /// A denoiser that reads images beside the noisy latent trains on them the same way: an inpainting model takes the masks,
+    /// <c>[batch, 1, height, width]</c>, as the input and the images as the expected output, an editing model the source images
+    /// and the edited ones. An inpainting model that gets images only draws the masks (see
+    /// <see cref="DiffusionInpaintingOptions.RandomTrainingMasks"/>). On latents, the input for a mask is the mask followed by the
+    /// latent of the image without the masked area.
+    /// </para>
+    /// <para>
     /// With <see cref="TrainingSampleSpace"/> at <see cref="DiffusionTrainingSampleSpace.Image"/>, the sample
     /// <c>[batch, VAE.InputChannels, height, width]</c> (or <c>[VAE.InputChannels, height, width]</c>) is encoded
     /// by the frozen first stage with a posterior sample and scaled, exactly as <see cref="EncodeToLatent"/> does
@@ -427,9 +434,41 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <see cref="DiffusionTrainingSampleSpace"/>.</exception>
     protected override Tensor<T> PrepareTrainingSample(Tensor<T> input, Tensor<T> expectedOutput)
     {
+        _trainingChannels = null;
+        var sample = TrainingLatent(input, expectedOutput, out bool imageCondition);
+        if (_trainingCondition is { } given)
+            _trainingChannels = EncodeImageCondition(given.Condition, given.Image);
+        else if (imageCondition)
+            _trainingChannels = EncodeImageCondition(input, expectedOutput);
+        else if (ReadsMask && sample.Rank is 3 or 4 && this is not VideoDiffusionModelBase<T> && PredictsThroughTheDenoiser(GetType()))
+            _trainingChannels = ChannelsWithoutAMask(sample, IsCaptioned(input, expectedOutput) ? expectedOutput : input);
+
+        return sample;
+    }
+
+    // An inpainting step that got no mask: random ones, or, for latents, whose masked images can't be made here, one over everything.
+    private Tensor<T>? ChannelsWithoutAMask(Tensor<T> latent, Tensor<T> image)
+    {
+        var settings = DiffusionOptions.Inpainting;
+        settings.Validate();
+        int batch = latent.Rank == 4 ? latent.Shape[0] : 1;
+        if (TrainingSampleSpace == DiffusionTrainingSampleSpace.Image && settings.RandomTrainingMasks)
+        {
+            var masks = RandomMasks(batch, image.Shape[image.Rank - 2], image.Shape[image.Rank - 1]);
+            return EncodeImageCondition(image.Rank == 4 ? masks : Engine.Reshape(masks, new[] { 1, masks.Shape[2], masks.Shape[3] }), image);
+        }
+
+        var channels = NoImageChannels(new[] { batch, LatentChannels, latent.Shape[latent.Rank - 2], latent.Shape[latent.Rank - 1] });
+        return channels is null ? null
+            : Engine.TensorBroadcastTo(channels, new[] { batch, channels.Shape[1], channels.Shape[2], channels.Shape[3] }).Contiguous();
+    }
+
+    private Tensor<T> TrainingLatent(Tensor<T> input, Tensor<T> expectedOutput, out bool imageCondition)
+    {
         _trainingText = null;
         bool captioned = IsCaptioned(input, expectedOutput);
-        var sample = captioned ? expectedOutput : base.PrepareTrainingSample(input, expectedOutput);
+        imageCondition = !captioned && IsImageCondition(input, expectedOutput);
+        var sample = captioned || imageCondition ? expectedOutput : base.PrepareTrainingSample(input, expectedOutput);
         if (captioned) _trainingText = EncodeCaptions(input, expectedOutput.Rank == 4 ? expectedOutput.Shape[0] : 1);
         var space = TrainingSampleSpace;
         if (space != DiffusionTrainingSampleSpace.Image && space != DiffusionTrainingSampleSpace.Latent)
@@ -506,8 +545,107 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
                 $"{GetType().Name} has no text encoder, so it cannot train on captions. Pass a conditioner, or pass the images as the input.");
     }
 
+    /// <summary>Trains one step on images with the images, and optionally the captions, the denoiser reads.</summary>
+    /// <param name="captions">
+    /// The captions' token ids, as the text encoder's <see cref="IConditioningModule{T}.TokenizeBatch"/> returns them, or null
+    /// to train without text.
+    /// </param>
+    /// <param name="images">
+    /// The images the denoiser reads: a mask for an inpainting model (its source image is <paramref name="expectedOutput"/>
+    /// unless set), or a source image for an editing model. When <see cref="TrainingSampleSpace"/> is
+    /// <see cref="DiffusionTrainingSampleSpace.Latent"/>, these are latents too: the source image of a mask is then the latent of
+    /// the image without the masked area, and is required.
+    /// </param>
+    /// <param name="expectedOutput">The images to learn to generate.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="images"/> or <paramref name="expectedOutput"/> is null.</exception>
+    /// <exception cref="ArgumentException">An image is missing, does not fit, or is not read by the model.</exception>
+    public virtual void Train(Tensor<T>? captions, DiffusionImageConditions<T> images, Tensor<T> expectedOutput)
+    {
+        if (images is null) throw new ArgumentNullException(nameof(images));
+        if (expectedOutput is null) throw new ArgumentNullException(nameof(expectedOutput));
+        if (captions is not null && !IsCaptioned(captions, expectedOutput))
+            throw new ArgumentException(
+                $"Captions are token ids [batch, tokens] for images [batch, channels, height, width]; got [{string.Join(", ", captions._shape)}] for "
+                + $"[{string.Join(", ", expectedOutput._shape)}].", nameof(captions));
+        RefuseUnreadImages(images);
+        _trainingCondition = StepCondition(images, expectedOutput);
+        try
+        {
+            Train(captions ?? expectedOutput, expectedOutput);
+        }
+        finally
+        {
+            _trainingCondition = null;
+        }
+    }
+
+    // The images of one training step in the form Train(input, expectedOutput) takes them.
+    private (Tensor<T> Condition, Tensor<T> Image) StepCondition(DiffusionImageConditions<T> images, Tensor<T> expectedOutput)
+    {
+        bool latent = TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent;
+        Tensor<T> condition;
+        if (ReadsMask)
+        {
+            var mask = images.Mask ?? throw new ArgumentException($"{ModelName} inpaints: set {nameof(images.Mask)}.", nameof(images));
+            if (expectedOutput.Rank == 4 && mask.Rank == 4 && mask.Shape[0] == 1 && expectedOutput.Shape[0] > 1)
+                mask = Engine.TensorConcatenate(Enumerable.Repeat(mask, expectedOutput.Shape[0]).ToArray(), 0);
+            condition = !latent ? mask
+                : images.SourceImage is { } kept ? Engine.TensorConcatenate(new[] { mask, kept }, axis: mask.Rank - 3)
+                : throw new ArgumentException($"Training on latents, a mask needs {nameof(images.SourceImage)}: the latent of the image "
+                    + "without the masked area.", nameof(images));
+        }
+        else if (images.Mask is not null)
+        {
+            throw new ArgumentException($"The denoiser of {ModelName} does not read a mask.", nameof(images));
+        }
+        else
+        {
+            condition = images.SourceImage
+                ?? throw new ArgumentException($"Set the image {ModelName} reads: {nameof(images.SourceImage)}.", nameof(images));
+        }
+
+        var image = ReadsMask && !latent && images.SourceImage is { } source ? source : expectedOutput;
+        return IsImageCondition(condition, expectedOutput) && (ReferenceEquals(image, expectedOutput) || IsImageCondition(condition, image))
+            ? (condition, image)
+            : throw new ArgumentException(
+                $"The denoiser of {ModelName} does not read these images: got [{string.Join(", ", condition._shape)}] for expected images "
+                + $"[{string.Join(", ", expectedOutput._shape)}].", nameof(images));
+    }
+
+    [Scratch]
+    private (Tensor<T> Condition, Tensor<T> Image)? _trainingCondition;
+
+    // The random masks of the published inpainting training: some cover everything, the others are a rectangle or an ellipse of
+    // random size and place (random_mask in diffusers' train_dreambooth_inpaint.py, where the size is at most the image's).
+    private Tensor<T> RandomMasks(int batch, int height, int width)
+    {
+        double full = DiffusionOptions.Inpainting.FullTrainingMaskProbability;
+        var values = new T[batch * height * width];
+        for (int b = 0; b < batch; b++)
+        {
+            bool everything = RandomGenerator.NextDouble() < full;
+            int halfHeight = RandomGenerator.Next(height + 1) / 2, halfWidth = RandomGenerator.Next(width + 1) / 2;
+            int centerRow = halfHeight + RandomGenerator.Next(height - (2 * halfHeight) + 1);
+            int centerColumn = halfWidth + RandomGenerator.Next(width - (2 * halfWidth) + 1);
+            bool ellipse = RandomGenerator.Next(2) == 1;
+            for (int row = 0; row < height; row++)
+                for (int column = 0; column < width; column++)
+                {
+                    double dr = Math.Abs(row - centerRow), dc = Math.Abs(column - centerColumn);
+                    bool inside = everything || (dr <= halfHeight && dc <= halfWidth
+                        && (!ellipse || (Square(dr / Math.Max(halfHeight, 0.5)) + Square(dc / Math.Max(halfWidth, 0.5)) <= 1.0)));
+                    if (inside) values[(((b * height) + row) * width) + column] = NumOps.One;
+                }
+        }
+
+        return new Tensor<T>(new[] { batch, 1, height, width }, new Vector<T>(values));
+
+        static double Square(double value) => value * value;
+    }
+
     /// <inheritdoc />
-    internal override bool TrainsOnConditions(Tensor<T> input, Tensor<T> expectedOutput) => IsCaptioned(input, expectedOutput);
+    internal override bool TrainsOnConditions(Tensor<T> input, Tensor<T> expectedOutput) =>
+        IsCaptioned(input, expectedOutput) || IsImageCondition(input, expectedOutput);
 
     private Tensor<T> EncodeCaptions(Tensor<T> tokenIds, int batch)
     {
@@ -603,6 +741,62 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         int numInferenceSteps = 50,
         double? guidanceScale = null,
         int? seed = null)
+        => GenerateBeside(null, prompt, negativePrompt,
+            new[] { 1, LatentChannels, height / VAE.DownsampleFactor, width / VAE.DownsampleFactor }, numInferenceSteps, guidanceScale, seed);
+
+    /// <summary>Generates from a prompt and the images the denoiser reads.</summary>
+    /// <param name="images">
+    /// The images. A source image with a mask is inpainted as <see cref="Inpaint"/> does. A source image alone is edited by a
+    /// model whose denoiser reads it, starting from noise.
+    /// </param>
+    /// <param name="prompt">The text prompt, or the edit instruction.</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default. How closely an edit keeps to
+    /// the source image is set by <see cref="DiffusionModelOptions{T}.ImageGuidanceScale"/>.</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="images"/> is null.</exception>
+    /// <exception cref="ArgumentException">An image is missing, or the model does not read one that is set.</exception>
+    public virtual Tensor<T> GenerateFromImages(
+        DiffusionImageConditions<T> images,
+        string prompt,
+        string? negativePrompt = null,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        int? seed = null)
+    {
+        if (images is null) throw new ArgumentNullException(nameof(images));
+        RefuseUnreadImages(images);
+        if (images.SourceImage is not { } source)
+            throw new ArgumentException($"Set {nameof(images.SourceImage)}. To generate from text alone, use {nameof(GenerateFromText)}.", nameof(images));
+        if (images.Mask is { } mask)
+            return Inpaint(source, mask, prompt, negativePrompt, numInferenceSteps, guidanceScale, seed);
+        if (!ReadsSourceImage)
+            throw new ArgumentException(
+                $"The denoiser of {ModelName} does not read a source image. Add a {nameof(images.Mask)} to inpaint, or use {nameof(ImageToImage)} "
+                + "to start from the image.", nameof(images));
+
+        var latents = EncodeToLatent(source, sampleMode: false);
+        return GenerateBeside(SourceChannels(latents), prompt, negativePrompt, latents._shape, numInferenceSteps, guidanceScale, seed);
+    }
+
+    private string ModelName => GetType().Name.Split('`')[0];
+
+    private void RefuseUnreadImages(DiffusionImageConditions<T> images)
+    {
+        foreach (var (name, image) in new[] { (nameof(images.ReferenceImage), images.ReferenceImage), (nameof(images.PoseImage), images.PoseImage) })
+            if (image is not null) throw new ArgumentException($"{ModelName} does not read a {name}.", nameof(images));
+    }
+
+    private Tensor<T> GenerateBeside(
+        Tensor<T>? beside,
+        string prompt,
+        string? negativePrompt,
+        int[] latentShape,
+        int numInferenceSteps,
+        double? guidanceScale,
+        int? seed)
     {
         if (Conditioner == null)
             throw new InvalidOperationException("Text-to-image generation requires a conditioning module.");
@@ -630,11 +824,6 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             }
         }
 
-        // Calculate latent dimensions
-        var latentHeight = height / VAE.DownsampleFactor;
-        var latentWidth = width / VAE.DownsampleFactor;
-        var latentShape = new[] { 1, LatentChannels, latentHeight, latentWidth };
-
         // Generate initial noise
         var rng = CreateInferenceRng(seed);
         var latents = SampleNoiseTensor(latentShape, rng);
@@ -644,24 +833,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
+        beside ??= NoImageChannels(latentShape);
         foreach (var timestep in Scheduler.Timesteps)
         {
-            Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
-
-            if (useCFG && negativeEmbedding != null)
-            {
-                // Classifier-free guidance: predict with and without conditioning
-                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
-
-                // Guided prediction = uncond + guidance_scale * (cond - uncond)
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-            }
+            var noisePrediction = PredictGuided(modelInput, timestep, promptEmbedding, negativeEmbedding, effectiveGuidanceScale, beside);
 
             // Scheduler step
             var latentVector = latents.ToVector();
@@ -743,24 +919,17 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Add noise to latents at starting timestep, in the scheduler's sampling coordinates
         var rng = CreateInferenceRng(seed);
         var noise = SampleNoiseTensor(latentShape, rng);
+        var cleanLatents = latents;
         latents = NoiseToTimestep(latents, noise, startTimestep);
+
+        // A network that edits a source image also reads that image at every step.
+        var beside = ReadsSourceImage ? SourceChannels(cleanLatents) : NoImageChannels(latentShape);
 
         // Denoising loop (starting from startStep)
         foreach (var timestep in Scheduler.Timesteps.Skip(startIndex))
         {
-            Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
-
-            if (useCFG && negativeEmbedding != null)
-            {
-                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-            }
+            var noisePrediction = PredictGuided(modelInput, timestep, promptEmbedding, negativeEmbedding, effectiveGuidanceScale, beside);
 
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
@@ -856,10 +1025,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T>? maskInput = null;
         if (NoisePredictor.InputChannels == 2 * latentShape[1] + 1)
         {
-            var kept = Engine.TensorMultiply(inputImage,
-                Engine.TensorBroadcastTo(Engine.ScalarMinusTensor(NumOps.One, mask), inputImage._shape));
-            maskInput = Engine.TensorConcatenate(new[] { latentMask, EncodeToLatent(kept, sampleMode: false) }, axis: 1);
+            maskInput = MaskChannels(KeepOutside(inputImage, mask), latentMask);
         }
+
+        // A network that edits a source image reads the image itself.
+        var beside = maskInput ?? (ReadsSourceImage ? SourceChannels(originalLatents) : NoImageChannels(latentShape));
 
         // Encode text prompts
         var promptTokens = Conditioner.Tokenize(prompt);
@@ -893,20 +1063,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         for (int step = 0; step < timesteps.Length; step++)
         {
             int timestep = timesteps[step];
-            Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
-            if (maskInput is not null) modelInput = Engine.TensorConcatenate(new[] { modelInput, maskInput }, axis: 1);
-
-            if (useCFG && negativeEmbedding != null)
-            {
-                var condPred = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-                var uncondPred = NoisePredictor.PredictNoise(modelInput, timestep, negativeEmbedding);
-                noisePrediction = ApplyGuidance(uncondPred, condPred, effectiveGuidanceScale);
-            }
-            else
-            {
-                noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, promptEmbedding);
-            }
+            var noisePrediction = PredictGuided(modelInput, timestep, promptEmbedding, negativeEmbedding, effectiveGuidanceScale, beside);
 
             // Scheduler step
             var latentVector = latents.ToVector();
@@ -1021,18 +1179,32 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T> noisySample, Tensor<T> timesteps, Tensor<T> input, Tensor<T> expectedOutput) =>
         PredictTrainingNoiseWith(noisySample, timesteps, TrainingConditions, input, expectedOutput);
 
-    private protected override IReadOnlyList<Tensor<T>> TrainingConditions =>
-        _trainingText is not { } text ? Array.Empty<Tensor<T>>()
-        : Conditioning.PooledText<T>.For(text) is { } pooled ? new[] { text, pooled } : new[] { text };
+    // The text, its pooled text and the channels beside the noisy latent, as far as the step has them.
+    private protected override IReadOnlyList<Tensor<T>> TrainingConditions
+    {
+        get
+        {
+            var conditions = new List<Tensor<T>>(3);
+            if (_trainingText is { } text)
+            {
+                conditions.Add(text);
+                if (Conditioning.PooledText<T>.For(text) is { } pooled) conditions.Add(pooled);
+            }
+
+            if (_trainingChannels is { } channels) conditions.Add(channels);
+            return conditions;
+        }
+    }
 
     private protected override Tensor<T> PredictTrainingNoiseWith(Tensor<T> noisySample, Tensor<T> timesteps,
         IReadOnlyList<Tensor<T>> conditions, Tensor<T> input, Tensor<T> expectedOutput)
     {
         if (NoisePredictor is not NoisePredictors.NoisePredictorBase<T> predictor)
             throw new NotSupportedException($"{GetType().Name}'s noise predictor cannot take a timestep tensor.");
-        var sample = ToPredictorInput(noisySample);
+        int texts = conditions.Count - (_trainingChannels is null ? 0 : 1);
+        var sample = ToPredictorInput(noisySample, texts < conditions.Count ? conditions[texts] : null);
         var prediction = predictor.PredictNoiseWithEmbedding(sample, predictor.GetTimestepEmbedding(timesteps),
-            conditions.Count == 0 ? null : Attached(conditions[0], conditions.Count > 1 ? conditions[1] : null));
+            texts == 0 ? null : Attached(conditions[0], texts > 1 ? conditions[1] : null));
         return FromPredictorOutput(prediction, noisySample);
     }
 
@@ -1040,22 +1212,25 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     protected override Tensor<T> PredictTrainingNoise(
         Tensor<T> noisySample, int[] timesteps, bool isBatched, Tensor<T> input, Tensor<T> expectedOutput)
     {
-        if (_trainingText is not { } text)
+        var text = _trainingText;
+        var channels = _trainingChannels;
+        if (text is null && channels is null)
             return base.PredictTrainingNoise(noisySample, timesteps, isBatched, input, expectedOutput);
 
         // This path serves predictors that take one timestep for the whole batch: each sample runs on its own.
-        var pooled = Conditioning.PooledText<T>.For(text);
-        if (!isBatched) return PredictWithText(noisySample, timesteps[0], text);
+        var pooled = text is null ? null : Conditioning.PooledText<T>.For(text);
+        if (!isBatched) return PredictWith(noisySample, timesteps[0], text, channels);
         var predictions = new Tensor<T>[timesteps.Length];
         for (int b = 0; b < predictions.Length; b++)
-            predictions[b] = PredictWithText(
+            predictions[b] = PredictWith(
                 Engine.TensorNarrow(noisySample, 0, b, 1), timesteps[b],
-                Attached(Engine.TensorNarrow(text, 0, b, 1), pooled is null ? null : Engine.TensorNarrow(pooled, 0, b, 1)));
+                text is null ? null : Attached(Engine.TensorNarrow(text, 0, b, 1), pooled is null ? null : Engine.TensorNarrow(pooled, 0, b, 1)),
+                channels is null ? null : Engine.TensorNarrow(channels, 0, b, 1));
         return predictions.Length == 1 ? predictions[0] : Engine.TensorConcatenate(predictions, 0);
     }
 
-    private Tensor<T> PredictWithText(Tensor<T> noisySample, int timestep, Tensor<T> text) =>
-        FromPredictorOutput(NoisePredictor.PredictNoise(ToPredictorInput(noisySample), timestep, text), noisySample);
+    private Tensor<T> PredictWith(Tensor<T> noisySample, int timestep, Tensor<T>? text, Tensor<T>? channels) =>
+        FromPredictorOutput(NoisePredictor.PredictNoise(ToPredictorInput(noisySample, channels), timestep, text), noisySample);
 
     /// <summary>
     /// A rank-3 sample whose leading axis is the latent channels is one [C, H, W] latent, as
@@ -1094,35 +1269,156 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             .All(open => open == typeof(LatentDiffusionModelBase<>) || open == typeof(DiffusionModelBase<>));
     });
 
-    // Shapes a noisy latent for the predictor: [B, C, H, W], with zero channels appended when the predictor
-    // takes more (see PredictNoise).
-    private Tensor<T> ToPredictorInput(Tensor<T> noisySample)
+    /// <summary>
+    /// How strongly an edit keeps to its source image unless <see cref="DiffusionModelOptions{T}.ImageGuidanceScale"/> is set.
+    /// 1 adds no guidance.
+    /// </summary>
+    private protected virtual double PublishedImageGuidanceScale => 1.0;
+
+    // One guided prediction. A denoiser that reads a source image is guided by the text and by the image (Brooks et al. 2023,
+    // eq. 3): e(0, 0) + s_I (e(I, 0) - e(0, 0)) + s_T (e(I, T) - e(I, 0)).
+    private Tensor<T> PredictGuided(Tensor<T> latents, int timestep, Tensor<T> prompt, Tensor<T>? negative, double scale, Tensor<T>? beside)
+    {
+        int batch = latents.Shape[0];
+        var input = WithChannels(latents, beside);
+        var conditional = NoisePredictor.PredictNoise(input, timestep, ForBatch(prompt, batch));
+        if (negative is null) return conditional;
+
+        negative = ForBatch(negative, batch);
+        var textless = NoisePredictor.PredictNoise(input, timestep, negative);
+        var guided = ApplyGuidance(textless, conditional, scale);
+        if (beside is null || !ReadsSourceImage) return guided;
+
+        double imageScale = DiffusionOptions.ImageGuidanceScale ?? PublishedImageGuidanceScale;
+        if (!(imageScale >= 0.0) || double.IsInfinity(imageScale))
+            throw new ArgumentOutOfRangeException(nameof(DiffusionOptions.ImageGuidanceScale), imageScale,
+                "The image guidance scale must be finite and not negative.");
+        if (imageScale == 1.0) return guided;
+        var imageless = NoisePredictor.PredictNoise(WithChannels(latents, new Tensor<T>(beside._shape)), timestep, negative);
+        return Engine.TensorAdd(guided,
+            Engine.TensorMultiplyScalar(Engine.TensorSubtract(textless, imageless), NumOps.FromDouble(imageScale - 1.0)));
+    }
+
+    // One prompt serves every image of the batch.
+    private Tensor<T> ForBatch(Tensor<T> text, int batch)
+    {
+        if (batch == 1 || text.Rank == 0 || text.Shape[0] != 1) return text;
+        Tensor<T> Repeat(Tensor<T> row) => Engine.TensorConcatenate(Enumerable.Repeat(row, batch).ToArray(), 0);
+        return Attached(Repeat(text), Conditioning.PooledText<T>.For(text) is { } pooled ? Repeat(pooled) : null);
+    }
+
+    // Shapes a noisy latent for the predictor: [B, C, H, W], followed by what the predictor reads beside it.
+    private Tensor<T> ToPredictorInput(Tensor<T> noisySample, Tensor<T>? beside = null)
     {
         var sample = EnsureLatentShape(noisySample);
-
-        // Pad sample channel count to match the UNet's
-        // <see cref="INoisePredictor{T}.InputChannels"/> when they differ.
-        // Context: variants like ControlNetInpaintingModel initialize their
-        // UNet with inputChannels = LatentChannels + INPAINT_EXTRA_CHANNELS
-        // (= 4 + 5 = 9 per HuggingFace SD-Inpainting paper-variant config)
-        // to accept the stacked {noisy_latent, mask, masked_image_latent}
-        // input, but the LDM denoising loop hands us just the noisy_latent
-        // (shape [B, LatentChannels, H, W]). Without mask/masked_image_latent
-        // context at inference time (the test harness or any bare call to
-        // Predict provides neither), the paper-correct fallback is a
-        // zero-mask (all pixels treated as "not masked") + zero
-        // masked_image_latent, which HF SD-Inpainting documents as the
-        // behavior when no inpainting mask is supplied. This matches the
-        // UNet's channel expectation without fabricating false context.
-        int unetChannels = NoisePredictor.InputChannels;
-        if (sample.Rank == 4 && sample.Shape[1] < unetChannels)
-        {
-            int extraChannels = unetChannels - sample.Shape[1];
-            var padding = new Tensor<T>(new[] { sample.Shape[0], extraChannels, sample.Shape[2], sample.Shape[3] });
-            sample = Engine.TensorConcatenate(new[] { sample, padding }, axis: 1);
-        }
-        return sample;
+        return sample.Rank == 4 ? WithChannels(sample, beside ?? NoImageChannels(sample._shape)) : sample;
     }
+
+    private Tensor<T> WithChannels(Tensor<T> latents, Tensor<T>? beside)
+    {
+        if (beside is null) return latents;
+        int batch = latents.Shape[0];
+        if (beside.Shape[0] != batch)
+            beside = Engine.TensorBroadcastTo(beside, new[] { batch, beside.Shape[1], beside.Shape[2], beside.Shape[3] });
+        return Engine.TensorConcatenate(new[] { latents, beside }, axis: 1);
+    }
+
+    /// <summary>
+    /// Whether the denoiser reads a mask and the latent of the image without the masked area beside the noisy latent, as
+    /// Stable Diffusion Inpainting's does.
+    /// </summary>
+    private bool ReadsMask => LatentChannels > 0 && NoisePredictor.InputChannels == 2 * LatentChannels + 1;
+
+    /// <summary>Whether the denoiser reads the latent of a source image beside the noisy latent, as InstructPix2Pix's does.</summary>
+    private bool ReadsSourceImage => LatentChannels > 0 && NoisePredictor.InputChannels == 2 * LatentChannels;
+
+    // The channels that tell the predictor there is no image, or null when it reads none. An inpainting network gets a mask over
+    // the whole image, which its training includes (25% of the masks of Stable Diffusion Inpainting cover everything); a mask of
+    // 0 would tell it to keep an image that isn't there. The others get zeros, the dropped image of InstructPix2Pix's training.
+    private Tensor<T>? NoImageChannels(int[] latentShape)
+    {
+        int missing = NoisePredictor.InputChannels - latentShape[1];
+        if (missing <= 0) return null;
+        int height = latentShape[2], width = latentShape[3];
+        if (!ReadsMask || latentShape[1] != LatentChannels)
+            return new Tensor<T>(new[] { latentShape[0], missing, height, width });
+        if (_noImageChannels is { } known && known.Shape[2] == height && known.Shape[3] == width) return known;
+
+        using var noGrad = new NoGradScope<T>();
+        var vae = VAE;
+        return MaskChannels(new Tensor<T>(new[] { 1, vae.InputChannels, height * vae.DownsampleFactor, width * vae.DownsampleFactor }),
+            Tensor<T>.CreateDefault(new[] { 1, 1, height, width }, NumOps.One));
+    }
+
+    // The mask at the latent's size, then the latent of the image in which the masked area is already 0.
+    private Tensor<T> MaskChannels(Tensor<T> keptImage, Tensor<T> latentMask)
+    {
+        var kept = EncodeToLatent(keptImage, sampleMode: false);
+        if (kept.Shape[2] != latentMask.Shape[2] || kept.Shape[3] != latentMask.Shape[3])
+            throw new InvalidOperationException(
+                $"The VAE returns latents of {kept.Shape[2]} x {kept.Shape[3]}, but its {nameof(IVAEModel<T>.DownsampleFactor)} of "
+                + $"{VAE.DownsampleFactor} gives {latentMask.Shape[2]} x {latentMask.Shape[3]}.");
+        return Engine.TensorConcatenate(new[] { latentMask, kept }, axis: 1);
+    }
+
+    private Tensor<T> KeepOutside(Tensor<T> image, Tensor<T> mask) => Engine.TensorMultiply(image,
+        Engine.TensorBroadcastTo(Engine.ScalarMinusTensor(NumOps.One, mask), image._shape));
+
+    // What NoImageChannels gives, while one generation runs.
+    [Scratch]
+    private Tensor<T>? _noImageChannels;
+
+    // What the denoiser reads beside the noisy latent in the current training step.
+    [Scratch]
+    private Tensor<T>? _trainingChannels;
+
+    // Whether the input of a training step is the mask or source image of the expected output. A model that predicts in its own
+    // way does not read them.
+    private bool IsImageCondition(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        if (input is null || expectedOutput is null || input.Rank is not (3 or 4)) return false;
+        bool mask = ReadsMask;
+        if ((!mask && !ReadsSourceImage) || this is VideoDiffusionModelBase<T> || !PredictsThroughTheDenoiser(GetType())) return false;
+
+        bool latent = TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent;
+        int sampleChannels = latent ? LatentChannels : VAE.InputChannels;
+        int conditionChannels = !mask ? sampleChannels : latent ? LatentChannels + 1 : 1;
+        int channels = input.Shape[input.Rank - 3];
+        if (channels != conditionChannels || (mask && channels == sampleChannels)) return false;
+
+        bool matches = expectedOutput.Rank == input.Rank && expectedOutput.Shape[input.Rank - 3] == sampleChannels
+            && (input.Rank == 3 || input.Shape[0] == expectedOutput.Shape[0])
+            && input.Shape[input.Rank - 2] == expectedOutput.Shape[input.Rank - 2]
+            && input.Shape[input.Rank - 1] == expectedOutput.Shape[input.Rank - 1];
+        return matches ? true : throw new ArgumentException(
+            $"{ModelName} trains on {(mask ? "masks and the images they belong to" : "source images and their edited images")}. "
+            + $"For an input [{string.Join(", ", input._shape)}] the expected output needs {sampleChannels} channels at the same size; got "
+            + $"[{string.Join(", ", expectedOutput._shape)}].", nameof(expectedOutput));
+    }
+
+    private Tensor<T> EncodeImageCondition(Tensor<T> input, Tensor<T> image)
+    {
+        // The first stage is frozen, as in the published training.
+        using var noGrad = new NoGradScope<T>();
+        Tensor<T> Batched(Tensor<T> images) => images.Rank == 4 ? images
+            : Engine.Reshape(images, new[] { 1, images.Shape[0], images.Shape[1], images.Shape[2] });
+        var condition = Batched(input);
+        bool latent = TrainingSampleSpace == DiffusionTrainingSampleSpace.Latent;
+        if (!ReadsMask) return SourceChannels(latent ? condition : EncodeToLatent(condition, sampleMode: false));
+        if (latent) return condition;
+
+        image = Batched(image);
+        var settings = DiffusionOptions.Inpainting;
+        settings.Validate();
+        var mask = InpaintingImages<T>.Blur(condition, settings.MaskBlurRadius);
+        if (settings.MaskThreshold is double threshold) mask = InpaintingImages<T>.Binarize(mask, threshold);
+        int factor = VAE.DownsampleFactor;
+        return MaskChannels(KeepOutside(image, mask),
+            ResizeMaskToLatent(mask, new[] { image.Shape[0], LatentChannels, image.Shape[2] / factor, image.Shape[3] / factor }));
+    }
+
+    // InstructPix2Pix reads the source image's latent without the scaling its noisy latent has.
+    private Tensor<T> SourceChannels(Tensor<T> latents) => VAE.UnscaleLatent(latents);
 
     // Strips any extra predicted channels and restores the caller's shape (see PredictNoise).
     private Tensor<T> FromPredictorOutput(Tensor<T> result, Tensor<T> noisySample)
@@ -1267,7 +1563,16 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var (latentShape, inputIsLatent) = ResolveLatentShape(shape);
 
         // Generate in latent space
-        var latentSample = base.Generate(latentShape, numInferenceSteps, seed);
+        Tensor<T> latentSample;
+        try
+        {
+            if (latentShape.Length == 4 && ReadsMask) _noImageChannels = NoImageChannels(latentShape);
+            latentSample = base.Generate(latentShape, numInferenceSteps, seed);
+        }
+        finally
+        {
+            _noImageChannels = null;
+        }
 
         if (inputIsLatent)
         {

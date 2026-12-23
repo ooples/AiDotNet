@@ -43,6 +43,78 @@ public static class AiModelResultDiffusionExtensions
             resultCount: numInferenceSteps);
     }
 
+    /// <summary>Generates an image from a prompt with a built text-to-image model.</summary>
+    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
+    /// <typeparam name="TInput">The input type of the build.</typeparam>
+    /// <typeparam name="TOutput">The output type of the build.</typeparam>
+    /// <param name="result">The build result.</param>
+    /// <param name="prompt">The text prompt.</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="width">Width of the image.</param>
+    /// <param name="height">Height of the image.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    /// <exception cref="InvalidOperationException">The model is not a latent diffusion model, or has no text encoder.</exception>
+    public static Tensor<T> GenerateFromText<T, TInput, TOutput>(
+        this AiModelResult<T, TInput, TOutput> result,
+        string prompt,
+        string? negativePrompt = null,
+        int width = 512,
+        int height = 512,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        int? seed = null)
+    {
+        var model = RequireLatentDiffusion(result, nameof(GenerateFromText));
+        if (prompt is null) throw new ArgumentNullException(nameof(prompt));
+        if (numInferenceSteps <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
+        return AiDotNet.Extensions.Telemetry.AiModelResultInferenceTelemetry.TimeAndLog(
+            result,
+            nameof(GenerateFromText),
+            () => model.GenerateFromText(prompt, negativePrompt, width, height, numInferenceSteps, guidanceScale, seed),
+            resultCount: numInferenceSteps);
+    }
+
+    /// <summary>
+    /// Generates an image from a prompt and other images with a built model: inpainting with a source image and a mask, editing
+    /// with a source image.
+    /// </summary>
+    /// <typeparam name="T">The numeric type used for calculations.</typeparam>
+    /// <typeparam name="TInput">The input type of the build.</typeparam>
+    /// <typeparam name="TOutput">The output type of the build.</typeparam>
+    /// <param name="result">The build result.</param>
+    /// <param name="images">The images the model reads.</param>
+    /// <param name="prompt">The text prompt, or the edit instruction.</param>
+    /// <param name="negativePrompt">Optional negative prompt.</param>
+    /// <param name="numInferenceSteps">Number of denoising steps.</param>
+    /// <param name="guidanceScale">Classifier-free guidance scale, or null for the model's default.</param>
+    /// <param name="seed">Optional random seed.</param>
+    /// <returns>The generated image.</returns>
+    /// <exception cref="InvalidOperationException">The model is not a latent diffusion model, or has no text encoder.</exception>
+    /// <exception cref="ArgumentException">An image is missing, or the model does not read one that is set.</exception>
+    public static Tensor<T> GenerateFromImages<T, TInput, TOutput>(
+        this AiModelResult<T, TInput, TOutput> result,
+        DiffusionImageConditions<T> images,
+        string prompt,
+        string? negativePrompt = null,
+        int numInferenceSteps = 50,
+        double? guidanceScale = null,
+        int? seed = null)
+    {
+        var model = RequireLatentDiffusion(result, nameof(GenerateFromImages)) as LatentDiffusionModelBase<T>
+            ?? throw new InvalidOperationException($"{nameof(GenerateFromImages)} needs a model based on {nameof(LatentDiffusionModelBase<T>)}.");
+        if (images is null) throw new ArgumentNullException(nameof(images));
+        if (prompt is null) throw new ArgumentNullException(nameof(prompt));
+        if (numInferenceSteps <= 0) throw new ArgumentOutOfRangeException(nameof(numInferenceSteps));
+        return AiDotNet.Extensions.Telemetry.AiModelResultInferenceTelemetry.TimeAndLog(
+            result,
+            nameof(GenerateFromImages),
+            () => model.GenerateFromImages(images, prompt, negativePrompt, numInferenceSteps, guidanceScale, seed),
+            resultCount: numInferenceSteps);
+    }
+
     /// <summary>
     /// Predicts the noise present in a partially-noised sample at a given timestep. The
     /// underlying primitive of the reverse process — useful for guided/controlled sampling,

@@ -30681,3 +30681,23 @@ AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.get -> AiD
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.Pretrained.set -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options() -> void
 AiDotNet.Diffusion.TextToImage.StableDiffusion15Options<T>.StableDiffusion15Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.DiffusionImageConditions<T>
+AiDotNet.Diffusion.DiffusionImageConditions<T>.DiffusionImageConditions() -> void
+AiDotNet.Diffusion.DiffusionImageConditions<T>.SourceImage.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Diffusion.DiffusionImageConditions<T>.SourceImage.set -> void
+AiDotNet.Diffusion.DiffusionImageConditions<T>.Mask.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Diffusion.DiffusionImageConditions<T>.Mask.set -> void
+AiDotNet.Diffusion.DiffusionImageConditions<T>.ReferenceImage.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Diffusion.DiffusionImageConditions<T>.ReferenceImage.set -> void
+AiDotNet.Diffusion.DiffusionImageConditions<T>.PoseImage.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Diffusion.DiffusionImageConditions<T>.PoseImage.set -> void
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.GenerateFromImages(AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+virtual AiDotNet.Diffusion.LatentDiffusionModelBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? captions, AiDotNet.Diffusion.DiffusionImageConditions<T>! images, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> void
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageGuidanceScale.get -> double?
+AiDotNet.Models.Options.DiffusionModelOptions<T>.ImageGuidanceScale.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.RandomTrainingMasks.get -> bool
+AiDotNet.Models.Options.DiffusionInpaintingOptions.RandomTrainingMasks.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.FullTrainingMaskProbability.get -> double
+AiDotNet.Models.Options.DiffusionInpaintingOptions.FullTrainingMaskProbability.set -> void
+static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateFromImages<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateFromText<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

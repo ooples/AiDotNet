@@ -38,6 +38,8 @@ public class DiffusionInpaintingOptions
         MaskCropPadding = other.MaskCropPadding;
         MaskCropGenerationHeight = other.MaskCropGenerationHeight;
         MaskCropGenerationWidth = other.MaskCropGenerationWidth;
+        RandomTrainingMasks = other.RandomTrainingMasks;
+        FullTrainingMaskProbability = other.FullTrainingMaskProbability;
     }
 
     /// <summary>
@@ -88,6 +90,19 @@ public class DiffusionInpaintingOptions
     /// <remarks>The multiple of <see cref="MaskCropGenerationHeight"/> applies.</remarks>
     public int? MaskCropGenerationWidth { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether an inpainting model that is trained on images without masks draws a random mask for each of them.
+    /// </summary>
+    /// <value>
+    /// True, as Stable Diffusion Inpainting and SDXL Inpainting were trained. False covers every image completely. Latent
+    /// training samples without masks are always covered completely, since their masked images can't be made from them.
+    /// </value>
+    public bool RandomTrainingMasks { get; set; } = true;
+
+    /// <summary>Gets or sets the share of the random training masks that cover the whole image.</summary>
+    /// <value>0.25, from the model cards of stable-diffusion-inpainting and stable-diffusion-xl-1.0-inpainting-0.1.</value>
+    public double FullTrainingMaskProbability { get; set; } = 0.25;
+
     /// <summary>Checks the settings. <c>Inpaint</c> calls it before it starts.</summary>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The blur radius is negative or not finite, the threshold is outside (0, 1], the margin is negative or a size is not positive.
@@ -101,6 +116,8 @@ public class DiffusionInpaintingOptions
             throw new ArgumentOutOfRangeException(nameof(MaskBlurRadius), MaskBlurRadius, "The blur radius must be finite and not negative.");
         if (MaskThreshold is double threshold && !(threshold > 0.0 && threshold <= 1.0))
             throw new ArgumentOutOfRangeException(nameof(MaskThreshold), threshold, "The mask threshold must be in (0, 1].");
+        if (!(FullTrainingMaskProbability >= 0.0 && FullTrainingMaskProbability <= 1.0))
+            throw new ArgumentOutOfRangeException(nameof(FullTrainingMaskProbability), FullTrainingMaskProbability, "The probability must be in [0, 1].");
         if (MaskCropPadding < 0)
             throw new ArgumentOutOfRangeException(nameof(MaskCropPadding), MaskCropPadding, "The margin must not be negative.");
         if (MaskCropGenerationHeight <= 0)

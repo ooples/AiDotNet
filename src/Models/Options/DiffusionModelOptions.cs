@@ -1,4 +1,4 @@
-﻿using AiDotNet.Enums;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Models.Options;
@@ -65,6 +65,7 @@ public class DiffusionModelOptions<T> : ModelOptions
         Vae = new DiffusionVaeOptions(other.Vae);
         ImageEncoder = new DiffusionImageEncoderOptions(other.ImageEncoder);
         Inpainting = new DiffusionInpaintingOptions(other.Inpainting);
+        ImageGuidanceScale = other.ImageGuidanceScale;
     }
 
     private DiffusionNoisePredictorOptions _noisePredictor = new();
@@ -132,6 +133,14 @@ public class DiffusionModelOptions<T> : ModelOptions
         get => _inpainting;
         set => _inpainting = value ?? throw new ArgumentNullException(nameof(value));
     }
+
+    /// <summary>Gets or sets how closely an instruction-based edit keeps to its source image.</summary>
+    /// <value>
+    /// Null, the model's published value (1.5 for InstructPix2Pix, and 1, no image guidance, for a model that publishes none).
+    /// Above 1 the result stays closer to the source image. Used by models whose denoiser reads a source image, together with a
+    /// guidance scale above 1.
+    /// </value>
+    public double? ImageGuidanceScale { get; set; }
 
     /// <summary>
     /// Gets or sets the learning rate for training parameter updates.

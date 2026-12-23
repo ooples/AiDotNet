@@ -193,6 +193,9 @@ public partial class InstructPix2PixModel<T> : LatentDiffusionModelBase<T>
     #region Generation Methods
 
     /// <inheritdoc />
+    private protected override double PublishedImageGuidanceScale => DEFAULT_IMAGE_GUIDANCE;
+
+    /// <inheritdoc />
     public override Tensor<T> GenerateFromText(string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight, int numInferenceSteps = 20,
         double? guidanceScale = null, int? seed = null)
