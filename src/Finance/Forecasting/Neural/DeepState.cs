@@ -413,6 +413,16 @@ public partial class DeepState<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
+    /// Binds the restored layers with the restored sizes: the instance a saved model is loaded into may have been built
+    /// with another number of them.
+    /// </summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
+    }
+
+    /// <summary>
     /// Validates that custom layers meet DeepState architectural requirements.
     /// </summary>
     /// <remarks>

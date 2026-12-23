@@ -108,7 +108,12 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     /// The layers of every dilated block in order: filter, gate (gated only), dropout (with a rate above 0), skip, and
     /// residual (all blocks but the last, whose residual nothing would read).
     /// </summary>
-    private readonly List<List<ILayer<T>>> _waveNetBlocks = [];
+    private List<ILayer<T>> BlockLayers(int block)
+    {
+        int start = 1;   // after the input projection
+        for (int earlier = 0; earlier < block; earlier++) start += LayersInBlock(earlier);
+        return Layers.GetRange(start, LayersInBlock(block));
+    }
 
     /// <summary>
     /// First output layer after skip aggregation.
@@ -352,6 +357,8 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         }
     }
 
+    private int BlockCount => _numStacks * _dilationDepth;
+
     /// <summary>The number of layers of one block, the last of which has no residual output.</summary>
     private int LayersInBlock(int block) =>
         2 + (_useGatedActivations ? 1 : 0) + (_dropout > 0 ? 1 : 0) + (block < _numStacks * _dilationDepth - 1 ? 1 : 0);
@@ -395,21 +402,24 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         yield return Pointwise(_skipChannels, _muLawLevels);
     }
 
-    /// <summary>Binds the input projection, the blocks and the output layers to the layer list.</summary>
+    /// <summary>Binds the input projection and the output layers to the layer list.</summary>
     private void ExtractLayerReferences()
     {
-        int index = 0;
-        _inputProjection = Layers[index++];
-        _waveNetBlocks.Clear();
-        for (int block = 0; block < _numStacks * _dilationDepth; block++)
-        {
-            int count = LayersInBlock(block);
-            _waveNetBlocks.Add(Layers.GetRange(index, count));
-            index += count;
-        }
+        int index = 1;
+        for (int block = 0; block < BlockCount; block++) index += LayersInBlock(block);
+        _inputProjection = Layers[0];
+        _output1 = Layers[index];
+        _output2 = Layers[index + 1];
+    }
 
-        _output1 = Layers[index++];
-        _output2 = Layers[index];
+    /// <summary>
+    /// Binds the restored layers with the restored sizes: the instance a saved model is loaded into may have been built
+    /// with another number of them.
+    /// </summary>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (Layers.Count > 0) ExtractLayerReferences();
     }
 
     /// <summary>
@@ -748,17 +758,17 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
     /// </remarks>
     private Tensor<T> Logits(Tensor<T> previous, Tensor<T>[]? history = null, Dictionary<string, Tensor<T>>? activations = null)
     {
-        if (_inputProjection is null || _output1 is null || _output2 is null || _waveNetBlocks.Count == 0)
+        if (_inputProjection is null || _output1 is null || _output2 is null)
             throw new InvalidOperationException(
-                "WaveNet has no input projection, dilated blocks or output layers to run: the layers are not bound.");
+                "WaveNet has no input projection or output layers to run: the layers are not bound.");
 
         var residual = _inputProjection.Forward(previous);
         activations?.Add("InputProjection", residual.Clone());
 
         Tensor<T>? totalSkip = null;
-        for (int blockIndex = 0; blockIndex < _waveNetBlocks.Count; blockIndex++)
+        for (int blockIndex = 0; blockIndex < BlockCount; blockIndex++)
         {
-            var block = _waveNetBlocks[blockIndex];
+            var block = BlockLayers(blockIndex);
             // The convolutions see the block's own past and nothing later. Both are built without padding.
             int past = BlockHistoryLength(blockIndex);
             var before = history is null ? new Tensor<T>(new[] { residual.Shape[0], past, _residualChannels }) : history[blockIndex];
@@ -966,7 +976,7 @@ public partial class WaveNet<T> : ForecastingModelBase<T>, ITrainingObjectivePro
         double[] values, int rows, double[] center, double[] scale, double[] known)
     {
         int steps = values.Length / rows;
-        var history = new Tensor<T>[_waveNetBlocks.Count];
+        var history = new Tensor<T>[BlockCount];
         for (int block = 0; block < history.Length; block++)
             history[block] = new Tensor<T>(new[] { rows, BlockHistoryLength(block), _residualChannels });
         var logits = Logits(PreviousValues(CompandedRows(values, steps, center, scale), rows, omitted: 0, known), history);
