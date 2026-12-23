@@ -32560,3 +32560,5 @@ override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.CopyGeneratedLayerAlia
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Reasoning.KimiVLThinking<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
