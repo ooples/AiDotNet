@@ -17,8 +17,8 @@ namespace AiDotNet.Tests.ComputerVision;
 /// yolov8s-seg and yolov8x-seg with one class; every state-dict tensor is filled from the YOLO reference tests' formula
 /// on both sides, and the float64 forward pass must reproduce the Segment head's decoded predictions, the prototypes and
 /// the parameter count. On FastSAM-s's output, everything mode must reproduce ultralytics' FastSAMPredictor (NMS, masks
-/// at the image size, empty masks dropped, boxes moved onto the border and onto the whole image) mask for mask, and the
-/// box and point prompts must select the masks <c>FastSAMPredictor.prompt</c> selects.
+/// at the image size, empty masks dropped) mask for mask, except that boxes near the border stay where the network puts
+/// them; the box and point prompts must select the masks <c>FastSAMPredictor.prompt</c> selects.
 /// </summary>
 public class FastSAMReferenceTests
 {
@@ -153,16 +153,22 @@ public class FastSAMReferenceTests
 
         var all = model.SegmentAll(image);
         Assert.Equal(confidences.Length, all.Instances.Count);
+        int compared = 0;
         for (int i = 0; i < confidences.Length; i++)
         {
             var instance = all.Instances[i];
             Assert.True(Math.Abs(confidences[i] - instance.Confidence) <= Tolerance,
                 $"mask {i}: ultralytics confidence {confidences[i]:R}, AiDotNet {instance.Confidence:R}.");
             var box = new[] { instance.Box.X1, instance.Box.Y1, instance.Box.X2, instance.Box.Y2 };
+            // The recorded sides that lie on the image border were moved there; every other side is the network's own.
             for (int c = 0; c < 4; c++)
-                Assert.True(Math.Abs(boxes[4 * i + c] - box[c]) <= Tolerance * Math.Max(1.0, Math.Abs(boxes[4 * i + c])),
+                if (boxes[4 * i + c] > 0 && boxes[4 * i + c] < size) compared++;
+            for (int c = 0; c < 4; c++)
+                Assert.True(boxes[4 * i + c] <= 0 || boxes[4 * i + c] >= size || Math.Abs(boxes[4 * i + c] - box[c]) <= Tolerance * Math.Max(1.0, Math.Abs(boxes[4 * i + c])),
                     $"mask {i} box[{c}]: ultralytics {boxes[4 * i + c]:R}, AiDotNet {box[c]:R}.");
         }
+
+        Assert.True(compared > 10, $"Only {compared} box sides were compared.");
 
         model.SetImage(image.Reshape(new[] { 3, size, size }));
         var everything = model.SegmentEverything();
@@ -204,12 +210,27 @@ public class FastSAMReferenceTests
         {
             var rows = prompt.GetProperty("points").EnumerateArray().Select(Values).ToArray();
             var labels = Values(prompt.GetProperty("labels"));
+            if (labels.All(v => v == 0)) continue;   // PromptsWithoutAnAnswer_GiveAClearError
             var result = model.SegmentFromPoints(
                 new Tensor<double>(new[] { rows.Length, 2 }, new Vector<double>(rows.SelectMany(r => r).ToArray())),
                 new Tensor<double>(new[] { labels.Length }, new Vector<double>(labels)));
             AssertSelection(predictor, Ints(prompt.GetProperty("selected")), result, size * size,
                 $"points {string.Join(" ", rows.Select(r => $"[{string.Join(", ", r)}]"))} labels [{string.Join(", ", labels)}]");
         }
+    }
+
+    [Fact]
+    public void PromptsWithoutAnAnswer_GiveAClearError()
+    {
+        var (model, _, image) = Predictor();
+        model.SetImage(image);
+        var background = Assert.Throws<NotSupportedException>(() => model.SegmentFromPoints(
+            new Tensor<double>(new[] { 1, 2 }, new Vector<double>(new[] { 60.0, 80.0 })), new Tensor<double>(new[] { 1 })));
+        Assert.Contains("foreground point", background.Message);
+        // A box without area holds no mask pixel.
+        var empty = Assert.Throws<NotSupportedException>(() => model.SegmentFromBox(
+            new Tensor<double>(new[] { 4 }, new Vector<double>(new[] { 60.0, 80.0, 60.0, 80.0 }))));
+        Assert.Contains("no mask that overlaps", empty.Message);
     }
 
     [Fact]

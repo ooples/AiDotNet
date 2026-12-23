@@ -116,19 +116,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Refuses a <see cref="PromptInTheLoopDistillationStrategy{T}"/>, whose prompt loop is not available in this version,
-    /// and gives <c>null</c> for another strategy. Shared by the in-memory and streaming distillation loops.
+    /// The prompt loop of a <see cref="PromptInTheLoopDistillationStrategy{T}"/> (EdgeSAM), or <c>null</c> for another
+    /// strategy. Shared by the in-memory and streaming distillation loops.
     /// </summary>
-    /// <exception cref="NotSupportedException">The strategy is the prompt loop.</exception>
+    /// <exception cref="NotSupportedException">The student or the teacher is not a SAM-family model, or the strategy's
+    /// settings need a part of the prompt loop that is not available in this version.</exception>
     private static IDistillationAuxiliaryObjective<T>? AttachPromptInTheLoop(
         KnowledgeDistillationOptions<T, TInput, TOutput> kd,
         object student,
         bool tapeStepAvailable)
     {
-        if (kd.Strategy is not PromptInTheLoopDistillationStrategy<T>)
+        if (kd.Strategy is not PromptInTheLoopDistillationStrategy<T> strategy)
             return null;
-        if (student is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T>
-            || kd.TeacherModel is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T>)
+        if (student is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T> samStudent
+            || kd.TeacherModel is not ComputerVision.Segmentation.Foundation.ISamFamilyModel<T> samTeacher)
         {
             throw new NotSupportedException(
                 "PromptInTheLoopDistillationStrategy distills a SAM-family student (SAM, MobileSAM, EdgeSAM, SlimSAM, "
@@ -140,10 +141,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "PromptInTheLoopDistillationStrategy trains on the student's gradient tape, which needs a gradient-based "
                 + "optimizer over Tensor<T>.");
         }
-        throw new NotSupportedException(
-            "The prompt loop of PromptInTheLoopDistillationStrategy is not available in this version of AiDotNet. Distill the "
-            + "image encoder instead: set KnowledgeDistillationOptions.FeatureLayerPairs to \"image_encoder:image_encoder\" and "
-            + "FeatureWeight, with another Strategy.");
+        return new ComputerVision.Segmentation.Foundation.PromptInTheLoopObjective<T>(samStudent, samTeacher, strategy.Options);
     }
 
     /// <summary>The student as the network that several generations of distillation need.</summary>

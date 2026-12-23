@@ -10,9 +10,9 @@ namespace AiDotNet.KnowledgeDistillation.Strategies;
 /// (binary cross-entropy and Dice), and each further pass adds points where the two masks disagree.
 /// </summary>
 /// <remarks>
-/// <para>The prompt loop is not available in this version: training with this strategy throws a
-/// <see cref="NotSupportedException"/>. Distilling the image encoder through
-/// <c>KnowledgeDistillationOptions.FeatureLayerPairs</c> works.</para>
+/// <para>This version decodes one kind of prompt once per step: set <c>UseBoxPrompts</c> or <c>UsePointPrompts</c> to
+/// false and <c>DecodeIterations</c> to 1. Training with other settings, the defaults included, throws a
+/// <see cref="NotSupportedException"/>.</para>
 /// <para>
 /// Configure it as <c>KnowledgeDistillationOptions.Strategy</c> with a SAM-family <c>TeacherModel</c> (SAM, MobileSAM,
 /// EdgeSAM, SlimSAM, EfficientSAM or MedSAM) and a SAM-family student, and pass ground-truth masks as the training
