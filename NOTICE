@@ -178,6 +178,10 @@ VITS (MIT, Copyright (c) 2021 Jaehyeon Kim)
   https://github.com/jaywalnut310/vits
   src/TextToSpeech/EndToEnd/VitsModules.cs follows its network modules.
 
+voxceleb_trainer (MIT, Copyright (c) 2020-present NAVER Corp.)
+  https://github.com/clovaai/voxceleb_trainer
+  src/TextToSpeech/EndToEnd/HaspSpeakerEncoder.cs follows its H/ASP speaker network.
+
 TransFusion (Apache-2.0, Copyright 2099 Transfusion ASR authors)
   https://github.com/RF5/transfusion-asr
   src/TextToSpeech/CodecBased/Mars5Inference.cs follows its noise schedule and
