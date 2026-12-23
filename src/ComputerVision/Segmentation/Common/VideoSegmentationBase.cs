@@ -17,7 +17,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// Models extending this base class: SAM 2, Cutie, XMem, DEVA, EfficientTAM, UniVS.
 /// </para>
 /// </remarks>
-public abstract partial class VideoSegmentationBase<T> : SegmentationModelBase<T>, IVideoSegmentation<T>
+public abstract partial class VideoSegmentationBase<T> : SegmentationModelBase<T>, IVideoSegmentation<T>, IVideoMaskPropagation<T>
 {
     // protected and mutable so a derived model can read it and restore it on deserialization - see
     // PanopticSegmentationBase._numStuffClasses for why private/readonly makes a base unadoptable.
@@ -132,6 +132,51 @@ public abstract partial class VideoSegmentationBase<T> : SegmentationModelBase<T
     /// Model-specific mask propagation to the next frame.
     /// </summary>
     protected abstract VideoSegmentationResult<T> PropagateToFrameInternal(Tensor<T> frame, int frameIndex);
+
+    /// <inheritdoc/>
+    Tensor<T> IVideoMaskPropagation<T>.PropagateMask(Tensor<T> frames, Tensor<T> mask, int maskFrame) =>
+        VideoMaskOps.Run(frames, mask, maskFrame, FollowsFromAnyFrame, GetType().Name.Split('`')[0],
+            (video, regions) => FollowRegions(video, regions, maskFrame));
+
+    /// <summary>Whether a region can be marked in any frame instead of only the first.</summary>
+    private protected virtual bool FollowsFromAnyFrame => false;
+
+    /// <summary>
+    /// Follows regions <c>[objects, H, W]</c> through the frames <c>[1, C, H, W]</c>: each frame's probabilities
+    /// <c>[objects, H, W]</c>. By default the model tracks frame by frame from the first one.
+    /// </summary>
+    private protected virtual IReadOnlyList<Tensor<T>> FollowRegions(List<Tensor<T>> frames, Tensor<T> regions, int maskFrame)
+    {
+        if (_trackingInitialized)
+            throw new InvalidOperationException("The model is tracking another video. Call ResetTracking() first.");
+        int objects = regions.Shape[0], height = regions.Shape[1], width = regions.Shape[2];
+        Tensor<T> Frame(int i) => Engine.Reshape(frames[i], new[] { frames[i].Shape[1], height, width });
+        try
+        {
+            InitializeTracking(Frame(0), regions);
+            int[] ids = _trackedObjectIds.ToArray();
+            var followed = new Tensor<T>[frames.Count];
+            followed[0] = regions;
+            for (int i = 1; i < frames.Count; i++)
+            {
+                // A model may find new objects or lose one, so the masks are found by their object's id.
+                var result = PropagateToFrame(Frame(i));
+                followed[i] = Engine.TensorConcatenate(ids.Select(id =>
+                {
+                    int row = Array.IndexOf(result.ObjectIds, id);
+                    return row < 0
+                        ? new Tensor<T>(new[] { 1, height, width })
+                        : Engine.Reshape(Engine.TensorNarrow(result.Masks, 0, row, 1), new[] { 1, height, width });
+                }).ToArray(), 0);
+            }
+
+            return followed;
+        }
+        finally
+        {
+            ResetTracking();
+        }
+    }
 
     /// <inheritdoc/>
     public abstract void AddCorrection(int objectId, Tensor<T> correctionMask);
