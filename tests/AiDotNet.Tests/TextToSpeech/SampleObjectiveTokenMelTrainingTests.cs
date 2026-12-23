@@ -32,6 +32,7 @@ public sealed class SampleObjectiveTokenMelTrainingTests
 
         var error = Assert.Throws<NotSupportedException>(() => model.Train(tokens, mel));
         Assert.Contains("Train(TtsTrainingSample)", error.Message);
+        Assert.Contains("AiModelBuilder.BuildAsync", error.Message);
     }
 
     // Mel-VAE pretraining requires no transcript (RequiredSupervision is None), so the base refusal let a token/mel
@@ -54,6 +55,7 @@ public sealed class SampleObjectiveTokenMelTrainingTests
 
         var error = Assert.Throws<NotSupportedException>(() => model.Train(tokens, mel));
         Assert.Contains("Train(TtsTrainingSample)", error.Message);
+        Assert.Contains("AiModelBuilder.BuildAsync", error.Message);
     }
 
     private static TtsModelBase<double> Create(string name)
