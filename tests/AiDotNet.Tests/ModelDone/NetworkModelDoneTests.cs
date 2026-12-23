@@ -105,10 +105,12 @@ public class NetworkModelDoneTests
     public async Task MedicalSAM2_Builder()
     {
         await Task.Yield();
-        var images = new Tensor<double>(new[] { 4, 3, 32, 32 });
+        // Keep enough frames for a four-frame prompt-training batch after the facade holds out validation and test rows.
+        const int frames = 8;
+        var images = new Tensor<double>(new[] { frames, 3, 32, 32 });
         for (int i = 0; i < images.Length; i++) images[i] = 0.5 + 0.5 * Math.Sin(0.29 * i);
-        var masks = new Tensor<double>(new[] { 4, 32, 32 });
-        for (int t = 0; t < 4; t++)
+        var masks = new Tensor<double>(new[] { frames, 32, 32 });
+        for (int t = 0; t < frames; t++)
             for (int y = 8; y < 20; y++)
                 for (int x = 10 + t; x < 22 + t; x++) masks[t, y, x] = 1;
         MedicalSAM2<double> Create() => new(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.BinaryClassification,
