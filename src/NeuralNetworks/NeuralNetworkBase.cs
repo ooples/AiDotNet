@@ -7947,7 +7947,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected virtual Tensor<T> PredictCore(Tensor<T> input)
     {
-        using var _ = new NoGradScope<T>();
+        // PredictWithGradients needs this forward on the tape.
+        using NoGradScope<T>? _ = t_differentiablePredict ? null : new NoGradScope<T>();
 
         // Predict means inference. Temporarily flip the network into eval
         // mode so stateful layers (Dropout, BatchNorm batch-stats vs running-
@@ -24593,6 +24594,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // observed while the destination graph was materialized. Derived CPU weight packs and
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        OnDeserialized();
+    }
+
+    /// <summary>
+    /// Runs after a saved model was loaded into this one. Override it to drop training state that belongs to the weights this
+    /// model had before. Unlike <see cref="OnParametersRestored"/>, it does not run when an optimizer writes weights.
+    /// </summary>
+    private protected virtual void OnDeserialized()
+    {
     }
 
     /// <summary>
