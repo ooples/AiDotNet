@@ -40,12 +40,12 @@ public class HierarchicalSplitter<T> : DataSplitterBase<T>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="splitLevel">Level at which to perform the split (0 = highest). Default is 0.</param>
     /// <param name="shuffle">Whether to shuffle groups before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public HierarchicalSplitter(
         double testSize = 0.2,
         int splitLevel = 0,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)
