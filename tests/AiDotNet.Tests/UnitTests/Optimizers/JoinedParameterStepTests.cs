@@ -427,7 +427,9 @@ public class JoinedParameterStepTests
             for (int i = 0; i < 3; i++) p = optimizer.StepJoined(p, Gradient(p));
         }
 
-        var start = V(-0.3, 0.7, 1.1);
+        // Conjugate gradient restarts from steepest descent where its conjugate direction points uphill, which it does at
+        // the other start after these steps: a restarted step equals a first one whether or not the solver was reset.
+        var start = name == "ConjugateGradient" ? V(0.3, -0.7, 0.1) : V(-0.3, 0.7, 1.1);
         var first = New(name).StepJoined(start, Gradient(start)).ToArray();
         var used = New(name);
         Train(used);
@@ -500,6 +502,8 @@ public class JoinedParameterStepTests
             InitialLearningRate = 1.0,
             UseAdaptiveLearningRate = false,
             MaxIterations = 30,
+            // A vector model otherwise trains with the options' default L2 penalty, whose optimum is not the exact fit.
+            Regularization = new AiDotNet.Regularization.NoRegularization<double, TInput, TOutput>(),
         })
         : new LevenbergMarquardtOptimizer<double, TInput, TOutput>(model, new LevenbergMarquardtOptimizerOptions<double, TInput, TOutput>
         {

@@ -3,10 +3,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Attributes;
 using AiDotNet.ComputerVision.Segmentation.PointCloud;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -555,7 +558,7 @@ public class PointCloudCompiledTrainingTests
     // A scene whose points all lie within a few cells: each cell's mean position depends on which points a view has, so no
     // cell of a local view is within the tiny matching radius of one of the global view. In the sparse scene every cell
     // holds one point, whose position is the same in every view.
-    private static (Run Run, int Fused, int Hybrid, StateEntry[] State) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
+    private static (Run Run, int Fused, int Hybrid, StateEntry[] State, long GradientPlanSteps, string? Miss) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
     {
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = momentum
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
@@ -574,6 +577,8 @@ public class PointCloudCompiledTrainingTests
         var scenes = new List<Tensor<double>> { Cloud(1, 2.0), Cloud(2, 0.02) };
         if (!endsUnmatched) scenes.Add(Cloud(3, 2.0));
         var state = Array.Empty<StateEntry>();
+        long gradientPlanSteps = 0;
+        string? miss = null;
         var run = Record(compile, () =>
         {
             var options = PointCloudTestOptions.SmallSonata(Classes);
@@ -586,12 +591,14 @@ public class PointCloudCompiledTrainingTests
             var model = new Sonata<double>(Architecture(), options: options);
             double loss = model.Pretrain(scenes, optimizer);
             if (!momentum) state = OptimizerState(optimizer, model);
+            gradientPlanSteps = model.CompiledStagedObjectives;
+            miss = model.LastStagedObjectiveMiss;
             var teacher = model.Teacher ?? throw new InvalidOperationException("Pretraining creates the teacher.");
             return (model, model.PretrainingBuckets, new[] { loss }, new[] { Flatten(model.StudentParameters()) },
                 new[] { Flatten(teacher.GetTrainableParameters()) });
         });
         var stepper = TapeTrainingStepper<double>.ForOwner(optimizer);
-        return (run, stepper.FusedStepCount, stepper.HybridStepCount, state);
+        return (run, stepper.FusedStepCount, stepper.HybridStepCount, state, gradientPlanSteps, miss);
     }
 
     private sealed record StateEntry(int Parameter, string Name, double[] Values);
@@ -616,7 +623,8 @@ public class PointCloudCompiledTrainingTests
     }
 
     [Theory(Timeout = 120000)]
-    // A normal step after the unmatched one: it also reads the velocity the unmatched step must have left alone.
+    // Plans have no momentum update for double weights: the matched scenes compute their gradients on a plan and the eager
+    // optimizer applies them. A normal step after the unmatched one also reads the velocity that one must have left alone.
     [InlineData(true, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
     [InlineData(false, true)]
@@ -628,8 +636,11 @@ public class PointCloudCompiledTrainingTests
         var eager = PretrainSonataWithAnUnmatchedScene(false, endsUnmatched, momentum);
         var compiled = PretrainSonataWithAnUnmatchedScene(true, endsUnmatched, momentum);
         Assert.Equal(0, eager.Fused + eager.Hybrid);
-        Assert.Equal(1, compiled.Hybrid);
-        Assert.Equal(endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(momentum ? 0 : 1, compiled.Hybrid);
+        Assert.Equal(momentum ? 0 : endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(0, eager.GradientPlanSteps);
+        Assert.True(compiled.GradientPlanSteps == (momentum ? 2 : 0),
+            $"{compiled.GradientPlanSteps} steps took their gradients from a plan; last miss: {compiled.Miss}");
         AssertSameLoss("Sonata", eager.Run.Losses[0], compiled.Run.Losses[0], SinglePrecisionLossTolerance);
         AssertSameValues("student", eager.Run.Parameters[0], compiled.Run.Parameters[0], LaterLossTolerance);
         AssertSameValues("teacher", eager.Run.RunningStatistics[0], compiled.Run.RunningStatistics[0], LaterLossTolerance);
@@ -847,5 +858,214 @@ public class PointCloudCompiledTrainingTests
             Assert.True(run.FusedSteps == (compile ? warmup + measured : 0),
                 $"{name} ran {run.FusedSteps} fused steps; last miss: {run.Miss}");
         }
+    }
+
+    /// <summary>A branch that learns its input width from its first input, so nothing can size its head before a forward reaches it.</summary>
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+    [TensorLayout(TensorAxis.Batch, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
+    private sealed class HeadBranch : LayerBase<double>, IShapeContract
+    {
+        private readonly FullyConnectedLayer<double> _head;
+
+        internal HeadBranch(FullyConnectedLayer<double> head) : base(new[] { -1 }, new[] { 1 })
+        {
+            _head = head;
+            RegisterSubLayer(head);
+        }
+
+        public override bool SupportsTraining => true;
+        protected override Tensor<double> ForwardTraced(Tensor<double> input) => _head.Forward(input);
+        public override void ResetState() => _head.ResetState();
+
+        public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+        {
+            var features = new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(1));
+            return inputRank switch
+            {
+                1 => new[] { features },
+                2 => new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), features },
+                _ => null,
+            };
+        }
+    }
+
+    /// <summary>A network whose auxiliary head only a custom loss calls, held directly or, when nested, inside a branch.</summary>
+    private sealed class LossHeadNetwork : FeedForwardNeuralNetwork<double>
+    {
+        internal const double LearningRate = 0.01;
+
+        internal FullyConnectedLayer<double> Head { get; } = new(1, (IActivationFunction<double>)new IdentityActivation<double>());
+        internal FullyConnectedLayer<double> LastLayer { get; } = new(2, (IActivationFunction<double>)new IdentityActivation<double>());
+        internal LayerBase<double> Auxiliary { get; }
+        internal int LossCalls { get; private set; }
+
+        internal LossHeadNetwork(bool nested = false, int seed = 42) : base(
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+                complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 3) { RandomSeed = seed },
+            new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = LearningRate,
+                UseAdaptiveLearningRate = false,
+            }),
+            new MeanSquaredErrorLoss<double>())
+        {
+            Layers.Add(LastLayer);
+            Auxiliary = nested ? new HeadBranch(Head) : Head;
+        }
+
+        protected override IEnumerable<LayerBase<double>?> GetExtraTrainableLayers()
+        {
+            foreach (var layer in base.GetExtraTrainableLayers()) yield return layer;
+            yield return Auxiliary;
+        }
+
+        internal double Step(Tensor<double> input, Tensor<double> target, Tensor<double> headTarget)
+            => TrainWithCustomLoss(input, prediction =>
+            {
+                LossCalls++;
+                var loss = new MeanSquaredErrorLoss<double>();
+                return Engine.TensorAdd(loss.ComputeTapeLoss(prediction, target), loss.ComputeTapeLoss(Auxiliary.Forward(prediction), headTarget));
+            });
+    }
+
+    private static Tensor<double> Wave(int seed, int rows, int columns)
+        => new(Enumerable.Range(0, rows * columns).Select(i => Math.Sin(0.7 * i + 1.3 * seed)).ToArray(), new[] { rows, columns });
+
+    // Trains the network above, with its head and its last layer sized beforehand or left lazy.
+    private static (double[] Losses, double[][] Network, double[][] Head, int LossCalls, int FusedSteps, string Miss) TrainLossHead(
+        bool compile, bool nested, bool sizeHead, bool sizeNetwork, int steps = 4)
+    {
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            using var model = new LossHeadNetwork(nested);
+            if (sizeNetwork) model.Predict(Wave(0, 4, 6));
+            if (sizeHead) model.Auxiliary.Forward(Wave(0, 4, 2));
+            Assert.Equal(sizeHead, model.Head.IsShapeResolved);
+            Assert.Equal(!(sizeHead && sizeNetwork), model.HasUninitializedParameters);
+            var losses = new double[steps];
+            var network = new double[steps][];
+            var head = new double[steps][];
+            for (int step = 0; step < steps; step++)
+            {
+                losses[step] = model.Step(Wave(step, 4, 6), Wave(100 + step, 4, 2), Wave(200 + step, 4, 1));
+                Assert.False(model.HasUninitializedParameters);
+                network[step] = model.GetParameters().ToArray();
+                head[step] = model.Head.GetParameters().ToArray();
+            }
+
+            return (losses, network, head, model.LossCalls, model.CustomFusedStepCount, model.LastObjectiveMissReason ?? "none recorded");
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CustomLoss_TrainsALazyHeadOnlyTheLossReaches_FromTheFirstCompiledStep(bool nested)
+    {
+        await Task.Yield();
+        var eager = TrainLossHead(compile: false, nested, sizeHead: false, sizeNetwork: false);
+        var compiled = TrainLossHead(compile: true, nested, sizeHead: false, sizeNetwork: false);
+
+        Assert.Equal(0, eager.FusedSteps);
+        Assert.True(compiled.FusedSteps == compiled.Losses.Length,
+            $"{compiled.FusedSteps} of {compiled.Losses.Length} steps ran on a compiled plan; last miss: {compiled.Miss}");
+        for (int step = 0; step < eager.Losses.Length; step++)
+            AssertSameLoss($"step {step}", eager.Losses[step], compiled.Losses[step], step == 0 ? FirstLossTolerance : LaterLossTolerance);
+
+        // Both runs draw the same weights, so equal weights after step one mean the plan's first step already trained the head.
+        Assert.Equal(eager.Head[0].Length, compiled.Head[0].Length);
+        for (int i = 0; i < eager.Head[0].Length; i++)
+            Assert.True(Math.Abs(eager.Head[0][i] - compiled.Head[0][i]) <= UpdateTolerance * LossHeadNetwork.LearningRate,
+                $"head value {i} after step one: compiled {compiled.Head[0][i]:R}, eager {eager.Head[0][i]:R}");
+        for (int step = 1; step < eager.Losses.Length; step++)
+        {
+            AssertSameUpdate($"head, step {step}", eager.Head[step - 1], eager.Head[step], compiled.Head[step - 1], compiled.Head[step]);
+            AssertSameUpdate($"network, step {step}", eager.Network[step - 1], eager.Network[step], compiled.Network[step - 1], compiled.Network[step]);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_IsCalledOnceMoreOnlyWhenItAloneReachesALazyLayer()
+    {
+        await Task.Yield();
+        int sized = TrainLossHead(compile: true, nested: true, sizeHead: true, sizeNetwork: true).LossCalls;
+
+        // The network's own forward sizes its layers; only a head behind the loss needs the loss to run once for its shape.
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: true, sizeHead: true, sizeNetwork: false).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, nested: true, sizeHead: false, sizeNetwork: true).LossCalls);
+        Assert.Equal(sized + 1, TrainLossHead(compile: true, nested: true, sizeHead: false, sizeNetwork: false).LossCalls);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CustomLoss_IsNotCalledForAShape_WhenSetTrainingModeCanSizeTheHead()
+    {
+        await Task.Yield();
+        // A head the network holds directly gets its size from the shape walk SetTrainingMode runs, before any loss.
+        using (var model = new LossHeadNetwork())
+        {
+            Assert.False(model.Head.IsShapeResolved);
+            model.SetTrainingMode(true);
+            Assert.True(model.Head.IsShapeResolved);
+            Assert.Equal(0, model.LossCalls);
+        }
+
+        int sized = TrainLossHead(compile: true, nested: false, sizeHead: true, sizeNetwork: true).LossCalls;
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: false, sizeHead: false, sizeNetwork: true).LossCalls);
+        Assert.Equal(sized, TrainLossHead(compile: true, nested: false, sizeHead: false, sizeNetwork: false).LossCalls);
+    }
+
+    [Fact]
+    public void LayersBuiltByInitializers_TakeTheirSeedFromTheirOwnModel_NotTheOneBuiltBefore()
+    {
+        // The model built just before leaves its seed sequence armed on the thread, which is what the initializers used to draw from.
+        (int? Seed, double[] Weights) HeadAfter(int previousSeed, int seed)
+        {
+            using var previous = new LossHeadNetwork(seed: previousSeed);
+            using var model = new LossHeadNetwork(seed: seed);
+            int? headSeed = model.Head.RandomSeed;
+            model.Head.Forward(Wave(0, 4, 2));
+            return (headSeed, model.Head.GetParameters().ToArray());
+        }
+
+        var first = HeadAfter(previousSeed: 7, seed: 42);
+        var second = HeadAfter(previousSeed: 1234, seed: 42);
+        Assert.NotNull(first.Seed);
+        Assert.Equal(first.Seed, second.Seed);
+        Assert.Equal(first.Weights, second.Weights);
+        Assert.NotEqual(first.Weights, HeadAfter(previousSeed: 7, seed: 43).Weights);
+    }
+
+    [Fact]
+    public void LayoutGraph_NodeTypeEmbedding_DependsOnlyOnItsOwnSeed()
+    {
+        var field = typeof(AiDotNet.Document.GraphBased.LayoutGraph<double>).GetField("_nodeTypeEmbedding",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("LayoutGraph's node-type embedding was not found.");
+        (int? Seed, double[] Weights) EmbeddingAfter(int previousSeed, int seed)
+        {
+            using var previous = new LossHeadNetwork(seed: previousSeed);
+            using var model = new AiDotNet.Document.GraphBased.LayoutGraph<double>(new NeuralNetworkArchitecture<double>(
+                inputType: InputType.TwoDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 4, inputWidth: 8, outputSize: 4) { RandomSeed = seed },
+                new AiDotNet.Document.Options.LayoutGraphOptions { NodeDim = 8, EdgeDim = 8, GraphLayers = 1, NumClasses = 4, MaxNodes = 8 });
+            var embedding = Assert.IsAssignableFrom<LayerBase<double>>(field.GetValue(model));
+            return (embedding.RandomSeed, embedding.GetParameters().ToArray());
+        }
+
+        var first = EmbeddingAfter(previousSeed: 7, seed: 42);
+        var second = EmbeddingAfter(previousSeed: 1234, seed: 42);
+        Assert.NotNull(first.Seed);
+        Assert.NotEmpty(first.Weights);
+        Assert.Equal(first.Seed, second.Seed);
+        Assert.Equal(first.Weights, second.Weights);
+        Assert.NotEqual(first.Seed, EmbeddingAfter(previousSeed: 7, seed: 43).Seed);
     }
 }

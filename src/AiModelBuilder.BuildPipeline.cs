@@ -932,6 +932,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return numOps.FromDouble(sum / heldOutRows);
         }
 
+        // The epoch's component metrics, with the held-out loss when there is one, or null when nothing reports them.
+        Dictionary<string, T>? TakeEpochMetrics(T monitoredLoss)
+        {
+            var metrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
+            if (validates && metrics is not null) metrics["validation_loss"] = monitoredLoss;
+            return metrics;
+        }
+
         long optimizerSteps = totalOptimizerSteps;
         bool stopRequested = false;
         T lastStepLoss = numOps.Zero;
@@ -1112,8 +1120,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                             : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
                         : epochLoss;
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
-                    var epochMetrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
-                    if (validates && epochMetrics is not null) epochMetrics["validation_loss"] = monitoredLoss;
+                    var epochMetrics = TakeEpochMetrics(monitoredLoss);
                     if (epochBridge is not null && !epochBridge.OnEpoch(firstEpoch + epoch, totalEpochs, epochLoss, epochMetrics))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
@@ -1480,7 +1487,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         using var _ = freeze ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
         var engine = AiDotNetEngine.Current;
-        var numOps = MathHelper.GetNumericOperations<T>();
+        var factors = ConversionsHelper.FromDoubles<T>(weights);
         Tensor<T>? combined = null;
         for (int i = 0; i < teachers.Length; i++)
         {
@@ -1490,7 +1497,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 throw new InvalidOperationException(
                     $"Distillation teacher {i} returned logits of shape [{string.Join(", ", logits.Shape.ToArray())}]; the "
                     + $"teachers before it returned [{string.Join(", ", combined.Shape.ToArray())}].");
-            var weighted = engine.TensorMultiplyScalar(logits, numOps.FromDouble(weights[i]));
+            var weighted = engine.TensorMultiplyScalar(logits, factors[i]);
             combined = combined is null ? weighted : engine.TensorAdd(combined, weighted);
         }
 
