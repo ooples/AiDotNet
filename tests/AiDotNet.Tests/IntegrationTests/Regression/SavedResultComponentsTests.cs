@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.Clustering.Options;
@@ -18,6 +21,8 @@ using AiDotNet.LoRA.Adapters;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.ProgramSynthesis.Serving;
+using AiDotNet.RetrievalAugmentedGeneration.Configuration;
 using AiDotNet.RetrievalAugmentedGeneration.Generators;
 using AiDotNet.RetrievalAugmentedGeneration.Models;
 using AiDotNet.Serialization;
@@ -194,6 +199,55 @@ public class SavedResultComponentsTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task Keys_of_other_settings_never_reach_the_file()
+    {
+        await Task.Yield();
+        const string marker = "left-out-marker";
+        var rag = new RAGConfiguration<double>();
+        rag.Embedding.ApiKey = marker + "-5";
+        var result = Builder()
+            .ConfigureProgramSynthesisServing(new ProgramSynthesisServingClientOptions
+            {
+                BaseAddress = new Uri("http://localhost:1/"),
+                ApiKey = marker + "-1",
+                BearerToken = marker + "-2"
+            })
+            .ConfigureSafety(safety =>
+            {
+                safety.Watermarking.ImageWatermarking = true;
+                safety.Watermarking.ImageWatermarkKey = marker + "-3";
+                safety.Watermarking.TextKey = marker + "-4";
+            })
+            .ConfigureRAG(rag)
+            .ConfigureExport(new ExportConfig { ModelName = "kept-name" })
+            .Build(Rows());
+
+        // The keys are in use, so the file could have contained them.
+        Assert.Equal(marker + "-1", result.ProgramSynthesisServingClientOptions?.ApiKey);
+        Assert.Equal(marker + "-2", result.ProgramSynthesisServingClientOptions?.BearerToken);
+        Assert.Equal(marker + "-3", result.SafetyPipeline?.Config.Watermarking.ImageWatermarkKey);
+        Assert.Equal(marker + "-4", result.SafetyPipeline?.Config.Watermarking.TextKey);
+        byte[] file = result.Serialize();
+        Assert.True(Holds(file, "kept-name"));
+        Assert.False(Holds(file, marker));
+
+        // The search looks into encoded and compressed parts, in both text encodings.
+        foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
+        {
+            using var packed = new MemoryStream();
+            using (var gzip = new GZipStream(packed, CompressionMode.Compress, leaveOpen: true))
+            {
+                var bytes = encoding.GetBytes("a " + marker + " b");
+                gzip.Write(bytes, 0, bytes.Length);
+            }
+
+            var json = new JObject { ["outer"] = new JArray(Convert.ToBase64String(packed.ToArray())) };
+            var nested = new JObject { ["data"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(json.ToString())) };
+            Assert.True(Holds(Encoding.UTF8.GetBytes(nested.ToString()), marker));
+        }
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task Unknown_parts_are_listed_as_missing()
     {
         await Task.Yield();
@@ -240,6 +294,50 @@ public class SavedResultComponentsTests
         }
 
         return rows;
+    }
+
+    // True when the text is in the bytes, or in anything encoded or compressed inside them.
+    private static bool Holds(byte[] bytes, string text, int depth = 0)
+    {
+        string content = Encoding.UTF8.GetString(bytes);
+        if (content.Contains(text) || Encoding.Unicode.GetString(bytes).Contains(text)
+            || (bytes.Length > 1 && Encoding.Unicode.GetString(bytes, 1, bytes.Length - 1).Contains(text)))
+        {
+            return true;
+        }
+
+        if (depth == 8) throw new InvalidOperationException("The file is nested more deeply than this search looks.");
+        for (int i = 0; i + 2 < bytes.Length; i++)
+        {
+            if (bytes[i] == 0x1f && bytes[i + 1] == 0x8b && bytes[i + 2] == 8 && Unzip(bytes, i) is { Length: > 0 } unpacked
+                && Holds(unpacked, text, depth + 1))
+            {
+                return true;
+            }
+        }
+
+        foreach (Match match in Regex.Matches(content, "[A-Za-z0-9+/]{16,}={0,2}"))
+        {
+            string encoded = match.Value;
+            if (encoded.Length % 4 == 0 && Holds(Convert.FromBase64String(encoded), text, depth + 1)) return true;
+        }
+
+        return false;
+    }
+
+    private static byte[]? Unzip(byte[] bytes, int start)
+    {
+        try
+        {
+            using var gzip = new GZipStream(new MemoryStream(bytes, start, bytes.Length - start), CompressionMode.Decompress);
+            using var unpacked = new MemoryStream();
+            gzip.CopyTo(unpacked);
+            return unpacked.ToArray();
+        }
+        catch (InvalidDataException)
+        {
+            return null; // these three bytes were not the start of a compressed part
+        }
     }
 
     private static byte[] Edit(byte[] file, Action<JObject> change)
