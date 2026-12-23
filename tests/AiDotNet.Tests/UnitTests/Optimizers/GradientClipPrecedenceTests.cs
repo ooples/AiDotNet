@@ -105,9 +105,8 @@ public class GradientClipPrecedenceTests
 
     private static TOptions RoundTrip<TOptions>(TOptions options) where TOptions : class
     {
-        var copy = JsonConvert.DeserializeObject<TOptions>(JsonConvert.SerializeObject(options));
-        Assert.NotNull(copy);
-        return copy;
+        return JsonConvert.DeserializeObject<TOptions>(JsonConvert.SerializeObject(options))
+            ?? throw new InvalidOperationException("The options were not read back.");
     }
 
     private static StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> Sgd(string? clip)
