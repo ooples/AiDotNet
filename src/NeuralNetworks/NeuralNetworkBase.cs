@@ -9011,6 +9011,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         List<float[]>? mpSnapshots = null;
         List<Tensor<T>>? mpTargets = null;
         bool mpRestored = true;
+        var declaredObjectives = new Func<Tensor<T>>?[preparedMicroBatches.Count];
         var outerLogicalExamples = AccumulationLogicalBatchExamples;
 
         try
@@ -9139,7 +9140,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     avgLossT,
                     lastMb.Input,
                     lastAlignedTarget,
-                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, coord: null),
+                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, null, declaredObjectives),
                     (recomputedLoss, _) => recomputedLoss,
                     parameterBuffer: null));
             DropGpuActivationCacheForEagerStep();
@@ -9231,6 +9232,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var last = preparedMicroBatches[preparedMicroBatches.Count - 1];
         var contextTarget = lastAlignedTarget ?? last.Target;
+        var declaredObjectives = new Func<Tensor<T>>?[preparedMicroBatches.Count];
         if (_distributedCoordinator is { } activeCoord)
         {
             CompleteDistributedAccumulatedUpdate(
@@ -9250,7 +9252,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 avgLossT,
                 last.Input,
                 contextTarget,
-                (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, coord: null),
+                (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, null, declaredObjectives),
                 (recomputedLoss, _) => recomputedLoss,
                 parameterBuffer: null));
     }
@@ -9270,6 +9272,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool gradientsPersist)
     {
         var (rankWeight, globalLoss, _) = activeCoord.SynchronizeStepMetadata(localTotalTokens, localMeanUnscaledLoss);
+        var declaredObjectives = new Func<Tensor<T>>?[preparedMicroBatches.Count];
         T globalLossT = NumOps.FromDouble(globalLoss);
         LastLoss = globalLossT;
         activeCoord.BeginBackwardStep(selectedParameters, rankWeight);
@@ -9294,7 +9297,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     globalLossT,
                     preparedMicroBatches[preparedMicroBatches.Count - 1].Input,
                     lastAlignedTarget,
-                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord),
+                    (_, _) => EvaluateAccumulatedMicroBatchesLoss(preparedMicroBatches, loss, activeCoord, declaredObjectives),
                     (recomputedLoss, _) => recomputedLoss,
                     parameterBuffer: null);
                 ExecuteDistributedOptimizerContextStep(reevalCtx, resolvedOptimizer, selectedParameters);
@@ -9374,15 +9377,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private Tensor<T> EvaluateAccumulatedMicroBatchesLoss(
         IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> preparedMicroBatches,
         LossFunctions.LossFunctionBase<T> loss,
-        DistributedTraining.DistributedTapeCoordinator<T>? coord)
+        DistributedTraining.DistributedTapeCoordinator<T>? coord,
+        Func<Tensor<T>>?[]? declaredObjectives = null)
     {
+        declaredObjectives ??= new Func<Tensor<T>>?[preparedMicroBatches.Count];
         long totalTokens = 0L;
         double weightedLossSum = 0.0;
         for (int i = 0; i < preparedMicroBatches.Count; i++)
         {
             var (mbInput, mbTarget) = preparedMicroBatches[i];
             _accumulationMicroBatchBinder?.Invoke(i);
-            var (lossTensor, alignedTarget) = ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
+            // A line search compares losses, so a declared objective keeps its draws from one evaluation to the next.
+            var declared = declaredObjectives[i] ??= DeclaredMicroBatchObjective(mbInput, mbTarget);
+            var (lossTensor, alignedTarget) = declared is not null
+                ? (declared(), mbTarget)
+                : ComputeAccumulationMicroBatchObjective(mbInput, mbTarget, loss);
             long mbTokens = DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(alignedTarget, loss);
             if (mbTokens <= 0) continue;
             totalTokens += mbTokens;
@@ -10739,203 +10748,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 nameof(target));
         }
 
-        if (_distributedCoordinator is not null || _mixedPrecisionContext is not null)
+        // The step a stream's collected micro-batches take: each one weighs as many targets as its loss averaged over, so
+        // ignored labels spread unevenly do not change the step, and nothing recorded for one outlives it.
+        int totalRows = input.Shape[0];
+        var chunks = new List<(Tensor<T> Input, Tensor<T> Target)>((totalRows + batchSize - 1) / batchSize);
+        for (int start = 0; start < totalRows; start += batchSize)
         {
-            int totalRows = input.Shape[0];
-            int chunkCount = (totalRows + batchSize - 1) / batchSize;
-            var chunks = new List<(Tensor<T> Input, Tensor<T> Target)>(chunkCount);
-            for (int c = 0; c < chunkCount; c++)
-            {
-                int chunkStart = c * batchSize;
-                int chunkEnd = Math.Min(chunkStart + batchSize, totalRows);
-                chunks.Add((SliceAlongAxis0(input, chunkStart, chunkEnd), SliceAlongAxis0(target, chunkStart, chunkEnd)));
-            }
-            TrainWithTapeAccumulatedCore(chunks, learningRate: default, optimizerOverride: null, normalizeAndPrepareInputs: false);
-            return;
+            int end = Math.Min(start + batchSize, totalRows);
+            chunks.Add((SliceAlongAxis0(input, start, end), SliceAlongAxis0(target, start, end)));
         }
 
-        var loss = LossFunction as LossFunctions.LossFunctionBase<T>
-            ?? throw new InvalidOperationException(
-                "TrainWithGradientAccumulation requires a LossFunctionBase<T> for ComputeTapeLoss.");
-
-        bool wasTraining = IsTrainingMode;
-        if (!wasTraining) SetTrainingMode(true);
-        var outerLogicalExamples = AccumulationLogicalBatchExamples;
-        try
-        {
-            int n = input.Shape[0];
-            AccumulationLogicalBatchExamples = n;
-            int nChunks = (n + batchSize - 1) / batchSize;
-            Dictionary<Tensor<T>, Tensor<T>>? accumGrads = null;
-            int totalSamples = 0;
-
-            // Every chunk holds batchSize samples except possibly the last, so the per-chunk
-            // sample weight is one of two scalars. Each chunk's loss value is recorded into
-            // chunkLosses (allocated before the arena so Reset never recycles it) and the
-            // sample-weighted total is reduced once after the loop.
-            int tailSamples = n - (nChunks - 1) * batchSize;
-            T fullChunkSamplesT = NumOps.FromDouble(batchSize);
-            T tailChunkSamplesT = NumOps.FromDouble(tailSamples);
-            var chunkLosses = new Tensor<T>(new[] { nChunks });
-            var chunkSampleCounts = new int[nChunks];
-
-            // #653: ONE arena for the whole batch; arena.Reset() at the top of each chunk
-            // recycles the previous chunk's forward/backward intermediates instead of
-            // re-allocating them (measured ~970x fewer allocations + eliminated GC-pause tail
-            // on the attnblock probe — the PyTorch-caching-allocator equivalent). Safe because
-            // the accumulated gradients (accumGrads) are RentPinned below, so they survive
-            // Reset, while only the recyclable per-chunk scratch is rewound.
-            using var arena = TensorArena.Create();
-
-            for (int chunkIdx = 0; chunkIdx < nChunks; chunkIdx++)
-            {
-                arena.Reset(); // recycle the prior chunk's scratch before allocating this chunk's
-                int start = chunkIdx * batchSize;
-                int end = Math.Min(start + batchSize, n);
-                int chunkSamples = end - start;
-                totalSamples += chunkSamples;
-                var xChunk = SliceAlongAxis0(input, start, end);
-                var yChunk = SliceAlongAxis0(target, start, end);
-
-                using var tape = new GradientTape<T>(Training.TrainingTapeOptions.Step);
-                Tensor<T> lossTensor;
-                if (DeclaredMicroBatchObjective(xChunk, yChunk) is { } declared)
-                {
-                    lossTensor = declared();
-                }
-                else if (FusedReadoutForTraining() is { } fusedChunkReadout)
-                {
-                    var readoutIn = ForwardForTrainingToReadout(xChunk);
-                    lossTensor = FusedReadoutObjective(fusedChunkReadout, readoutIn, yChunk, loss, xChunk);
-                }
-                else
-                {
-                    var prediction = GuardedTrainingForward(xChunk);
-
-                    // Align target to prediction shape — same policy as TrainWithTape.
-                    var alignedTarget = AlignTargetToOutputShape(prediction, yChunk);
-
-                    lossTensor = ApplyCompositeObjective(
-                        loss.ComputeTapeLoss(prediction, alignedTarget), xChunk);
-                }
-                if (lossTensor.Length > 0)
-                {
-                    lossTensor.AsSpan().Slice(0, 1).CopyTo(chunkLosses.AsWritableSpan().Slice(chunkIdx, 1));
-                }
-
-                // Weight each chunk's loss by its sample count so a final
-                // short chunk doesn't overweight the accumulator. Dividing
-                // by nChunks alone is only correct when every chunk is the
-                // same size, which is rarely true at the tail.
-                chunkSampleCounts[chunkIdx] = chunkSamples;
-                T chunkSamplesT = chunkSamples == batchSize ? fullChunkSamplesT : tailChunkSamplesT;
-
-                var trainableParams = CollectModelTrainableTensors();
-                // Restricted sources release each intermediate gradient after its last use; they find the same
-                // parameter gradients as the full walk (RestrictedBackwardSourcesParityTests).
-                var allGrads = tape.ComputeGradients(lossTensor, sources: trainableParams);
-                SparseEmbeddingOptimizerHelpers.MaterializeSparseGradients(trainableParams, allGrads, Engine);
-                // Walk both the layer-collected params AND any network-
-                // level trainable tensors so the latter actually receive
-                // accumulated gradient updates.
-                foreach (var param in trainableParams)
-                {
-                    if (!allGrads.TryGetValue(param, out var grad)) continue;
-                    if (accumGrads is null)
-                    {
-                        accumGrads = new Dictionary<Tensor<T>, Tensor<T>>(
-                            Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-                    }
-                    if (accumGrads.TryGetValue(param, out var existing))
-                    {
-                        var scaledGrad = Engine.TensorMultiplyScalar(grad, chunkSamplesT);
-                        Engine.TensorAddInPlace(existing, scaledGrad);
-                    }
-                    else
-                    {
-                        // #653: PINNED accumulator survives arena.Reset() across chunks (per-chunk
-                        // scratch is rewound; this is not). COPY the chunk's pre-weighted gradient
-                        // values in so we never retain a reference to recyclable scratch.
-                        var scaled = Engine.TensorMultiplyScalar(grad, chunkSamplesT);
-                        var acc = AiDotNet.Tensors.Helpers.TensorAllocator.RentPinned<T>(grad._shape);
-                        scaled.AsSpan().CopyTo(acc.AsWritableSpan());
-                        accumGrads[param] = acc;
-                    }
-                }
-            }
-
-            if (accumGrads is null || accumGrads.Count == 0) return;
-
-            // Average across SAMPLES to match a single full-batch SGD
-            // step under mean-reduced losses. Each chunk's grad and loss
-            // were pre-weighted by its sample count above; dividing the
-            // sum by total samples gives the true mean over the logical
-            // full batch even when the final chunk is short.
-            if (totalSamples <= 0) return;
-            T inverseSamples = NumOps.Divide(NumOps.One, NumOps.FromDouble(totalSamples));
-            T accumLoss = Engine.TensorSum(Engine.TensorMultiply(
-                chunkLosses, new Tensor<int>(chunkSampleCounts, new[] { nChunks }).Cast<T>()));
-            var avgGrads = new Dictionary<Tensor<T>, Tensor<T>>(
-                Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-            foreach (var kvp in accumGrads)
-            {
-                avgGrads[kvp.Key] = Engine.TensorMultiplyScalar(kvp.Value, inverseSamples);
-            }
-            T avgLoss = NumOps.Multiply(accumLoss, inverseSamples);
-
-            // Build one TapeStepContext and fire the optimizer once. The
-            // optimizer's per-parameter state (Adam m/v) advances exactly
-            // once for the logical full batch, matching PyTorch's grad-
-            // accum pattern.
-            var optimizer = GetOrCreateBaseOptimizer();
-            var paramsList = CollectModelTrainableTensors();
-
-            // Mirror TrainWithTape's pre-step global gradient-norm clipping
-            // on the ACCUMULATED gradient (PyTorch grad-accum idiom: clip
-            // once on the summed/averaged gradient right before
-            // optimizer.step()). Without this, every other training entry
-            // point clips at MaxGradNorm (default 1.0) while this path
-            // didn't — so a single full-batch Train step and an equivalent
-            // TrainWithGradientAccumulation step produced visibly different
-            // updates whenever the gradient norm exceeded the clip threshold
-            // (the Issue1296 GradientAccumulation_MatchesFullBatchGradient
-            // probe caught exactly this). Both accumulation routes use
-            // all selected parameters unless the model specifies groups.
-            RegularizeAndClipAccumulated(optimizer, paramsList, avgGrads);
-            PublishParameterGradients(avgGrads);
-            // Include extra trainable tensors in the optimizer's
-            // parameter list too, so its update step (and any per-
-            // parameter state it maintains) covers them.
-            var fullParams = paramsList.ToList();
-            var contextInput = input;
-            Func<Tensor<T>>? wholeBatchObjective = null;
-            var context = new TapeStepContext<T>(
-                fullParams, avgGrads, avgLoss,
-                input, target,
-                // The composite objective re-runs the heads on the step's INPUT; passing the prediction ran the model
-                // on its own output.
-                // An accumulated declared objective is whole after the first of the two.
-                (inp, tgt) => (wholeBatchObjective ??= DeclaredMicroBatchObjective(inp, tgt)) is { } whole
-                    ? whole()
-                    : GuardedTrainingForward(contextInput = inp),
-                (pred, tgt) => AccumulatesDeclaredObjective
-                    ? pred
-                    : ApplyCompositeObjective(loss.ComputeTapeLoss(pred, tgt), contextInput),
-                parameterBuffer: null);
-            // Past the point of no return: weights are about to be written in place (#1624 OOM-retry gate).
-            MarkTrainMutationStarted();
-            optimizer.Step(context);
-            // GPU weight-cache coherence after the grad-accum aggregated step.
-            // See InvalidateWeightCachesAfterSuccessfulWeightUpdate.
-            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-            StepSchedulerIfSupported(optimizer);
-            LastLoss = avgLoss;
-        }
-        finally
-        {
-            AccumulationLogicalBatchExamples = outerLogicalExamples;
-            if (!wasTraining) SetTrainingMode(false);
-        }
+        TrainWithTapeAccumulatedCore(chunks, learningRate: default, optimizerOverride: null, normalizeAndPrepareInputs: false);
     }
 
     /// <summary>
