@@ -166,6 +166,7 @@
     <Content Include="Tokenization\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\Optimizers\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\VisionLanguage\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="NeuralNetworks\ReferenceData\eagle_0_236_1.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="UnitTests\CausalInference\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\TimeSeries\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
