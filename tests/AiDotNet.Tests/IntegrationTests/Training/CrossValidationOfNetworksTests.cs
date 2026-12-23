@@ -244,11 +244,12 @@ public class CrossValidationOfNetworksTests
 
         public CrossValidationResult<double, Tensor<double>, Tensor<double>> Validate(
             Model model, Tensor<double> X, Tensor<double> y,
-            IOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
+            IOptimizer<double, Tensor<double>, Tensor<double>> optimizer,
+            AiDotNet.Models.Inputs.TrainingRowData<double, Tensor<double>, Tensor<double>>? rowData = null)
         {
             _starting();
             Start = Weights(model);
-            return _folds.Validate(model, X, y, optimizer);
+            return _folds.Validate(model, X, y, optimizer, rowData);
         }
     }
 }

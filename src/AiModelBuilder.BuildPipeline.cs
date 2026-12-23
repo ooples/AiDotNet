@@ -2711,7 +2711,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
-        TInput preparedX, TOutput preparedY,
+        TInput x, TOutput y,
         IOptimizer<T, TInput, TOutput>? optimizer,
         TrainingRowData<T, TInput, TOutput>? rowData)
     {
@@ -2724,7 +2724,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer, rowData);
+            RefuseAugmentation();
+            result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+                _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation(), rowData);
         }
         catch (Exception ex)
         {
@@ -5480,7 +5482,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new ArgumentException("Number of rows in features must match length of actual values", nameof(x));
 
         var rowData = ConfiguredRowData();
-        if (rowData is not null) ValidateRowData(rowData, xSamples);
+        if (rowData is not null) ValidateRowData(rowData, xSamples, InputHelper<T, TInput>.GetInputSize(x));
 
         // Convert inputs to Matrix/Vector for internal processing
         var convertedX = ConversionsHelper.ConvertToMatrix<T, TInput>(x);
@@ -7032,7 +7034,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
                     && XTrain is Tensor<T> groupedX && yTrain is Tensor<T> groupedY)
                 {
-                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer);
+                    TrainInGroups(groupedNet, groupedX, groupedY, queryGroups, finalOptimizer, epochBridge);
                     optimizationResult = new OptimizationResult<T, TInput, TOutput>
                     {
                         BestSolution = model,
@@ -7041,7 +7043,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 else if (trainRowData is not null)
                 {
                     optimizationResult = TrainWithRowData(
-                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest);
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest, epochBridge);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is INeuralNetwork<T> neuralNetwork
@@ -7459,7 +7461,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer, rowData);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer, rowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);
