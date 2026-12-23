@@ -523,7 +523,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         Guard.NotNull(input);
         Guard.NotNull(expectedOutput);
         ThrowIfCannotTrain();
-        RunCrfAwareTrainStep(input, expectedOutput, useCrf, TrainingOptimizer ?? GetOrCreateBaseOptimizer());
+        RunCrfAwareTrainStep(input, expectedOutput, useCrf, ResolveStepOptimizer());
     }
 
     /// <inheritdoc />

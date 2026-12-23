@@ -882,7 +882,7 @@ public partial class CLAPModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprint
             allParams.AddRange(textParams);
             allParams.Add(_logTemperature);
 
-            var optimizer = ResolveCustomStepOptimizer(GetOrCreateBaseOptimizer());
+            var optimizer = ResolveStepOptimizer();
 
             // GPU-RESIDENT fast path — audio + text encoders + the learned
             // temperature scalar. _logTemperature is NOT an ITrainableLayer, so

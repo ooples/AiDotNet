@@ -1610,6 +1610,47 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             : $"Two runs of Train from the same start already differ, so this model is not reproducible: {unstable}");
     }
 
+    /// <summary>
+    /// A model that names its training optimizer in <c>GetOrCreateBaseOptimizer</c> trains with it. Another optimizer the
+    /// model holds, or one it happened to build first, used to be taken instead, and the recipe was ignored without a sign.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task StepOptimizer_ShouldBeTheOneTheModelNames()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        var names = typeof(NeuralNetworkBase<T>).GetMethod("GetOrCreateBaseOptimizer",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(names);
+
+        void Check(string when)
+        {
+            var named = names?.Invoke(network, null);
+            var used = network.ResolveStepOptimizer();
+            Assert.True(ReferenceEquals(named, used),
+                $"{when}, {network.GetType().Name} names a {named?.GetType().Name} in GetOrCreateBaseOptimizer but steps with "
+                + $"another optimizer, a {used.GetType().Name}: its own TrainingOptimizer or a configured one.");
+        }
+
+        Check("Before training");
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        try
+        {
+            network.Train(input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
+        }
+        catch (Exception error) when (error is NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            // Other tests cover what a model refuses to train on.
+            return;
+        }
+
+        // A training stage may build the optimizer of another network first.
+        Check("After a training step");
+    }
+
     private (List<double[]> Parameters, Exception? Error) TrainedParameters(Tensor<T> input, Tensor<T> target, bool outerOptimizer)
     {
         using var created = CreateNetwork();

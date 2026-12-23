@@ -167,6 +167,7 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
+        if (TrainingOptimizer is { } own) return own;
         if (_flowOptimizer is not null) return _flowOptimizer;
 
         double peakLearningRate = 1e-4;

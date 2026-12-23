@@ -125,7 +125,8 @@ public partial class FlowFormer<T> : OpticalFlowBase<T>
         _imageWidth = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
 
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        // Without one, OpticalFlowBase's recipe trains it: AdamW at 1e-4 with a warm-up.
+        _optimizer = optimizer;
 
         InitializeLayers();
     }

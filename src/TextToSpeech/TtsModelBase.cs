@@ -176,6 +176,8 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     /// </summary>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
+        // A model with an optimizer of its own trains with that one.
+        if (TrainingOptimizer is { } own) return own;
         if (
             this is AiDotNet.TextToSpeech.Interfaces.IVocoder<T>
             || this is AiDotNet.TextToSpeech.Interfaces.IEndToEndTts<T>

@@ -9362,14 +9362,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         T? learningRate,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizerOverride)
     {
-        if (TakeExternalStepOptimizer() is { } external)
-            return external;
-        if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred)
-            return preferred;
-        if (optimizerOverride is not null)
-            return optimizerOverride;
-
-        if (learningRate is not null)
+        if (learningRate is not null && optimizerOverride is null && ConfiguredStepOptimizer is null)
         {
             double lr = NumOps.ToDouble(learningRate);
             if (!double.IsNaN(lr) && !double.IsInfinity(lr) && lr > 0.0)
@@ -9391,7 +9384,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
         }
 
-        return TrainingOptimizer ?? _baseTrainOptimizer ?? GetOrCreateBaseOptimizer();
+        return ResolveStepOptimizer(optimizerOverride);
     }
 
     private List<(Tensor<T> Input, Tensor<T> Target)> PrepareAccumulatedMicroBatches(
@@ -9950,12 +9943,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     {
         if (_distributedCoordinator is not { } distCoord) return;
 
-        var configuredOptimizer = TakeExternalStepOptimizer()
-            ?? (BaseTrainOptimizerTakesPrecedence
-                ? _baseTrainOptimizer
-                : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool createsDefault = CreatesDefaultOptimizer(optimizerOverride);
+        var resolvedOptimizer = ResolveStepOptimizer(optimizerOverride);
+        bool useStreamingDefaults = createsDefault
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
@@ -10844,7 +10834,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             // optimizer's per-parameter state (Adam m/v) advances exactly
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
-            var optimizer = GetOrCreateBaseOptimizer();
+            var optimizer = ResolveStepOptimizer();
             var paramsList = CollectModelTrainableTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
@@ -16414,7 +16404,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             }
             else
             {
-                TrainByLayerRules(input, ResolveCustomStepOptimizer(optimizerOverride));
+                TrainByLayerRules(input, ResolveStepOptimizer(optimizerOverride));
             }
         }
         finally
@@ -18016,33 +18006,23 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     private readonly HashSet<System.Reflection.MethodInfo> _warmedCustomForwards = new();
 
     /// <summary>
-    /// One training step with the caller's own forward and objective: the fused compiled plan when it applies (CPU or
-    /// GPU), the eager tape with the optimizer otherwise.
+    /// The optimizer a training step of this network uses. Every step asks here, so that they agree: the optimizer driving
+    /// this step from outside; the one configured on the network or installed by its owner;
+    /// <paramref name="ownOptimizer"/>, which the calling step prefers; <see cref="TrainingOptimizer"/>; and last
+    /// <see cref="GetOrCreateBaseOptimizer"/>, the model's recipe or the generic default.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// For a model whose objective is not <see cref="TrainWithTape(Tensor{T}, Tensor{T}, IGradientBasedOptimizer{T, Tensor{T}, Tensor{T}}?)"/>'s
-    /// prediction-versus-target loss: masked reconstruction, a physics residual, a multi-input forward. Everything
-    /// that changes per step must reach <paramref name="forward"/> and <paramref name="loss"/> through
-    /// <paramref name="input"/> and <paramref name="target"/>: a compiled plan bakes any other host value the
-    /// closures read at trace time and replays it for every later step.
-    /// </para>
-    /// <para>
-    /// It runs on this network's shared fused session, so the plan, its optimizer moments and the committed-failure
-    /// policy are the ones <see cref="TrainWithTape(Tensor{T}, Tensor{T}, IGradientBasedOptimizer{T, Tensor{T}, Tensor{T}}?)"/> uses.
-    /// </para>
+    /// An optimizer the network merely adopted, because it was the first one built for it, has no place of its own: the default
+    /// <see cref="GetOrCreateBaseOptimizer"/> returns it, and a model that overrides that method names its recipe there.
     /// </remarks>
-    /// <param name="parameterProvider">The tensors to train, when not the network's own trainable set; read again after
-    /// the first forward resolves lazily shaped layers.</param>
-    /// <returns>The step's loss.</returns>
-    // The optimizer a custom step trains with: an explicitly configured one wins over the one the model passes in.
-    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveCustomStepOptimizer(
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
-        => NoteSteppingNetwork(TakeExternalStepOptimizer()
-            ?? (BaseTrainOptimizerTakesPrecedence
-                ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
-            ?? GetOrCreateBaseOptimizer());
+    /// <param name="ownOptimizer">The optimizer the step would use when nothing is configured, or null.</param>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveStepOptimizer(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ownOptimizer = null)
+        => NoteSteppingNetwork(ConfiguredStepOptimizer ?? ownOptimizer ?? TrainingOptimizer ?? GetOrCreateBaseOptimizer());
+
+    // Whether a step without an optimizer of its own would create the generic default now.
+    private bool CreatesDefaultOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ownOptimizer)
+        => _externalStepOptimizer is null && ownOptimizer is null && _baseTrainOptimizer is null && TrainingOptimizer is null;
 
     /// <summary>
     /// Tells a gradient-based optimizer which network it is about to step, so per-layer learning-rate policies
@@ -18075,6 +18055,26 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         return sink.Value;
     }
 
+    /// <summary>
+    /// One training step with the caller's own forward and objective: the fused compiled plan when it applies (CPU or
+    /// GPU), the eager tape with the optimizer otherwise.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a model whose objective is not <see cref="TrainWithTape(Tensor{T}, Tensor{T}, IGradientBasedOptimizer{T, Tensor{T}, Tensor{T}}?)"/>'s
+    /// prediction-versus-target loss: masked reconstruction, a physics residual, a multi-input forward. Everything
+    /// that changes per step must reach <paramref name="forward"/> and <paramref name="loss"/> through
+    /// <paramref name="input"/> and <paramref name="target"/>: a compiled plan bakes any other host value the
+    /// closures read at trace time and replays it for every later step.
+    /// </para>
+    /// <para>
+    /// It runs on this network's shared fused session, so the plan, its optimizer moments and the committed-failure
+    /// policy are the ones <see cref="TrainWithTape(Tensor{T}, Tensor{T}, IGradientBasedOptimizer{T, Tensor{T}, Tensor{T}}?)"/> uses.
+    /// </para>
+    /// </remarks>
+    /// <param name="parameterProvider">The tensors to train, when not the network's own trainable set; read again after
+    /// the first forward resolves lazily shaped layers.</param>
+    /// <returns>The step's loss.</returns>
     protected internal T TrainCustomTapeStep(
         Tensor<T> input,
         Tensor<T> target,
@@ -18178,7 +18178,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         using var reentrancyGuard = AcquireTrainSentinel();
         if (deferredLoss is not null) deferredLoss.Value = null;
 
-        var resolvedOptimizer = ResolveCustomStepOptimizer(optimizer);
+        var resolvedOptimizer = ResolveStepOptimizer(optimizer);
         var session = sessionPerOptimizer ? ObjectiveSession(resolvedOptimizer) : FusedSession;
         var layerGraphBreak = eagerReason ?? LayerGraphBreakReason();
         bool declaredClosureBreak = closureObjective is not null && layerGraphBreak is not null;
@@ -18388,12 +18388,9 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // TrainWithTape(input, expected, _optimizer), so before this an explicitly configured optimizer was silently
         // ignored on all of them; the PyTorch parity MLP asked for AdamW and trained FeedForwardNeuralNetwork's
         // AMSGrad-Adam default instead (a step-1 check cannot tell them apart).
-        var configuredOptimizer = TakeExternalStepOptimizer()
-            ?? (BaseTrainOptimizerTakesPrecedence
-                ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
-        var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool createsDefault = CreatesDefaultOptimizer(optimizer);
+        var resolvedOptimizer = ResolveStepOptimizer(optimizer);
+        bool useStreamingDefaults = createsDefault
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         // Memory-bounded streaming training path (optimizer-in-backward). The
@@ -21033,7 +21030,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
             return StepOnSharedTape(
                 () => StagedObjective(input, CheckedLoss) ?? CheckedLoss(GuardedTrainingForward(input)),
-                ResolveCustomStepOptimizer(optimizer),
+                ResolveStepOptimizer(optimizer),
                 input,
                 input,
                 (inp, _) => GuardedTrainingForward(inp),
@@ -21215,7 +21212,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
                 return total;
             }
             using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            return StepOnSharedTape(Sum, ResolveCustomStepOptimizer(optimizer), input, expected,
+            return StepOnSharedTape(Sum, ResolveStepOptimizer(optimizer), input, expected,
                 (_, _) => Sum(), (value, _) => value, clipCustomObjective: true, objectiveTerms: terms);
         }
         finally
@@ -21248,7 +21245,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // hand the caller's loss the padded rows. An objective that runs the forward itself stays on the eager tape.
         if (!SupportsFusedCompiledTraining || StagesCompiledTrainingStep) return false;
         var declaredSession = LayerGraphBreakReason() is not null
-            ? ObjectiveSession(ResolveCustomStepOptimizer(optimizer)) : null;
+            ? ObjectiveSession(ResolveStepOptimizer(optimizer)) : null;
         bool RefuseUnsupportedDeclaredBreak(string reason)
         {
             if (declaredSession?.IsCommitted == true)
@@ -21268,7 +21265,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             return RefuseUnsupportedDeclaredBreak("The declared closure step uses custom gradient clipping groups.");
         // Settled here, before anything runs, so a step that will decline costs the objective nothing extra (no
         // warm-up forward) and keeps its eager contracts exactly.
-        var resolved = ResolveCustomStepOptimizer(optimizer);
+        var resolved = ResolveStepOptimizer(optimizer);
         var session = ObjectiveSession(resolved);
         if (session.IsDisabled) return false;
         // An uncommitted declared break takes its ordinary eager step without probing or consuming a warm-up draw.
@@ -21388,7 +21385,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             using var stepArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
             return StepOnSharedTape(
                 () => RecomputeObjective(input, expected),
-                ResolveCustomStepOptimizer(optimizer),
+                ResolveStepOptimizer(optimizer),
                 input,
                 expected,
                 RecomputeObjective,
@@ -21456,7 +21453,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // while TrainWithTape would still update them — divergent semantics
         // between the two training entry points.
         var trainableParams = CollectModelTrainableTensors();
-        var opt = ResolveCustomStepOptimizer(optimizer);
+        var opt = ResolveStepOptimizer(optimizer);
 
         if (_distributedCoordinator is { } precompDistCoord)
         {
@@ -21913,7 +21910,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
             for (int i = 0; i < members.Count; i++)
             {
                 var network = members[i].Network;
-                var optimizer = members[i].Optimizer ?? network.GetOrCreateBaseOptimizer();
+                var optimizer = network.ResolveStepOptimizer(members[i].Optimizer);
                 memberOptimizers[i] = optimizer;
                 if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RegularizesAfterClip: true })
                     continue;
@@ -22217,7 +22214,7 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
 
     /// <summary>
     /// The optimizer a caller configured for this step, or null when the model's own recipe takes it. For a rule that
-    /// builds its own parameter groups and optimizer, and so cannot use <see cref="ResolveCustomStepOptimizer"/>.
+    /// builds its own parameter groups and optimizer, and so cannot use <see cref="ResolveStepOptimizer"/>.
     /// </summary>
     private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? ConfiguredStepOptimizer
         => TakeExternalStepOptimizer() ?? (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : null);

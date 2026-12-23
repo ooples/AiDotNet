@@ -533,7 +533,7 @@ namespace AiDotNet.PhysicsInformed.PINNs
         private T StepMultiScaleBatch(Tensor<T> batch)
         {
             ThrowIfCannotTrain();
-            var stepOptimizer = ResolveCustomStepOptimizer(_usesDefaultOptimizer ? null : _optimizer);
+            var stepOptimizer = ResolveStepOptimizer(_usesDefaultOptimizer ? null : _optimizer);
             var layerGraphBreak = LayerGraphBreakReason();
             string? graphBreakReason = !SupportsFusedCompiledTraining
                 ? "model opts out of fused compiled training (per-step host state)"

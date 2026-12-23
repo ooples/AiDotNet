@@ -1061,7 +1061,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
             ?? throw new InvalidOperationException("Output projection must be initialized before Flamingo can train on captions.");
 
         EnsureLayerRandomSeedsWired();
-        var optimizer = ResolveCustomStepOptimizer(null);
+        var optimizer = ResolveStepOptimizer(null);
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(true);
         try
