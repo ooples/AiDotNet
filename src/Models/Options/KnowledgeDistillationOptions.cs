@@ -1,5 +1,6 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
 
 namespace AiDotNet.Models.Options;
@@ -19,7 +20,7 @@ namespace AiDotNet.Models.Options;
 /// <code>
 /// var options = new KnowledgeDistillationOptions&lt;double, Vector&lt;double&gt;, Vector&lt;double&gt;&gt;
 /// {
-///     TeacherModelType = TeacherModelType.NeuralNetwork,
+///     Teacher = teacher,  // the trained model to learn from
 ///     Strategy = null,    // null =&gt; response-based (standard Hinton) default
 ///     Temperature = 3.0,  // Soft predictions
 ///     Alpha = 0.3,        // 30% hard labels, 70% teacher
@@ -28,26 +29,16 @@ namespace AiDotNet.Models.Options;
 /// };
 /// </code>
 /// </para>
+/// <para>To save checkpoints while distilling, use the builder's <c>ConfigureCheckpointManager</c> and
+/// <c>ConfigureAutoCheckpointing</c>.</para>
 /// </remarks>
 public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
 {
     /// <summary>
-    /// Gets or sets the type of teacher model to use.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The teacher is the "expert" model. Choose:
-    /// - NeuralNetwork: Standard pre-trained model
-    /// - Ensemble: Multiple teachers for better knowledge
-    /// - Self: Model teaches itself (no separate teacher needed)</para>
-    /// </remarks>
-    public TeacherModelType TeacherModelType { get; set; } = TeacherModelType.NeuralNetwork;
-
-    /// <summary>
     /// Gets or sets the teacher model instance (if using pre-instantiated teacher).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.
-    /// If null, one will be created based on TeacherModelType.</para>
+    /// <para><b>For Advanced Users:</b> Provide a custom teacher model instance.</para>
     /// </remarks>
     public ITeacherModel<TInput, TOutput>? Teacher { get; set; }
 
@@ -55,6 +46,12 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets multiple teacher models (for ensemble distillation).
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The student learns from the <see cref="EnsembleWeights"/>-weighted average of the teachers' logits. Its softmax is
+    /// the normalized weighted geometric mean of the teachers' predictions, one of the two combinations Hinton et al.
+    /// (2015) use: "an arithmetic or geometric mean of their individual predictive distributions as the soft targets".
+    /// Cannot be combined with another teacher source.
+    /// </para>
     /// <para><b>For Ensemble Distillation:</b> Provide multiple teacher models.
     /// They will be automatically combined into an ensemble.</para>
     /// </remarks>
@@ -121,7 +118,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets ensemble weights (if using multiple teachers).
     /// </summary>
     /// <remarks>
-    /// <para>Optional weights for each teacher. Must sum to 1.0.
+    /// <para>Optional weights for each of the <see cref="Teachers"/>, between 0 and 1. Must sum to 1.0.
     /// If null, uniform weights are used.</para>
     /// </remarks>
     public Vector<double>? EnsembleWeights { get; set; }
@@ -269,6 +266,13 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether to use label smoothing.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Applies to the hard-label term of the training loss only: a label <c>y</c> over <c>K</c> classes becomes
+    /// <c>(1 - e) y + e / K</c> with <c>e</c> the <see cref="LabelSmoothingFactor"/> (Szegedy et al. 2016). It has no effect
+    /// when <see cref="Alpha"/> gives that term no weight. Validation reads the labels as they are. Class-index labels are
+    /// expanded to one row of <c>K</c> values each, which costs memory for a large vocabulary. Privileged distillation
+    /// refuses it.
+    /// </para>
     /// <para><b>For Beginners:</b> Label smoothing softens hard labels slightly,
     /// which can improve generalization. Usually not needed with distillation.</para>
     /// </remarks>
@@ -304,6 +308,11 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets whether to validate model after each epoch.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// Reads <see cref="ValidationInputs"/> and <see cref="ValidationLabels"/>. The loss is reported to the training
+    /// monitor and callbacks as <c>validation_loss</c> and, with <see cref="UseEarlyStopping"/>, decides when to stop.
+    /// Without validation data nothing is evaluated and the training loss decides.
+    /// </para>
     /// <para><b>For Beginners:</b> If true, evaluates student on validation set
     /// after each epoch to monitor progress.</para>
     /// </remarks>
@@ -312,10 +321,17 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// <summary>
     /// Gets or sets validation data inputs (if validation is enabled).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each entry is one sample, or a batch laid out like the training input, before preprocessing. With a
+    /// <see cref="PrivilegedTeacher"/> the last <see cref="PrivilegedFeatureCount"/> columns are the privileged ones, as
+    /// in the training input. A streaming build refuses these; set <c>StreamingTrainingOptions.ValidationLoader</c>.
+    /// </para>
+    /// </remarks>
     public TInput[]? ValidationInputs { get; set; }
 
     /// <summary>
-    /// Gets or sets validation data labels (if validation is enabled).
+    /// Gets or sets validation data labels (if validation is enabled), one entry per <see cref="ValidationInputs"/> entry.
     /// </summary>
     public TOutput[]? ValidationLabels { get; set; }
 
@@ -350,55 +366,170 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     public double FeatureWeight { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets attention layer names (if using attention-based distillation).
+    /// Gets or sets the layers whose attention maps the student learns to match (attention transfer, Zagoruyko and
+    /// Komodakis 2017).
     /// </summary>
     /// <remarks>
-    /// <para><b>For Attention-Based Distillation:</b> Specify attention layers to match.
-    /// Example: ["attention1", "attention2"]</para>
+    /// <para>
+    /// A layer's attention map is where it is active: the mean of its squared activations over the channels, one value per
+    /// position, scaled to unit length. Each step adds the mean squared difference between the student's and the teacher's
+    /// maps, summed over the layers and multiplied by <see cref="AttentionWeight"/>. This compares layer outputs, not a transformer's attention weights.
+    /// </para>
+    /// <para>
+    /// Name a layer as in <see cref="FeatureLayerPairs"/>: one name for both models, or <c>"teacher:student"</c> when they
+    /// differ. Its output is <c>[batch, positions, features]</c> or <c>[batch, channels, height, width]</c>; the two models may
+    /// have different channel counts but need the same positions. The student and teacher requirements are also those of
+    /// <see cref="FeatureLayerPairs"/>, and both options can be used together.
+    /// </para>
+    /// <para><b>For Beginners:</b> The student learns to look where the teacher looks, without having to copy what the
+    /// teacher computes there.</para>
     /// </remarks>
     public Vector<string>? AttentionLayers { get; set; }
 
     /// <summary>
-    /// Gets or sets weight for attention loss (if using attention-based distillation).
+    /// Gets or sets the factor β of the attention loss when <see cref="AttentionLayers"/> is set (default 1000, the
+    /// value of the paper and the authors' code).
     /// </summary>
     /// <remarks>
-    /// <para>Controls how much to weight attention matching.
-    /// Typical values: 0.2-0.4</para>
+    /// <para>The step's loss is <c>main loss + AttentionWeight · Σ attention loss</c>, summed over the layers. Any finite value
+    /// from 0 up is allowed. The maps have unit length, so their mean squared difference is small (at most 2 divided by the
+    /// number of positions), and a factor near 1 has almost no effect.</para>
     /// </remarks>
-    public double AttentionWeight { get; set; } = 0.3;
+    public double AttentionWeight { get; set; } = 1000.0;
 
     /// <summary>
-    /// Gets or sets whether to use exponential moving average for teacher predictions (self-distillation).
+    /// Gets or sets how <see cref="AttentionWeight"/> changes from epoch to epoch, or <c>null</c> (the default) to keep it
+    /// constant, as the authors' code does.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> EMA smooths teacher predictions over time,
-    /// improving stability.</para>
+    /// <para>
+    /// Zagoruyko and Komodakis (2017) decay β when attention transfer is combined with distillation, "in order to simplify
+    /// learning harder examples", without giving the schedule. Any schedule of the learning-rate kind can be used: it sets
+    /// only the shape. Epoch <c>e</c>, counted from 0, uses <c>AttentionWeight · rate(e) / BaseLearningRate</c>, so the
+    /// schedule's own base rate does not matter. The schedule is only read, never stepped, and starts over with each of
+    /// <see cref="SelfDistillationGenerations"/>.
+    /// </para>
+    /// <para>
+    /// A schedule that follows a metric (<see cref="ReduceOnPlateauScheduler"/>, <see cref="AdaptiveFitnessScheduler"/>, or a
+    /// <see cref="SequentialLRScheduler"/> containing one) has no rate for a given epoch and is refused.
+    /// </para>
+    /// <para><b>For Beginners:</b> Early on, copying where the teacher looks helps most. A decaying schedule, such as
+    /// <c>new CosineAnnealingLRScheduler(1.0, tMax: epochs)</c>, lets the student rely on its own view later.</para>
+    /// </remarks>
+    public ILearningRateScheduler? AttentionWeightSchedule { get; set; }
+
+    /// <summary>The factor of the attention loss in an epoch, counted from 0 within a generation.</summary>
+    internal double AttentionWeightAt(int epoch)
+    {
+        if (AttentionWeightSchedule is not { } schedule) return AttentionWeight;
+        double weight = AttentionWeight * (schedule.GetLearningRateAtStep(epoch) / schedule.BaseLearningRate);
+        return !double.IsNaN(weight) && !double.IsInfinity(weight) && weight >= 0
+            ? weight
+            : throw new InvalidOperationException(
+                $"AttentionWeightSchedule gives epoch {epoch} the attention weight {weight}; it must be finite and not negative.");
+    }
+
+    /// <summary>
+    /// Throws when <see cref="AttentionWeightSchedule"/> follows a metric; the training paths check this even when
+    /// <see cref="Validate"/> is not called.
+    /// </summary>
+    internal void ValidateAttentionWeightSchedule()
+    {
+        if (AttentionWeightSchedule is { } schedule && FollowsAMetric(schedule))
+            throw new ArgumentException(
+                $"AttentionWeightSchedule needs a schedule whose rate depends on the step alone; {schedule.GetType().Name} "
+                + "changes it by a metric. Use for example CosineAnnealingLRScheduler, ExponentialLRScheduler or LambdaLRScheduler.",
+                nameof(AttentionWeightSchedule));
+    }
+
+    private static bool FollowsAMetric(ILearningRateScheduler schedule)
+        => schedule is ReduceOnPlateauScheduler or AdaptiveFitnessScheduler
+            || (schedule is SequentialLRScheduler sequence && sequence.Schedulers.Any(FollowsAMetric));
+
+    /// <summary>
+    /// Gets or sets whether the student's weights are averaged over training, and the average is what is validated and
+    /// returned (default false).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// After every optimizer step, <c>average = EMADecay * average + (1 - EMADecay) * weights</c>; the first step copies
+    /// the weights, as PyTorch's <c>AveragedModel</c> does, and there is no decay warm-up. The optimizer keeps training
+    /// the plain weights. Validation reads the average, and training ends with the average in the student: TensorFlow's
+    /// <c>ExponentialMovingAverage</c> documents both ("use the moving averages in place of the last trained values for
+    /// evaluations", "building an evaluation model"). The reported training loss is the plain weights'.
+    /// </para>
+    /// <para>
+    /// A checkpoint holds the plain weights, and a streaming run's checkpoint also the average and its step count, so a
+    /// resumed run continues both. This option is not supported with a privileged teacher.
+    /// </para>
+    /// <para><b>For Beginners:</b> Weights jitter from step to step. Their running average is steadier and often predicts
+    /// better, at no cost when the model is used.</para>
     /// </remarks>
     public bool UseEMA { get; set; } = false;
 
     /// <summary>
-    /// Gets or sets the EMA decay rate (if using EMA).
+    /// Gets or sets the decay of the averaged student weights when <see cref="UseEMA"/> is set, between 0 and 1.
     /// </summary>
     /// <remarks>
-    /// <para>Typical values: 0.99-0.999. Higher values give more weight to history.</para>
+    /// <para>The average covers roughly the last <c>1 / (1 - EMADecay)</c> optimizer steps, 100 at the default 0.99. Use a
+    /// lower value for a short run: with fewer steps than that, the average stays close to the first step's weights.</para>
     /// </remarks>
     public double EMADecay { get; set; } = 0.99;
 
     /// <summary>
-    /// Gets or sets the number of self-distillation generations (if using self-distillation).
+    /// Gets or sets how many generations of the student are trained, each one taught by the one before (born-again
+    /// networks, Furlanello et al. 2018). The default, 1, trains the student once.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Self-Distillation:</b> How many times the model re-teaches itself.
-    /// Typical values: 1-3 generations.</para>
+    /// <para>
+    /// The first generation learns from the configured teacher, or from the labels alone when there is none. For every
+    /// further one, "a new identical model is initialized from a different random seed and trained from the supervision of
+    /// the earlier generation": the trained student becomes the frozen teacher, the student's weights are drawn again and
+    /// the optimizer starts over. The last generation is returned. A seeded student stays reproducible.
+    /// </para>
+    /// <para>
+    /// Each generation runs the full number of epochs, or until early stopping ends it; the epoch numbers reported to
+    /// callbacks continue from one generation to the next. A streaming step budget (<c>MaxSteps</c>) covers all of them.
+    /// In a later generation a <see cref="FeatureLayerPairs"/> or <see cref="AttentionLayers"/> entry reads the pair's
+    /// student layer from both models, since the teacher is then a copy of the student.
+    /// </para>
+    /// <para>
+    /// With LoRA, a generation draws only the adapters again: every one starts from the pretrained weights the student
+    /// had before training, whether or not the adapters freeze them.
+    /// </para>
+    /// <para>
+    /// A <see cref="PrivilegedTeacher"/> teaches the first generation only. The later ones learn from the student before
+    /// them by plain distillation, with <see cref="Alpha"/> and <see cref="Temperature"/>.
+    /// </para>
+    /// <para>
+    /// With structured pruning, every generation starts at full width and runs the pruning schedule from its first step; its
+    /// teacher is the pruned student before it. SlimSAM, which is narrowed from pretrained weights, trains one generation only.
+    /// </para>
+    /// <para>
+    /// In a quantization-aware streaming run, every generation starts its quantization over, warm-up epochs included, and its
+    /// teacher is the student before it with quantized weights.
+    /// </para>
+    /// <para>
+    /// More than one generation needs a neural-network student. In a distributed run every rank trains the weights rank 0 draws, and keeps its own
+    /// copy of the teacher. A streaming run's checkpoints hold the current teacher, so it can be resumed in any generation.
+    /// </para>
+    /// <para><b>For Beginners:</b> A student taught by a trained copy of itself often ends up better than the copy. Two or
+    /// three generations are typical; each one costs a full training run.</para>
     /// </remarks>
     public int SelfDistillationGenerations { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets whether to enable early stopping based on validation loss.
+    /// Gets or sets whether to stop distillation once the loss has stopped improving.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Production:</b> Stops training when validation loss stops improving.
-    /// Prevents overfitting and saves compute time.</para>
+    /// <para>
+    /// The loss is the epoch's distillation loss on <see cref="ValidationInputs"/> when they are set and
+    /// <see cref="ValidateAfterEpoch"/> is on, otherwise its mean distillation loss on the training data. Streaming
+    /// distillation uses the streaming validation loss when its options compute one. Turning off either this or the
+    /// optimizer's <c>UseEarlyStopping</c> turns stopping off; the patience and minimum delta are the ones set here, not
+    /// the optimizer's.
+    /// </para>
+    /// <para><b>For Production:</b> Saves compute time once more epochs no longer help.</para>
     /// </remarks>
     public bool UseEarlyStopping { get; set; } = true;
 
@@ -414,52 +545,20 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     /// Gets or sets minimum improvement delta for early stopping.
     /// </summary>
     /// <remarks>
-    /// <para>Loss must improve by at least this amount to count as improvement.
+    /// <para>Loss must improve by more than this amount to count as improvement.
     /// Typical values: 0.001-0.01</para>
     /// </remarks>
-    public double EarlyStoppingMinDelta { get; set; } = 0.001;
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double EarlyStoppingMinDelta
+    {
+        get => _earlyStoppingMinDelta;
+        set => _earlyStoppingMinDelta = value < 0 || double.IsNaN(value) || double.IsInfinity(value)
+            ? throw new ArgumentOutOfRangeException(nameof(EarlyStoppingMinDelta), value,
+                "EarlyStoppingMinDelta must be finite and not negative.")
+            : value;
+    }
 
-    /// <summary>
-    /// Gets or sets whether to save checkpoints during training.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Production:</b> Saves best model automatically.
-    /// Essential for long-running training and recovery from failures.</para>
-    /// </remarks>
-    public bool SaveCheckpoints { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets checkpoint directory path (if checkpoints are enabled).
-    /// </summary>
-    /// <remarks>
-    /// <para>If null, uses "./checkpoints" by default.</para>
-    /// </remarks>
-    public string? CheckpointDirectory { get; set; }
-
-    /// <summary>
-    /// Gets or sets checkpoint frequency (save every N epochs).
-    /// </summary>
-    /// <remarks>
-    /// <para>Set to 1 to save after every epoch. Higher values save less frequently.</para>
-    /// </remarks>
-    public int CheckpointFrequency { get; set; } = 1;
-
-    /// <summary>
-    /// Gets or sets whether to only save the best model checkpoint.
-    /// </summary>
-    /// <remarks>
-    /// <para>If true, only keeps the checkpoint with best validation loss.
-    /// If false, keeps all checkpoints.</para>
-    /// </remarks>
-    public bool SaveOnlyBestCheckpoint { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets output dimension for models (if not inferrable from teacher).
-    /// </summary>
-    /// <remarks>
-    /// <para>Usually inferred automatically. Set manually if needed.</para>
-    /// </remarks>
-    public int? OutputDimension { get; set; }
+    private double _earlyStoppingMinDelta = 0.001;
 
     /// <summary>
     /// Gets or sets the number of multi-token prediction (MTP) lookahead steps <c>D</c> trained on the student during
@@ -505,18 +604,130 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
     {
         if (PrivilegedFeatureCount < 0)
             throw new ArgumentOutOfRangeException(nameof(PrivilegedFeatureCount), PrivilegedFeatureCount, "Cannot be negative.");
-        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0))
+        // A later generation has no privileged teacher any more, but validation inputs still carry the columns to drop.
+        if ((PrivilegedTeacher is null) != (PrivilegedFeatureCount == 0) && !_taughtByPreviousGeneration)
             throw new ArgumentException(
                 "PrivilegedTeacher and a positive PrivilegedFeatureCount must be set together.", nameof(PrivilegedTeacher));
         if (PrivilegedTeacher is not null
             && (SparseTeacherForward is not null || TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null))
             throw new ArgumentException(
                 "PrivilegedTeacher cannot be combined with another teacher source; set only one teacher.", nameof(PrivilegedTeacher));
+        if (Teachers is not null && (TeacherForward is not null || TeacherModel is not null || Teacher is not null))
+            throw new ArgumentException(
+                "Teachers cannot be combined with TeacherForward, TeacherModel or Teacher; set only one teacher source.", nameof(Teachers));
+        if (Teachers is { Length: 0 })
+            throw new ArgumentException("Teachers must hold at least one teacher.", nameof(Teachers));
+        if (EnsembleWeights is not null && Teachers is null)
+            throw new ArgumentException("EnsembleWeights weighs the teachers of an ensemble; set Teachers.", nameof(EnsembleWeights));
         if (SparseTeacherForward is null) return;
         if (TeacherForward is not null || TeacherModel is not null || Teacher is not null || Teachers is not null)
             throw new ArgumentException(
                 "SparseTeacherForward cannot be combined with TeacherForward, TeacherModel, Teacher, or Teachers; set only one teacher.",
                 nameof(SparseTeacherForward));
+    }
+
+    /// <summary>Whether any teacher is configured.</summary>
+    private bool HasTeacher => Teacher is not null || Teachers is not null || TeacherModel is not null
+        || TeacherForward is not null || SparseTeacherForward is not null || PrivilegedTeacher is not null;
+
+    /// <summary>Checks <see cref="SelfDistillationGenerations"/> and returns it.</summary>
+    internal int ResolveGenerations()
+    {
+        if (SelfDistillationGenerations < 1)
+            throw new ArgumentException("SelfDistillationGenerations must be at least 1", nameof(SelfDistillationGenerations));
+        return SelfDistillationGenerations;
+    }
+
+    /// <summary>
+    /// The options the first of several generations trains with: these, or without a teacher the hard labels alone.
+    /// </summary>
+    /// <param name="student">Gives the distillation loss logits of the right shape, which it then weights by zero.</param>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForFirstGeneration(Func<TInput, TOutput> student)
+    {
+        if (HasTeacher) return this;
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.TeacherForward = student;
+        options.Strategy = null;
+        options.Alpha = 1.0;
+        options.FeatureLayerPairs = null;
+        options.AttentionLayers = null;
+        return options;
+    }
+
+    private bool _taughtByPreviousGeneration;
+
+    /// <summary>
+    /// The options a later generation trains with: the previous generation is its only teacher. After a privileged
+    /// teacher this is plain distillation, because a strategy that weights imitation by what the teacher knows and the
+    /// student cannot see has nothing to weight: both now read the same columns.
+    /// </summary>
+    internal KnowledgeDistillationOptions<T, TInput, TOutput> ForNextGeneration(IFullModel<T, TInput, TOutput> previous)
+    {
+        var options = (KnowledgeDistillationOptions<T, TInput, TOutput>)MemberwiseClone();
+        options.Teacher = null;
+        options.Teachers = null;
+        options.EnsembleWeights = null;
+        options.TeacherForward = null;
+        options.SparseTeacherForward = null;
+        options.PrivilegedTeacher = null;
+        if (options.Strategy is IImitationGapWeightedDistillationStrategy<T>) options.Strategy = null;
+        options._taughtByPreviousGeneration = true;
+        options.TeacherModel = previous;
+        options.FreezeTeacher = true;
+        options.FeatureLayerPairs = StudentLayers(FeatureLayerPairs);
+        options.AttentionLayers = StudentLayers(AttentionLayers);
+        return options;
+    }
+
+    // "teacher:student" becomes "student:student"; a single name stands for both already.
+    private static Vector<string>? StudentLayers(Vector<string>? pairs)
+    {
+        if (pairs is null) return null;
+        return new Vector<string>(pairs.ToArray().Select(pair =>
+        {
+            int separator = pair.LastIndexOf(':');
+            if (separator < 0) return pair;
+            string student = pair.Substring(separator + 1);
+            return $"{student}:{student}";
+        }).ToArray());
+    }
+
+    /// <summary>The smoothing the hard-label loss uses: <see cref="LabelSmoothingFactor"/> when on, otherwise 0.</summary>
+    internal double ResolveLabelSmoothing()
+    {
+        if (!UseLabelSmoothing) return 0.0;
+        // Written so that NaN fails.
+        return LabelSmoothingFactor >= 0.0 && LabelSmoothingFactor <= 1.0
+            ? LabelSmoothingFactor
+            : throw new ArgumentException("LabelSmoothingFactor must be between 0 and 1", nameof(LabelSmoothingFactor));
+    }
+
+    /// <summary>
+    /// Throws unless the validation inputs and labels are both unset, or both set with the same number of entries; the
+    /// training paths check this even when <see cref="Validate"/> is not called.
+    /// </summary>
+    internal void ValidateValidationData()
+    {
+        if (ValidationInputs != null || ValidationLabels != null)
+        {
+            // If either is provided, both must be provided
+            if (ValidationInputs == null)
+                throw new ArgumentNullException(nameof(ValidationInputs), "ValidationLabels is provided but ValidationInputs is null");
+            if (ValidationLabels == null)
+                throw new ArgumentNullException(nameof(ValidationLabels), "ValidationInputs is provided but ValidationLabels is null");
+
+            // Both must be non-empty
+            if (ValidationInputs.Length == 0)
+                throw new ArgumentException("ValidationInputs cannot be empty", nameof(ValidationInputs));
+            if (ValidationLabels.Length == 0)
+                throw new ArgumentException("ValidationLabels cannot be empty", nameof(ValidationLabels));
+
+            // Both must have the same length
+            if (ValidationInputs.Length != ValidationLabels.Length)
+                throw new ArgumentException(
+                    $"ValidationInputs and ValidationLabels must have the same length. " +
+                    $"ValidationInputs.Length = {ValidationInputs.Length}, ValidationLabels.Length = {ValidationLabels.Length}");
+        }
     }
 
     /// <summary>
@@ -540,8 +751,9 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
             throw new ArgumentException("LearningRate must be positive", nameof(LearningRate));
         if (FeatureWeight < 0 || FeatureWeight > 1)
             throw new ArgumentException("FeatureWeight must be between 0 and 1", nameof(FeatureWeight));
-        if (AttentionWeight < 0 || AttentionWeight > 1)
-            throw new ArgumentException("AttentionWeight must be between 0 and 1", nameof(AttentionWeight));
+        if (double.IsNaN(AttentionWeight) || double.IsInfinity(AttentionWeight) || AttentionWeight < 0)
+            throw new ArgumentException("AttentionWeight must be finite and not negative", nameof(AttentionWeight));
+        ValidateAttentionWeightSchedule();
         if (EMADecay < 0 || EMADecay > 1)
             throw new ArgumentException("EMADecay must be between 0 and 1", nameof(EMADecay));
         if (LabelSmoothingFactor < 0 || LabelSmoothingFactor > 1)
@@ -558,27 +770,7 @@ public class KnowledgeDistillationOptions<T, TInput, TOutput> : ModelOptions
         if (OnPolicyRolloutTokens < 1)
             throw new ArgumentOutOfRangeException(nameof(OnPolicyRolloutTokens), OnPolicyRolloutTokens, "OnPolicyRolloutTokens must be at least 1.");
 
-        // Validate validation data consistency
-        if (ValidationInputs != null || ValidationLabels != null)
-        {
-            // If either is provided, both must be provided
-            if (ValidationInputs == null)
-                throw new ArgumentNullException(nameof(ValidationInputs), "ValidationLabels is provided but ValidationInputs is null");
-            if (ValidationLabels == null)
-                throw new ArgumentNullException(nameof(ValidationLabels), "ValidationInputs is provided but ValidationLabels is null");
-
-            // Both must be non-empty
-            if (ValidationInputs.Length == 0)
-                throw new ArgumentException("ValidationInputs cannot be empty", nameof(ValidationInputs));
-            if (ValidationLabels.Length == 0)
-                throw new ArgumentException("ValidationLabels cannot be empty", nameof(ValidationLabels));
-
-            // Both must have the same length
-            if (ValidationInputs.Length != ValidationLabels.Length)
-                throw new ArgumentException(
-                    $"ValidationInputs and ValidationLabels must have the same length. " +
-                    $"ValidationInputs.Length = {ValidationInputs.Length}, ValidationLabels.Length = {ValidationLabels.Length}");
-        }
+        ValidateValidationData();
 
         // If validation is enabled, validation data must be provided
         if (ValidateAfterEpoch && ValidationInputs == null)

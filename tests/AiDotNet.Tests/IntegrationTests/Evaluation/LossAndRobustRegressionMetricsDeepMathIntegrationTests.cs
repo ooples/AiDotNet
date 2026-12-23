@@ -28,26 +28,29 @@ public class LossAndRobustRegressionMetricsDeepMathIntegrationTests
     // ═══════════════════════════════════════════════════════════════
 
     [Fact(Timeout = 120000)]
-    public async Task HingeLoss_PerfectPredictions_InProbabilitySpace_ShouldBeZero()
+    public async Task HingeLoss_ScoresInUnitInterval_AreMarginsNotProbabilities()
     {
-        // Predictions: 1.0 for positive, 0.0 for negative (probabilities in [0,1])
-        // Converted: yHat = 2*1.0-1 = 1 for positive, yHat = 2*0.0-1 = -1 for negative
+        // scikit-learn's hinge_loss takes pred_decision as it is: a score in [0, 1] is not remapped to [-1, 1].
         // y: +1 for actual=1, -1 for actual=0
-        // Hinge: max(0, 1 - 1*1) = 0 for pos, max(0, 1 - (-1)*(-1)) = 0 for neg
+        // Hinge: max(0, 1 - 1*1) = 0 for pos, max(0, 1 - (-1)*0) = 1 for neg
+        // Average = (0+0+1+1)/4 = 0.5 (sklearn.metrics.hinge_loss gives 0.5)
         var pred = new double[] { 1.0, 1.0, 0.0, 0.0 };
         var actual = new double[] { 1.0, 1.0, 0.0, 0.0 };
         var metric = new HingeLossMetric<double>();
         double result = metric.Compute(pred, actual);
-        Assert.Equal(0.0, result, Tol);
+        Assert.Equal(0.5, result, Tol);
+
+        // The same labels with a margin of 1 on the correct side lose nothing.
+        Assert.Equal(0.0, metric.Compute(new double[] { 1.0, 1.0, -1.0, -1.0 }, actual), Tol);
     }
 
     [Fact(Timeout = 120000)]
     public async Task HingeLoss_AllWrongPredictions_ShouldBeTwo()
     {
-        // pred=0.0 for actual=1.0: yHat=2*0-1=-1, y=+1, hinge=max(0,1-1*(-1))=max(0,2)=2
-        // pred=1.0 for actual=0.0: yHat=2*1-1=1, y=-1, hinge=max(0,1-(-1)*1)=max(0,2)=2
+        // margin=-1.0 for actual=1.0: y=+1, hinge=max(0,1-1*(-1))=max(0,2)=2
+        // margin=1.0 for actual=0.0: y=-1, hinge=max(0,1-(-1)*1)=max(0,2)=2
         // Average = (2+2)/2 = 2.0
-        var pred = new double[] { 0.0, 1.0 };
+        var pred = new double[] { -1.0, 1.0 };
         var actual = new double[] { 1.0, 0.0 };
         var metric = new HingeLossMetric<double>();
         double result = metric.Compute(pred, actual);
@@ -57,33 +60,33 @@ public class LossAndRobustRegressionMetricsDeepMathIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task HingeLoss_HandCalculated_MixedConfidence()
     {
-        // pred=0.9 for actual=1: yHat=2*0.9-1=0.8, y=+1, hinge=max(0,1-0.8)=0.2
-        // pred=0.7 for actual=1: yHat=2*0.7-1=0.4, y=+1, hinge=max(0,1-0.4)=0.6
-        // pred=0.3 for actual=0: yHat=2*0.3-1=-0.4, y=-1, hinge=max(0,1-(-1)*(-0.4))=max(0,1-0.4)=0.6
-        // pred=0.1 for actual=0: yHat=2*0.1-1=-0.8, y=-1, hinge=max(0,1-(-1)*(-0.8))=max(0,1-0.8)=0.2
-        // Average = (0.2+0.6+0.6+0.2)/4 = 1.6/4 = 0.4
+        // pred=0.9 for actual=1: y=+1, hinge=max(0,1-0.9)=0.1
+        // pred=0.7 for actual=1: y=+1, hinge=max(0,1-0.7)=0.3
+        // pred=0.3 for actual=0: y=-1, hinge=max(0,1+0.3)=1.3
+        // pred=0.1 for actual=0: y=-1, hinge=max(0,1+0.1)=1.1
+        // Average = (0.1+0.3+1.3+1.1)/4 = 2.8/4 = 0.7 (sklearn.metrics.hinge_loss gives 0.7)
         var pred = new double[] { 0.9, 0.7, 0.3, 0.1 };
         var actual = new double[] { 1.0, 1.0, 0.0, 0.0 };
         var metric = new HingeLossMetric<double>();
         double result = metric.Compute(pred, actual);
-        Assert.Equal(0.4, result, Tol);
+        Assert.Equal(0.7, result, Tol);
     }
 
     [Fact(Timeout = 120000)]
     public async Task HingeLoss_RawMarginScores_NotInProbabilityRange()
     {
-        // pred=3.0 (>1, so NOT converted), actual=1 => y=+1
+        // pred=3.0, actual=1 => y=+1
         // hinge = max(0, 1 - 1*3.0) = max(0, -2) = 0
-        // pred=-2.0 (<0, so NOT converted), actual=0 => y=-1
+        // pred=-2.0, actual=0 => y=-1
         // hinge = max(0, 1 - (-1)*(-2.0)) = max(0, 1-2) = 0
-        // pred=0.5 (in [0,1], so converted: yHat=2*0.5-1=0), actual=1 => y=+1
-        // hinge = max(0, 1 - 1*0) = 1
-        // Average = (0+0+1)/3 = 1/3
+        // pred=0.5, actual=1 => y=+1 (a margin like the others, although it lies in [0,1])
+        // hinge = max(0, 1 - 1*0.5) = 0.5
+        // Average = (0+0+0.5)/3 = 1/6 (sklearn.metrics.hinge_loss gives 1/6)
         var pred = new double[] { 3.0, -2.0, 0.5 };
         var actual = new double[] { 1.0, 0.0, 1.0 };
         var metric = new HingeLossMetric<double>();
         double result = metric.Compute(pred, actual);
-        Assert.Equal(1.0 / 3.0, result, Tol);
+        Assert.Equal(1.0 / 6.0, result, Tol);
     }
 
     [Fact(Timeout = 120000)]

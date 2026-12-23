@@ -82,6 +82,19 @@ public class PanopticVideoFewShotSegmentationReferenceTests
     }
 
     [Fact]
+    public void Mask2FormerLoss_WithoutAnySegment_GivesTheMasksZeroGradients()
+    {
+        var classLogits = T(new[] { 1, 2, 2 }, 0, 0, 0, 0);
+        var maskLogits = T(new[] { 1, 2, 2 }, 2, -2, -2, 2);
+        var none = new[] { new MaskSetPredictionLoss.Segments<double>(new Tensor<double>(new[] { 0, 2 }), Array.Empty<int>()) };
+        using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<double>();
+        var loss = MaskSetPredictionLoss.Mask2Former(classLogits, maskLogits, none);
+        var gradients = tape.ComputeGradients(loss, new[] { classLogits, maskLogits });
+        AssertValues(loss, 2 * Math.Log(2));
+        Assert.Equal(new double[4], gradients[maskLogits].ToArray());
+    }
+
+    [Fact]
     public void Mask2FormerLoss_MatchesTheBetterQueryAndWeighsClassBceAndDice()
     {
         // One class plus no-object, two queries, two pixels; the segment is class 0 on pixel 0. Class logits are
