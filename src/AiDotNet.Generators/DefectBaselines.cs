@@ -424,7 +424,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Diffusion.FastGeneration.EasyConsistencyModel<T>",
             "global::AiDotNet.Diffusion.FastGeneration.FlashDiffusionModel<T>",
             "global::AiDotNet.Diffusion.FastGeneration.FlowMapModel<T>",
-            "global::AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>",
             "global::AiDotNet.Diffusion.FastGeneration.FluxSchnellModel<T>",
             "global::AiDotNet.Diffusion.FastGeneration.HyperSDModel<T>",
             "global::AiDotNet.Diffusion.FastGeneration.ImprovedConsistencyModel<T>",

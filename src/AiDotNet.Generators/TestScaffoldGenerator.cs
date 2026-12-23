@@ -1734,7 +1734,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "ViTCoMer",
         // Diffusion family (Flux / ControlNet / video / point-cloud)
         "CogVideoModel", "ControlNetFluxModel", "ControlNetPlusPlusFluxModel", "StableVideoSR",
-        "FlowEditModel", "Flux2Model", "Flux2SchnellModel", "FluxInpaintingModel",
+        "FlowEditModel", "Flux2Model", "FluxInpaintingModel",
         "FluxSchnellModel", "PointEModel", "SenseFlowModel",
         // StyDiff (arXiv:2308.07863): diffusion-based style transfer — UNet noise predictor
         // + VAE + conditioner, computed in float32 like the rest of the diffusion family. Its

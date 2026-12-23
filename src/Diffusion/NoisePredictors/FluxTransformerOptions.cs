@@ -49,11 +49,7 @@ public class FluxTransformerOptions : ModelOptions
 
     /// <summary>The published network of a variant.</summary>
     internal FluxTransformerOptions(FluxPredictorVariant variant)
-    {
-        UseGuidanceEmbedding = variant != FluxPredictorVariant.Schnell;
-        // FLUX.2's text encoder returns no pooled text.
-        if (variant == FluxPredictorVariant.V2) PooledTextDimension = 0;
-    }
+        => UseGuidanceEmbedding = variant != FluxPredictorVariant.Schnell;
 
     /// <summary>
     /// A copy with the sizes that are given. Another number of heads keeps the width, and another head width keeps the rotary

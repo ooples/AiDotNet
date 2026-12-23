@@ -127,9 +127,7 @@ public enum FluxPredictorVariant
     /// <summary>FLUX.1 Dev: 19 double-stream + 38 single-stream blocks.</summary>
     Dev,
     /// <summary>FLUX.1 Schnell: Same architecture, distilled for 1-4 steps.</summary>
-    Schnell,
-    /// <summary>FLUX.2: Next generation with improved architecture.</summary>
-    V2
+    Schnell
 }
 
 /// <summary>

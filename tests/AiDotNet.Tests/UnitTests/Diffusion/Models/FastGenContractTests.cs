@@ -446,17 +446,6 @@ public class FastGenContractTests : DiffusionUnitTestBase
     }
 
     [Fact(Timeout = 120000)]
-    public async Task Flux2SchnellModel_DefaultConstructor_CreatesValidModel()
-    {
-        var model = new Flux2SchnellModel<double>();
-
-        Assert.NotNull(model);
-        Assert.NotNull(model.NoisePredictor);
-        Assert.NotNull(model.VAE);
-        Assert.Equal(16, model.LatentChannels);
-    }
-
-    [Fact(Timeout = 120000)]
     public async Task PixArtDeltaLCMModel_DefaultConstructor_CreatesValidModel()
     {
         var model = new PixArtDeltaLCMModel<double>();

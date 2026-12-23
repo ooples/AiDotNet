@@ -200,8 +200,6 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.FlowMapModel"] = 943174827L,
         // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
-        ["AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel"] = 12000632339L,
-        // Unverified: reference config gated; the default build's count, not checked against a reference configuration.
         ["AiDotNet.Diffusion.FastGeneration.FluxSchnellModel"] = 12012434963L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stabilityai/stable-diffusion-xl-base-1.0 unet config (2,567,463,684) + AutoencoderKL from the stabilityai/stable-diffusion-xl-base-1.0 vae config (83,653,863).
         ["AiDotNet.Diffusion.FastGeneration.HyperSDModel"] = 2651117547L,

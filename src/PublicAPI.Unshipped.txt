@@ -30964,7 +30964,6 @@ override AiDotNet.Diffusion.Control.IPAdapterFaceIDModel<T>.PublishedInferenceSt
 override AiDotNet.Diffusion.Control.PhotoMakerModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.ConsistencyModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.DMD2Model<T>.PublishedInferenceSteps.get -> int
-override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.FluxSchnellModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.InstaFlowModel<T>.PublishedInferenceSteps.get -> int
 override AiDotNet.Diffusion.FastGeneration.LatentConsistencyModel<T>.PublishedInferenceSteps.get -> int
@@ -31071,3 +31070,13 @@ AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Flux2Options() -> void
 AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Flux2Options(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
 AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Transformer.get -> AiDotNet.Diffusion.NoisePredictors.Flux2TransformerOptions?
 AiDotNet.Diffusion.TextToImage.Flux2Options<T>.Transformer.set -> void
+*REMOVED*AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>
+*REMOVED*AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.Flux2SchnellModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.FluxDoubleStreamPredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+*REMOVED*AiDotNet.Enums.FluxPredictorVariant.V2 = 2 -> AiDotNet.Enums.FluxPredictorVariant
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.Conditioner.get -> AiDotNet.Interfaces.IConditioningModule<T>?
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.LatentChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.NoisePredictor.get -> AiDotNet.Interfaces.INoisePredictor<T>!
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Diffusion.FastGeneration.Flux2SchnellModel<T>.VAE.get -> AiDotNet.Interfaces.IVAEModel<T>!
