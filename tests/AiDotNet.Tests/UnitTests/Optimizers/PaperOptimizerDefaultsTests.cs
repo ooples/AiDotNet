@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -291,6 +293,69 @@ public class PaperOptimizerDefaultsTests
         var scheduler = Assert.IsType<ExponentialLRScheduler>(options.LearningRateScheduler);
 
         Assert.Equal(0.02, scheduler.GetLearningRateAtStep(100), precision: 12);
+    }
+
+    /// <summary>
+    /// The rate the optimizer uses after so many batches or epochs, for shipped recipes that state an interval. The
+    /// expected values were printed by PyTorch 2.9.1: StepLR for the epoch recipes, a scheduler stepped every 15 updates
+    /// for Nougat (as its authors' code does), and TensorFlow's exponential_decay formula in a LambdaLR for TabNet.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(AiDotNet.Finance.Graph.STGNN<double>), new[] { 0, 4, 5, 14, 30 },
+        new[] { 0.001, 0.001, 0.0007, 0.00049, 0.00011764899999999998 })]
+    [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.Crossformer<double>), new[] { 0, 1, 2, 5, 30 },
+        new[] { 0.001, 0.001, 0.00098, 0.0009603999999999999, 0.0007385691026454036 })]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.MobileNetV3Network<double>), new[] { 0, 2, 3, 8, 30 },
+        new[] { 0.1, 0.1, 0.099, 0.09801, 0.09043820750088044 })]
+    [InlineData(typeof(AiDotNet.Document.PixelToSequence.Nougat<double>), new[] { 0, 14, 15, 1500, 80000 },
+        new[] { 5e-05, 5e-05, 4.9980000000000006e-05, 4.803908754086383e-05, 7.5e-06 })]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<double>), new[] { 0, 1, 20, 200, 1200 },
+        new[] { 0.02, 0.01996436429096216, 0.019299221902396354, 0.013999999999999999, 0.0023529799999999993 })]
+    public void DecayInterval_GivesTheRatesOfTheOriginal(Type model, int[] steps, double[] expected)
+    {
+        var recipe = Assert.Single(
+            model.GetCustomAttributes(typeof(PaperOptimizerAttribute), inherit: false).Cast<PaperOptimizerAttribute>());
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, object, object>>(
+            PaperOptimizerFactory.CreateFromRecipe(new Mock<IFullModel<double, object, object>>().Object, recipe));
+
+        int taken = 0;
+        for (int i = 0; i < steps.Length; i++)
+        {
+            for (; taken < steps[i]; taken++)
+            {
+                if (recipe.ScheduleStepMode == SchedulerStepMode.StepPerEpoch) optimizer.OnEpochEnd();
+                else optimizer.OnBatchEnd();
+            }
+
+            double rate = optimizer.GetCurrentLearningRate();
+            Assert.True(Math.Abs(rate - expected[i]) <= expected[i] * 1e-10,
+                $"{model.Name} after {steps[i]}: {rate:R}, expected {expected[i]:R}");
+        }
+    }
+
+    [Theory]
+    [InlineData(LearningRateSchedulerType.OneCycle)]
+    [InlineData(LearningRateSchedulerType.NoamHoldAnnealing)]
+    public void ScheduleWithItsOwnWarmup_UsesTheDeclaredOne_AndRampsOnce(LearningRateSchedulerType schedule)
+    {
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            Source = "Synthetic fixture", LearningRate = 0.1, Schedule = schedule, WarmupFraction = 0.1, DecayRate = 0.5,
+        };
+        var optimizer = PaperOptimizerFactory.CreateFromRecipe(new Mock<IFullModel<double, object, object>>().Object, recipe);
+        var options = Assert.IsType<AdamOptimizerOptions<double, object, object>>(
+            Assert.IsType<AdamOptimizer<double, object, object>>(optimizer).GetOptions());
+        int warmup = (int)Math.Round(options.MaxIterations * 0.1);
+
+        if (schedule == LearningRateSchedulerType.OneCycle)
+        {
+            var oneCycle = Assert.IsType<OneCycleLRScheduler>(options.LearningRateScheduler);
+            Assert.Equal((double)warmup / options.MaxIterations, oneCycle.PctStart, precision: 12);
+        }
+        else
+        {
+            Assert.Equal(warmup, Assert.IsType<NoamHoldAnnealingScheduler>(options.LearningRateScheduler).WarmupSteps);
+        }
     }
 
     [Fact]
