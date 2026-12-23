@@ -199,6 +199,10 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// <summary>The published transcription loop over this model's network, exported graphs or supplied layers.</summary>
     private WhisperRecognizer<T>? _recognizer;
 
+    // The layers the native network runs, in the order of Layers; null for supplied layers or an ONNX graph.
+    [AiDotNet.Attributes.Scratch]
+    private IReadOnlyList<LayerBase<T>>? _networkLayers;
+
     private readonly Func<WhisperDimensions, WhisperDimensions>? _resize;
 
     internal WhisperRecognizer<T> Recognizer => _recognizer ?? throw new InvalidOperationException("The model is not initialized.");
@@ -498,6 +502,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
             _recognizer = new WhisperRecognizer<T>(Engine, layers, dimensions, seed, _translate, _beamSize, _maxTokens);
             if (_resize is null && ReleasedName(_modelSize) is { } release) _recognizer.Network.SetAlignmentHeads(OpenAiWhisperNetwork<T>.ReleasedAlignmentHeads[release]);
             Layers.AddRange(layers);
+            _networkLayers = layers;
             return;
         }
 
@@ -511,6 +516,23 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
                     $"EncoderLayerCount must leave at least one encoder and one decoder layer of the {Layers.Count} supplied.");
         }
         _recognizer = new WhisperRecognizer<T>(Engine, new WhisperLayerBackend<T>(Engine, dimensions, EncodeWindow, ForwardDecoder), seed, _translate, _beamSize, _maxTokens);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The network runs its own layers. A file with other layers, such as one saved before the network was openai's,
+    /// would leave it running its initial weights, so it is refused.
+    /// </remarks>
+    private protected override void OnDeserialized()
+    {
+        base.OnDeserialized();
+        if (_networkLayers is not { } own) return;
+        bool same = own.Count == Layers.Count;
+        for (int i = 0; same && i < own.Count; i++) same = ReferenceEquals(own[i], Layers[i]);
+        if (!same)
+            throw new InvalidOperationException(
+                "This file holds a different Whisper network than this model runs, so its weights cannot be used. "
+                + "Files saved before WhisperModel used openai-whisper's network must be trained or converted again.");
     }
 
     private static string? ReleasedName(WhisperModelSize size) => size switch

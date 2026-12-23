@@ -196,6 +196,7 @@ public class WhisperModelPaperTests
         Assert.Equal((80, 16000, 30, 224, 5, 0.0), (options.NumMels, options.SampleRate, options.MaxAudioLengthSeconds, options.MaxTokens, options.BeamSize, options.Temperature));
         Assert.Equal(128, new WhisperOptions { ModelSize = WhisperModelSize.LargeV3 }.NumMels);
         Assert.Equal(128, new WhisperOptions(new WhisperOptions { ModelSize = WhisperModelSize.LargeV3 }).NumMels);
+        Assert.Equal(2, new WhisperOptions(new WhisperOptions { EncoderLayerCount = 2 }).EncoderLayerCount);
         Assert.Throws<ArgumentException>(() => new WhisperOptions { NumMels = 64 }.Validate());
         Assert.Throws<ArgumentException>(() => new WhisperOptions { MaxTokens = 449 }.Validate());
         using var tiny = new WhisperModel<float>(new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.SequenceToSequence,
@@ -240,6 +241,18 @@ public class WhisperModelPaperTests
         var recognizer = model.Recognizer;
         var (input, labels) = recognizer.TeacherForcing(new[] { 2425 }, "en");
         Assert.Same(labels, recognizer.TranscriptLoss(recognizer.Window(Audio()), input, labels, new CustomTranscriptLoss()));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Load_RefusesAFileWithAnotherNetworksLayers()
+    {
+        await Task.Yield();
+        using var other = Small(new WhisperOptions { Language = "en", Seed = 4 });
+        other.Layers[0] = new DenseLayer<double>(4);
+        other.Layers[0].Forward(new Tensor<double>(new[] { 1, 3 }));
+        using var model = Small(new WhisperOptions { Language = "en", Seed = 5 });
+        var error = Assert.ThrowsAny<Exception>(() => model.Deserialize(other.Serialize()));
+        Assert.Contains("a different Whisper network", error.Message, StringComparison.Ordinal);
     }
 
     [Fact(Timeout = 600000)]
