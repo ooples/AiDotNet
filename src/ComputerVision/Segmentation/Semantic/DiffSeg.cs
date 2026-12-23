@@ -180,6 +180,20 @@ public partial class DiffSeg<T> : Common.SemanticSegmentationBase<T>
             });
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Deserialization and cloning restore the saved options onto this instance after its constructor built the network
+    /// from its own; the native configuration (and what derives from it) is refreshed from the restored options, so the
+    /// loaded model runs the saved settings. The layers, their restored weights and the layer bindings are kept.
+    /// </remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_network is null || _options is null) return;
+        _options.Validate();
+        _network.Reconfigure(Configuration(_options));
+    }
+
     /// <summary>The network configuration the options describe.</summary>
     internal static DiffSegConfiguration Configuration(DiffSegOptions o) => new()
     {

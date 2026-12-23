@@ -104,10 +104,34 @@ public class DiffCutOptions : SegmentationModelOptions
         ValidateSegmentationCore();
         if (BlockChannels is null || TransformerDepths is null)
             throw new ArgumentException("BlockChannels and TransformerDepths are required.");
+        if (BlockChannels.Length == 0)
+            throw new ArgumentException("BlockChannels needs at least one U-Net level.", nameof(BlockChannels));
+        if (TransformerDepths.Length != BlockChannels.Length)
+            throw new ArgumentException("TransformerDepths needs one depth per BlockChannels level.", nameof(TransformerDepths));
+        if (double.IsNaN(Alpha) || double.IsInfinity(Alpha))
+            throw new ArgumentOutOfRangeException(nameof(Alpha), "Alpha must be finite.");
+        if (double.IsNaN(Tau) || double.IsInfinity(Tau))
+            throw new ArgumentOutOfRangeException(nameof(Tau), "Tau must be finite.");
         if (ImageSize <= 0 || VaeBaseChannels <= 0 || AttentionHeadDimension <= 0 || ContextDimension <= 0
             || PooledTextDimension <= 0 || AddTimeDimension <= 0 || MaskSize <= 0 || Alpha <= 0 || Tau <= 0)
             throw new ArgumentException("DiffCut's sizes and cut settings must be positive.");
         if (Timestep < 0 || Timestep > 999)
             throw new ArgumentOutOfRangeException(nameof(Timestep), "The timestep must lie in [0, 999].");
+        // The checks the native network's construction enforces, so an inconsistent size fails here with the option's name.
+        if (TransformerDepths.Any(d => d < 0) || TransformerDepths[TransformerDepths.Length - 1] <= 0)
+            throw new ArgumentException("Transformer depths must be non-negative, and the last level (whose attention DiffCut taps) needs at least one.", nameof(TransformerDepths));
+        if (BlockChannels.Any(ch => ch <= 0 || ch % 32 != 0))
+            throw new ArgumentException("U-Net widths must be positive multiples of 32 (GroupNorm).", nameof(BlockChannels));
+        for (int level = 0; level < BlockChannels.Length; level++)
+            if (TransformerDepths[level] > 0 && BlockChannels[level] % AttentionHeadDimension != 0)
+                throw new ArgumentException("Every attention level's width must be a multiple of AttentionHeadDimension.", nameof(AttentionHeadDimension));
+        if (VaeBaseChannels % 32 != 0)
+            throw new ArgumentException("The VAE width must be a multiple of 32 (GroupNorm).", nameof(VaeBaseChannels));
+        if (AddTimeDimension % 2 != 0)
+            throw new ArgumentException("The Fourier width must be even.", nameof(AddTimeDimension));
+        // The SDXL VAE halves the side three times; each U-Net level after the first halves it again.
+        long stride = 8L << (BlockChannels.Length - 1);
+        if (ImageSize % stride != 0)
+            throw new ArgumentException($"ImageSize must be a multiple of {stride} (the VAE and U-Net strides).", nameof(ImageSize));
     }
 }

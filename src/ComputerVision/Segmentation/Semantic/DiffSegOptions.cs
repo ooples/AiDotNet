@@ -98,10 +98,27 @@ public class DiffSegOptions : SegmentationModelOptions
         ValidateSegmentationCore();
         if (ChannelMultipliers is null || KlThresholds is null)
             throw new ArgumentException("ChannelMultipliers and KlThresholds are required.");
+        if (ChannelMultipliers.Length < 2 || ChannelMultipliers.Any(m => m <= 0))
+            throw new ArgumentException("DiffSeg's U-Net needs at least two levels with positive width multipliers.", nameof(ChannelMultipliers));
         if (ImageSize <= 0 || VaeBaseChannels <= 0 || BaseChannels <= 0 || AttentionHeadCount <= 0 || ContextDimension <= 0
-            || AnchorsPerSide <= 0 || KlThresholds.Length == 0 || KlThresholds.Any(t => !(t > 0)))
-            throw new ArgumentException("DiffSeg's sizes and merging settings must be positive.");
+            || AnchorsPerSide <= 0 || KlThresholds.Length == 0 || KlThresholds.Any(t => !(t > 0) || double.IsInfinity(t)))
+            throw new ArgumentException("DiffSeg's sizes and merging settings must be positive and finite.");
         if (Timestep < 0 || Timestep > 999)
             throw new ArgumentOutOfRangeException(nameof(Timestep), "The timestep must lie in [0, 999].");
+        // The checks the native network's construction enforces, so an inconsistent size fails here with the option's name.
+        foreach (int multiplier in ChannelMultipliers)
+        {
+            long width = (long)BaseChannels * multiplier;
+            if (width % 32 != 0)
+                throw new ArgumentException("Every U-Net width (BaseChannels x multiplier) must be a multiple of 32 (GroupNorm).", nameof(ChannelMultipliers));
+            if (width % AttentionHeadCount != 0)
+                throw new ArgumentException("Every U-Net width (BaseChannels x multiplier) must divide by AttentionHeadCount.", nameof(AttentionHeadCount));
+        }
+        if (VaeBaseChannels % 32 != 0)
+            throw new ArgumentException("The VAE width must be a multiple of 32 (GroupNorm).", nameof(VaeBaseChannels));
+        // The SD VAE halves the side three times; each U-Net level after the first halves it again.
+        long stride = 8L << (ChannelMultipliers.Length - 1);
+        if (ImageSize % stride != 0)
+            throw new ArgumentException($"ImageSize must be a multiple of {stride} (the VAE and U-Net strides).", nameof(ImageSize));
     }
 }

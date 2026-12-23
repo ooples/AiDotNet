@@ -295,6 +295,80 @@ public class SemanticDecodeHeadReferenceTests
         }
     }
 
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task DiffCut_LoadedIntoAnInstanceBuiltWithAnotherTimestep_RunsTheSavedSchedule()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var saved = TinyDiffCut();
+        saved.Timestep = 400;
+        saved.Tau = 0.3;
+        using var source = new DiffCut<double>(Architecture(48, 6), options: saved);
+        var expected = source.Predict(Halves(48)).ToArray();
+
+        var other = TinyDiffCut();
+        other.Seed = 11;
+        using var target = new DiffCut<double>(Architecture(48, 6), options: other);
+        var before = target.Predict(Halves(48)).ToArray();
+        target.Deserialize(source.Serialize());
+
+        Assert.Equal(400, target.Network.Configuration.Timestep);
+        Assert.Equal(0.3, target.Network.Configuration.Tau);
+        Assert.Equal(expected, target.Predict(Halves(48)).ToArray());
+        Assert.NotEqual(expected, before);
+
+        // The noise level alone acts: the restored weights at the constructor's timestep answer differently.
+        var weightsOnly = TinyDiffCut();
+        using var reference = new DiffCut<double>(Architecture(48, 6), options: weightsOnly);
+        reference.Deserialize(source.Serialize());
+        reference.Network.Reconfigure(DiffCut<double>.Configuration(TinyDiffCut()) with { Tau = 0.3 });
+        Assert.NotEqual(expected, reference.Predict(Halves(48)).ToArray());
+    }
+
+    [Fact(Timeout = 300000)]
+    public async System.Threading.Tasks.Task DiffSeg_LoadedIntoAnInstanceBuiltWithOtherSettings_RunsTheSavedConfiguration()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var saved = TinyDiffSeg();
+        saved.Timestep = 120;
+        saved.KlThresholds = new[] { 0.5, 1.5 };
+        saved.AnchorsPerSide = 2;
+        saved.Refine = false;
+        using var source = new DiffSeg<double>(Architecture(64, 6), options: saved);
+        var expected = source.Predict(Halves(64)).ToArray();
+
+        var other = TinyDiffSeg();
+        other.Seed = 11;
+        using var target = new DiffSeg<double>(Architecture(64, 6), options: other);
+        target.Deserialize(source.Serialize());
+
+        var c = target.Network.Configuration;
+        Assert.Equal(120, c.Timestep);
+        Assert.Equal(new[] { 0.5, 1.5 }, c.KlThresholds);
+        Assert.Equal(2, c.AnchorsPerSide);
+        Assert.False(c.Refine);
+        Assert.Equal(expected, target.Predict(Halves(64)).ToArray());
+    }
+
+    [Fact]
+    public void DiffCutAndDiffSegOptions_RejectInconsistentSizes()
+    {
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffCut(); o.BlockChannels = new int[0]; o.TransformerDepths = new int[0]; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffCut(); o.TransformerDepths = new[] { 1 }; o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = TinyDiffCut(); o.Alpha = double.NaN; o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = TinyDiffCut(); o.Tau = double.PositiveInfinity; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffCut(); o.ImageSize = 40; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffCut(); o.AttentionHeadDimension = 48; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffSeg(); o.ChannelMultipliers = new[] { 1 }; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffSeg(); o.ChannelMultipliers = new[] { 1, 0 }; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffSeg(); o.AttentionHeadCount = 3; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffSeg(); o.BaseChannels = 48; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = TinyDiffSeg(); o.ImageSize = 72; o.Validate(); });
+        TinyDiffCut().Validate();
+        TinyDiffSeg().Validate();
+        new DiffCutOptions().Validate();
+        new DiffSegOptions().Validate();
+    }
+
     [Fact]
     public void DiffSegMerging_KeepsOneMapPerDistinctAttentionPattern()
     {

@@ -185,7 +185,24 @@ internal sealed class DiffSegNetwork<T> : ILayerAliasOwner<T>
         NullPrompt = new Tensor<T>(new[] { 1, c.ContextTokens * c.ContextDim });
     }
 
-    public DiffSegConfiguration Configuration { get; }
+    public DiffSegConfiguration Configuration { get; private set; }
+
+    /// <summary>
+    /// Applies a restored configuration to this network: the timestep, the KL thresholds, the anchor grid and the
+    /// refinement take the new values, while the layers and their weights stay as they are.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The configuration describes a different network shape.</exception>
+    public void Reconfigure(DiffSegConfiguration configuration)
+    {
+        Validate(configuration);
+        var c = Configuration;
+        if (configuration.ImageSize != c.ImageSize || configuration.VaeBase != c.VaeBase || configuration.LatentChannels != c.LatentChannels
+            || !configuration.VaeMultipliers.SequenceEqual(c.VaeMultipliers) || configuration.BaseChannels != c.BaseChannels
+            || !configuration.ChannelMultipliers.SequenceEqual(c.ChannelMultipliers) || configuration.LayersPerBlock != c.LayersPerBlock
+            || configuration.HeadCount != c.HeadCount || configuration.ContextDim != c.ContextDim || configuration.ContextTokens != c.ContextTokens)
+            throw new InvalidOperationException("The restored DiffSeg configuration describes a different network shape than this instance's layers.");
+        Configuration = configuration;
+    }
 
     public VAEEncoder<T> Vae { get; }
 
