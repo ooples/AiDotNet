@@ -1249,6 +1249,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // rise across the first two steps while the model is learning. Judge it after the warm-up transient.
             { "Wav2Vec2", new WarmupIterationOverride(memorization: 15) },
 
+            // CNN14 drops half of the values on either side of its embedding, so the loss after a step is one draw: two steps
+            // read 0.7840, then 1.2691. It takes as many steps here as for TrainingIterations.
+            { "PANNs", new WarmupIterationOverride(memorization: 60) },
+
             // HuBERT's training forward keeps the paper's regularizers (dropout 0.1, LayerDrop 0.1, SpecAugment time
             // masks), so GetLastLoss is one draw per step. On the fixed pair its training loss read 1.2554, 1.2750,
             // 1.2279 ... over twelve steps (1.2585, 1.2966 ... with LayerDrop 0, so not the skip), while the evaluation
@@ -1264,7 +1268,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // so both endpoints measure the same objective across the LayerNorm updates.
             { "VisionTS", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
 
-            // MarbleNet inserts a DropoutLayer after every one of its fifteen separable sub-blocks. On one fixed pair its
+            // MarbleNet inserts a DropoutLayer after every sub-block. On one fixed pair its
             // training-mode loss read 0.760, 0.792, 0.997, 0.582 ... 1.166 over twelve steps - one draw per fresh mask -
             // while the evaluation loss at the same weights fell 0.3263, 0.3243, 0.3224 ... 0.3194. Same remedy as above.
             { "MarbleNet", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
@@ -1708,7 +1712,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // get a CI-smoke constructor (below) + <float> here, whose Fp32-gated audio-branch smoke-iteration
         // caps fit them to budget — the same recipe as Wav2Vec2ASR, and WITHOUT the MoreDataTolerance
         // double-define that HeavyTrainingTimeoutClassNames would cause (the audio branch already emits it).
-        "Wav2Vec2", "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert",
+        "Wav2Vec2", "Wav2Vec2Model", "HuBERT", "WavLM", "W2vBert", "Data2Vec2",
         // ConvTransformer (SpeechRecognition/ConformerFamily): same deep conv+attention ASR encoder;
         // routes to the audio branch and already gets its relaxed MoreDataTolerance there, but without
         // this membership it missed the smoke-iteration caps and MoreData (250 iters) timed out solo.
@@ -6668,11 +6672,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Classification.HTSATOptions { FftSize = 64, HopLength = 16, " +
-                    "NumMels = 32, EmbeddingDim = 16, NumLayersPerStage = new[] { 1 }, " +
-                    "NumHeadsPerStage = new[] { 1 }, WindowSize = 4, PatchSize = 4, " +
-                    "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" }, DropoutRate = 0.0 }, " +
-                    $"{conservativeSmokeAdamWOptimizer})";
+                    "new AiDotNet.Audio.Classification.HTSATOptions { FftSize = 512, HopLength = 160, " +
+                    "NumMels = 32, NumSemanticGroups = 2, EmbeddingDim = 16, NumLayersPerStage = new[] { 1, 1 }, " +
+                    "NumHeadsPerStage = new[] { 2, 4 }, WindowSize = 4, PatchSize = 4, TimeMaskWidth = 4, FrequencyMaskWidth = 2, " +
+                    "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" }, DropoutRate = 0.0, DetectionWindowSize = 0.6 })";
             }
             else if (model.ClassName == "GMFlow" && model.TypeParameterCount == 1)
             {
@@ -10747,9 +10750,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "new AiDotNet.Audio.Classification.BEATsOptions { NumMels = 32, PatchSize = 8, PatchStride = 8, " +
-                    "EmbeddingDim = 32, NumEncoderLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, " +
-                    "CodebookSize = 32, TokenizerIterations = 1, MaskProbability = 0.5, " +
+                    "PatchEmbeddingDim = 16, EmbeddingDim = 32, NumEncoderLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, " +
+                    "LayerDropRate = 0.0, " +
                     "DropoutRate = 0.0, AttentionDropoutRate = 0.0, " +
+                    "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" } })";
+            }
+            else if (model.ClassName == "EAT" && model.TypeParameterCount == 1)
+            {
+                // The whole network, with fewer and narrower blocks and four labels.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Classification.EATOptions { NumMels = 32, PatchSize = 8, PatchStride = 8, " +
+                    "EmbeddingDim = 32, NumEncoderLayers = 2, NumAttentionHeads = 4, FeedForwardDim = 64, DropPathRate = 0.0, " +
                     "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" } })";
             }
             else if (model.ClassName == "PANNs" && model.TypeParameterCount == 1)
@@ -10764,7 +10778,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "new AiDotNet.Audio.Classification.PANNsOptions { NumMels = 32, BaseChannels = 8, NumBlocks = 2, " +
-                    "EmbeddingDim = 16, DropoutRate = 0.0, LearningRate = 1e-3, " +
+                    "EmbeddingDim = 16, DropoutRate = 0.0, TimeMaskWidth = 0, FrequencyMaskWidth = 0, LearningRate = 1e-3, WindowSize = 4.0, " +
                     "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" } })";
             }
             else if (model.ClassName == "PANNsModel" && model.TypeParameterCount == 1)
@@ -11038,14 +11052,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "FDYSED" && model.TypeParameterCount == 1)
             {
-                // The generic 64 x 32 spectrogram fixture with 32 mel bins, the width the architecture sizes the
-                // per-frame layers for, so a recording's spectrogram fits the network the fixture input does. The
-                // other options keep the paper's values (128 bins in production).
+                // The published network, narrow, over the generic 64 x 32 spectrogram.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Classification.FDYSEDOptions { NumMels = 32 })";
+                    "new AiDotNet.Audio.Classification.FDYSEDOptions { NumMels = 32, CNNChannels = new[] { 8, 12, 16 }, RNNHiddenSize = 8, " +
+                    "CustomLabels = new[] { \"bell\", \"dog\", \"speech\", \"water\" } })";
             }
             else if (model.ClassName == "AudioSep" && model.TypeParameterCount == 1)
             {
@@ -12576,34 +12589,26 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Data2Vec2" && model.TypeParameterCount == 1)
             {
-                // data2vec 2.0 (Baevski et al. 2023, Meta) self-supervised audio foundation model. Its
-                // defaults (HiddenDim=768, 12 transformer layers, FeedForwardDim=3072) OOM-killed the 16 GB
-                // runner. Build the SAME architecture (conv/FC feature projection -> LayerNorm -> N
-                // transformer encoder blocks -> projection; CreateDefaultData2Vec2Layers) at CI-smoke
-                // width/depth; only scale shrinks. numHeads must divide hiddenDim (64/4). Architecture
-                // matches the isAudio [1,64,32] InputShape (seq 64, 32 feats projected to HiddenDim).
+                // The published network and its training without labels, narrower and with fewer layers. The 2,048 samples of
+                // the input give six frames.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 64), " +
-                    "new AiDotNet.Audio.Foundations.Data2Vec2Options { HiddenDim = 64, NumLayers = 2, " +
-                    "NumHeads = 4, FeedForwardDim = 128, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Foundations.Data2Vec2Options { HiddenDim = 64, NumLayers = 2, NumHeads = 4, FeedForwardDim = 128, " +
+                    "ConvChannels = new[] { 32, 32, 32, 32, 32, 32, 32 }, MaskSpanLength = 2, MaskedCopies = 2, DecoderDim = 32, NumDecoderLayers = 2, " +
+                    "DropoutRate = 0.0, LayerDropRate = 0.0 })";
             }
             else if (model.ClassName == "TitaNet" && model.TypeParameterCount == 1)
             {
-                // TitaNet (Koluguri et al. 2021, NeMo speaker verification). Defaults are foundation scale
-                // (EncoderDim=1024, 22 conv-SE blocks) — the deep stack times out MoreData AND (untrained)
-                // the very deep ReLU stack washes input variance out to a near-constant embedding, so
-                // DifferentInputs / ScaledInput see identical outputs. Build the SAME architecture (mel
-                // prolog -> N conv-SE blocks -> attentive-stats pooling -> embedding projection) at
-                // CI-smoke depth/width; the shallow stack both fits the gate and preserves input
-                // sensitivity. Architecture matches the isAudio [1,64,32] InputShape.
+                // TitaNet (Koluguri et al. 2022) reads [B, mels, frames]. Fewer filters keep its five
+                // squeeze-and-excitation blocks and the attentive pooling as published.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 32), " +
-                    "new AiDotNet.Audio.Speaker.TitaNetOptions { NumMels = 32, EncoderDim = 32, " +
-                    "NumEncoderBlocks = 2, EmbeddingDim = 32, AttentivePoolingDim = 16, DropoutRate = 0.0 })";
+                    "new AiDotNet.Audio.Speaker.TitaNetOptions { NumMels = 32, EncoderDim = 32, EpilogDim = 48, " +
+                    "EmbeddingDim = 32, AttentivePoolingDim = 16, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "VisualBERT" && model.TypeParameterCount == 1)
             {
@@ -14122,6 +14127,39 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumFeatures = 8, NumHeads = 2, WindowSize = 4, FeedForwardRatio = 2, " +
                     "NumPropagationBranches = 4, BlocksPerBranch = 1, ScaleFactor = 2, " +
                     "ReconstructionChannels = 8, Seed = 1234 })";
+            }
+            else if (model.ClassName == "BasicPitch" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // Basic Pitch (Bittner et al. 2022) reads 309 constant-Q bins per frame. Four filters keep its layers,
+                // strides and harmonic stack as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputSize: 309, outputSize: 440), " +
+                    "new AiDotNet.Audio.MusicAnalysis.BasicPitchOptions { EncoderFilters = 4 })";
+            }
+            else if (model.ClassName == "OnsetsAndFrames" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // Onsets and Frames (Hawthorne et al. 2018) reads 229 mel bands per frame. Fewer units keep both detectors,
+                // their convolutions and their LSTMs as published.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
+                    "inputSize: 229, outputSize: 176), " +
+                    "new AiDotNet.Audio.MusicAnalysis.OnsetsAndFramesOptions { AcousticModelDim = 32, LstmHiddenSize = 16 })";
+            }
+            else if (model.ClassName == "CREPE" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // CREPE (Kim et al. 2018) reads raw 1024-sample frames. Capacity multiplier 1 keeps all six
+                // convolutions at their published widths and strides with 32, 4, 4, 4, 8 and 16 filters.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 1024, outputSize: 360), " +
+                    "new AiDotNet.Audio.MusicAnalysis.CREPEOptions { CapacityMultiplier = 1 })";
             }
             else if (model.ClassName == "SCNet" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Audio.SourceSeparation.", System.StringComparison.Ordinal))
@@ -17900,6 +17938,38 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 512 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1 };");
             }
+            else if (model.ClassName == "MarbleNet")
+            {
+                // NeMo's layout: 64 MFCCs over 32 frames to background and speech logits.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 2 };");
+            }
+            else if (model.ClassName == "BasicPitch")
+            {
+                // Eight frames of 309 constant-Q bins to 88 notes, 88 onsets and 264 contour bins each.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 309 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 440 };");
+            }
+            else if (model.ClassName == "TitaNet")
+            {
+                // NeMo's layout: 32 mel bands over 64 frames to one embedding.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 32, 64 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 32 };");
+            }
+            else if (model.ClassName == "OnsetsAndFrames")
+            {
+                // Eight frames of 229 mel bands to 88 onsets and 88 sounding notes each.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 8, 229 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 8, 176 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
+            }
+            else if (model.ClassName == "CREPE")
+            {
+                // One 1024-sample frame to 360 pitch saliences; see the constructor pin above.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1024 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 360 };");
+            }
             else if (model.ClassName is "SCNet" or "BSRoFormer" or "MelBandRoFormer" or "BandSplitRNN")
             {
                 // The real and imaginary parts of two channels over 33 bins and 8 frames, to those of two sources.
@@ -20403,6 +20473,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
             int idx = testName.IndexOf(baseName, substringComparison);
             if (idx < 0) continue;
+            // The tail of a longer acronym is another model: NEATTests does not test EAT.
+            if (idx > 0 && char.IsUpper(testName[idx - 1]) && IsAllUpperAcronym(baseName)) continue;
             int afterMatch = idx + baseName.Length;
 
             // An EMPTY remainder means the candidate's name merely ENDS with the model's name, which

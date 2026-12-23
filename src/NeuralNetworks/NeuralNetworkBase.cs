@@ -24594,6 +24594,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // observed while the destination graph was materialized. Derived CPU weight packs and
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        OnDeserialized();
+    }
+
+    /// <summary>
+    /// Runs after a saved model was loaded into this one. Override it to drop training state that belongs to the weights this
+    /// model had before. Unlike <see cref="OnParametersRestored"/>, it does not run when an optimizer writes weights.
+    /// </summary>
+    private protected virtual void OnDeserialized()
+    {
     }
 
     /// <summary>
