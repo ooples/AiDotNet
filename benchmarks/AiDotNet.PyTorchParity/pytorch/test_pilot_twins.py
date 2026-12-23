@@ -458,6 +458,7 @@ class CompileTests(unittest.TestCase):
                 model = MedicalSam2Tests.small(bank=bank)
                 batches = [model.make_batch(3, torch.device("cpu")) for _ in range(2)]
                 losses = []
+                torch._dynamo.utils.counters.clear()
                 for compiled in (False, True):
                     if compiled:
                         model.compile_parts(backend="aot_eager", fullgraph=True, dynamic=False)
@@ -466,6 +467,8 @@ class CompileTests(unittest.TestCase):
                         losses.append(model.training_loss(x, y))
                     losses[-1].backward()
                 torch.testing.assert_close(losses[2:], losses[:2])
+                # Not one per number of clicks: the decoder alone would have more.
+                self.assertLessEqual(torch._dynamo.utils.counters["stats"]["unique_graphs"], 14)
 
     def test_deep_corals_update_is_one_graph(self):
         class Small(pilot_rows.DeepCoral):

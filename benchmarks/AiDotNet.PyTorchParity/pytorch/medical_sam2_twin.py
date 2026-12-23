@@ -130,7 +130,7 @@ class MedicalSam2(nn.Module):
             sequence, position, tokens = torch.cat([sequence, split]), torch.cat([position, torch.zeros_like(split)]), split.shape[0]
         own = self.net.vision_encoder.neck.position_encoding(features.shape, features.device, features.dtype)
         x = self.net.memory_attention(features.flatten(2).permute(2, 0, 1), sequence, own.flatten(2).permute(2, 0, 1), position, tokens)
-        return x.reshape(1, self.grid * self.grid, self.dim).transpose(1, 2).reshape(features.shape)
+        return x.reshape(1, self.grid * self.grid, self.dim).transpose(1, 2).reshape(features.shape).contiguous()
 
     def prediction_loss(self, high: torch.Tensor, iou: torch.Tensor, score: torch.Tensor, truth: torch.Tensor, present: bool) -> torch.Tensor:
         """SAM 2's loss of one decoder pass: focal and dice of the best mask, the error of every predicted IoU, and the object score."""
@@ -157,10 +157,13 @@ class MedicalSam2(nn.Module):
         return torch.stack([pixel % self.size, pixel // self.size]).to(self.mean.dtype).view(1, 1, 2), truth.flatten()[pixel].view(1, 1).long()
 
     def compile_parts(self, **compile_options: object) -> None:
-        # A decoder pass has its own graph for each number of clicks, and attention for each number of memories.
-        torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
-        for part in ("encode", "decode", "remember", "attend", "prediction_loss"):
+        for part in ("encode", "remember", "prediction_loss"):
             setattr(self, part, torch.compile(getattr(self, part), **compile_options))
+        # The number of clicks and of a volume's memories varies. With a graph for each, compiling would take minutes per launch.
+        for part in ("decode",) if self.bank else ("decode", "attend"):
+            setattr(self, part, torch.compile(getattr(self, part), **{**compile_options, "dynamic": True}))
+        if self.bank:  # always CAPACITY memories
+            self.attend = torch.compile(self.attend, **compile_options)
 
     # The prompts of a step.
 
