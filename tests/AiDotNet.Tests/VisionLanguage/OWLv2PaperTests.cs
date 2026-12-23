@@ -20,7 +20,8 @@ public class OWLv2PaperTests
     [Fact]
     public void Defaults_AreThePapersClipL14Model()
     {
-        var c = new OWLv2Options().NetworkConfiguration;
+        var options = new OWLv2Options();
+        var c = OWLv2<double>.Configured(options.NetworkConfiguration, options);
         Assert.Equal((1008, 14, 1024, 24, 16, 4096), (c.Vision.ImageSize, c.Vision.PatchSize, c.Vision.Hidden, c.Vision.Layers, c.Vision.Heads, c.Vision.Intermediate));
         Assert.Equal((768, 12, 12, 3072, 768), (c.TextHidden, c.TextLayers, c.TextHeads, c.TextIntermediate, c.ProjectionDim));
         Assert.True(c.Objectness);

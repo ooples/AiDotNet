@@ -87,9 +87,11 @@ public partial class OWLv2<T> : OpenVocabularyDetectorBase<T>
     }
 
     private protected override OwlConfiguration Configure(OwlConfiguration shared, OpenVocabularyDetectorOptions options)
-        => options is OWLv2Options own
-            ? shared with { Objectness = true, TokenDropRate = own.TokenDropRate, InstanceTopK = own.InstanceTopK }
-            : throw new ArgumentException("OWLv2 needs OWLv2Options.", nameof(options));
+        => options is OWLv2Options own ? Configured(shared, own) : throw new ArgumentException("OWLv2 needs OWLv2Options.", nameof(options));
+
+    /// <summary>The settings OWLv2 adds to those of its shared options.</summary>
+    internal static OwlConfiguration Configured(OwlConfiguration shared, OWLv2Options options)
+        => shared with { Objectness = true, TokenDropRate = options.TokenDropRate, InstanceTopK = options.InstanceTopK };
 
     // A linear warmup times 1 / sqrt(1 + steps after it / timescale).
     private static Func<int, double> InverseSquareRoot(int warmup, int timescale)
