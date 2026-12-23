@@ -1,3 +1,4 @@
+using AiDotNet.Agentic.Models.Local;
 using AiDotNet.ModelLoading;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
