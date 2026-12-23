@@ -399,10 +399,10 @@ public class GraphLoaderTrainingTests
 
         var error = await Assert.ThrowsAsync<NotSupportedException>(() => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(Create())
-            .ConfigureMixedPrecision()
+            .ConfigureUncertaintyQuantification()
             .ConfigureDataLoader(loader)
             .BuildAsync());
-        Assert.Contains("ConfigureMixedPrecision", error.Message);
+        Assert.Contains("ConfigureUncertaintyQuantification", error.Message);
     }
 
     [Fact]

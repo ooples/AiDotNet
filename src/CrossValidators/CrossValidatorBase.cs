@@ -141,6 +141,45 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
             $"from {nameof(CrossValidatorBase<T, TInput, TOutput>)} and call {nameof(PerformCrossValidation)}.");
     }
 
+    // Trains and scores the folds instead of this class; null for rows.
+    private Func<IReadOnlyList<(int[] Training, int[] Validation)>, CrossValidationResult<T, TInput, TOutput>>? _trainFolds;
+
+    /// <summary>
+    /// Cross-validates items that cannot be cut out as rows, such as the nodes of a graph: the validator chooses the items
+    /// of every fold from <paramref name="X"/> and <paramref name="y"/>, and the caller trains and scores the folds.
+    /// </summary>
+    internal static CrossValidationResult<T, TInput, TOutput> ValidateWithFolds(
+        ICrossValidator<T, TInput, TOutput> validator, IFullModel<T, TInput, TOutput> model, TInput X, TOutput y,
+        IOptimizer<T, TInput, TOutput> optimizer,
+        Func<IReadOnlyList<(int[] Training, int[] Validation)>, CrossValidationResult<T, TInput, TOutput>> trainFolds)
+    {
+        if (validator is not CrossValidatorBase<T, TInput, TOutput> known || validator is NestedCrossValidator<T, TInput, TOutput>)
+        {
+            throw new NotSupportedException(
+                $"{validator.GetType().Name} trains its folds on rows of its own, which the nodes of a graph are not. Use a validator "
+                + $"that derives from {nameof(CrossValidatorBase<T, TInput, TOutput>)} and calls {nameof(PerformCrossValidation)}.");
+        }
+
+        bool asked = false;
+        known._trainFolds = folds =>
+        {
+            asked = true;
+            return trainFolds(folds);
+        };
+        try
+        {
+            var result = known.Validate(model, X, y, optimizer);
+            return asked
+                ? result
+                : throw new NotSupportedException(
+                    $"{validator.GetType().Name} cannot cross-validate a graph, because it does not call {nameof(PerformCrossValidation)}.");
+        }
+        finally
+        {
+            known._trainFolds = null;
+        }
+    }
+
     private protected Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>>? FoldPreparation => _prepareFold;
 
     /// <summary>The random generators the splits of this validator are drawn from.</summary>
@@ -213,6 +252,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
         IEnumerable<(int[] trainIndices, int[] validationIndices)> folds,
         IOptimizer<T, TInput, TOutput> optimizer, TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
+        if (_trainFolds is { } trainFolds) return trainFolds(folds.ToList());
         bool fitsItself = FitsItself(model, optimizer);
         RequireUsableRowData(model, y, rowData, fitsItself);
         return WithItsOwnModel(optimizer, model, () => RunFolds(model, X, y, folds, optimizer, rowData, fitsItself));

@@ -1605,7 +1605,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             try
             {
                 result = NodesOfTheModelsGraph(features, labels) is { } graph
-                    ? BuildGraphInternal([graph], cancellationToken)
+                    ? await BuildGraphInternalAsync([graph], cancellationToken).ConfigureAwait(false)
                     : await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
                 RememberLoaderTransform(result);
             }

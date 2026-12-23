@@ -1814,6 +1814,12 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// only some of the masks is an error. Labels outside <c>TrainMask</c> are never trained on, and
     /// <see cref="GraphTrainingOptions.HideHeldOutNodes"/> says whether training sees the other nodes at all. Several graphs are split 70/15/15 graph by graph and trained in batches.
     /// </para>
+    /// <para>
+    /// <see cref="ConfigureDataSplitter"/> replaces the random split. <see cref="ConfigureCrossValidation"/> trains once more for each
+    /// fold, on nodes of a single graph or on whole graphs; nodes of <c>TestMask</c> stay out of every fold. Preprocessing and
+    /// target scaling are fitted on the nodes that the network learns from, for each fold anew, and <c>Predict</c> and
+    /// <c>PredictOnGraph</c> apply them. A setting that cannot work on graphs throws when the build starts.
+    /// </para>
     /// <para><b>For Beginners:</b> Use this for data made of connected things, such as papers that cite each other. The
     /// result predicts on the training graph; use <c>PredictOnGraph</c> for another one.</para>
     /// </remarks>

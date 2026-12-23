@@ -2086,6 +2086,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         AiModelResult<T, TInput, TOutput> result, TInput preparedX, TOutput preparedY,
         OptimizationResult<T, TInput, TOutput> optimizationResult)
     {
+        if (_configuredModelCompressionStrategy is null) return;
+
+        Vector<T>? targets;
+        try { targets = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
+        catch { targets = null; }
+        if (targets is null || targets.Length == 0) return; // cannot score retention without comparable targets.
+        var numOps = MathHelper.GetNumericOperations<T>();
+        ComputeModelCompression(result, optimizationResult, scored => PredictionRmse(scored, preparedX, targets, numOps));
+    }
+
+    /// <summary>
+    /// The same report for data that <paramref name="lossOf"/> predicts in its own way. It returns the RMSE of a model, or
+    /// NaN when the model cannot be scored.
+    /// </summary>
+    private void ComputeModelCompression(
+        AiModelResult<T, TInput, TOutput> result, OptimizationResult<T, TInput, TOutput> optimizationResult,
+        Func<IFullModel<T, TInput, TOutput>, double> lossOf)
+    {
         if (_configuredModelCompressionStrategy is null)
         {
             return;
@@ -2109,15 +2127,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             // Baseline predictive loss (RMSE on the prepared data) of the uncompressed, trained model.
-            AiDotNet.Tensors.LinearAlgebra.Vector<T>? targets;
-            try { targets = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
-            catch { targets = null; }
-            if (targets is null || targets.Length == 0)
-            {
-                return; // cannot score retention without comparable targets.
-            }
-
-            double baselineLoss = PredictionRmse(model, preparedX, targets, numOps);
+            double baselineLoss = lossOf(model);
             if (double.IsNaN(baselineLoss))
             {
                 return;
@@ -2180,7 +2190,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 IFullModel<T, TInput, TOutput> rebuilt;
                 try { rebuilt = parameterizable.WithParameters(mixed); }
                 catch { continue; }
-                double compressedLoss = PredictionRmse(rebuilt, preparedX, targets, numOps);
+                double compressedLoss = lossOf(rebuilt);
                 if (double.IsNaN(compressedLoss)) continue;
 
                 double retained = baselineLoss <= 1e-12
@@ -6035,44 +6045,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // This ensures mixed-precision is applied to the base model/optimizer before any wrapping.
         // Track whether FP16 actually engaged (and where) so the caller can inspect it on the
         // result surface rather than guessing whether their ConfigureMixedPrecision call took effect.
-        bool mixedPrecisionEngaged = false;
-        string mixedPrecisionStatus;
-        if (_mixedPrecisionConfig != null)
-        {
-            // Verify T is float
-            if (typeof(T) != typeof(float))
-            {
-                throw new InvalidOperationException(
-                    $"Mixed-precision training requires T = float, got T = {typeof(T).Name}. " +
-                    $"Use AiModelBuilder<float, ...> to enable mixed-precision training.");
-            }
-
-            var mixedPrecisionConfig = ResolveMixedPrecisionConfig(_mixedPrecisionConfig);
-            var mixedPrecisionTargets = new List<string>();
-
-            // Enable on neural network model if applicable
-            if (_model is NeuralNetworkBase<T> neuralNet)
-            {
-                neuralNet.EnableMixedPrecision(mixedPrecisionConfig);
-                mixedPrecisionTargets.Add("model");
-            }
-
-            // Enable on gradient-based optimizer if applicable
-            if (optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> gradOptimizer)
-            {
-                gradOptimizer.EnableMixedPrecision(mixedPrecisionConfig);
-                mixedPrecisionTargets.Add("optimizer");
-            }
-
-            mixedPrecisionEngaged = mixedPrecisionTargets.Count > 0;
-            mixedPrecisionStatus = mixedPrecisionEngaged
-                ? $"engaged: {mixedPrecisionConfig.PrecisionType} on {string.Join(" + ", mixedPrecisionTargets)}"
-                : "ignored: neither the model nor the optimizer supports mixed precision";
-        }
-        else
-        {
-            mixedPrecisionStatus = "not requested";
-        }
+        var (mixedPrecisionEngaged, mixedPrecisionStatus) = EnableConfiguredMixedPrecision(optimizer);
 
         // Enable distributed training if backend or configuration was explicitly provided
         if (_distributedBackend != null || _distributedConfiguration != null)
@@ -7234,25 +7207,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // ============================================================================
 
         // Collect final metrics from optimization result
-        var finalMetrics = new Dictionary<string, T>();
-        if (optimizationResult.TrainingResult.ErrorStats is not null)
-        {
-            finalMetrics["training_rmse"] = optimizationResult.TrainingResult.ErrorStats.RMSE;
-            finalMetrics["training_mae"] = optimizationResult.TrainingResult.ErrorStats.MAE;
-            finalMetrics["training_mse"] = optimizationResult.TrainingResult.ErrorStats.MSE;
-        }
-        if (optimizationResult.ValidationResult.ErrorStats is not null)
-        {
-            finalMetrics["validation_rmse"] = optimizationResult.ValidationResult.ErrorStats.RMSE;
-            finalMetrics["validation_mae"] = optimizationResult.ValidationResult.ErrorStats.MAE;
-            finalMetrics["validation_mse"] = optimizationResult.ValidationResult.ErrorStats.MSE;
-        }
-        if (optimizationResult.TestResult.ErrorStats is not null)
-        {
-            finalMetrics["test_rmse"] = optimizationResult.TestResult.ErrorStats.RMSE;
-            finalMetrics["test_mae"] = optimizationResult.TestResult.ErrorStats.MAE;
-            finalMetrics["test_mse"] = optimizationResult.TestResult.ErrorStats.MSE;
-        }
+        var finalMetrics = FinalMetrics(optimizationResult);
 
         // Log final metrics to experiment run
         if (experimentRun is not null)
@@ -7292,55 +7247,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Register model in model registry if configured
         if (_modelRegistry is not null && optimizationResult.BestSolution is not null)
         {
-            registeredModelName = $"{model.GetType().Name}-{trainingStartTime:yyyyMMdd-HHmmss}";
-
-            var modelMetadata = new ModelMetadata<T>
-            {
-                Name = registeredModelName,
-                Version = "1.0",
-                TrainingDate = trainingStartTime,
-                FeatureCount = convertedX.Columns,
-                Complexity = optimizationResult.BestSolution.GetType().GetProperties().Length,
-                Description = $"Model trained via AiModelBuilder on {trainingStartTime:yyyy-MM-dd HH:mm:ss} UTC",
-                AdditionalInfo = new Dictionary<string, object>
-                {
-                    ["experiment_run_id"] = experimentRunId ?? string.Empty,
-                    ["training_duration_seconds"] = trainingDuration.TotalSeconds,
-                    ["optimizer_type"] = finalOptimizer.GetType().Name
-                }
-            };
-
-            // Add final metrics to AdditionalInfo (only non-null values)
-            foreach (var metric in finalMetrics)
-            {
-                if (metric.Value is not null)
-                {
-                    modelMetadata.AdditionalInfo[$"metric_{metric.Key}"] = metric.Value;
-                }
-            }
-
-            // Register the model name first — CreateModelVersion requires a
-            // pre-existing registration. Without this call, the upstream
-            // CreateModelVersion throws ArgumentException ("Model not found
-            // in registry"). Discovered by AiDotNet#1345's integration-test
-            // framework (Bucket3_QualityOfLifeTests
-            // ConfigureModelRegistry_AndBuildAsync_TracksTrainedModel).
-            _modelRegistry.RegisterModel(
-                name: registeredModelName,
-                model: optimizationResult.BestSolution,
-                metadata: modelMetadata,
-                tags: new Dictionary<string, string>
-                {
-                    ["auto-registered"] = "true",
-                    ["source"] = "build-async",
-                    ["registered-at"] = trainingStartTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
-                });
-
-            modelVersion = _modelRegistry.CreateModelVersion(
-                modelName: registeredModelName,
-                model: optimizationResult.BestSolution,
-                metadata: modelMetadata,
-                description: $"Auto-registered from training run {experimentRunId ?? "unknown"}");
+            (registeredModelName, modelVersion) = RegisterTrainedModel(
+                optimizationResult.BestSolution, model.GetType().Name, convertedX.Columns, finalMetrics, experimentRunId, trainingDuration,
+                finalOptimizer.GetType().Name, trainingStartTime);
         }
 
         // Apply uncertainty quantification if configured
@@ -7387,54 +7296,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             trainingMetricsHistory["fitness"] = fitnessHistoryAsDouble;
         }
 
-        // QUANTIZATION (if configured)
-        // Apply post-training quantization to reduce model size and improve inference speed
-        QuantizationInfo? quantizationInfo = null;
-        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
-        if (_quantizer != null && optimizationResult.BestSolution != null)
-        {
-            ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-            try
-            {
-                // Use preprocessed training data as calibration data for consistent quantization
-                // This ensures calibration sees the same data distribution as during training
-                int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
-                IEnumerable<TInput>? calibrationData = null;
-                if (XTrain is TInput[] xTrainArray)
-                {
-                    calibrationData = xTrainArray.Take(Math.Min(calibrationSampleCount, xTrainArray.Length));
-                }
-                else if (XTrain is IEnumerable<TInput> xTrainEnumerable)
-                {
-                    calibrationData = xTrainEnumerable.Take(calibrationSampleCount);
-                }
-                else if (XTrain != null)
-                {
-                    // Wrap single item as calibration data if not enumerable
-                    calibrationData = new[] { XTrain };
-                }
-
-                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
-                    optimizationResult.BestSolution,
-                    _quantizer,
-                    calibrationData);
-
-                if (quantizedModel != null && quantizationInfoResult != null)
-                {
-                    // CRITICAL: Use the quantized model instead of the original
-                    optimizationResult.BestSolution = quantizedModel;
-                    quantizationInfo = quantizationInfoResult;
-                    quantizationRetentionReport = retentionReportResult;
-                    var strategy = _quantizer.Configuration.Strategy;
-                    Console.WriteLine($"Quantization applied: {strategy} strategy, " +
-                        $"{quantizationInfo.BitWidth}-bit, compression ratio: {quantizationInfo.CompressionRatio:F2}x");
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceWarning($"Warning: Quantization failed: {ex}. Model will use original precision.");
-            }
-        }
+        // QUANTIZATION (if configured), calibrated on the preprocessed training data
+        var (quantizationInfo, quantizationRetentionReport) = QuantizeTrainedModel(optimizationResult, XTrain);
 
         // Fit the postprocessing pipeline on the model's training-set
         // predictions BEFORE attaching it to the result. Routed through
