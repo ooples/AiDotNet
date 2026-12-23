@@ -1006,12 +1006,16 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
             var one = new[] { 1, 1, NumFeatures };
             var gain = Engine.Reshape(Engine.TensorNarrow(_scalingGain, 0, network, 1).Contiguous(), one);
             var offset = Engine.Reshape(Engine.TensorNarrow(_scalingOffset, 0, network, 1).Contiguous(), one);
-            window = Engine.TensorBroadcastAdd(Engine.TensorBroadcastMultiply(window, gain), offset);
+            var all = window.Shape.ToArray();
+            window = Engine.TensorAdd(
+                Engine.TensorMultiply(window, Engine.TensorBroadcastTo(gain, all)), Engine.TensorBroadcastTo(offset, all));
 
             // Undoing it, (y - offset) / (gain + eps^2) * std + mean, is again one scale and one shift.
-            _instanceStd = Engine.TensorBroadcastDivide(
-                _instanceStd, Engine.TensorAddScalar(gain, NumOps.FromDouble(RevINEpsilon * RevINEpsilon)));
-            _instanceMean = Engine.TensorBroadcastSubtract(_instanceMean, Engine.TensorBroadcastMultiply(_instanceStd, offset));
+            var perSeries = _instanceStd.Shape.ToArray();
+            _instanceStd = Engine.TensorDivide(_instanceStd, Engine.TensorBroadcastTo(
+                Engine.TensorAddScalar(gain, NumOps.FromDouble(RevINEpsilon * RevINEpsilon)), perSeries));
+            _instanceMean = Engine.TensorSubtract(
+                _instanceMean, Engine.TensorMultiply(_instanceStd, Engine.TensorBroadcastTo(offset, perSeries)));
         }
 
         return UsesCustomLayers ? RunCustomLayers(window) : RunBackbone(window, network);
@@ -1321,7 +1325,8 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         int first = network * LayersPerNetwork, batch = window.Shape[0], patches = CalculateNumPatches();
         var x = Layers[first].Forward(CreatePatches(window));                                           // [R, N, d]
         int rows = x.Shape[0];
-        x = Layers[first + 1].Forward(Engine.TensorBroadcastAdd(x, Engine.TensorNarrow(_positionEncoding, 0, network, 1).Contiguous()));
+        x = Layers[first + 1].Forward(Engine.TensorAdd(
+            x, Engine.TensorBroadcastTo(Engine.TensorNarrow(_positionEncoding, 0, network, 1).Contiguous(), x.Shape.ToArray())));
 
         Tensor<T>? scores = null;
         for (int i = 0; i < _numLayers; i++)

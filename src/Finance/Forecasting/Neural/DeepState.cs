@@ -1048,19 +1048,19 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         var (mean, variance) = ForecastDistribution(Engine.TensorDivide(rows, scale), known, _forecastHorizon, withVariance: true);
         if (variance is null)
             throw new InvalidOperationException("DeepState computed no forecast variance.");
-        var deviation = Engine.TensorSqrt(variance);
+        int count = mean.Shape[0];
+        var grid = new[] { count, _forecastHorizon, quantiles.Length };
+        Tensor<T> OnGrid(Tensor<T> source, int steps) => Engine.TensorBroadcastTo(
+            Engine.Reshape(source.Contiguous(), new[] { count, steps, 1 }), grid);
+        var normal = new Tensor<double>(
+            quantiles.Select(StatisticalSpecialFunctions.InverseNormal).ToArray(), new[] { 1, 1, quantiles.Length }).Cast<T>();
+        var offsets = Engine.TensorMultiply(
+            OnGrid(Engine.TensorSqrt(variance), _forecastHorizon), Engine.TensorBroadcastTo(normal, grid));
+        var values = Engine.TensorMultiply(Engine.TensorAdd(offsets, OnGrid(mean, _forecastHorizon)), OnGrid(scale, 1));
 
-        var levels = new Tensor<T>[quantiles.Length];
-        for (int q = 0; q < quantiles.Length; q++)
-        {
-            T z = NumOps.FromDouble(StatisticalSpecialFunctions.InverseNormal(quantiles[q]));
-            var values = Engine.TensorMultiply(Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(deviation, z)), scale);
-            levels[q] = Engine.Reshape(values.Contiguous(), new[] { values.Shape[0], _forecastHorizon, 1 });
-        }
-
-        // [batch x features, horizon] per level -> [batch, features, horizon, levels] -> [batch, horizon, features, levels].
+        // [batch x features, horizon, levels] -> [batch, features, horizon, levels] -> [batch, horizon, features, levels].
         var stacked = Engine.Reshape(
-            Engine.TensorConcatenate(levels, 2).Contiguous(), new[] { batch, _numFeatures, _forecastHorizon, quantiles.Length });
+            values.Contiguous(), new[] { batch, _numFeatures, _forecastHorizon, quantiles.Length });
         var ordered = Engine.TensorPermute(stacked, new[] { 0, 2, 1, 3 }).Contiguous();
         int width = _numFeatures * quantiles.Length;
         return rank == 3
