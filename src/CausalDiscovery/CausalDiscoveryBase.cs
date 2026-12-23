@@ -23,8 +23,16 @@ namespace AiDotNet.CausalDiscovery;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
+public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscoveryAlgorithm<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Numeric operations helper for generic math on type T.
     /// </summary>

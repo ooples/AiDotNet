@@ -127,7 +127,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
         if (o.Epochs <= 0 || o.BatchSize <= 0 || o.LearningRate <= 0)
             throw new ArgumentException("Epochs, BatchSize and LearningRate must be positive.", nameof(options));
 
-        int seed = o.Seed ?? 42;
+        int seed = RunSeed;
         _random = RandomHelper.CreateSeededRandom(seed + 1);
         // Univariate forecasting (the reference's features='S'): one input channel, one output.
         _network = new AutoformerNetwork<T>(Engine, _layers, new AutoformerConfiguration(
