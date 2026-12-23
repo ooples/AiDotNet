@@ -75,4 +75,27 @@ internal static class TapeGradients<T>
         var gradient = gradients.TryGetValue(source, out var g) ? g : new Tensor<T>(source._shape);
         return createGraph ? gradient : AiDotNet.Tensors.Engines.AiDotNetEngine.Current.StopGradient(gradient);
     }
+
+    /// <summary>
+    /// The gradients of an inner loss with respect to each of <paramref name="sources"/>, on one nested tape - as
+    /// <see cref="Nested(Tensor{T}, Func{Tensor{T}}, bool)"/>, for an inner step over several parameter tensors. A
+    /// source the loss does not reach gets a zero gradient.
+    /// </summary>
+    public static Tensor<T>[] Nested(IReadOnlyList<Tensor<T>> sources, Func<Tensor<T>> innerLoss, bool createGraph)
+    {
+        Guard.NotNull(sources);
+        Guard.NotNull(innerLoss);
+        using var restoreEnclosingTape = GradientTape<T>.RecordOn(GradientTape<T>.Current);
+        var inner = new GradientTape<T>(new GradientTapeOptions { Persistent = true, SuppressArenaScope = true });
+        var loss = innerLoss();
+        var gradients = inner.ComputeGradients(loss, sources, createGraph: createGraph);
+        var result = new Tensor<T>[sources.Count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            var gradient = gradients.TryGetValue(sources[i], out var g) ? g : new Tensor<T>(sources[i]._shape);
+            result[i] = createGraph ? gradient : AiDotNet.Tensors.Engines.AiDotNetEngine.Current.StopGradient(gradient);
+        }
+
+        return result;
+    }
 }
