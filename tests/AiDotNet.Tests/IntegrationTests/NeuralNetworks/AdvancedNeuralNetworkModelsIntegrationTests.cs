@@ -589,61 +589,6 @@ public class AdvancedNeuralNetworkModelsIntegrationTests
 
     #endregion
 
-    #region SiameseNetwork Tests
-
-    [Trait("Category", "ModelFamilyDuplicate")]
-    [Fact(Timeout = 120000)]
-    public async Task SiameseNetwork_Predict_ProducesOutput()
-    {
-        // Arrange - SiameseNeuralNetwork uses Transformer-based encoder by default
-        var inputShape = new[] { 1, 32 }; // One sequence of 32 tokens
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.TwoDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: inputShape[0],
-            inputWidth: inputShape[1],
-            outputSize: 768);
-
-        var network = new SiameseNeuralNetwork<float>(architecture);
-
-        // SiameseNeuralNetwork expects [batchSize, seqLen] for simple embedding lookup
-        var input = Tensor<float>.CreateRandom([1, 32]);
-        for (int i = 0; i < input.Length; i++) input.SetFlat(i, (float)Math.Floor(input.GetFlat(i) * 100));
-
-        // Act
-        var result = network.Predict(input);
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Equal(new[] { 1, 32, 768 }, result.Shape.ToArray());
-    }
-
-    [Trait("Category", "ModelFamilyDuplicate")]
-    [Fact(Timeout = 120000)]
-    public async Task SiameseNetwork_GetModelMetadata_ReturnsValidData()
-    {
-        // Arrange
-        var inputShape = new[] { 1, 32 };
-        var architecture = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.TwoDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: inputShape[0],
-            inputWidth: inputShape[1],
-            outputSize: 768);
-
-        var network = new SiameseNeuralNetwork<float>(architecture);
-
-        // Act
-        var metadata = network.GetModelMetadata();
-
-        // Assert
-        Assert.NotNull(metadata);
-
-        Assert.Equal("SiameseNeuralNetwork", metadata.Name);
-    }
-
-    #endregion
-
     #region RadialBasisFunctionNetwork Tests
 
     [Trait("Category", "ModelFamilyDuplicate")]

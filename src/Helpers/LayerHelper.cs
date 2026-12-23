@@ -11638,47 +11638,6 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a Siamese neural network using a Transformer-based encoder.
-    /// </summary>
-    /// <param name="vocabSize">The size of the vocabulary (default: 30522).</param>
-    /// <param name="embeddingDimension">The dimension of the embedding vectors (default: 768).</param>
-    /// <param name="maxSequenceLength">The maximum length of input sequences (default: 512).</param>
-    /// <returns>A collection of layers forming a Siamese encoder.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A Siamese Network uses two identical "twin" networks to process different inputs.
-    /// This method sets up the structure for one of those twins, typically using a Transformer encoder
-    /// to turn text into a coordinate (embedding) that can be compared to others.
-    /// </para>
-    /// </remarks>
-    public static IEnumerable<ILayer<T>> CreateDefaultSiameseLayers(
-        int vocabSize = 30522,
-        int embeddingDimension = 768,
-        int maxSequenceLength = 512)
-    {
-        if (vocabSize <= 0) throw new ArgumentOutOfRangeException(nameof(vocabSize));
-        if (embeddingDimension <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
-        if (maxSequenceLength <= 0) throw new ArgumentOutOfRangeException(nameof(maxSequenceLength));
-        const int numHeads = 12;
-        if (embeddingDimension % numHeads != 0)
-            throw new ArgumentException($"embeddingDimension must be divisible by {numHeads}.", nameof(embeddingDimension));
-
-        yield return new EmbeddingLayer<T>(vocabSize, embeddingDimension);
-        yield return new PositionalEncodingLayer<T>(maxSequenceLength, embeddingDimension);
-        yield return new TransformerEncoderLayer<T>( numHeads, 3072);
-    }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultSiameseLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int vocabSize = 30522,
-        int embeddingDimension = 768,
-        int maxSequenceLength = 512)
-        => CreateDefaultSiameseLayers(vocabSize: vocabSize, embeddingDimension: embeddingDimension, maxSequenceLength: maxSequenceLength);
-
-    /// <summary>
     /// Creates default layers for a Word2Vec model (Skip-Gram or CBOW).
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>

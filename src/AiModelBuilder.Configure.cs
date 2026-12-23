@@ -1533,6 +1533,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // the caller opted out via AllowNondeterminism().
         AiDotNet.Tensors.Engines.AiDotNetEngine.SetDeterministicMode(!_allowNondeterminism);
 
+        ResolveVectorRetriever();
+
         // Validate RAG pipeline composition if any RAG components were configured
         bool hasAnyRAG = _ragRetriever != null || _ragReranker != null || _ragGenerator != null
             || _queryProcessors != null || _graphStore != null || _knowledgeGraph != null;

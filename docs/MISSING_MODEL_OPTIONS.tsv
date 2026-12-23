@@ -161,8 +161,6 @@ SambaOptions	ModelDim	src/NeuralNetworks/SambaLanguageModel.cs	1	renamed	ModelDi
 SambaOptions	NumLayers	src/NeuralNetworks/SambaLanguageModel.cs	1	exists	SambaOptions.NumLayers, read by SambaLanguageModel; model size: kept at its test-scale default; the paper value is #2090's
 SambaOptions	VocabSize	src/NeuralNetworks/SambaLanguageModel.cs	1	exists	SambaOptions.VocabSize, read by SambaLanguageModel; paper default not declared: the vocabulary differs per model size (32000, 50304, 32064; App. G)
 SiameseNetworkOptions	InputSize	src/NeuralNetworks/SiameseNetwork.cs	1	architecture	NeuralNetworkArchitecture input shape
-SiameseNeuralNetworkOptions	EmbeddingSize	src/NeuralNetworks/SiameseNeuralNetwork.cs	1	renamed	EmbeddingDimension
-SiameseNeuralNetworkOptions	InputSize	src/NeuralNetworks/SiameseNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture input shape
 SimCSEOptions	EmbeddingDim	src/NeuralNetworks/SimCSE.cs	1	renamed	EmbeddingDimension
 SimCSEOptions	MaxSequenceLength	src/NeuralNetworks/SimCSE.cs	1	exists	SimCSEOptions.MaxSequenceLength, read by TransformerEmbeddingNetwork (the base): input truncation and positional table width; paper default not declared: no maximum length found in the paper
 SparseNeuralNetworkOptions	HiddenSize	src/NeuralNetworks/SparseNeuralNetwork.cs	1	architecture	hidden widths of the architecture layers; with none the stack derives max(32, (input + output) / 2)

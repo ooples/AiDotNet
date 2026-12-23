@@ -1025,7 +1025,6 @@ internal static class DefectBaselines
             "global::AiDotNet.NeuralNetworks.SambaLanguageModel<T>",
             "global::AiDotNet.NeuralNetworks.SelfOrganizingMap<T>",
             "global::AiDotNet.NeuralNetworks.SiameseNetwork<T>",
-            "global::AiDotNet.NeuralNetworks.SiameseNeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.SimCSE<T>",
             "global::AiDotNet.NeuralNetworks.SparseNeuralNetwork<T>",
             "global::AiDotNet.NeuralNetworks.SpikingNeuralNetwork<T>",

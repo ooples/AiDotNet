@@ -1444,7 +1444,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.NeuralNetworks.Options.SambaOptions",
             "AiDotNet.NeuralNetworks.Options.SelfOrganizingMapNNOptions",
             "AiDotNet.NeuralNetworks.Options.SiameseNetworkOptions",
-            "AiDotNet.NeuralNetworks.Options.SiameseNeuralNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.SimCSEOptions",
             "AiDotNet.NeuralNetworks.Options.SparseNeuralNetworkOptions",
             "AiDotNet.NeuralNetworks.Options.SpikingNeuralNetworkOptions",

@@ -19,11 +19,9 @@ namespace AiDotNet.Tokenization;
 /// </list>
 /// </para>
 /// <para><b>For Beginners:</b> Each language model was trained with a specific tokenizer.
-/// Using the wrong tokenizer will produce garbage results. This factory creates
-/// a basic tokenizer with the correct special tokens for each model type.
-///
-/// For production use, you should load the actual pretrained tokenizer from
-/// HuggingFace using <see cref="HuggingFace.AutoTokenizer"/>.
+/// Using the wrong tokenizer will produce garbage results. Load the pretrained tokenizer
+/// with <see cref="HuggingFace.AutoTokenizer"/>, or give this factory your own text to train a new one
+/// with the special tokens of the model type.
 /// </para>
 /// </remarks>
 public static class LanguageModelTokenizerFactory
@@ -32,18 +30,14 @@ public static class LanguageModelTokenizerFactory
     /// Creates a tokenizer appropriate for the specified language model backbone.
     /// </summary>
     /// <param name="backbone">The language model backbone type.</param>
-    /// <param name="corpus">Optional training corpus. If null, uses a minimal English corpus.</param>
-    /// <param name="vocabSize">Vocabulary size for training. Default is 1000 for quick testing.</param>
-    /// <returns>A tokenizer configured for the specified backbone.</returns>
+    /// <param name="corpus">The text to train the tokenizer on. Without it, the returned tokenizer throws on first use
+    /// and names the pretrained tokenizer to load, because an invented vocabulary gives meaningless token ids.</param>
+    /// <param name="vocabSize">Vocabulary size to train.</param>
+    /// <returns>A tokenizer with the backbone's scheme and special tokens, trained on <paramref name="corpus"/>.</returns>
     /// <remarks>
     /// <para>
-    /// <b>IMPORTANT:</b> This creates a minimal tokenizer suitable for testing and development.
-    /// For production use with pretrained ONNX models, you MUST load the actual pretrained
-    /// tokenizer that matches your model weights.
-    /// </para>
-    /// <para>
-    /// Use <see cref="HuggingFace.AutoTokenizer.FromPretrained(string, string?)"/> to load
-    /// the correct pretrained tokenizer for production use.
+    /// Pretrained weights need the tokenizer they were trained with: load it with
+    /// <see cref="HuggingFace.AutoTokenizer.FromPretrained(string, string?)"/>.
     /// </para>
     /// </remarks>
     public static ITokenizer CreateForBackbone(
@@ -51,7 +45,8 @@ public static class LanguageModelTokenizerFactory
         IEnumerable<string>? corpus = null,
         int vocabSize = 30000)
     {
-        corpus ??= GetDefaultCorpus();
+        if (corpus is null)
+            return new MissingTokenizer(GetHuggingFaceModelName(backbone));
 
         return backbone switch
         {
@@ -182,28 +177,5 @@ public static class LanguageModelTokenizerFactory
             corpus,
             vocabSize,
             SpecialTokens.Bert());
-    }
-
-    private static IEnumerable<string> GetDefaultCorpus()
-    {
-        return new[]
-        {
-            "a photo of a cat",
-            "a photo of a dog",
-            "a picture of a bird",
-            "an image of a car",
-            "a drawing of a house",
-            "the quick brown fox jumps over the lazy dog",
-            "hello world",
-            "artificial intelligence",
-            "machine learning",
-            "neural network",
-            "deep learning",
-            "natural language processing",
-            "computer vision",
-            "image classification",
-            "object detection",
-            "semantic segmentation"
-        };
     }
 }
