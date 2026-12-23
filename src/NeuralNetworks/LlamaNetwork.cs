@@ -562,10 +562,10 @@ internal sealed partial class LlamaNetwork<T>
             // OPT counts only the positions that are not padding.
             if (PositionEmbeddings is not null && attentionMask is not null)
                 for (int i = 0; i < b; i++)
-                    for (int j = 0, read = 0; j < total; j++)
+                    for (int j = 0, seen = 0; j < total; j++)
                     {
-                        if (attentionMask[i, j]) read++;
-                        if (j >= past) positionIds[i, j - past] = attentionMask[i, j] ? read - 1 : -1;
+                        if (attentionMask[i, j]) seen++;
+                        if (j >= past) positionIds[i, j - past] = attentionMask[i, j] ? seen - 1 : -1;
                     }
         }
 
