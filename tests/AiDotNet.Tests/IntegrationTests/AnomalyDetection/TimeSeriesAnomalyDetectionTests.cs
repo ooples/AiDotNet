@@ -434,10 +434,15 @@ public class TimeSeriesAnomalyDetectionTests
 
     #region AnomalyTransformerDetector Tests
 
+    // PyOD's version finds this spike with all of 8 random seeds in PyTorch. The paper's, the default, ranks it first with only 6 of
+    // 8 on so short a series, so it is compared with its reference over seeds in AnomalyTransformerDetectorPaperTests instead.
+    private static AnomalyTransformerDetector<double> SpikeFindingTransformer()
+        => new(64, 4, 10, 5, variant: AiDotNet.Enums.AnomalyTransformerVariant.PyOD, numLayers: 1);
+
     [Fact(Timeout = 120000)]
     public async Task AnomalyTransformer_OutlierGetsHighestScore()
     {
-        var detector = new AnomalyTransformerDetector<double>(seqLength: 10, epochs: 5);
+        var detector = SpikeFindingTransformer();
         var data = CreateTimeSeriesData();
         detector.Fit(data);
         var scores = detector.ScoreAnomalies(data);
@@ -448,7 +453,7 @@ public class TimeSeriesAnomalyDetectionTests
     [Fact(Timeout = 120000)]
     public async Task AnomalyTransformer_PredictClassifiesAnomalyCorrectly()
     {
-        var detector = new AnomalyTransformerDetector<double>(seqLength: 10, epochs: 5);
+        var detector = SpikeFindingTransformer();
         var data = CreateTimeSeriesData();
         detector.Fit(data);
         var predictions = detector.Predict(data);
