@@ -38,6 +38,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `vocos_encodec_reference.py` | `TextToSpeech/ReferenceData/vocos_encodec_reference.json` | the vocos package's `VocosBackbone` and `ISTFTHead` (VALL-E 2's decoder) |
 | `t5_tokenizer_reference.py` | `Tokenization/ReferenceData/t5_tokenizer_reference.json` | sentencepiece with google-t5/t5-base's `spiece.model` (MusicGen's T5 tokenizer) |
 | `dadapt_adam_reference.py` | `UnitTests/Optimizers/ReferenceData/dadapt_adam_reference.json` | audiocraft's `DAdaptAdam` (needs `--audiocraft`, a checkout of facebookresearch/audiocraft) |
+| `meter_reference.py` | `UnitTests/VisionLanguage/ReferenceData/meter_reference.json` | the authors' METER modules at f4f0934 (`clip_model.py`, `bert_model.py`, `heads.py`; needs `--meter`, a checkout of zdou0830/METER) |
 | `musicgen_reference.py` | `Audio/ReferenceData/musicgen_reference.json` | audiocraft's `LMModel` with the delay pattern, and a tiny Hugging Face T5 encoder (needs `--audiocraft`) |
 | `xvector_reference.py` | `TextToSpeech/ReferenceData/pyannote_xvector_reference.json` | pyannote.audio `XVectorSincNet` |
 | `espeak_g2p_reference.py` | `TextToSpeech/ReferenceData/espeak_arctic_phonemes.json` | espeak-ng through `phonemizer` (the front end Pheme was trained with) |

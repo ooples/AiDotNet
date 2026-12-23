@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -7,6 +8,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.VisionLanguage.Encoders;
 using AiDotNet.VisionLanguage.Foundational;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.VisionLanguage;
@@ -50,6 +52,125 @@ public class METERReferenceTests
         Assert.Equal(2 * options.FusionDim, actual.Length);
         for (int i = 0; i < expected.Length; i++)
             Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-6, $"pooled[{i}]: expected {expected[i]:R}, got {actual[i]:R}");
+    }
+
+    /// <summary>
+    /// The pooled features against the authors' own PyTorch modules, run in float64 by
+    /// tools/reference-data/meter_reference.py on the same weights, image and token ids.
+    /// </summary>
+    [Theory]
+    [InlineData(FusionType.CoAttention)]
+    [InlineData(FusionType.SingleStream)]
+    public void Fuse_MatchesTheAuthorsPyTorchModules(FusionType fusion)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "UnitTests", "VisionLanguage", "ReferenceData", "meter_reference.json");
+        var root = JObject.Parse(File.ReadAllText(path));
+        var cases = root["cases"] as JArray ?? throw new InvalidDataException("The fixture has no cases.");
+        var c = cases.OfType<JObject>().Single(x => (string?)x["fusion"] == fusion.ToString());
+        var parameters = c["parameters"] as JObject ?? throw new InvalidDataException("The case has no parameters.");
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        double[] Values(string name)
+        {
+            var entry = parameters[name] as JObject ?? throw new InvalidDataException("No parameter " + name + ".");
+            used.Add(name);
+            return (entry["values"] as JArray ?? new JArray()).Select(v => (double)v).ToArray();
+        }
+
+        var options = TinyOptions(fusion);
+        var model = new METER<double>(Architecture(), options);
+        var image = (c["image"] as JArray ?? new JArray()).Select(v => (double)v).ToArray();
+        var ids = (c["ids"] as JArray ?? new JArray()).Select(v => (int)v).ToArray();
+        var imageTensor = new Tensor<double>(new[] { 1, 3, 32, 32 }, new Vector<double>(image));
+        var idTensor = new Tensor<double>(new[] { 1, ids.Length }, new Vector<double>(ids.Select(i => (double)i).ToArray()));
+        model.Fuse(imageTensor, idTensor); // allocates every layer's weights before they are replaced
+        var parts = model.Parts;
+
+        static void Set(LayerBase<double> layer, IEnumerable<double> values)
+        {
+            var array = values.ToArray();
+            Assert.Equal(layer.ParameterCount, array.Length);
+            layer.SetParameters(new Vector<double>(array));
+        }
+        // nn.Linear keeps [out, in]; the layer keeps [in, out].
+        static double[] Transposed(double[] weight, int outputs, int inputs)
+            => Enumerable.Range(0, inputs * outputs).Select(k => weight[(k % outputs) * inputs + k / outputs]).ToArray();
+        void Linear(LayerBase<double> layer, string name, int inputs, int outputs)
+            => Set(layer, Transposed(Values(name + ".weight"), outputs, inputs).Concat(Values(name + ".bias")));
+        void Norm(LayerBase<double> layer, string name) => Set(layer, Values(name + ".weight").Concat(Values(name + ".bias")));
+        void Attention(METER<double>.Attention a, string name, int w)
+        {
+            Linear(a.Query, name + ".self.query", w, w);
+            Linear(a.Key, name + ".self.key", w, w);
+            Linear(a.Value, name + ".self.value", w, w);
+            Linear(a.Output, name + ".output.dense", w, w);
+            Norm(a.Norm, name + ".output.LayerNorm");
+        }
+        void FeedForward(METER<double>.FeedForward f, string name, int w)
+        {
+            Linear(f.Intermediate, name + ".intermediate.dense", w, 4 * w);
+            Linear(f.Output, name + ".output.dense", 4 * w, w);
+            Norm(f.Norm, name + ".output.LayerNorm");
+        }
+
+        int vw = options.VisionDim, tw = options.TextDim, fw = options.FusionDim;
+        Set(parts.Vision.PatchEmbedding, Values("vit_model.conv1.weight"));
+        Set(parts.Vision.ClassEmbedding, Values("vit_model.class_embedding"));
+        Set(parts.Vision.PositionalEmbedding, Values("vit_model.positional_embedding"));
+        Norm(parts.Vision.PreNorm, "vit_model.ln_pre");
+        for (int i = 0; i < parts.Vision.Blocks.Count; i++)
+        {
+            var b = parts.Vision.Blocks[i];
+            string p = $"vit_model.transformer.resblocks.{i}.";
+            var packed = Values(p + "attn.in_proj_weight");
+            var packedBias = Values(p + "attn.in_proj_bias");
+            var projections = new LayerBase<double>[] { b.Query, b.Key, b.Value };
+            for (int j = 0; j < 3; j++)
+                Set(projections[j], Transposed(packed.Skip(j * vw * vw).Take(vw * vw).ToArray(), vw, vw).Concat(packedBias.Skip(j * vw).Take(vw)));
+            Linear(b.Output, p + "attn.out_proj", vw, vw);
+            Norm(b.Norm1, p + "ln_1");
+            Norm(b.Norm2, p + "ln_2");
+            Linear(b.Fc, p + "mlp.c_fc", vw, 4 * vw);
+            Linear(b.Projection, p + "mlp.c_proj", 4 * vw, vw);
+        }
+        Norm(parts.Vision.PostNorm, "vit_model.ln_post");
+
+        Set(parts.WordEmbeddings, Values("text_embeddings.word_embeddings.weight"));
+        // BERT adds token type 0 to every text position; as a constant row it is part of the position table here.
+        var typeRow = Values("text_embeddings.token_type_embeddings.weight").Take(tw).ToArray();
+        Set(parts.TextPositions, Values("text_embeddings.position_embeddings.weight").Select((v, k) => v + typeRow[k % tw]));
+        Norm(parts.TextEmbeddingNorm, "text_embeddings.LayerNorm");
+        for (int i = 0; i < parts.TextBlocks.Count; i++)
+        {
+            Attention(parts.TextBlocks[i].SelfAttention, $"text_layers.{i}.attention", tw);
+            FeedForward(parts.TextBlocks[i].FeedForward, $"text_layers.{i}", tw);
+        }
+        Linear(parts.TextTransform, "cross_modal_text_transform", tw, fw);
+        Linear(parts.ImageTransform, "cross_modal_image_transform", vw, fw);
+        Set(parts.TokenTypes, Values("token_type_embeddings.weight"));
+        for (int i = 0; i < parts.TextFusion.Count; i++)
+        {
+            foreach (var (block, stream) in new[] { (parts.TextFusion[i], "text"), (parts.ImageFusion[i], "image") })
+            {
+                string p = $"cross_modal_{stream}_layers.{i}";
+                Attention(block.SelfAttention, p + ".attention", fw);
+                Attention(block.CrossAttention, p + ".crossattention", fw);
+                FeedForward(block.FeedForward, p, fw);
+            }
+        }
+        for (int i = 0; i < parts.MergedFusion.Count; i++)
+        {
+            Attention(parts.MergedFusion[i].SelfAttention, $"merged_layers.{i}.attention", fw);
+            FeedForward(parts.MergedFusion[i].FeedForward, $"merged_layers.{i}", fw);
+        }
+        Linear(parts.TextPooler, "cross_modal_text_pooler.dense", fw, fw);
+        Linear(parts.ImagePooler, "cross_modal_image_pooler.dense", fw, fw);
+        Assert.Empty(parameters.Properties().Select(x => x.Name).Where(name => !used.Contains(name)));
+
+        var actual = model.Fuse(imageTensor, idTensor).Pooled.ToArray();
+        var expected = (c["pooled"] as JArray ?? new JArray()).Select(v => (double)v).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - actual[i]) <= 1e-6, $"pooled[{i}]: PyTorch {expected[i]:R}, METER {actual[i]:R}");
     }
 
     [Fact]
