@@ -46,6 +46,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
         /// <summary>Gets or sets whether actions pass through tanh, bounding them to [-1, 1].</summary>
         /// <value>Defaults to true, as DDPG's and TD3's actors do.</value>
+        [AiDotNet.Attributes.PaperDefault(true, Source = "Lillicrap et al. 2016 (DDPG), Sec. 7: a tanh output layer bounds the actions")]
         public bool UseTanhSquashing { get; set; } = true;
 
     }

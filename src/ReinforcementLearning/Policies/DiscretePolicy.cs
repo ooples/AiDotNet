@@ -41,6 +41,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly INeuralNetwork<T> _policyNetwork;
         private readonly IExplorationStrategy<T> _explorationStrategy;
         private readonly int _actionSize;
+        private double _temperature = 1.0;
 
         /// <summary>
         /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
@@ -61,6 +62,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                     options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DiscretePolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
+            _temperature = PositiveTemperature(options.Temperature);
         }
 
         public DiscretePolicy(
@@ -92,6 +94,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 RandomFromSeed(options.Seed),
                 options.LossFunction)
         {
+            _temperature = PositiveTemperature(options.Temperature);
         }
 
         /// <inheritdoc />
@@ -100,7 +103,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // Get action probabilities from network
             var stateTensor = Tensor<T>.FromVector(state);
             var logitsTensor = _policyNetwork.Predict(stateTensor);
-            var logits = logitsTensor.ToVector();
+            var logits = Tempered(logitsTensor.ToVector());
 
             // Apply softmax to get probabilities
             var probabilities = Softmax(logits);
@@ -123,7 +126,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // Get logits from network
             var stateTensor = Tensor<T>.FromVector(state);
             var logitsTensor = _policyNetwork.Predict(stateTensor);
-            var logits = logitsTensor.ToVector();
+            var logits = Tempered(logitsTensor.ToVector());
 
             // Find which action was taken (one-hot encoded)
             int actionIndex = RLTensorOps.FirstPositiveIndex(action, NumOps.FromDouble(0.5));
@@ -142,7 +145,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public override void Train(Vector<T> input, Vector<T> expectedOutput)
         {
             ValidateExample(input, expectedOutput, _actionSize);
-            Fit(_policyNetwork, input, expectedOutput, (logits, action) => PolicyLosses.Categorical(logits, action, _lossFunction));
+            Fit(_policyNetwork, input, expectedOutput, (logits, action) => PolicyLosses.Categorical(Tempered(logits), action, _lossFunction));
         }
 
         /// <inheritdoc />
@@ -158,6 +161,18 @@ namespace AiDotNet.ReinforcementLearning.Policies
         }
 
         // Helper methods
+        // The preferences the soft-max is taken of.
+        private Vector<T> Tempered(Vector<T> logits)
+            => _temperature == 1.0 ? logits : AiDotNetEngine.Current.Divide(logits, NumOps.FromDouble(_temperature));
+
+        private Tensor<T> Tempered(Tensor<T> logits)
+            => _temperature == 1.0 ? logits : AiDotNetEngine.Current.TensorMultiplyScalar(logits, NumOps.FromDouble(1.0 / _temperature));
+
+        private static double PositiveTemperature(double temperature)
+            => temperature > 0.0 && !double.IsInfinity(temperature)
+                ? temperature
+                : throw new ArgumentOutOfRangeException(nameof(temperature), temperature, "Temperature must be positive and finite.");
+
         private Vector<T> OneHotArgMax(Vector<T> logits)
         {
             // The argmax of the logits: softmax preserves their order, and a rounded probability can tie two

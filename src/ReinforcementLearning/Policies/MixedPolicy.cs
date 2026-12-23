@@ -48,6 +48,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly int _discreteActionSize;
         private readonly int _continuousActionSize;
         private readonly bool _sharedFeatures;
+        private double _temperature = 1.0;
 
         /// <summary>
         /// Initializes a new instance of the MixedPolicy class.
@@ -76,6 +77,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 options.DiscreteExplorationStrategy, options.ContinuousExplorationStrategy, options.SharedFeatures,
                 PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
+            _temperature = PositiveTemperature(options.Temperature);
         }
 
         private static (INeuralNetwork<T> Discrete, INeuralNetwork<T> Continuous) BuildNetworks(MixedPolicyOptions<T> options)
@@ -160,6 +162,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 RandomFromSeed(options.Seed),
                 options.LossFunction)
         {
+            _temperature = PositiveTemperature(options.Temperature);
         }
 
         // The one-hot of the most probable discrete action.
@@ -181,7 +184,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
             // Get discrete action (one-hot)
             var (discreteLogits, continuousOutput) = ReadHeads(stateTensor);
-            var discreteProbabilities = Softmax(discreteLogits);
+            var discreteProbabilities = Softmax(Tempered(discreteLogits));
             // Inference takes each part's mode (the most probable discrete action, the Gaussian mean); training samples.
             var discreteAction = training ? SampleCategorical(discreteProbabilities) : OneHotArgMax(discreteLogits);
 
@@ -232,7 +235,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
             // Exact log-softmax from the logits, log p(a) = z_a - logsumexp(z), as DiscretePolicy computes it: the
             // former log(p + 1e-8) of the rounded softmax biased every log-probability.
-            T discreteLogProb = RLTensorOps.LogSoftmaxAt(discreteLogits, discreteActionIndex);
+            T discreteLogProb = RLTensorOps.LogSoftmaxAt(Tempered(discreteLogits), discreteActionIndex);
 
             // Continuous log prob: the diagonal Gaussian over [means | log standard deviations]
             T continuousLogProb = RLTensorOps.GaussianLogProb(
@@ -267,7 +270,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         }
 
         private Tensor<T> DiscreteLoss(Tensor<T> logits, Tensor<T> action)
-            => PolicyLosses.Categorical(logits, Columns(action, 0, _discreteActionSize), _lossFunction);
+            => PolicyLosses.Categorical(Tempered(logits), Columns(action, 0, _discreteActionSize), _lossFunction);
 
         private Tensor<T> ContinuousLoss(Tensor<T> output, Tensor<T> action)
             => PolicyLosses.Gaussian(output, Columns(action, _discreteActionSize, _continuousActionSize),
@@ -291,6 +294,18 @@ namespace AiDotNet.ReinforcementLearning.Policies
             _discreteExploration.Reset();
             _continuousExploration.Reset();
         }
+
+        // The preferences the soft-max is taken of.
+        private Vector<T> Tempered(Vector<T> logits)
+            => _temperature == 1.0 ? logits : AiDotNetEngine.Current.Divide(logits, NumOps.FromDouble(_temperature));
+
+        private Tensor<T> Tempered(Tensor<T> logits)
+            => _temperature == 1.0 ? logits : AiDotNetEngine.Current.TensorMultiplyScalar(logits, NumOps.FromDouble(1.0 / _temperature));
+
+        private static double PositiveTemperature(double temperature)
+            => temperature > 0.0 && !double.IsInfinity(temperature)
+                ? temperature
+                : throw new ArgumentOutOfRangeException(nameof(temperature), temperature, "Temperature must be positive and finite.");
 
         // The discrete logits and the continuous [means, log standard deviations]: two networks' outputs, or the one
         // shared trunk's output split at discreteActionSize.

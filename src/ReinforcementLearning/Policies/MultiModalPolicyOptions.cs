@@ -30,6 +30,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
         /// <summary>Gets or sets the number of Gaussian components in the mixture.</summary>
         /// <value>Defaults to 3; the network outputs NumComponents × (1 + 2 × ActionSize) values.</value>
+        [AiDotNet.Attributes.PaperDefault(3, Source = "Bishop 1994, Sec. 5: mixture density networks with 3 kernel functions")]
         public int NumComponents { get; set; } = 3;
 
         /// <summary>Gets or sets the width of each hidden layer of the policy network, in order.</summary>
