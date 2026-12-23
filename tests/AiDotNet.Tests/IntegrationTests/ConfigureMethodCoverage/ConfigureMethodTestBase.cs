@@ -474,16 +474,32 @@ public abstract class ConfigureMethodTestBase : IDisposable
         DataLoaders.FromTensors<float>(features, labels);
 
     /// <summary>
-    /// Times a no-arg action, returning wall-clock seconds. Uses 3 warmup iterations
-    /// to amortize JIT, then averages 3 timed iterations. Intended for the speedup
-    /// assertions; not high-precision but stable across machines for &gt; 2× speedups.
+    /// Median seconds per call of two actions, timed in turns after both have warmed up. Timing one after the other
+    /// charged the first with compiling the code they share, which made two equally fast models look 7x apart.
     /// </summary>
-    protected static double TimeAction(Action action, int warmup = 3, int iterations = 3)
+    protected static (double Baseline, double Feature) TimeInTurns(Action baseline, Action feature, int warmup = 100, int rounds = 101)
     {
-        for (int i = 0; i < warmup; i++) action();
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        for (int i = 0; i < iterations; i++) action();
-        sw.Stop();
-        return sw.Elapsed.TotalSeconds / iterations;
+        for (int i = 0; i < warmup; i++)
+        {
+            baseline();
+            feature();
+        }
+
+        var times = new[] { new double[rounds], new double[rounds] };
+        for (int i = 0; i < rounds; i++)
+        {
+            for (int turn = 0; turn < 2; turn++)
+            {
+                int arm = (i + turn) % 2;   // each goes first in every other round
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                if (arm == 0) baseline();
+                else feature();
+                times[arm][i] = sw.Elapsed.TotalSeconds;
+            }
+        }
+
+        Array.Sort(times[0]);
+        Array.Sort(times[1]);
+        return (times[0][rounds / 2], times[1][rounds / 2]);
     }
 }

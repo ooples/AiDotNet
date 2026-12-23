@@ -64,14 +64,8 @@ public class Bucket1_TrainingPipelineTests : ConfigureMethodTestBase
     /// the simplest "happy path" through the builder. Verifies the default
     /// optimizer route. This was the one broken by issue #1264 (default
     /// optimizer was GradientDescent instead of Adam on Transformer).
-    /// <para>
-    /// <strong>Currently fails:</strong> after BuildAsync, the model's predictions
-    /// collapse to uniform output (spread = 0). The builder's internal NormalOptimizer
-    /// runs an additional training pass that drives the model to degenerate. Same
-    /// signature as #1264. Filed as test-discovered bug.
-    /// </para>
     /// </summary>
-    [Fact(Timeout = 60000, Skip = "Upstream bug discovered: ConfigureModel + ConfigureDataLoader + BuildAsync (no optimizer override) drives the post-build model to uniform output (spread=0). Same signature as the BuildAsync+Adam regression.")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureModel_DefaultOptimizer_BuildAsync_ProducesNonDegenerateOutput()
     {
@@ -103,9 +97,8 @@ public class Bucket1_TrainingPipelineTests : ConfigureMethodTestBase
     /// <summary>
     /// ConfigureOptimizer(Adam) + BuildAsync — the path explicitly broken in the
     /// Downstream field-test report (top1=0%, uniform output on Transformer LM).
-    /// Skipped until upstream fix lands.
     /// </summary>
-    [Fact(Timeout = 60000, Skip = "Blocked on AiDotNet BuildAsync+ConfigureOptimizer(Adam) regression — top1=0% uniform output; fix PR in flight")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureOptimizer_AdamViaBuilder_ReachesAboveChanceTopOne()
     {
@@ -146,15 +139,8 @@ public class Bucket1_TrainingPipelineTests : ConfigureMethodTestBase
     /// ConfigureFitnessCalculator — verify that swapping in a custom fitness
     /// calculator doesn't break training. Uses CategoricalCrossEntropy as the
     /// baseline calculator.
-    /// <para>
-    /// <strong>Currently fails:</strong> when CategoricalCrossEntropyLossFitnessCalculator
-    /// is swapped in, post-build prediction spread collapses to zero — every input
-    /// produces the same output. This matches the uniform-output signature seen in
-    /// the field-test report for BuildAsync+ConfigureOptimizer(Adam). Filed as
-    /// test-discovered bug.
-    /// </para>
     /// </summary>
-    [Fact(Timeout = 60000, Skip = "Upstream bug discovered: ConfigureFitnessCalculator(CategoricalCrossEntropyLossFitnessCalculator) drives the post-build model to uniform output (spread=0). Same signature as #1264-class regressions.")]
+    [Fact(Timeout = 60_000)]
     [Trait("category", "integration-configure-method")]
     public async Task ConfigureFitnessCalculator_CategoricalCE_ProducesNonDegenerateOutput()
     {
