@@ -390,18 +390,15 @@ public partial class Mask2Former<T> : Common.PanopticSegmentationBase<T>, ITrain
         Layers.AddRange(layers);
         _encoderLayerEnd = Layers.Count;
         // Layout 1 is this native network (with the pixel decoder's registered encoder). A checkpoint without the entry
-        // was saved by the earlier sequential layer chain, whose values do not map onto this network: refuse it rather
-        // than restore layers the forward never reads. Requiring the entry refuses such a checkpoint (with or without a
-        // declared-state block) in the before-parameters check, so the model's layers are not replaced first.
-        DeclaredState.DeclareLayoutVersion("Mask2Former.$nativeNetwork", NativeLayoutVersion, saved =>
-        {
-            if (saved < NativeLayoutVersion)
-                throw new InvalidDataException(
-                    $"This Mask2Former checkpoint uses layout version {saved} (the sequential layer chain of earlier releases); "
-                    + $"this release reads layout {NativeLayoutVersion} (the native Mask2Former network). Retrain or re-export it.");
-        });
-        DeclaredState.RequiredInPayload("Mask2Former.$nativeNetwork");
+        // was saved by the earlier sequential layer chain, whose values do not map onto this network: it is refused in
+        // the check before the parameters are replaced, so the model keeps its layers and weights.
+        DeclaredState.DeclareLayoutVersion(NativeLayoutEntry, NativeLayoutVersion, _ => { });
+        DeclaredState.RefuseLayoutsBelow(NativeLayoutEntry, NativeLayoutVersion, saved =>
+            $"This Mask2Former checkpoint uses layout version {saved} (the sequential layer chain of earlier releases); "
+            + $"this release reads layout {NativeLayoutVersion} (the native Mask2Former network). Retrain or re-export it.");
     }
+
+    private const string NativeLayoutEntry = "Mask2Former.$nativeNetwork";
 
     private const int NativeLayoutVersion = 1;
 

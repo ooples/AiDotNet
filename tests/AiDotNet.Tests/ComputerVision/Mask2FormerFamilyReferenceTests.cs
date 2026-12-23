@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
@@ -150,6 +150,48 @@ public class Mask2FormerFamilyReferenceTests
         for (int k = 0; k < 2; k++)
             for (int x = 0; x < 2; x++)
                 Assert.Equal(p0[k] * m0[x] + p1[k] * m1[x], scores[0, k, 0, x], 12);
+    }
+
+    [Fact]
+    public void Mask2Former_LegacyLayoutCheckpoint_IsRefusedBeforeTheModelChanges()
+    {
+        var configuration = Tiny(TinySwin());
+        Mask2Former<double> Build(int seed) => new Mask2Former<double>(Architecture(), options: new Mask2FormerOptions
+        {
+            NumClasses = Classes,
+            NumQueries = configuration.Queries,
+            ArchitectureOverride = configuration,
+            Seed = seed,
+        });
+        using var saved = Build(7);
+        using var destination = Build(11);
+        var image = Image(3);
+        var prediction = destination.Predict(image);
+        var parameters = destination.GetParameters().ToArray();
+        int layers = destination.Layers.Count;
+
+        // The earlier sequential releases wrote no layout entry: a payload without a declared-state block, and one
+        // whose block lacks the entry (count 0), both read as layout version 0.
+        var current = saved.Serialize();
+        int blockLength = BitConverter.ToInt32(current, current.Length - 8);
+        var inner = current.Take(current.Length - 8 - blockLength).ToArray();
+        var magic = current.Skip(current.Length - 4).ToArray();
+        var withoutBlock = inner;
+        var withoutEntry = inner.Concat(BitConverter.GetBytes(0)).Concat(BitConverter.GetBytes(4)).Concat(magic).ToArray();
+
+        foreach (var legacy in new[] { withoutBlock, withoutEntry })
+        {
+            var error = Assert.Throws<System.IO.InvalidDataException>(() => destination.Deserialize(legacy));
+            Assert.Contains("layout version 0", error.Message);
+            Assert.Contains("Retrain or re-export it", error.Message);
+            Assert.Equal(layers, destination.Layers.Count);
+            Assert.Equal(parameters, destination.GetParameters().ToArray());
+            Assert.Equal(prediction.ToArray(), destination.Predict(image).ToArray());
+        }
+
+        // A current checkpoint still loads after the refusals.
+        destination.Deserialize(current);
+        Assert.Equal(saved.Predict(image).ToArray(), destination.Predict(image).ToArray());
     }
 
     [Fact]
