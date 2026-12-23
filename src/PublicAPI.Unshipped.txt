@@ -30341,7 +30341,71 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.get -> double
 *REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.DropoutRate.set -> void
 *REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> int
-*REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.set -> void
 *REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.get -> bool
 *REMOVED*AiDotNet.Models.Options.FTTransformerOptions<T>.UseReGLU.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int embeddingDimension = 192, int numHeads = 8, int numLayers = 3, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParameters() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetTrainableParametersUnmaterialized() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ReturnPooledParameters() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SetTrainableParameters(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.ZeroGrad() -> void
+virtual AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
+AiDotNet.NeuralNetworks.Layers.TabularTokenizerLayer<T>.TabularTokenizerLayer(int columnCount, int embeddingDimension, int[]? categoricalColumns = null, int[]? categoricalCardinalities = null, bool prependClassToken = false, bool useNumericalBias = true, bool useCategoricalBias = true, double initializationScale = 1) -> void
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.OutputAxesFor(int inputRank) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.OutputAxisContract>?
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.SupportsTraining.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ForwardTraced(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.ResetState() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasCompleteConstructionObjectState.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.AppendDeclaredParameterComponents(System.Collections.Generic.List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>.DeclaredParameterComponent>! components) -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.DeclaredSubLayerShapes() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.NeuralNetworks.Layers.LayerBase<T>? Child, AiDotNet.Tensors.LinearAlgebra.TensorShape InputShape)>!
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.HasDeclaredSubLayerStructure.get -> bool
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.EnsureInitialized() -> void
+override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.GetSubLayers() -> System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.TabularTransformerBlockLayer(int embeddingDimension, int numHeads, int feedForwardDimension, AiDotNet.Enums.TabularFeedForwardActivation feedForwardActivation = AiDotNet.Enums.TabularFeedForwardActivation.ReGLU, bool normalizeAttentionInput = true, double attentionDropoutRate = 0, double feedForwardDropoutRate = 0, double residualDropoutRate = 0, double layerNormEpsilon = 1E-05, int tokenCount = 0, int compressedTokenCount = 0, bool shareKeyValueCompression = false, bool normalizeFirst = true, bool firstTokenOnly = false) -> void
+AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.ReLU = 0 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.GELU = 1 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.ReGLU = 2 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Enums.TabularFeedForwardActivation.GEGLU = 3 -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Models.Options.TabularNetworkOptions
+AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions() -> void
+AiDotNet.Models.Options.TabularNetworkOptions.TabularNetworkOptions(AiDotNet.Models.Options.TabularNetworkOptions! other) -> void
+virtual AiDotNet.Models.Options.TabularNetworkOptions.Validate(int columnCount) -> void
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.get -> int[]?
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalColumns.set -> void
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.get -> int[]?
+AiDotNet.Models.Options.TabularNetworkOptions.CategoricalCardinalities.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FTTransformerOptions(AiDotNet.Models.Options.FTTransformerOptions<T>! other) -> void
+override AiDotNet.Models.Options.FTTransformerOptions<T>.Validate(int columnCount) -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardMultiplier.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.get -> AiDotNet.Enums.TabularFeedForwardActivation
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardActivation.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.AttentionDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.FeedForwardDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.ResidualDropoutRate.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.get -> bool
+AiDotNet.Models.Options.FTTransformerOptions<T>.UseCategoricalBias.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.get -> double?
+AiDotNet.Models.Options.FTTransformerOptions<T>.KeyValueCompressionRatio.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.get -> bool
+AiDotNet.Models.Options.FTTransformerOptions<T>.ShareKeyValueCompression.set -> void
+AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.get -> double
+AiDotNet.Models.Options.FTTransformerOptions<T>.LearningRate.set -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFTTransformerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Models.Options.FTTransformerOptions<T>? options = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork<T>.GetAttentionFeatureImportance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
