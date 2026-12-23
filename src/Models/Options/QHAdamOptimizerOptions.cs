@@ -128,4 +128,18 @@ public class QHAdamOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizer
     /// step that it overshoots the solution.</para>
     /// </remarks>
     public override double MaxLearningRate { get; set; } = 0.1;
+
+    /// <summary>Checks that the settings describe a working optimizer. The optimizer calls it when it is created.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">A setting lies outside its range.</exception>
+    public void Validate()
+    {
+        // Written so that NaN is refused too.
+        if (BatchSize <= 0) throw new ArgumentOutOfRangeException(nameof(BatchSize), BatchSize, "BatchSize must be positive.");
+        if (!(InitialLearningRate >= 0)) throw new ArgumentOutOfRangeException(nameof(InitialLearningRate), InitialLearningRate, "InitialLearningRate can't be negative.");
+        if (!(Beta1 >= 0 && Beta1 < 1)) throw new ArgumentOutOfRangeException(nameof(Beta1), Beta1, "Beta1 must lie in [0, 1).");
+        if (!(Beta2 >= 0 && Beta2 < 1)) throw new ArgumentOutOfRangeException(nameof(Beta2), Beta2, "Beta2 must lie in [0, 1).");
+        if (!(Nu1 >= 0 && Nu1 <= 1)) throw new ArgumentOutOfRangeException(nameof(Nu1), Nu1, "Nu1 must lie in [0, 1].");
+        if (!(Nu2 >= 0 && Nu2 <= 1)) throw new ArgumentOutOfRangeException(nameof(Nu2), Nu2, "Nu2 must lie in [0, 1].");
+        if (!(Epsilon >= 0)) throw new ArgumentOutOfRangeException(nameof(Epsilon), Epsilon, "Epsilon can't be negative.");
+    }
 }

@@ -49,6 +49,21 @@ public class QHAdamOptimizerTests
         for (int i = 0; i < adam.Length; i++) Assert.Equal(adam[i], parameter[i], 10);
     }
 
+    [Theory]
+    [InlineData("Beta1", 1.0)]
+    [InlineData("Beta2", -0.1)]
+    [InlineData("Nu1", 1.1)]
+    [InlineData("Nu2", double.NaN)]
+    [InlineData("Epsilon", -1e-8)]
+    [InlineData("InitialLearningRate", -1.0)]
+    public void InvalidSettings_AreRefused(string name, double value)
+    {
+        var options = new QHAdamOptimizerOptions<double, Tensor<double>, Tensor<double>>();
+        typeof(QHAdamOptimizerOptions<double, Tensor<double>, Tensor<double>>).GetProperty(name)?.SetValue(options, value);
+        Assert.Equal(name, Assert.Throws<ArgumentOutOfRangeException>(
+            () => new QHAdamOptimizer<double, Tensor<double>, Tensor<double>>(null, options)).ParamName);
+    }
+
     [Fact]
     public void Defaults_AreTheAuthorsRecommendation()
     {

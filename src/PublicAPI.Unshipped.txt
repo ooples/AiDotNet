@@ -32409,3 +32409,4 @@ AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu1.get -> do
 AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu1.set -> void
 AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu2.get -> double
 AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Nu2.set -> void
+AiDotNet.Models.Options.QHAdamOptimizerOptions<T, TInput, TOutput>.Validate() -> void
