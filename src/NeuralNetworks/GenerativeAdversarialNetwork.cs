@@ -149,7 +149,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     public NeuralNetworkBase<T> Discriminator { get; private set; }
 
     // The loss function the caller chose for the scores, or null for binary cross-entropy.
-    private readonly ILossFunction<T>? _adversarialLoss;
+    private readonly ILossFunction<T>? _lossFunction;
 
     private readonly int _discriminatorSteps;
 
@@ -575,8 +575,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         // kept every discriminator update on the eager tape, with host syncs for gradient accumulation and the batch
         // norm running statistics (the larger share of a DCGAN step on CUDA).
         Generator.DisableStandaloneFusedTraining();
-        // Binary cross-entropy has a form of its own that reads logits and probabilities alike.
-        _adversarialLoss = lossFunction is BinaryCrossEntropyLoss<T> or BinaryCrossEntropyWithLogitsLoss<T> ? null : lossFunction;
+        _lossFunction = lossFunction;
 
         // Initialize optimizers (default to GAN-standard Adam if not provided). Derived GANs can
         // pass separate paper-faithful settings for generator/discriminator without relying on
@@ -938,11 +937,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
             using (AiDotNet.Tensors.Engines.TensorScope.Suspend())
             using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
             {
-                if (HasAuxiliaryTerm)
-                {
-                    _lastRealBatch = realImages.Clone();
-                    _lastFakeBatch = fakeImages.Clone();
-                }
+                RememberBatch(realImages, fakeImages);
 
                 var deferred = Discriminator.TrainCustomTapeStepDeferred(
                     both,
@@ -962,6 +957,25 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         });
     }
 
+    /// <summary>Keeps the images the auxiliary losses are reported for.</summary>
+    internal void RememberBatch(Tensor<T> realImages, Tensor<T> fakeImages)
+    {
+        if (!HasAuxiliaryTerm) return;
+        _lastRealBatch = realImages.Clone();
+        _lastFakeBatch = fakeImages.Clone();
+    }
+
+    /// <summary>Records the losses of a derived model's own training step.</summary>
+    internal void RecordLosses(T discriminatorLoss, T generatorLoss)
+    {
+        _discriminatorLossCopy = null;
+        _pendingGeneratorLoss = null;
+        _lastDiscriminatorLoss = discriminatorLoss;
+        _lastGeneratorLoss = generatorLoss;
+        _generatorLosses.Add(generatorLoss);
+        LastLoss = generatorLoss;
+    }
+
     private bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
 
     private Tensor<T> DiscriminatorLoss(Tensor<T> realImages, Tensor<T> fakeImages)
@@ -969,8 +983,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         var loss = Engine.TensorAdd(
             AdversarialLoss(Discriminator.ForwardForTraining(realImages), targetIsReal: true),
             AdversarialLoss(Discriminator.ForwardForTraining(fakeImages), targetIsReal: false));
+        return WithGradientPenalty(loss, realImages, fakeImages, Discriminator.ForwardForTraining);
+    }
+
+    /// <summary>A discriminator loss with the gradient penalty added when it is switched on.</summary>
+    internal Tensor<T> WithGradientPenalty(Tensor<T> loss, Tensor<T> realImages, Tensor<T> fakeImages, Func<Tensor<T>, Tensor<T>> critic)
+    {
         if (!UseAuxiliaryLoss || !_useGradientPenalty) return loss;
-        var penalty = WassersteinCriticStep<T>.GradientPenalty(Engine, realImages, fakeImages, Discriminator.ForwardForTraining, Random);
+        var penalty = WassersteinCriticStep<T>.GradientPenalty(Engine, realImages, fakeImages, critic, Random);
         return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(penalty,
             NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(_gradientPenaltyLambda))));
     }
@@ -979,12 +999,14 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// The loss of the discriminator's scores against "all real" or "all generated": the model's own loss function when it
     /// was given one, binary cross-entropy otherwise.
     /// </summary>
-    private Tensor<T> AdversarialLoss(Tensor<T> scores, bool targetIsReal)
+    internal Tensor<T> AdversarialLoss(Tensor<T> scores, bool targetIsReal)
     {
-        if (_adversarialLoss is null) return Discriminator.BinaryCrossEntropyOnTape(scores, targetIsReal);
+        // Binary cross-entropy has a form of its own that reads logits and probabilities alike.
+        if (_lossFunction is null or BinaryCrossEntropyLoss<T> or BinaryCrossEntropyWithLogitsLoss<T>)
+            return Discriminator.BinaryCrossEntropyOnTape(scores, targetIsReal);
         var target = new Tensor<T>(scores._shape);
         if (targetIsReal) Engine.TensorFill(target, NumOps.One);
-        return _adversarialLoss.ComputeTapeLoss(scores, target);
+        return _lossFunction.ComputeTapeLoss(scores, target);
     }
 
     /// <summary>
@@ -993,7 +1015,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     /// </summary>
     private void TrainGenerator(Tensor<T> realImages, Tensor<T> noise)
     {
-        bool matchFeatures = UseAuxiliaryLoss && UseFeatureMatching;
+        bool matchFeatures = MatchesFeatures;
         int[] noiseShape = noise._shape, realShape = realImages._shape;
         var deferred = Generator.TrainCustomTapeStepDeferred(
             matchFeatures ? StepInputPacking<T>.Pack(noise, realImages) : noise,
@@ -1027,13 +1049,25 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         var layers = FeatureLayers();
         if (generated.Rank != realImages.Rank) generated = Engine.Reshape(generated, realImages._shape);
         var (scores, fakeFeatures) = DiscriminatorFeatures(generated, layers);
-        var (_, realFeatures) = DiscriminatorFeatures(realImages, layers);
-        return Engine.TensorAdd(AdversarialLoss(scores, targetIsReal: true), Engine.TensorMultiplyScalar(
+        return WithFeatureMatching(AdversarialLoss(scores, targetIsReal: true), realImages, fakeFeatures);
+    }
+
+    /// <summary>A generator loss with the distance between real and generated features added when it is switched on.</summary>
+    internal Tensor<T> WithFeatureMatching(Tensor<T> loss, Tensor<T> realImages, List<Tensor<T>> fakeFeatures)
+    {
+        if (!MatchesFeatures) return loss;
+        var (_, realFeatures) = DiscriminatorFeatures(realImages, FeatureLayers());
+        return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(
             FeatureDistance(realFeatures, fakeFeatures),
             NumOps.Multiply(AuxiliaryLossWeight, NumOps.FromDouble(FeatureMatchingWeight))));
     }
 
-    private (Tensor<T> Scores, List<Tensor<T>> Features) DiscriminatorFeatures(Tensor<T> images, int[] layers)
+    internal bool MatchesFeatures => UseAuxiliaryLoss && UseFeatureMatching;
+
+    /// <summary>The number of feature maps <see cref="FeatureMatchingLayers"/> can choose from.</summary>
+    internal virtual int FeatureLayerCount => Discriminator.Layers.Count;
+
+    internal virtual (Tensor<T> Scores, List<Tensor<T>> Features) DiscriminatorFeatures(Tensor<T> images, int[] layers)
     {
         var features = new List<Tensor<T>>();
         var current = images;
@@ -1059,15 +1093,15 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         return Engine.TensorMultiplyScalar(distances.Aggregate((sum, next) => Engine.TensorAdd(sum, next)), NumOps.FromDouble(1.0 / distances.Count));
     }
 
-    private int[] FeatureLayers()
+    internal int[] FeatureLayers()
     {
-        int count = Discriminator.Layers.Count;
+        int count = FeatureLayerCount;
         if (FeatureMatchingLayers is not { Length: > 0 } chosen)
             return new[] { count / 4, count / 2, count * 3 / 4 }.Distinct().ToArray();
         var layers = chosen.Select(layer => layer < 0 ? count + layer : layer).Distinct().ToArray();
         if (layers.Any(layer => layer < 0 || layer >= count))
             throw new InvalidOperationException(
-                $"FeatureMatchingLayers names a layer the discriminator does not have; it has {count} layers.");
+                $"FeatureMatchingLayers names a layer the discriminator does not have; it has {count}.");
         return layers;
     }
 

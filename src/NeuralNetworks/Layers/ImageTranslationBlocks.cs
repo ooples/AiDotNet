@@ -208,33 +208,51 @@ internal sealed class ImageTranslationWeightInitialization<T> : InitializationSt
         int rows = weights.Shape[0];
         int columns = weights.Length / rows;
         bool byRow = rows <= columns;
-        var basis = new Vector<double>[byRow ? rows : columns];
-        int width = byRow ? columns : rows;
-        for (int i = 0; i < basis.Length; i++)
+        var basis = OrthonormalRows(byRow ? rows : columns, byRow ? columns : rows);
+        if (!byRow) basis = AiDotNetEngine.Current.TensorTranspose(basis);
+        int next = 0;
+        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => _gain * basis[next / columns, next++ % columns]);
+    }
+
+    // Gram-Schmidt on normal draws, a block of rows at a time, so that wide layers are initialized with matrix products.
+    private Tensor<double> OrthonormalRows(int count, int width)
+    {
+        const int BlockRows = 64;
+        var engine = AiDotNetEngine.Current;
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        Tensor<double>? done = null;
+        for (int start = 0; start < count; start += BlockRows)
         {
-            var vector = new Vector<double>(width);
-            ConversionsHelper.FillFromSamples(vector.AsWritableSpan(), () => SampleGaussian(0.0, 1.0));
+            int size = Math.Min(BlockRows, count - start);
+            var block = new Tensor<double>(new[] { size, width });
+            ConversionsHelper.FillFromSamples(block.AsWritableSpan(), () => SampleGaussian(0.0, 1.0));
             // Twice, so the result stays orthogonal to rounding when a draw lies close to the span of the earlier ones.
             for (int pass = 0; pass < 2; pass++)
             {
-                for (int j = 0; j < i; j++)
-                {
-                    double projection = vector.DotProduct(basis[j]);
-                    vector = vector.Subtract(basis[j].Multiply(projection));
-                }
+                if (done is not null)
+                    block = engine.TensorSubtract(block,
+                        engine.TensorMatMul(engine.TensorMatMul(block, engine.TensorTranspose(done)), done));
+                block = OrthonormalBlock(block, size, width);
             }
 
-            basis[i] = vector.Multiply(1.0 / Math.Sqrt(vector.DotProduct(vector)));
+            done = done is null ? block : engine.TensorConcatenate(new[] { done, block }, 0);
         }
 
-        int next = 0;
-        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () =>
+        return done ?? new Tensor<double>(new[] { count, width });
+    }
+
+    private static Tensor<double> OrthonormalBlock(Tensor<double> block, int size, int width)
+    {
+        var flat = block.ToVector();
+        var rows = new Vector<double>[size];
+        for (int i = 0; i < size; i++)
         {
-            int row = next / columns;
-            int column = next % columns;
-            next++;
-            return _gain * (byRow ? basis[row][column] : basis[column][row]);
-        });
+            var row = flat.GetSubVector(i * width, width);
+            for (int j = 0; j < i; j++) row = row.Subtract(rows[j].Multiply(row.DotProduct(rows[j])));
+            rows[i] = row.Multiply(1.0 / Math.Sqrt(row.DotProduct(row)));
+        }
+
+        return new Tensor<double>(new[] { size, width }, Vector<double>.Concatenate(rows));
     }
 }
 
