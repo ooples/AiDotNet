@@ -422,7 +422,6 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         SetTrainingMode(false);
         // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
         return Accelerate(input, () => Forward(input));
