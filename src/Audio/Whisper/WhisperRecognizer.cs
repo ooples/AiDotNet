@@ -91,20 +91,32 @@ internal sealed class WhisperRecognizer<T>
     /// </summary>
     public Tensor<T> TranscriptLoss(Tensor<T> window, IReadOnlyList<int> transcript, string language, ILossFunction<T>? loss = null)
     {
-        var prompt = Prompt(language);
-        var input = prompt.Concat(transcript).ToArray();
+        var (input, labels) = TeacherForcing(transcript, language);
+        return TranscriptLoss(window, input, labels, loss);
+    }
+
+    /// <summary>
+    /// What the decoder reads, the start tokens and the transcript's ids <c>[n]</c>, and what it has to say, the transcript and the
+    /// end token as one row per token <c>[length + 1, vocabulary]</c>.
+    /// </summary>
+    public (Tensor<T> Input, Tensor<T> Labels) TeacherForcing(IReadOnlyList<int> transcript, string language)
+    {
+        var ids = Prompt(language).Concat(transcript).ToArray();
+        int predicted = transcript.Count + 1, vocabulary = _model.Dimensions.Vocabulary;
+        var labels = new T[predicted * vocabulary];
+        for (int i = 0; i < predicted; i++) labels[(i * vocabulary) + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = NumOps.One;
+        return (new Tensor<int>(ids, new[] { ids.Length }).Cast<T>(), new Tensor<T>(labels, new[] { predicted, vocabulary }));
+    }
+
+    /// <summary>The loss of one window from <see cref="TeacherForcing"/>'s tensors, built from engine operations alone.</summary>
+    public Tensor<T> TranscriptLoss(Tensor<T> window, Tensor<T> input, Tensor<T> labels, ILossFunction<T>? loss = null)
+    {
+        int predicted = labels.Shape[0], vocabulary = labels.Shape[1];
         var logits = _model.Logits(input, _model.Encode(window));
-        int predicted = transcript.Count + 1, vocabulary = logits.Shape[1];
-        var targets = _engine.TensorSlice(logits, new[] { prompt.Length - 1, 0 }, new[] { predicted, vocabulary });
-        bool crossEntropy = loss is null or LossFunctions.CrossEntropyWithLogitsLoss<T>;
-        var weights = new T[predicted * vocabulary];
-        T weight = NumOps.FromDouble(crossEntropy ? -1.0 / predicted : 1.0);
-        for (int i = 0; i < predicted; i++)
-            weights[i * vocabulary + (i < transcript.Count ? transcript[i] : Transcriber.Eot)] = weight;
-        var perToken = new Tensor<T>(weights, new[] { predicted, vocabulary });
-        return crossEntropy
-            ? _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(targets, axis: -1), perToken), new[] { 0, 1 }, keepDims: false)
-            : loss!.ComputeTapeLoss(targets, perToken);
+        var spoken = _engine.TensorSlice(logits, new[] { input.Length - predicted, 0 }, new[] { predicted, vocabulary });
+        if (loss is not null and not LossFunctions.CrossEntropyWithLogitsLoss<T>) return loss.ComputeTapeLoss(spoken, labels);
+        var chosen = _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(spoken, axis: -1), labels), new[] { 0, 1 }, keepDims: false);
+        return _engine.TensorMultiplyScalar(chosen, NumOps.FromDouble(-1.0 / predicted));
     }
 
     /// <summary>

@@ -43,6 +43,9 @@ internal interface IWhisperNetwork<T>
     /// <summary>The logits <c>[tokens, vocabulary]</c> of tokens that follow those in <paramref name="cache"/>.</summary>
     Tensor<T> Logits(IReadOnlyList<int> tokens, Tensor<T> audio, OpenAiWhisperNetwork<T>.Cache? cache = null, List<Tensor<T>>? crossScores = null);
 
+    /// <summary>The logits <c>[n, vocabulary]</c> of the token ids <c>[n]</c>, which a compiled training step reads anew every time.</summary>
+    Tensor<T> Logits(Tensor<T> tokens, Tensor<T> audio);
+
     /// <summary>One more token for every beam: the logits <c>[beams, vocabulary]</c>.</summary>
     Tensor<T> BeamLogits(IReadOnlyList<int> tokens, Tensor<T> audio, OpenAiWhisperNetwork<T>.Cache cache);
 }
@@ -307,13 +310,22 @@ internal sealed class OpenAiWhisperNetwork<T> : IWhisperNetwork<T>
     // tokens holds the batch's rows one after another; the result is [batch * n, vocabulary].
     private Tensor<T> Decode(IReadOnlyList<int> tokens, int batch, Tensor<T> audio, Cache? cache, List<Tensor<T>>? crossScores)
     {
+        var index = new Tensor<int>(new[] { tokens.Count }, new Vector<int>(tokens.ToArray()));
+        return Decode(table => _engine.TensorIndexSelect(table, index, 0), tokens.Count, batch, audio, cache, crossScores);
+    }
+
+    /// <inheritdoc/>
+    public Tensor<T> Logits(Tensor<T> tokens, Tensor<T> audio)
+        => Decode(table => _engine.TensorEmbeddingLookupFromFloatIndices(table, tokens), tokens.Length, 1, audio, null, null);
+
+    private Tensor<T> Decode(Func<Tensor<T>, Tensor<T>> embed, int total, int batch, Tensor<T> audio, Cache? cache, List<Tensor<T>>? crossScores)
+    {
         var d = Dimensions;
-        int offset = cache?.Length ?? 0, total = tokens.Count, n = total / batch;
+        int offset = cache?.Length ?? 0, n = total / batch;
         if (TokenEmbedding is null || TextPositions is null || NormWeight is null || NormBias is null)
             throw new InvalidOperationException("This Whisper network is encoder-only.");
         var table = _engine.Reshape(Value(TokenEmbedding), new[] { d.Vocabulary, d.TextState });
-        var index = new Tensor<int>(new[] { total }, new Vector<int>(tokens.ToArray()));
-        var x = _engine.Reshape(_engine.TensorIndexSelect(table, index, 0), new[] { batch, n, d.TextState });
+        var x = _engine.Reshape(embed(table), new[] { batch, n, d.TextState });
         var positions = _engine.TensorSlice(_engine.Reshape(Value(TextPositions), new[] { d.TextContext, d.TextState }), new[] { offset, 0 }, new[] { n, d.TextState });
         x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(_engine.Reshape(positions, new[] { 1, n, d.TextState }), new[] { batch, n, d.TextState }));
         foreach (var block in DecoderBlocks) x = RunBlock(block, x, audio, d.TextHeads, true, cache, crossScores);

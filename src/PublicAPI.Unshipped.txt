@@ -14,7 +14,7 @@ AiDotNet.ModelLoading.ModelInfo.Description.get -> string!
 AiDotNet.ModelLoading.ModelInfo.ModelId.get -> string!
 AiDotNet.ModelLoading.ModelInfo.Revision.get -> string!
 override AiDotNet.Audio.Whisper.WhisperModel<T>.MaxGradNormValue.get -> double
-override AiDotNet.Audio.Whisper.WhisperModel<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.Audio.Whisper.WhisperModel<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.TEST<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.NeuralNetworks.Layers.GraphConvolutionalLayer<T>.Dispose(bool disposing) -> void
 virtual AiDotNet.Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>.ReportsRetainedOutputUpdateOutcome.get -> bool

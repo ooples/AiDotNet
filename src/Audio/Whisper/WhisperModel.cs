@@ -714,23 +714,17 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
+    /// <inheritdoc />
+    public override double MaxGradNormValue => _options?.MaxGradNorm ?? 1.0;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Teacher forcing (Radford et al. 2022, section 2.3): the decoder reads the start tokens and the transcript, and the
     /// loss covers the transcript and the end token. The target holds the transcript's token ids, or a distribution over the
     /// vocabulary per token.
     /// </remarks>
-    /// <inheritdoc />
-    public override double MaxGradNormValue => _options?.MaxGradNorm ?? 1.0;
-
-    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> target)
-    {
-        if (!_useNativeMode) return false;
-        var features = EnsureMelFeatures(input);
-        var transcripts = Transcripts(features, target);
-        TrainWithCustomObjective(features, target, (x, _) => TranscriptLoss(x, transcripts), _optimizer);
-        return true;
-    }
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => _useNativeMode ? new[] { new Training.TrainingObjective<T>(TrainingData(input, target), TranscriptLoss) { Optimizer = _optimizer } } : null;
 
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
@@ -740,29 +734,32 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     {
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         var features = EnsureMelFeatures(input);
-        return TranscriptLoss(features, Transcripts(features, target)).AsSpan()[0];
+        return TranscriptLoss(TrainingData(input, target)).AsSpan()[0];
     }
 
-    private int[][] Transcripts(Tensor<T> features, Tensor<T> target)
+    // The features, then every row's decoder input and labels.
+    private Tensor<T>[] TrainingData(Tensor<T> input, Tensor<T> target)
     {
+        var features = EnsureMelFeatures(input);
         int rows = features.Rank == 2 ? 1 : features.Shape[0];
-        return Enumerable.Range(0, rows)
-            .Select(r => Recognizer.TranscriptTokens(SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary))).ToArray();
-    }
-
-    // The batch's mean loss.
-    private Tensor<T> TranscriptLoss(Tensor<T> features, int[][] transcripts)
-    {
-        Tensor<T>? total = null;
-        for (int r = 0; r < transcripts.Length; r++)
+        if (rows == 0) throw new ArgumentException("No audio.", nameof(input));
+        return new[] { features }.Concat(Enumerable.Range(0, rows).SelectMany(r =>
         {
-            var loss = Engine.Reshape(Recognizer.TranscriptLoss(WindowRow(features, r), transcripts[r], _language ?? "en", _lossFunction), new[] { 1 });
-            total = total is null ? loss : Engine.TensorAdd(total, loss);
-        }
-        if (total is null) throw new ArgumentException("No audio.", nameof(features));
-        return transcripts.Length == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / transcripts.Length));
+            var tokens = Recognizer.TranscriptTokens(SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary));
+            var (read, said) = Recognizer.TeacherForcing(tokens, _language ?? "en");
+            return new[] { read, said };
+        })).ToArray();
     }
 
+    // The batch's mean loss. A compiled step replays it, so all that changes from step to step comes from the data.
+    private Tensor<T> TranscriptLoss(IReadOnlyList<Tensor<T>> data)
+    {
+        int rows = (data.Count - 1) / 2;
+        Tensor<T> Row(int r) => Engine.Reshape(Recognizer.TranscriptLoss(WindowRow(data[0], r), data[(2 * r) + 1], data[(2 * r) + 2], _lossFunction), new[] { 1 });
+        var total = Row(0);
+        for (int r = 1; r < rows; r++) total = Engine.TensorAdd(total, Row(r));
+        return rows == 1 ? total : Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / rows));
+    }
 
     /// <summary>The multilingual vocabulary; large-v3 has one more token, for its hundredth language.</summary>
     private const int WhisperVocabSize = 51865;

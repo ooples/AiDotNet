@@ -49,6 +49,12 @@ internal sealed class WhisperLayerBackend<T> : IWhisperNetwork<T>
         return rows.Length == 1 ? rows[0] : _engine.TensorConcatenate(rows, 0);
     }
 
+    public Tensor<T> Logits(Tensor<T> tokens, Tensor<T> audio)
+    {
+        var logits = _decode(_engine.Reshape(tokens, new[] { 1, tokens.Length }), audio);
+        return _engine.Reshape(logits, new[] { tokens.Length, logits.Shape[^1] });
+    }
+
     // The logits of the last `count` positions, [count, vocabulary].
     private Tensor<T> Run(IReadOnlyList<int> tokens, Tensor<T> audio, int count)
     {

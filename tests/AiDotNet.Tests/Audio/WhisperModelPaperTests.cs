@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Audio.Whisper;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -290,6 +291,11 @@ public class WhisperModelPaperTests
         var predicted = result.Predict(one).ToArray();
         Assert.All(predicted, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
         Assert.NotEqual(before, predicted);
+        // It learned to write the transcript, which only the teacher-forced loss measures.
+        double Loss(WhisperModel<double> model) => ((ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(one, Wave(new double[] { 2425, 11, 1002, 13 }));
+        using var start = Small(new WhisperOptions { Language = "en", BeamSize = 1, MaxTokens = 8, Seed = 4 });
+        double learned = Loss(Assert.IsType<WhisperModel<double>>(result.Model)), unlearned = Loss(start);
+        Assert.True(learned < unlearned, $"{unlearned} -> {learned}");
         // The trained model's own state; AiModelResult.LoadModel cannot yet rebuild a network without an empty constructor.
         var built = Assert.IsType<WhisperModel<double>>(result.Model);
         // The builder's result predicts through a compiled graph, which may round the last digits differently.
