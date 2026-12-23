@@ -2,6 +2,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines.Compilation;
+using OptimizerType = AiDotNet.Tensors.Engines.Compilation.OptimizerType;
 
 namespace AiDotNet.Training;
 
@@ -220,12 +221,12 @@ internal sealed class LayerLearningRates<T>
     /// These methods multiply their whole update by the rate, so a group's step at its own rate is the scaled step the eager
     /// path takes. A velocity that already contains the rate stays proportional to it only while the ratio is constant.
     /// </remarks>
-    internal static bool Supports(AiDotNet.Tensors.Engines.Compilation.OptimizerType type, bool hasExtras, bool hasCaps) => type switch
+    internal static bool Supports(OptimizerType type, bool hasExtras, bool hasCaps) => type switch
     {
-        AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGD or AiDotNet.Tensors.Engines.Compilation.OptimizerType.Adam or AiDotNet.Tensors.Engines.Compilation.OptimizerType.AdamW or AiDotNet.Tensors.Engines.Compilation.OptimizerType.AMSGrad or AiDotNet.Tensors.Engines.Compilation.OptimizerType.Nadam
-            or AiDotNet.Tensors.Engines.Compilation.OptimizerType.RAdam or AiDotNet.Tensors.Engines.Compilation.OptimizerType.AdaMax or AiDotNet.Tensors.Engines.Compilation.OptimizerType.Adagrad or AiDotNet.Tensors.Engines.Compilation.OptimizerType.Lion => true,
-        AiDotNet.Tensors.Engines.Compilation.OptimizerType.SGDMomentum => !hasCaps,
-        AiDotNet.Tensors.Engines.Compilation.OptimizerType.RMSprop => !hasExtras || !hasCaps,
+        OptimizerType.SGD or OptimizerType.Adam or OptimizerType.AdamW or OptimizerType.AMSGrad or OptimizerType.Nadam
+            or OptimizerType.RAdam or OptimizerType.AdaMax or OptimizerType.Adagrad or OptimizerType.Lion => true,
+        OptimizerType.SGDMomentum => !hasCaps,
+        OptimizerType.RMSprop => !hasExtras || !hasCaps,
         _ => false,
     };
 
