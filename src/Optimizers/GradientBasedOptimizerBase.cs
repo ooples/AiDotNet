@@ -1842,11 +1842,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain)) ?? batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed,
+            seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
             sampler: DataParallel is { } processes ? processes.ShareOrder(sampler) : sampler,
             epoch: epoch);
 
-    private protected override int? ShuffleSeed => GradientOptions.Seed;
+    private protected override int? ShuffleSeed => GradientOptions.Seed ?? UsedSeed;
 
     /// <summary>
     /// Notifies the sampler that a new epoch has started (for epoch-aware samplers).
