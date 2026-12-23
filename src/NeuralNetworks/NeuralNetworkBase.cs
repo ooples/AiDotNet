@@ -1131,8 +1131,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // weights depend on prior, unrelated work — the cross-test / cross-process
         // training-determinism bug).
         // With no seed from anywhere the model draws one of its own, which UsedSeed reports.
-        _drawnSeed = DrawSeedWhenNoneIsGiven(architecture.RandomSeed);
-        int? constructionSeed = architecture.RandomSeed ?? _drawnSeed;
+        int? constructionSeed = ChooseConstructionSeed(architecture);
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(constructionSeed);
         _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(constructionSeed);
         SeedCallerBuiltLayers();
@@ -11102,10 +11101,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private int? _restoredUsedSeed;
     private bool _usedSeedIsRestored;
 
-    private static int? DrawSeedWhenNoneIsGiven(int? given)
-        => given is null && AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed is null
+    // Set while BuildAgainFrom constructs a network: the seed for networks that nobody chose one for.
+    [ThreadStatic]
+    private static int? _seedForUnseededConstruction;
+
+    /// <summary>The seed this model is built from; with none from anywhere, one is drawn and kept.</summary>
+    private int? ChooseConstructionSeed(NeuralNetworkArchitecture<T>? architecture)
+    {
+        if (architecture is { HasExplicitRandomSeed: true }) return architecture.RandomSeed;
+
+        _runSeed = _seedForUnseededConstruction;
+        int? given = _runSeed ?? architecture?.RandomSeed;
+        _drawnSeed = given is null && AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed is null
             ? AiDotNet.Helpers.FitSeed.Choose(null)
             : null;
+        return given ?? _drawnSeed;
+    }
 
     /// <summary>
     /// Gets the seed this network's initial weights, dropout masks and other random draws come from.
@@ -11130,32 +11141,117 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         => SeedIsUnchosen && CallerChosenLayerSeeds()?.Contains(layer) != true;
 
     /// <summary>
-    /// Gives an untrained model whose seed nobody chose the seed of a run. Layers that have not drawn their weights yet
-    /// draw them from it, and layers that drew them in their constructor draw again while the weights are untouched.
+    /// Gives an untrained model whose seed nobody chose the seed of a run. It then has the weights and layer seeds of a
+    /// model that was built with that seed.
     /// </summary>
-    /// <returns>Whether the model took the seed; false for a model with a seed of its own, or a trained or loaded one.</returns>
+    /// <remarks>
+    /// Building the model again from its current seed shows whether its weights are still the ones it drew. Weights that
+    /// were trained, loaded or set are never replaced.
+    /// </remarks>
+    /// <returns>
+    /// Whether the model took the seed. False, with nothing changed, for a model with a seed of its own, layers from the
+    /// caller, changed weights, or one that cannot be built again from its configuration.
+    /// </returns>
     internal bool TryAdoptRunSeed(int seed)
     {
-        if (!SeedIsUnchosen || _layerRandomSeedsWired || _usedSeedIsRestored) return false;
+        if (!SeedIsUnchosen || _layerRandomSeedsWired || _usedSeedIsRestored || UsedSeed is not int current
+            || Architecture?.Layers is { Count: > 0 })
+        {
+            return false;
+        }
 
-        _runSeed = seed;
-        _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(seed);
+        var mine = ExistingParameterTensors();
+        using (var same = BuildAgainFrom(current))
+        {
+            if (same is null || same.TensorsMatching(mine) is not { } drawn) return false;
+            for (int i = 0; i < mine.Count; i++)
+            {
+                if (!mine[i].ToArray().SequenceEqual(drawn[i].ToArray())) return false;
+            }
+        }
+
+        using var seeded = BuildAgainFrom(seed);
+        if (seeded is null || seeded.TensorsMatching(mine) is not { } redrawn) return false;
+
+        // The seeds first: a layer that receives another seed may draw again.
+        seeded.CopyLayerRandomSeedsTo(this);
+        var extras = GetExtraTrainableLayers().ToList();
+        var seededExtras = seeded.GetExtraTrainableLayers().ToList();
+        for (int i = 0; i < extras.Count && i < seededExtras.Count; i++)
+        {
+            if (extras[i] is { } extra && seededExtras[i] is { } seededExtra) CopyLayerRandomSeedRecursive(seededExtra, extra);
+        }
+
+        _modelRandom = seeded._modelRandom;
+        _constructionSequence = seeded._constructionSequence;
+        for (int i = 0; i < mine.Count; i++)
+        {
+            redrawn[i].AsSpan().CopyTo(mine[i].AsWritableSpan());
+            Engine.InvalidatePersistentTensor(mine[i]);
+        }
+
+        return true;
+    }
+
+    private List<Tensor<T>> ExistingParameterTensors()
+    {
+        var tensors = new List<Tensor<T>>();
+        VisitExistingParameterTensors(tensor =>
+        {
+            if (tensor.Length > 0) tensors.Add(tensor);
+        });
+        return tensors;
+    }
+
+    /// <summary>
+    /// This model's parameter tensors, drawn first if necessary, when they have the shapes of
+    /// <paramref name="others"/>; otherwise null.
+    /// </summary>
+    private List<Tensor<T>>? TensorsMatching(List<Tensor<T>> others)
+    {
+        if (others.Count == 0) return others;
+        var tensors = ExistingParameterTensors();
+        if (tensors.Count < others.Count)
+        {
+            MaterializeParameters();
+            tensors = ExistingParameterTensors();
+        }
+
+        if (tensors.Count != others.Count) return null;
+        for (int i = 0; i < tensors.Count; i++)
+        {
+            if (ReferenceEquals(tensors[i], others[i]) || !tensors[i]._shape.SequenceEqual(others[i]._shape)) return null;
+        }
+
+        return tensors;
+    }
+
+    /// <summary>
+    /// A new model with this one's configuration, built from <paramref name="seed"/>; null when the configuration alone
+    /// cannot rebuild it.
+    /// </summary>
+    private NeuralNetworkBase<T>? BuildAgainFrom(int seed)
+    {
         var enclosing = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
+        int? outer = _seedForUnseededConstruction;
+        _seedForUnseededConstruction = seed;
         try
         {
-            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(seed);
-            _constructionSequence = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CurrentSequence;
+            var model = CreateNewInstance() as NeuralNetworkBase<T>;
+            model?.DisableAutoStreaming();
+            return model;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] {GetType().Name} keeps its own seed because it could not be built again: {ex.Message}");
+            return null;
         }
         finally
         {
+            _seedForUnseededConstruction = outer;
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(enclosing);
         }
-
-        _componentSeedBase = seed;
-        WireLayerRandomSeeds();
-        // From here on the layers keep these seeds; only layers built later take new ones.
-        _constructionSeed = seed;
-        return true;
     }
 
     /// <summary>
@@ -11315,8 +11411,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (_optionsSeed is null)
                 return;
             _optionsSeed = null;
-            _drawnSeed = DrawSeedWhenNoneIsGiven(Architecture?.RandomSeed);
-            int? constructionSeed = Architecture?.RandomSeed ?? _drawnSeed;
+            int? constructionSeed = ChooseConstructionSeed(Architecture);
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(constructionSeed);
             _modelRandom = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(constructionSeed);
             SeedCallerBuiltLayers();

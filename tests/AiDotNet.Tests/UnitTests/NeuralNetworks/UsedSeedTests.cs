@@ -112,6 +112,24 @@ public class UsedSeedTests : IDisposable
         Assert.Equal(77, first.UsedSeed);
         Assert.Equal(Weights(first), Weights(second));
         Assert.NotEqual(Weights(first), Weights(other));
+
+        using var builtWithTheSeed = Network(architectureSeed: 77);
+        Assert.Equal(Weights(builtWithTheSeed), Weights(first));
+    }
+
+    [Fact]
+    public void ARunSeed_LeavesChangedWeightsAlone()
+    {
+        using var network = Network();
+        double[] weights = Weights(network);
+        weights[0] += 1.0;
+        network.SetParameters(new Vector<double>(weights));
+        int? seed = network.UsedSeed;
+
+        Assert.False(network.TryAdoptRunSeed(77));
+
+        Assert.Equal(seed, network.UsedSeed);
+        Assert.Equal(weights, Weights(network));
     }
 
     [Fact]
