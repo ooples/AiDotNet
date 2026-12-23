@@ -7947,7 +7947,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected virtual Tensor<T> PredictCore(Tensor<T> input)
     {
-        using var _ = new NoGradScope<T>();
+        // PredictWithGradients needs this forward on the tape.
+        using NoGradScope<T>? _ = t_differentiablePredict ? null : new NoGradScope<T>();
 
         // Predict means inference. Temporarily flip the network into eval
         // mode so stateful layers (Dropout, BatchNorm batch-stats vs running-
