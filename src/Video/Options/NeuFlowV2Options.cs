@@ -22,14 +22,15 @@ public class NeuFlowV2Options : VideoHyperparameterOptions
     /// changed in one place.
     /// </para>
     /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
+    /// The published model's values: feature width 128, five layers per refinement network and eight
+    /// 1/8-scale refinements.
     /// </para>
     /// </remarks>
     public NeuFlowV2Options()
     {
-        NumFeatures = 64;
-        NumLayers = 8;
+        NumFeatures = 128;
+        NumLayers = 5;
+        NumIterations = 8;
     }
 
 
