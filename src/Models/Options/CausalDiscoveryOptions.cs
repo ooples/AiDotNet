@@ -89,6 +89,9 @@ public class CausalDiscoveryOptions : ModelOptions
         SeriesLengths = other.SeriesLengths?.ToArray();
         LaggedSparsityPenalty = other.LaggedSparsityPenalty;
         RisingConceptStart = other.RisingConceptStart;
+        ConditionOnOtherSeries = other.ConditionOnOtherSeries;
+        EmbeddingDimension = other.EmbeddingDimension;
+        CrossMapSamples = other.CrossMapSamples;
         MaxExplanatoryVariables = other.MaxExplanatoryVariables;
         CorrelationLevel = other.CorrelationLevel;
         NonGaussianityLevel = other.NonGaussianityLevel;
@@ -129,7 +132,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public double? SparsityPenalty { get; set; }
 
     /// <summary>
-    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DYNOTEARS, DirectLiNGAM, ICA-LiNGAM and VAR-LiNGAM).
+    /// Edge weight threshold for pruning. Default: null (0.3; 0 for DYNOTEARS, DirectLiNGAM, ICA-LiNGAM,
+    /// VAR-LiNGAM and CCM).
     /// </summary>
     /// <remarks>
     /// <para>After optimization, edges with absolute weight below this threshold are removed.
@@ -248,8 +252,8 @@ public class CausalDiscoveryOptions : ModelOptions
     }
 
     /// <summary>
-    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI and VAR-LiNGAM, 3 for the
-    /// others).
+    /// Maximum lag order for time-series causal discovery methods. Default: null (1 for PCMCI and VAR-LiNGAM, 9 for
+    /// CCM, 3 for the others).
     /// </summary>
     /// <remarks>
     /// <para>Controls how many past time steps are considered for lagged effects in methods
@@ -286,7 +290,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MaxRank { get; set; }
 
     /// <summary>
-    /// Correlation threshold for edge inclusion in constraint-based time-series methods. Default: null (0.1).
+    /// Correlation threshold for edge inclusion in constraint-based time-series methods. Default: null (0.1; 0 for
+    /// CCM, where it is the smallest skill).
     /// </summary>
     /// <remarks>
     /// <para>Used by LPCMCI, TSFCI, and other time-series methods to filter weak correlations
@@ -296,10 +301,10 @@ public class CausalDiscoveryOptions : ModelOptions
 
     /// <summary>
     /// Minimum relative asymmetry (in [0, 1]) between the two cross-map skills of a pair before CCM
-    /// prunes the weaker reverse direction as a reconstruction artifact. Default: null (0.2).
+    /// prunes the weaker reverse direction. Default: null, which keeps both directions, as in the paper.
     /// </summary>
     /// <value>
-    /// A finite value in <c>[0, 1]</c>, or <see langword="null"/> to use CCM's default threshold of <c>0.2</c>.
+    /// A finite value in <c>[0, 1]</c>, or <see langword="null"/> to keep both directions.
     /// </value>
     /// <remarks>
     /// <para><b>For Beginners:</b> CCM decides which of two series drives the other by checking which
@@ -308,12 +313,12 @@ public class CausalDiscoveryOptions : ModelOptions
     /// looks at. This setting is that margin.
     ///
     /// It is a RELATIVE margin, not an absolute one: the gap between the two skills is divided by the
-    /// larger of them, so at the default of 0.2 the weaker direction has to be at least 20% below the
+    /// larger of them, so at 0.2 the weaker direction has to be at least 20% below the
     /// stronger one. Skills of 0.5 and 0.4 clear it; 0.9 and 0.75 do not, even though their absolute
     /// gap is larger. Raise it toward 1 for fewer, more confident arrows; lower it toward 0 for more
     /// arrows, more of which will be guesses. Pairs that do not clear the margin keep both
-    /// directions, which is how CCM reports genuine mutual coupling. Leave it unset to take the
-    /// default.</para>
+    /// directions, which is how CCM reports genuine mutual coupling. Leave it unset to keep
+    /// every direction that passes the tests.</para>
     /// <para><b>Reference:</b> Sugihara et al., "Detecting Causality in Complex Ecosystems," Science, 2012.</para>
     /// <para>Used by <see cref="AiDotNet.CausalDiscovery.TimeSeries.CCMAlgorithm{T}"/>. For a pair
     /// (X, Y) with forward/backward cross-map skills f and b, the relative asymmetry is
@@ -416,7 +421,8 @@ public class CausalDiscoveryOptions : ModelOptions
     public int? MinLag { get; set; }
 
     /// <summary>
-    /// How PCMCI corrects the p-values of its lagged links for the number of tests. Default: null (no correction).
+    /// How PCMCI corrects the p-values of its lagged links, and Granger causality and CCM those of their pairs, for the
+    /// number of tests. Default: null (no correction).
     /// </summary>
     /// <remarks>
     /// <para>Links at lag 0 are not corrected, as in tigramite. Any other method throws when this is set.</para>
@@ -700,4 +706,31 @@ public class CausalDiscoveryOptions : ModelOptions
     /// <para><b>For Beginners:</b> Turn it on when CausalVAE reports no edges and you expect some.</para>
     /// </remarks>
     public bool? RisingConceptStart { get; set; }
+
+    /// <summary>
+    /// Whether the Granger test of a pair also holds the past of all other columns fixed. Default: null (false, the test of one
+    /// pair alone). True avoids links that only come from a third column, and needs more rows.
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public bool? ConditionOnOtherSeries { get; set; }
+
+    /// <summary>
+    /// How many past values of a variable CCM uses to describe its state (E). Default: null, which chooses for each variable the
+    /// number, up to <see cref="MaxLag"/> + 1, that predicts its next value best.
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? EmbeddingDimension { get; set; }
+
+    /// <summary>
+    /// How many random sets of times and shifted copies CCM compares each pair with. Default: null (100). More give a finer
+    /// p-value and take longer.
+    /// </summary>
+    /// <remarks>
+    /// <para>Any other method throws when this is set.</para>
+    /// </remarks>
+    public int? CrossMapSamples { get; set; }
 }

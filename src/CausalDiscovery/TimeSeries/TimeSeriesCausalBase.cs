@@ -127,6 +127,22 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
         }
     }
 
+    /// <summary>The significance level of <paramref name="options"/>, which must lie strictly between 0 and 1.</summary>
+    private protected static double LevelOf(Models.Options.CausalDiscoveryOptions? options, double fallback)
+        => (options?.SignificanceLevel ?? fallback) is var level && level > 0 && level < 1
+            ? level
+            : throw new ArgumentOutOfRangeException(nameof(options), "SignificanceLevel must be between 0 and 1.");
+
+    /// <summary>The correction for the number of tests; none when unset.</summary>
+    private protected static Enums.FalseDiscoveryRateMethod CorrectionOf(Models.Options.CausalDiscoveryOptions? options)
+    {
+        var correction = options?.FalseDiscoveryRateMethod ?? Enums.FalseDiscoveryRateMethod.None;
+        return correction is Enums.FalseDiscoveryRateMethod.None or Enums.FalseDiscoveryRateMethod.BenjaminiHochberg
+            or Enums.FalseDiscoveryRateMethod.BenjaminiYekutieli
+            ? correction
+            : throw new ArgumentOutOfRangeException(nameof(options), $"Unknown FalseDiscoveryRateMethod: {correction}.");
+    }
+
     /// <summary>
     /// Creates lagged data matrix from time series: for each time step t,
     /// includes values at lags t-1, t-2, ..., t-maxLag.
@@ -226,25 +242,4 @@ public abstract class TimeSeriesCausalBase<T> : CausalDiscoveryBase<T>
     /// </summary>
     private protected double SeriesCorrelation(Tensor<T> x, Tensor<T> y)
         => NumOps.ToDouble(CausalTensorHelpers.PearsonCorrelation(x, y));
-
-    /// <summary>
-    /// Computes RSS (Residual Sum of Squares) for OLS regression using generic operations.
-    /// </summary>
-    protected double ComputeRSS(Matrix<T> X, Vector<T> y, int n, int p)
-    {
-        // Build normal equations: XtX * beta = Xty over the first n rows and p columns
-        var design = Engine.TensorSlice(Tensor<T>.FromMatrix(X), new[] { 0, 0 }, new[] { n, p });
-        var response = Engine.TensorSlice(y.AsTensor(), new[] { 0 }, new[] { n }).Reshape(new[] { n, 1 });
-        var designT = Engine.TensorTranspose(design);
-        var XtX = CausalTensorHelpers.Symmetrize(Engine.TensorMatMul(designT, design));
-
-        // Ridge regularization
-        XtX = Engine.TensorAdd(XtX, Engine.TensorMultiplyScalar(Engine.TensorEye<T>(p), NumOps.FromDouble(1e-6)));
-        var Xty = Engine.TensorMatMul(designT, response).Reshape(new[] { p }).ToVector();
-
-        var beta = MatrixSolutionHelper.SolveLinearSystem<T>(XtX.ToMatrix(), Xty, MatrixDecompositionType.Lu);
-
-        var residual = Engine.TensorSubtract(response, Engine.TensorMatMul(design, beta.AsTensor().Reshape(new[] { p, 1 })));
-        return NumOps.ToDouble(Engine.TensorSum(Engine.TensorSquare(residual)));
-    }
 }

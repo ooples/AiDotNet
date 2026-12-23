@@ -314,7 +314,10 @@ public class CausalDiscoveryReferenceTests
     [Theory]
     [InlineData(nameof(CausalDiscoveryOptions.ConditionSelectionAlpha), CausalDiscoveryAlgorithmType.PCMCI)]
     [InlineData(nameof(CausalDiscoveryOptions.MinLag), CausalDiscoveryAlgorithmType.PCMCI)]
-    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(nameof(CausalDiscoveryOptions.FalseDiscoveryRateMethod), CausalDiscoveryAlgorithmType.PCMCI, CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM)]
+    [InlineData(nameof(CausalDiscoveryOptions.EmbeddingDimension), CausalDiscoveryAlgorithmType.CCM)]
+    [InlineData(nameof(CausalDiscoveryOptions.CrossMapSamples), CausalDiscoveryAlgorithmType.CCM)]
+    [InlineData(nameof(CausalDiscoveryOptions.ConditionOnOtherSeries), CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(nameof(CausalDiscoveryOptions.MaxPathLength), CausalDiscoveryAlgorithmType.FCI)]
     [InlineData(nameof(CausalDiscoveryOptions.WeightDecay), CausalDiscoveryAlgorithmType.DAGMANonlinear,
         CausalDiscoveryAlgorithmType.NOTEARSNonlinear, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
@@ -323,6 +326,7 @@ public class CausalDiscoveryReferenceTests
     [InlineData(nameof(CausalDiscoveryOptions.CentreSeries), CausalDiscoveryAlgorithmType.VARLiNGAM,
         CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(nameof(CausalDiscoveryOptions.SeriesLengths), CausalDiscoveryAlgorithmType.PCMCI,
+        CausalDiscoveryAlgorithmType.GrangerCausality, CausalDiscoveryAlgorithmType.CCM,
         CausalDiscoveryAlgorithmType.VARLiNGAM, CausalDiscoveryAlgorithmType.DYNOTEARS, CausalDiscoveryAlgorithmType.NTSNOTEARS)]
     public void OptionOfSomeMethods_ThrowsForEveryOther(string option, params CausalDiscoveryAlgorithmType[] owners)
     {
@@ -339,6 +343,9 @@ public class CausalDiscoveryReferenceTests
             case nameof(CausalDiscoveryOptions.RisingConceptStart): options.RisingConceptStart = true; break;
             case nameof(CausalDiscoveryOptions.CentreSeries): options.CentreSeries = false; break;
             case nameof(CausalDiscoveryOptions.SeriesLengths): options.SeriesLengths = new[] { 50, 50 }; break;
+            case nameof(CausalDiscoveryOptions.ConditionOnOtherSeries): options.ConditionOnOtherSeries = true; break;
+            case nameof(CausalDiscoveryOptions.EmbeddingDimension): options.EmbeddingDimension = 2; break;
+            case nameof(CausalDiscoveryOptions.CrossMapSamples): options.CrossMapSamples = 50; break;
             default: options.WeightDecay = 0.1; break;
         }
 

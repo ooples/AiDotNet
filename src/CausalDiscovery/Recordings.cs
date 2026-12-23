@@ -46,6 +46,24 @@ internal sealed class Recordings
     }
 
     /// <summary>
+    /// A copy of a column in which each recording starts at a later row and continues with its beginning. The number of rows is
+    /// <paramref name="share"/>, from 0 to 1, of the possible ones; 0 rows is not possible.
+    /// </summary>
+    public double[] Shifted(double[] column, double share)
+    {
+        var moved = new double[column.Length];
+        int start = 0;
+        foreach (int length in _lengths)
+        {
+            int shift = length < 2 ? 0 : 1 + Math.Min(length - 2, (int)(share * (length - 1)));
+            for (int t = 0; t < length; t++) moved[start + t] = column[start + ((t + shift) % length)];
+            start += length;
+        }
+
+        return moved;
+    }
+
+    /// <summary>
     /// Subtracts from every column of a table, given row by row, its mean within each recording. A column that does not vary
     /// within a recording becomes exactly zero there.
     /// </summary>

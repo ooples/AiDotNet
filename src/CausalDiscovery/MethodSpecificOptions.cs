@@ -55,7 +55,16 @@ internal enum MethodSpecificOptions
     LaggedSparsityPenalty = 67108864,
 
     /// <summary><see cref="CausalDiscoveryOptions.RisingConceptStart"/>.</summary>
-    RisingConceptStart = 134217728
+    RisingConceptStart = 134217728,
+
+    /// <summary><see cref="CausalDiscoveryOptions.ConditionOnOtherSeries"/>.</summary>
+    ConditionOnOtherSeries = 268435456,
+
+    /// <summary><see cref="CausalDiscoveryOptions.EmbeddingDimension"/>.</summary>
+    EmbeddingDimension = 536870912,
+
+    /// <summary><see cref="CausalDiscoveryOptions.CrossMapSamples"/>.</summary>
+    CrossMapSamples = 1073741824
 }
 
 internal static class MethodSpecificOptionsExtensions
@@ -92,6 +101,9 @@ internal static class MethodSpecificOptionsExtensions
         Check(MethodSpecificOptions.SeriesLengths, options.SeriesLengths is not null);
         Check(MethodSpecificOptions.LaggedSparsityPenalty, options.LaggedSparsityPenalty.HasValue);
         Check(MethodSpecificOptions.RisingConceptStart, options.RisingConceptStart.HasValue);
+        Check(MethodSpecificOptions.ConditionOnOtherSeries, options.ConditionOnOtherSeries.HasValue);
+        Check(MethodSpecificOptions.EmbeddingDimension, options.EmbeddingDimension.HasValue);
+        Check(MethodSpecificOptions.CrossMapSamples, options.CrossMapSamples.HasValue);
 
         void Check(MethodSpecificOptions option, bool isSet)
         {

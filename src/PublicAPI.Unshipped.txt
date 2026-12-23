@@ -22948,6 +22948,7 @@ AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.MaxLag.get -> int
 AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.NumVariables.get -> int
 AiDotNet.CausalDiscovery.LaggedCausalGraph<T>.ToSummaryGraph() -> AiDotNet.CausalDiscovery.CausalGraph<T>!
 AiDotNet.CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>.LaggedGraph.get -> AiDotNet.CausalDiscovery.LaggedCausalGraph<T>?
+*REMOVED*AiDotNet.CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>.ComputeRSS(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! X, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, int n, int p) -> double
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.BuildFinalAdjacency(double[,]! learnedP, AiDotNet.Tensors.LinearAlgebra.Matrix<T>! cov, int d, double learnedThreshold) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
 *REMOVED*static AiDotNet.CausalDiscovery.DeepLearning.DeepCausalBase<T>.ProjectToDag(double[,]! p, int d) -> double[,]!
@@ -30247,6 +30248,12 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.get -> doub
 AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.ConditionOnOtherSeries.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.ConditionOnOtherSeries.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.EmbeddingDimension.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.EmbeddingDimension.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.CrossMapSamples.get -> int?
+AiDotNet.Models.Options.CausalDiscoveryOptions.CrossMapSamples.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.get -> int[]?
 AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.get -> int?

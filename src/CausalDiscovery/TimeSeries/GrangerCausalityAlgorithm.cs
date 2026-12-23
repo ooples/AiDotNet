@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.CausalDiscovery.TimeSeries;
@@ -13,13 +14,20 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 /// of another variable Y beyond what Y's own past values provide. If so, X "Granger-causes" Y.
 /// </para>
 /// <para>
-/// <b>Test procedure for each pair (i → j):</b>
+/// <b>Test for each pair (i → j):</b>
 /// <list type="number">
-/// <item>Fit a restricted model: Y_t = f(Y_{t-1}, ..., Y_{t-L}) — autoregressive on Y only</item>
-/// <item>Fit an unrestricted model: Y_t = f(Y_{t-1}, ..., Y_{t-L}, X_{t-1}, ..., X_{t-L})</item>
-/// <item>Compare using F-test: F = ((RSS_r - RSS_u) / L) / (RSS_u / (n - 2L - 1))</item>
-/// <item>If F is significant (p &lt; alpha), X Granger-causes Y</item>
+/// <item>Restricted model: X_j on its own last L values and an intercept</item>
+/// <item>Full model: the same plus the last L values of X_i</item>
+/// <item>F = ((RSS_r - RSS_f) / L) / (RSS_f / (n - k)), where k counts the coefficients of the full model</item>
+/// <item>X_i Granger-causes X_j when the p-value of F is at most the significance level</item>
 /// </list>
+/// F and its p-value are those of statsmodels' <c>grangercausalitytests</c> (<c>ssr_ftest</c>).
+/// </para>
+/// <para>
+/// A pair that passes gets a link at each lag whose own coefficient is significant, or at the lag with the smallest p-value when
+/// none is. The weight is the coefficient of the full model: how much the target changes per unit of the cause. A variable that
+/// influences both can make a pair pass. With <see cref="CausalDiscoveryOptions.ConditionOnOtherSeries"/>, both models also have
+/// the last L values of every other column, which rules out the columns themselves as such a variable.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> Imagine predicting tomorrow's temperature. If knowing yesterday's
@@ -45,7 +53,9 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 [ResearchPaper("Investigating Causal Relations by Econometric Models and Cross-spectral Methods", "https://doi.org/10.2307/1912791", Year = 1969, Authors = "Clive W. J. Granger")]
 public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
 {
-    private readonly double _significanceLevel = 0.05;
+    private readonly double _significanceLevel;
+    private readonly bool _conditionOnOthers;
+    private readonly FalseDiscoveryRateMethod _correction;
 
     /// <inheritdoc/>
     public override string Name => "Granger Causality";
@@ -53,380 +63,108 @@ public class GrangerCausalityAlgorithm<T> : TimeSeriesCausalBase<T>
     /// <inheritdoc/>
     public override bool SupportsNonlinear => false;
 
+    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.SeriesLengths
+        | MethodSpecificOptions.FalseDiscoveryRateMethod | MethodSpecificOptions.ConditionOnOtherSeries;
+
     /// <summary>
     /// Initializes Granger Causality with optional configuration.
     /// </summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05) is the level of the tests and
+    /// <see cref="CausalDiscoveryOptions.MaxLag"/> (default 3) the number of past values in the models.
+    /// <see cref="CausalDiscoveryOptions.FalseDiscoveryRateMethod"/> (default: none) corrects the p-values of the pairs for their
+    /// number, <see cref="CausalDiscoveryOptions.ConditionOnOtherSeries"/> (default: false) holds the other columns fixed, and
+    /// <see cref="CausalDiscoveryOptions.SeriesLengths"/> separates several recordings.
+    /// </param>
     public GrangerCausalityAlgorithm(CausalDiscoveryOptions? options = null)
     {
         ApplyTimeSeriesOptions(options);
-        if (options?.SignificanceLevel.HasValue == true)
-        {
-            if (options.SignificanceLevel.Value <= 0 || options.SignificanceLevel.Value >= 1)
-                throw new ArgumentOutOfRangeException(nameof(options), "SignificanceLevel must be in (0, 1).");
-            _significanceLevel = options.SignificanceLevel.Value;
-        }
-        if (MaxLag <= 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "MaxLag must be > 0.");
+        if (MaxLag <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxLag must be > 0.");
+        _significanceLevel = LevelOf(options, 0.05);
+        _correction = CorrectionOf(options);
+        _conditionOnOthers = options?.ConditionOnOtherSeries ?? false;
     }
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
+        var graph = NewLaggedGraph(d);
+        var times = RecordingsOf(data.Rows).Times(MaxLag);
+        int predictors = (_conditionOnOthers ? d : 2) * MaxLag;
+        int degreesOfFreedom = times.Length - predictors - 1;
+        if (d < 2 || degreesOfFreedom < 1) return ReportLagged(graph);
 
-        int effectiveN = n - MaxLag;
-        if (effectiveN <= 2 * MaxLag + 1)
-        {
-            // Not enough data for Granger test — return empty graph
-            return ReportLagged(NewLaggedGraph(d));
-        }
+        // Column lag * d + v is variable v, lag steps back.
+        var series = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        int columns = d * (MaxLag + 1);
+        var windows = new double[times.Length * columns];
+        for (int t = 0; t < times.Length; t++)
+            for (int lag = 0; lag <= MaxLag; lag++)
+                Array.Copy(series, (times[t] - lag) * d, windows, t * columns + lag * d, d);
+        var statistics = new GaussianStatistics(windows, times.Length, columns);
 
-        var lagged = NewLaggedGraph(d);
-
+        var pairs = new List<(int Cause, int Target, double P)>();
         for (int target = 0; target < d; target++)
         {
-            // Restricted model: AR on target only (p parameters = MaxLag)
-            double rssRestricted = ComputeARModelRSS(data, target, MaxLag, effectiveN);
-
             for (int cause = 0; cause < d; cause++)
             {
                 if (cause == target) continue;
+                var full = PastOf(cause, target, d);
+                double restricted = statistics.LogResidualVariance(target, full.Skip(MaxLag).ToArray());
+                double ratio = Math.Exp(restricted - statistics.LogResidualVariance(target, full));
 
-                // Unrestricted model: AR on target + lags of cause (p parameters = 2 * MaxLag)
-                double rssUnrestricted = ComputeGrangerRSS(data, target, cause, MaxLag, effectiveN);
-
-                // F-test: F = ((RSS_r - RSS_u) / q) / (RSS_u / (n - k))
-                // where q = number of added regressors (MaxLag)
-                // k = total parameters in unrestricted model (2 * MaxLag + 1 for intercept)
-                int q = MaxLag; // number of restrictions
-                int k = 2 * MaxLag; // parameters in unrestricted model (excluding intercept)
-                int dfResidual = effectiveN - k - 1; // degrees of freedom for residuals
-
-                if (dfResidual > 0 && rssRestricted >= rssUnrestricted)
-                {
-                    if (rssUnrestricted > 1e-10)
-                    {
-                        // Standard F-test path
-                        double fStat = ((rssRestricted - rssUnrestricted) / q) /
-                                       (rssUnrestricted / dfResidual);
-
-                        if (fStat > 0)
-                        {
-                            double pValue = FDistributionSurvivalFunction(fStat, q, dfResidual);
-
-                            if (pValue <= _significanceLevel)
-                                ReportLags(lagged, data, target, cause, effectiveN, (rssRestricted - rssUnrestricted) / rssRestricted);
-                        }
-                    }
-                    else if (rssRestricted > 1e-10)
-                    {
-                        // Near-perfect unrestricted fit: the cause's lags drive RSS to near zero
-                        // while the restricted model still has residuals. This indicates the cause
-                        // variable is strongly predictive.
-                        double rSquaredImprovement = (rssRestricted - rssUnrestricted) / rssRestricted;
-                        if (rSquaredImprovement > 0.01)
-                            ReportLags(lagged, data, target, cause, effectiveN, Math.Min(rSquaredImprovement, 1.0));
-                    }
-                    else
-                    {
-                        // Both models achieve near-perfect fit (deterministic data).
-                        // Fall back to lagged cross-correlation as a causality proxy:
-                        // if the cause's past values correlate strongly with the target's current value,
-                        // record an edge with the correlation magnitude as weight.
-                        double crossCorr = ComputeLaggedCrossCorrelation(data, cause, target, MaxLag);
-                        if (Math.Abs(crossCorr) > 0.5)
-                            ReportLags(lagged, data, target, cause, effectiveN, Math.Abs(crossCorr));
-                    }
-                }
+                // When the target's own past already determines it, what is left is rounding, which a cause cannot explain.
+                bool determined = Math.Exp(restricted / 2) <= 1e-6 * statistics.Scale(target);
+                double f = determined ? 0 : (ratio - 1) * degreesOfFreedom / MaxLag;
+                pairs.Add((cause, target, FDistributionSurvival(f, MaxLag, degreesOfFreedom)));
             }
         }
 
-        return ReportLagged(lagged);
+        var corrected = PCMCIAlgorithm<T>.CorrectPValues(pairs.Select(pair => pair.P).ToArray(), _correction);
+        for (int k = 0; k < pairs.Count; k++)
+            if (corrected[k] <= _significanceLevel) AddLinks(graph, statistics, pairs[k].Cause, pairs[k].Target, d);
+        return ReportLagged(graph);
+    }
+
+    /// <summary>The columns of the full model: the past of the cause, of the target and, when they are held fixed, of the others.</summary>
+    private int[] PastOf(int cause, int target, int d)
+    {
+        var variables = new List<int> { cause, target };
+        if (_conditionOnOthers) variables.AddRange(Enumerable.Range(0, d).Where(v => v != cause && v != target));
+        return variables.SelectMany(v => Enumerable.Range(1, MaxLag).Select(lag => lag * d + v)).ToArray();
     }
 
     /// <summary>
-    /// Records the lags of a pair whose joint test found that <paramref name="cause"/> Granger-causes
-    /// <paramref name="target"/>: each lag τ of the unrestricted regression (target on its own lags, the cause's
-    /// lags and an intercept) whose coefficient's two-sided t-test has p ≤ the significance level becomes the
-    /// link X_cause(t - τ) → X_target(t) weighted by that coefficient; when no single lag is significant (the
-    /// lags share the effect), the lag with the smallest p-value is recorded, weighted by its coefficient or,
-    /// when that is exactly zero (an exact fit carried by the target's own lags), by
-    /// <paramref name="pairStrength"/>, the strength of the joint test.
+    /// Adds the lags of a pair that passed. The t-test of a coefficient is the t-test of its partial correlation.
     /// </summary>
-    private void ReportLags(LaggedCausalGraph<T> lagged, Matrix<T> data, int target, int cause, int effectiveN,
-        double pairStrength)
+    private void AddLinks(LaggedCausalGraph<T> graph, GaussianStatistics statistics, int cause, int target, int d)
     {
-        int lag = MaxLag;
-        int p = 2 * lag + 1;
-        var (design, y) = GrangerDesign(data, target, cause, lag, effectiveN);
-        var designT = Engine.TensorTranspose(design);
-        var gram = CausalTensorHelpers.ToDoubles(CausalTensorHelpers.Symmetrize(Engine.TensorMatMul(designT, design)));
-        var xty = CausalTensorHelpers.ToDoubles(Engine.TensorMatMul(designT, y));
-        var designValues = CausalTensorHelpers.ToDoubles(design);
-        var yValues = CausalTensorHelpers.ToDoubles(y);
-
-        var gramMatrix = new double[p, p];
-        for (int a = 0; a < p; a++)
-            for (int b = 0; b < p; b++)
-                gramMatrix[a, b] = gram[a * p + b];
-        var beta = CausalTensorHelpers.SolveRegularized(gramMatrix, xty);
-
-        double rss = 0;
-        for (int t = 0; t < effectiveN; t++)
+        var full = PastOf(cause, target, d);
+        var slopes = statistics.RegressionCoefficients(target, full);
+        var pValues = new double[MaxLag];
+        for (int k = 0; k < MaxLag; k++)
         {
-            double fitted = 0;
-            for (int c = 0; c < p; c++) fitted += designValues[t * p + c] * beta[c];
-            double residual = yValues[t] - fitted;
-            rss += residual * residual;
+            int column = full[k];
+            var others = full.Where(other => other != column).ToArray();
+            double r = statistics.PartialCorrelation(column, target, others, others.Length);
+
+            // Undefined when the other lags determine this one or the target; then this lag alone shows nothing.
+            pValues[k] = double.IsNaN(r) ? 1 : GaussianStatistics.StudentPValue(r, statistics.Samples, others.Length);
         }
 
-        int dfResidual = effectiveN - p;
-        double sigma2 = dfResidual > 0 ? rss / dfResidual : 0;
-        var pValues = new double[lag];
-        int best = 0;
-        for (int l = 0; l < lag; l++)
-        {
-            // Var(beta_c) = sigma² [(X'X)^-1]_cc, from the solve (X'X) v = e_c
-            int column = lag + l;
-            var unit = new double[p];
-            unit[column] = 1;
-            double inverseDiagonal = CausalTensorHelpers.SolveRegularized(gramMatrix, unit)[column];
-            double se = Math.Sqrt(Math.Max(sigma2 * inverseDiagonal, 0));
-            double coefficient = beta[column];
-            pValues[l] = se > 0 && dfResidual > 0
-                ? Math.Min(1.0, 2.0 * StatisticalSpecialFunctions.StudentTSurvival(Math.Abs(coefficient / se), dfResidual))
-                : coefficient != 0 ? 0.0 : 1.0;
-            if (double.IsNaN(pValues[l])) pValues[l] = 1.0;
-            if (pValues[l] < pValues[best]) best = l;
-        }
-
-        bool any = false;
-        for (int l = 0; l < lag; l++)
-        {
-            double coefficient = beta[lag + l];
-            if (pValues[l] > _significanceLevel || coefficient == 0 || double.IsNaN(coefficient) || double.IsInfinity(coefficient))
-                continue;
-            lagged.SetLink(cause, target, l + 1, coefficient, pValues[l]);
-            any = true;
-        }
-
-        if (any) return;
-        double bestCoefficient = beta[lag + best];
-        double weight = bestCoefficient != 0 && !double.IsNaN(bestCoefficient) && !double.IsInfinity(bestCoefficient)
-            ? bestCoefficient
-            : pairStrength;
-        if (weight != 0 && !double.IsNaN(weight) && !double.IsInfinity(weight))
-            lagged.SetLink(cause, target, best + 1, weight, pValues[best]);
+        int best = Array.IndexOf(pValues, pValues.Min());
+        for (int k = 0; k < MaxLag; k++)
+            if ((k == best || pValues[k] <= _significanceLevel) && slopes[k] != 0) graph.SetLink(cause, target, k + 1, slopes[k], pValues[k]);
     }
 
-    /// <summary>
-    /// The unrestricted Granger design [effectiveN x (2 lag + 1)]: target lags 1..lag (column l = lag l + 1),
-    /// cause lags 1..lag (column lag + l = lag l + 1) and an intercept, with the response [effectiveN x 1].
-    /// </summary>
-    private (Tensor<T> Design, Tensor<T> Response) GrangerDesign(Matrix<T> data, int target, int cause, int lag, int effectiveN)
+    /// <summary>The probability that an F-distributed value with these degrees of freedom exceeds <paramref name="f"/>.</summary>
+    private static double FDistributionSurvival(double f, double numerator, double denominator)
     {
-        var targetColumn = Engine.GetColumn(data, target).AsTensor().Reshape(new[] { data.Rows, 1 });
-        var causeColumn = Engine.GetColumn(data, cause).AsTensor().Reshape(new[] { data.Rows, 1 });
-        var y = Engine.TensorSlice(targetColumn, new[] { lag, 0 }, new[] { effectiveN, 1 });
-        var columns = new Tensor<T>[2 * lag + 1];
-        for (int l = 0; l < lag; l++)
-        {
-            columns[l] = Engine.TensorSlice(targetColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
-            columns[lag + l] = Engine.TensorSlice(causeColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
-        }
-        columns[2 * lag] = Engine.TensorOnesLike(y); // intercept
-        return (Engine.TensorConcatenate(columns, 1), y);
-    }
-
-    private double ComputeARModelRSS(Matrix<T> data, int target, int lag, int effectiveN)
-    {
-        // Design: [effectiveN x (lag + 1)] — lag columns (column l = target[t + lag - l - 1]) + intercept
-        var targetColumn = Engine.GetColumn(data, target).AsTensor().Reshape(new[] { data.Rows, 1 });
-        var y = Engine.TensorSlice(targetColumn, new[] { lag, 0 }, new[] { effectiveN, 1 });
-        var columns = new Tensor<T>[lag + 1];
-        for (int l = 0; l < lag; l++)
-            columns[l] = Engine.TensorSlice(targetColumn, new[] { lag - l - 1, 0 }, new[] { effectiveN, 1 });
-        columns[lag] = Engine.TensorOnesLike(y); // intercept
-        var design = Engine.TensorConcatenate(columns, 1);
-
-        return ComputeRSS(design.ToMatrix(), y.Reshape(new[] { effectiveN }).ToVector(), effectiveN, lag + 1);
-    }
-
-    private double ComputeGrangerRSS(Matrix<T> data, int target, int cause, int lag, int effectiveN)
-    {
-        // Design: [effectiveN x (2*lag + 1)] — target lags + cause lags + intercept
-        var (design, y) = GrangerDesign(data, target, cause, lag, effectiveN);
-
-        return ComputeRSS(design.ToMatrix(), y.Reshape(new[] { effectiveN }).ToVector(), effectiveN, 2 * lag + 1);
-    }
-
-    /// <summary>
-    /// Computes 1 - F_CDF(x; d1, d2) using the regularized incomplete beta function.
-    /// P(F > x) = I_{d2/(d2 + d1*x)}(d2/2, d1/2)
-    /// </summary>
-    private static double FDistributionSurvivalFunction(double x, int d1, int d2)
-    {
-        if (x <= 0) return 1.0;
-        if (d1 <= 0 || d2 <= 0) return 1.0;
-
-        double a = d1 / 2.0;
-        double b = d2 / 2.0;
-        double t = d2 / (d2 + d1 * x);
-
-        // P(F > x) = I_t(b, a) = regularized incomplete beta with swapped parameters
-        return RegularizedIncompleteBeta(t, b, a);
-    }
-
-    /// <summary>
-    /// Computes the regularized incomplete beta function I_x(a, b) using a continued fraction expansion.
-    /// Uses the Lentz algorithm for numerical stability.
-    /// Reference: Press et al., "Numerical Recipes", Chapter 6.4.
-    /// </summary>
-    private static double RegularizedIncompleteBeta(double x, double a, double b)
-    {
-        if (x <= 0) return 0;
-        if (x >= 1) return 1;
-
-        // Use the identity I_x(a,b) = 1 - I_{1-x}(b,a) when x > (a+1)/(a+b+2) for convergence
-        if (x > (a + 1) / (a + b + 2))
-            return 1.0 - RegularizedIncompleteBeta(1.0 - x, b, a);
-
-        // Compute log(Beta(a,b)) = logGamma(a) + logGamma(b) - logGamma(a+b)
-        double logBeta = LogGamma(a) + LogGamma(b) - LogGamma(a + b);
-
-        // Front factor: x^a * (1-x)^b / (a * Beta(a,b))
-        double front = Math.Exp(a * Math.Log(x) + b * Math.Log(1.0 - x) - logBeta) / a;
-
-        // Continued fraction expansion (Lentz's method)
-        double cf = ContinuedFractionBeta(a, b, x);
-
-        return front * cf;
-    }
-
-    /// <summary>
-    /// Evaluates the continued fraction for the incomplete beta function.
-    /// </summary>
-    private static double ContinuedFractionBeta(double a, double b, double x)
-    {
-        const int maxIterations = 200;
-        const double epsilon = 1e-14;
-        const double tiny = 1e-30;
-
-        double qab = a + b;
-        double qap = a + 1.0;
-        double qam = a - 1.0;
-
-        double c = 1.0;
-        double d = 1.0 - qab * x / qap;
-        if (Math.Abs(d) < tiny) d = tiny;
-        d = 1.0 / d;
-        double h = d;
-
-        for (int m = 1; m <= maxIterations; m++)
-        {
-            int m2 = 2 * m;
-
-            // Even step
-            double aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-            d = 1.0 + aa * d;
-            if (Math.Abs(d) < tiny) d = tiny;
-            c = 1.0 + aa / c;
-            if (Math.Abs(c) < tiny) c = tiny;
-            d = 1.0 / d;
-            h *= d * c;
-
-            // Odd step
-            aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-            d = 1.0 + aa * d;
-            if (Math.Abs(d) < tiny) d = tiny;
-            c = 1.0 + aa / c;
-            if (Math.Abs(c) < tiny) c = tiny;
-            d = 1.0 / d;
-            double del = d * c;
-            h *= del;
-
-            if (Math.Abs(del - 1.0) < epsilon)
-                return h;
-        }
-
-        return h; // did not fully converge, return best estimate
-    }
-
-    /// <summary>
-    /// Computes lagged cross-correlation between cause (at lag) and target (at present).
-    /// Returns the maximum absolute cross-correlation across all lags from 1 to maxLag.
-    /// Used as a fallback when the F-test cannot be computed (e.g., near-zero RSS).
-    /// </summary>
-    private double ComputeLaggedCrossCorrelation(Matrix<T> data, int cause, int target, int maxLag)
-    {
-        int n = data.Rows;
-        var causeColumn = Engine.GetColumn(data, cause).AsTensor();
-        var targetColumn = Engine.GetColumn(data, target).AsTensor();
-        T tiny = NumOps.FromDouble(1e-15);
-
-        // |corr| per usable lag; a lag whose denominator is not above 1e-15 (or whose correlation is
-        // NaN) contributes 0, and the result is the maximum, starting from 0.
-        var correlations = new List<Tensor<T>> { new Tensor<T>(new[] { 1 }) };
-        for (int lag = 1; lag <= maxLag && lag < n; lag++)
-        {
-            int effectiveN = n - lag;
-            if (effectiveN < 3) continue;
-
-            // Compute correlation between cause[0..effectiveN-1] and target[lag..n-1]
-            var c = Engine.TensorSlice(causeColumn, new[] { 0 }, new[] { effectiveN });
-            var t = Engine.TensorSlice(targetColumn, new[] { lag }, new[] { effectiveN });
-            var dx = Engine.TensorSubtractScalar(c, Engine.TensorMean(c));
-            var dy = Engine.TensorSubtractScalar(t, Engine.TensorMean(t));
-            var sxy = Engine.ReduceSum(Engine.TensorMultiply(dx, dy), new[] { 0 }, true);
-            var denom = Engine.TensorSqrt(Engine.TensorMultiply(
-                Engine.ReduceSum(Engine.TensorSquare(dx), new[] { 0 }, true),
-                Engine.ReduceSum(Engine.TensorSquare(dy), new[] { 0 }, true)));
-            var usable = Engine.TensorGreaterThan(denom, tiny);
-            var corr = Engine.TensorAbs(Engine.TensorDivide(sxy,
-                Engine.TensorWhere(usable, denom, Engine.TensorOnesLike(denom))));
-            correlations.Add(Engine.TensorWhere(Engine.TensorMultiply(usable, Engine.TensorGreaterThan(corr, NumOps.Zero)),
-                corr, Engine.TensorZerosLike(corr)));
-        }
-
-        return NumOps.ToDouble(Engine.TensorMaxValue(Engine.TensorConcatenate(correlations.ToArray(), 0)));
-    }
-
-    /// <summary>
-    /// Computes log(Gamma(x)) using the Lanczos approximation.
-    /// Accurate to about 15 decimal places.
-    /// </summary>
-    private static double LogGamma(double x)
-    {
-        if (x <= 0) return double.PositiveInfinity;
-
-        // Lanczos coefficients (g=7)
-        double[] coef =
-        [
-            0.99999999999980993,
-            676.5203681218851,
-            -1259.1392167224028,
-            771.32342877765313,
-            -176.61502916214059,
-            12.507343278686905,
-            -0.13857109526572012,
-            9.9843695780195716e-6,
-            1.5056327351493116e-7
-        ];
-
-        if (x < 0.5)
-        {
-            // Reflection formula: Gamma(x) * Gamma(1-x) = pi / sin(pi*x)
-            return Math.Log(Math.PI / Math.Sin(Math.PI * x)) - LogGamma(1.0 - x);
-        }
-
-        x -= 1.0;
-        double ag = coef[0];
-        double t = x + 7.5;
-
-        for (int i = 1; i < coef.Length; i++)
-            ag += coef[i] / (x + i);
-
-        return 0.5 * Math.Log(2.0 * Math.PI) + (x + 0.5) * Math.Log(t) - t + Math.Log(ag);
+        if (!(f > 0)) return 1;
+        if (double.IsPositiveInfinity(f)) return 0;
+        double total = denominator + (numerator * f);
+        return StatisticalSpecialFunctions.RegularizedIncompleteBeta(
+            denominator / 2, numerator / 2, denominator / total, numerator * f / total);
     }
 }

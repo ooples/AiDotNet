@@ -6,30 +6,32 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.CausalDiscovery.TimeSeries;
 
 /// <summary>
-/// CCM — Convergent Cross-Mapping for detecting causation in nonlinear dynamical systems.
+/// CCM — convergent cross mapping, which finds causes in nonlinear systems that Granger causality cannot separate.
 /// </summary>
 /// <remarks>
 /// <para>
-/// CCM is based on Takens' theorem from dynamical systems theory. If X causes Y, then
-/// the shadow manifold reconstructed from Y should contain information about X, and
-/// cross-mapping accuracy should improve (converge) with longer time series.
+/// When X drives Y, the past of Y carries traces of X. So the times at which the recent history of Y looked alike should also
+/// be times at which X was alike, and the more of these times there are to choose from, the closer X can be estimated.
 /// </para>
 /// <para>
-/// <b>Algorithm:</b>
+/// <b>Algorithm for each pair X → Y:</b>
 /// <list type="number">
-/// <item>For each pair (i,j), construct delay embedding M_j from variable j with lag tau and dimension E</item>
-/// <item>For each point in M_j, find E+1 nearest neighbors in M_j</item>
-/// <item>Compute simplex weights from distances: w_k = exp(-d_k / d_1)</item>
-/// <item>Cross-map: predict x_i(t) as weighted combination of x_i at neighbor times</item>
-/// <item>Compute correlation rho between predicted and actual x_i</item>
-/// <item>If rho converges (improves) with increasing library size L, j cross-maps i → i causes j</item>
+/// <item>Describe each time t by the last E values of Y, with the E that predicts Y one step ahead best</item>
+/// <item>Estimate X(t) from the E + 1 most similar other times, weighted by exp(-distance / smallest distance)</item>
+/// <item>The skill is the correlation of the estimates with X, using all times as candidates</item>
+/// <item>The skill has to grow with the number of candidates: few random sets of E + 2 times may do as well</item>
+/// <item>It has to be real: few copies of X, each shifted in time, may be estimated as well</item>
 /// </list>
+/// The link's weight is the skill, not an effect per unit, so it says nothing about the size of an intervention. Its p-value is
+/// the larger one of the two comparisons.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> CCM tests causation by checking whether one variable's history
-/// can "predict" another variable using nearest-neighbor reconstruction in delay-coordinate
-/// space. Crucially, if X causes Y, then Y's history cross-maps to X (not the other way),
-/// which is the opposite of Granger causality's logic.
+/// Both directions of a pair are tested, and both can hold. When X drives Y so strongly that Y only follows X, the test
+/// also finds Y → X; the paper calls this synchrony.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Use this for a system whose variables act on each other in a nonlinear and mostly predictable way, such
+/// as predators and prey. For noisy data with straight-line effects, PCMCI or Granger causality find more.
 /// </para>
 /// <para>
 /// Reference: Sugihara et al. (2012), "Detecting Causality in Complex Ecosystems", Science.
@@ -47,212 +49,266 @@ namespace AiDotNet.CausalDiscovery.TimeSeries;
 [ResearchPaper("Detecting Causality in Complex Ecosystems", "https://doi.org/10.1126/science.1227079", Year = 2012, Authors = "George Sugihara, Robert May, Hao Ye, Chih-hao Hsieh, Ethan Deyle, Michael Fogarty, Stephan Munch")]
 public class CCMAlgorithm<T> : TimeSeriesCausalBase<T>
 {
+    /// <summary>The smallest weight of a neighbour, relative to the nearest one.</summary>
+    private const double SmallestWeight = 1e-6;
+
+    private readonly double _level;
+    private readonly double _smallestGain;
+    private readonly double _smallestSkill;
+    private readonly double _asymmetry;
+    private readonly int? _dimension;
+    private readonly int _samples;
+    private readonly int _seed;
+    private readonly FalseDiscoveryRateMethod _correction;
+
     /// <inheritdoc/>
     public override string Name => "CCM";
 
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
 
-    private readonly double _convergenceThreshold;
-    private readonly double _correlationThreshold;
-    private readonly double _directionalityAsymmetryThreshold;
+    private protected override MethodSpecificOptions HonouredOptions => MethodSpecificOptions.SeriesLengths
+        | MethodSpecificOptions.FalseDiscoveryRateMethod | MethodSpecificOptions.EmbeddingDimension
+        | MethodSpecificOptions.CrossMapSamples;
 
+    /// <summary>Initializes CCM with optional configuration.</summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.05) is the level of both comparisons and
+    /// <see cref="CausalDiscoveryOptions.CrossMapSamples"/> (default 100) the number of random sets and of shifted copies.
+    /// <see cref="CausalDiscoveryOptions.EmbeddingDimension"/> sets E for every variable; by default it is chosen for each one from
+    /// 1 to <see cref="CausalDiscoveryOptions.MaxLag"/> + 1 (default 10). <see cref="CausalDiscoveryOptions.CorrelationThreshold"/>
+    /// (default 0) is the smallest skill, <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (default 0) the smallest gain in skill
+    /// over the random sets, and <see cref="CausalDiscoveryOptions.DirectionalityAsymmetryThreshold"/> (default: off) removes the
+    /// weaker direction of a pair. <see cref="CausalDiscoveryOptions.FalseDiscoveryRateMethod"/> (default: none) corrects the
+    /// p-values, <see cref="CausalDiscoveryOptions.SeriesLengths"/> separates several recordings, and
+    /// <see cref="CausalDiscoveryOptions.Seed"/> (default 42) fixes the random choices.
+    /// </param>
     public CCMAlgorithm(CausalDiscoveryOptions? options = null)
     {
+        MaxLag = 9;
         ApplyTimeSeriesOptions(options);
-        _convergenceThreshold = options?.EdgeThreshold ?? 0.05;
-        _correlationThreshold = options?.CorrelationThreshold ?? 0.1;
-        _directionalityAsymmetryThreshold = options?.DirectionalityAsymmetryThreshold ?? 0.2;
-        if (double.IsNaN(_convergenceThreshold) || _convergenceThreshold < 0 || _convergenceThreshold > 1)
-            throw new ArgumentException("EdgeThreshold (convergence threshold) must be a finite number between 0 and 1.");
-        if (double.IsNaN(_correlationThreshold) || _correlationThreshold < 0 || _correlationThreshold > 1)
-            throw new ArgumentException("CorrelationThreshold must be a finite number between 0 and 1.");
-        if (double.IsNaN(_directionalityAsymmetryThreshold) || _directionalityAsymmetryThreshold < 0 || _directionalityAsymmetryThreshold > 1)
-            throw new ArgumentException("DirectionalityAsymmetryThreshold must be a finite number between 0 and 1.");
+        _level = LevelOf(options, 0.05);
+        _correction = CorrectionOf(options);
+        _smallestGain = Share(options?.EdgeThreshold, 0, nameof(options.EdgeThreshold));
+        _smallestSkill = Share(options?.CorrelationThreshold, 0, nameof(options.CorrelationThreshold));
+        _asymmetry = Share(options?.DirectionalityAsymmetryThreshold, double.PositiveInfinity,
+            nameof(options.DirectionalityAsymmetryThreshold));
+        _dimension = options?.EmbeddingDimension;
+        if (_dimension < 1) throw new ArgumentOutOfRangeException(nameof(options), "EmbeddingDimension must be at least 1.");
+        if (_dimension is int dimension) MaxLag = dimension - 1;
+        _samples = options?.CrossMapSamples ?? 100;
+        if (_samples < 1) throw new ArgumentOutOfRangeException(nameof(options), "CrossMapSamples must be at least 1.");
+        if (1.0 / (_samples + 1) > _level)
+        {
+            throw new ArgumentException(
+                $"{_samples} CrossMapSamples cannot show a p-value of {_level}: use at least {Math.Ceiling(1 / _level) - 1}.", nameof(options));
+        }
+
+        _seed = options?.Seed ?? 42;
     }
+
+    private static double Share(double? value, double fallback, string name)
+        => value is not double set ? fallback
+            : set >= 0 && set <= 1 ? set
+            : throw new ArgumentOutOfRangeException("options", $"{name} must be from 0 to 1.");
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
         int d = data.Columns;
-        // Use MaxLag + 1 as embedding dimension (uncapped)
-        int embDim = MaxLag + 1;
-        int tau = 1;
-        int minLib = embDim + 2;
-        // The half-library convergence test requires validN/2 >= minLib,
-        // so validN >= 2*minLib, meaning n >= 2*minLib + (embDim-1)*tau
-        int minSamples = 2 * minLib + (embDim - 1) * tau;
+        var graph = NewLaggedGraph(d);
+        var recordings = RecordingsOf(data.Rows);
+        var series = Enumerable.Range(0, d).Select(v => CausalTensorHelpers.ToDoubles(data.GetColumn(v).AsTensor())).ToArray();
 
-        if (d < 2)
-            throw new ArgumentException($"CCM requires at least 2 variables, got {d}.");
-        if (n < minSamples)
-            throw new ArgumentException($"CCM requires at least {minSamples} samples for embedding dimension {embDim}, got {n}.");
-
-        int validN = n - (embDim - 1) * tau;
-        var x = Tensor<T>.FromMatrix(data);
-        // Targets aligned with the embedding rows: row t of the embedding is time t + (embDim - 1) * tau
-        var targets = Engine.TensorSlice(x, new[] { (embDim - 1) * tau, 0 }, new[] { validN, d });
-        T zero = NumOps.Zero;
-        T convergenceThreshold = NumOps.FromDouble(_convergenceThreshold);
-        T correlationThreshold = NumOps.FromDouble(_correlationThreshold);
-        T saturation = NumOps.FromDouble(0.95);
-        T degradationTolerance = NumOps.FromDouble(-1e-3);
-
-        var columns = new Tensor<T>[d];
-        for (int j = 0; j < d; j++)
+        var skills = new double[d, d];
+        var tests = new List<(int Cause, int Effect, double P)>();
+        var results = new List<(int Cause, double Skill, double Gain, double P)>[d];
+        Parallel.For(0, d, effect => results[effect] = TestCausesOf(effect, series, recordings));
+        for (int effect = 0; effect < d; effect++)
         {
-            // Build delay embedding from variable j: embeddings[t, e] = x_j(t + (embDim - 1 - e) * tau)
-            var column = Engine.TensorSliceAxis(x, 1, j);
-            var embeddings = Engine.TensorConcatenate(Enumerable.Range(0, embDim)
-                .Select(e => Engine.TensorSlice(column, new[] { (embDim - 1 - e) * tau }, new[] { validN }).Reshape(new[] { validN, 1 }))
-                .ToArray(), 1);
+            foreach (var (cause, skill, gain, p) in results[effect])
+            {
+                skills[cause, effect] = skill;
 
-            // CCM convergence (Sugihara et al. 2012, Science): an edge is accepted
-            // when cross-map skill ρ INCREASES as the library grows from a
-            // small size toward the full series and plateaus at a high value. The
-            // signature is measured from a SMALL fixed library (minLib) to the
-            // full library — not half-vs-full, where both endpoints scale with n and
-            // already sit on ρ's plateau, so the measured gain vanishes for large n.
-            // The manifold of j cross-maps every target i at once (ρ for each column of targets).
-            var rhoSmall = ComputeCrossMapCorrelation(targets, embeddings, minLib, embDim);
-            var rhoFull = ComputeCrossMapCorrelation(targets, embeddings, validN, embDim);
-
-            var convergence = Engine.TensorSubtract(rhoFull, rhoSmall);
-            var convergent = Engine.TensorMultiply(Engine.TensorGreaterThan(convergence, convergenceThreshold),
-                Engine.TensorGreaterThan(rhoFull, correlationThreshold));
-
-            // Already-saturated regime: on deterministic or near-deterministic
-            // systems, the cross-mapping reaches its ceiling at the minimum
-            // library size already, so ρ_full - ρ_small ≈ 0 even though the
-            // causal coupling is overwhelmingly strong. Sugihara et al. 2012
-            // §SI.2 ("Convergence with library size") explicitly notes that
-            // for highly-coupled systems ρ saturates near 1 well below the
-            // full library; the convergence test is informative for noisy
-            // partial couplings, not for already-perfect couplings. Accept
-            // the edge when both ρ_small and ρ_full are above 0.95 AND
-            // ρ_full ≥ ρ_small (no degradation from increased library size).
-            var notDegraded = Engine.TensorAdd(Engine.TensorGreaterThan(convergence, degradationTolerance),
-                Engine.TensorEquals(convergence, degradationTolerance));
-            var saturatedConvergence = Engine.TensorMultiply(Engine.TensorMultiply(
-                Engine.TensorGreaterThan(rhoSmall, saturation), Engine.TensorGreaterThan(rhoFull, saturation)), notDegraded);
-
-            var accept = Engine.TensorGreaterThan(Engine.TensorAdd(convergent, saturatedConvergence), zero);
-            columns[j] = Engine.TensorWhere(accept, rhoFull, Engine.TensorZerosLike(rhoFull));
+                // A pair below the thresholds was tested as well, so it counts for the correction.
+                tests.Add((cause, effect, skill > _smallestSkill && gain > _smallestGain ? p : 1));
+            }
         }
 
-        // result[i, j] = ρ of target i cross-mapped from the manifold of j (never i == j)
-        var raw = Engine.TensorStack(columns, 1);
-        var offDiagonal = OffDiagonalMask(d);
-        var result = Engine.TensorWhere(offDiagonal, raw, Engine.TensorZerosLike(raw));
-
-        // CCM directionality (Sugihara et al. 2012, Science, "Detecting Causality in Complex
-        // Ecosystems"): causation is inferred from the ASYMMETRY of convergent cross-map skill — X
-        // drives Y when Y's reconstructed manifold cross-maps X better than the reverse. The loop
-        // above fills BOTH directions with their raw cross-map skill; convert those raw skills into an
-        // inferred causal graph by keeping only the DOMINANT direction of each clearly-asymmetric pair
-        // (the weaker reverse mapping is a reconstruction artifact, not a second causal link). Genuine
-        // bidirectional coupling — where the two skills are comparable — is left intact (the paper
-        // reports mutual causation in exactly that near-symmetric regime).
-        // For a pair i < j with forward skill |r_ij| and backward |r_ji|, both positive and asymmetry
-        // |fwd − bwd| / (max + 1e-10) at least the threshold, the backward entry is cleared when
-        // fwd ≥ bwd and the forward entry otherwise.
-        var strength = Engine.TensorAbs(result);
-        var reverse = Engine.TensorTranspose(strength);
-        var bothPositive = Engine.TensorMultiply(Engine.TensorGreaterThan(strength, zero), Engine.TensorGreaterThan(reverse, zero));
-        var asymmetry = Engine.TensorDivide(Engine.TensorAbs(Engine.TensorSubtract(strength, reverse)),
-            Engine.TensorAddScalar(Engine.TensorMax(strength, reverse), NumOps.FromDouble(1e-10)));
-        var asymmetric = Engine.TensorSubtract(Engine.TensorOnesLike(asymmetry),
-            Engine.TensorLessThan(asymmetry, NumOps.FromDouble(_directionalityAsymmetryThreshold)));
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(strength), 1);
-        var lower = Engine.TensorTranspose(upper);
-        var dominated = Engine.TensorAdd(
-            Engine.TensorMultiply(upper, Engine.TensorLessThan(strength, reverse)),
-            Engine.TensorMultiply(lower, Engine.TensorSubtract(Engine.TensorOnesLike(strength), Engine.TensorGreaterThan(strength, reverse))));
-        var clear = Engine.TensorMultiply(Engine.TensorMultiply(bothPositive, asymmetric), dominated);
-
-        // Cross-mapping compares x_i(t) with the manifold of x_j at the same time t and does not estimate the
-        // coupling delay, so each link is recorded at lag 0; mutual causation is a directed 2-cycle.
-        var weights = CausalTensorHelpers.ToDoubles(Engine.TensorWhere(clear, Engine.TensorZerosLike(result), result));
-        var lagged = NewLaggedGraph(d);
-        for (int position = 0; position < weights.Length; position++)
+        var corrected = PCMCIAlgorithm<T>.CorrectPValues(tests.Select(test => test.P).ToArray(), _correction);
+        var found = new bool[d, d];
+        for (int k = 0; k < tests.Count; k++) found[tests[k].Cause, tests[k].Effect] = corrected[k] <= _level;
+        for (int k = 0; k < tests.Count; k++)
         {
-            if (weights[position] != 0 && !double.IsNaN(weights[position]))
-                lagged.SetLink(position / d, position % d, 0, weights[position]);
+            var (cause, effect, _) = tests[k];
+            double skill = skills[cause, effect], reverse = skills[effect, cause];
+            if (!found[cause, effect] || (found[effect, cause] && reverse - skill > 0 && reverse - skill >= _asymmetry * reverse)) continue;
+            graph.SetLink(cause, effect, 0, skill, corrected[k]);
         }
 
-        return ReportLagged(lagged);
+        return ReportLagged(graph);
     }
 
-    /// <summary>
-    /// Simplex-projection cross-map skill over the first <paramref name="libSize"/> embedding rows: for each
-    /// row t its embDim + 1 nearest other rows (Euclidean; equal distances go to the lower row) predict every
-    /// target column as Σ w_k y[s_k] with w_k = exp(−d_k / max(d_1, 1e-15)) / (Σ w + 1e-15). Returns, per target
-    /// column, the Pearson correlation of prediction and actual with each sum of squares floored at 1e-15
-    /// (0 for every column when the library is smaller than embDim + 2).
-    /// </summary>
-    private Tensor<T> ComputeCrossMapCorrelation(Tensor<T> targets, Tensor<T> embeddings, int libSize, int embDim)
+    /// <summary>The skill, the gain in skill and the p-value of every possible cause of a variable.</summary>
+    private List<(int Cause, double Skill, double Gain, double P)> TestCausesOf(int effect, double[][] series, Recordings recordings)
     {
-        int d = targets.Shape[1];
-        if (libSize < embDim + 2) return new Tensor<T>(new[] { d });
-        int numNeighbors = embDim + 1;
+        var results = new List<(int Cause, double Skill, double Gain, double P)>();
+        double[] own = series[effect];
+        if (own.All(value => value == own[0])) return results;
 
-        var library = Engine.TensorSlice(embeddings, new[] { 0, 0 }, new[] { libSize, embDim });
-        var actuals = Engine.TensorSlice(targets, new[] { 0, 0 }, new[] { libSize, d });
-        T excluded = NumOps.MaxValue;
-        T distanceFloor = NumOps.FromDouble(1e-15);
+        int dimension = _dimension ?? BestDimension(own, recordings);
+        var times = recordings.Times(dimension - 1);
+        int n = times.Length;
+        if (n < dimension + 3) return results;
 
-        int blockRows = Math.Max(1, Math.Min(libSize, 4_000_000 / Math.Max(1, libSize * embDim)));
-        var blocks = new List<Tensor<T>>();
-        for (int b0 = 0; b0 < libSize; b0 += blockRows)
+        var distances = Distances(own, times, dimension);
+        var everything = Enumerable.Range(0, n).ToArray();
+        var full = Neighbours(distances, n, everything, dimension + 1);
+
+        // The random choices of a variable depend only on the seed and its position.
+        var random = RandomHelper.CreateSeededRandom(unchecked((_seed * 397) + effect));
+        var few = new (int[] Index, double[] Weight)[_samples];
+        for (int s = 0; s < _samples; s++) few[s] = Neighbours(distances, n, Choose(random, n, dimension + 2), dimension + 1);
+        var shifts = Enumerable.Range(0, _samples).Select(_ => random.NextDouble()).ToArray();
+
+        for (int cause = 0; cause < series.Length; cause++)
         {
-            int rows = Math.Min(blockRows, libSize - b0);
-            var cube = new[] { rows, libSize, embDim };
-            var query = Engine.TensorSlice(library, new[] { b0, 0 }, new[] { rows, embDim }).Reshape(new[] { rows, 1, embDim });
-            var diff = Engine.TensorSubtract(Engine.TensorBroadcastTo(query, cube), Engine.TensorBroadcastTo(library.Reshape(new[] { 1, libSize, embDim }), cube));
-            var distances = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 2 }, false));
-
-            // A row is never its own neighbour: the [rows, libSize] one-hot of the block's row indices.
-            var blockRowIndex = new Tensor<int>(Enumerable.Range(b0, rows).ToArray(), new[] { rows });
-            var self = Engine.TensorOneHot<T>(blockRowIndex, libSize);
-            var remaining = Engine.TensorWhere(self, Engine.TensorFullLike(distances, excluded), distances);
-
-            // Successive argmin (first index on ties), each pick removed before the next
-            var neighborIdx = new Tensor<int>[numNeighbors];
-            var neighborDist = new Tensor<T>[numNeighbors];
-            for (int k = 0; k < numNeighbors; k++)
+            if (cause == effect) continue;
+            double[] x = series[cause];
+            var actual = Array.ConvertAll(times, t => x[t]);
+            if (actual.All(value => value == actual[0]))
             {
-                var pick = Engine.TensorArgMin(remaining, 1);
-                neighborIdx[k] = pick;
-                neighborDist[k] = Engine.TensorTakeAlongDim(remaining, pick.Reshape(new[] { rows, 1 }), 1).Reshape(new[] { rows, 1 });
-                remaining = Engine.TensorWhere(Engine.TensorOneHot<T>(pick, libSize), Engine.TensorFullLike(remaining, excluded), remaining);
+                results.Add((cause, 0, 0, 1));
+                continue;
             }
 
-            // Simplex projection weights
-            var nearest = Engine.TensorConcatenate(neighborDist, 1); // [rows, k]
-            var dMin = Engine.TensorMax(Engine.TensorSlice(nearest, new[] { 0, 0 }, new[] { rows, 1 }), distanceFloor);
-            var weights = Engine.TensorExp(Engine.TensorNegate(Engine.TensorDivide(nearest, Engine.TensorBroadcastTo(dMin, new[] { rows, numNeighbors }))));
-            var sumW = Engine.TensorAddScalar(Engine.ReduceSum(weights, new[] { 1 }, true), distanceFloor);
-            weights = Engine.TensorDivide(weights, Engine.TensorBroadcastTo(sumW, new[] { rows, numNeighbors }));
-
-            // prediction[t, :] = Σ_k w[t, k] · actuals[s_k(t), :]
-            var prediction = new Tensor<T>(new[] { rows, d });
-            for (int k = 0; k < numNeighbors; k++)
+            double skill = Skill(full, actual);
+            double average = 0;
+            int asGood = 0, asReal = 0;
+            foreach (var sample in few)
             {
-                var neighbourTargets = Engine.TensorIndexSelect(actuals, neighborIdx[k], 0);
-                var w = Engine.TensorBroadcastTo(Engine.TensorSlice(weights, new[] { 0, k }, new[] { rows, 1 }), new[] { rows, d });
-                prediction = Engine.TensorAdd(prediction, Engine.TensorMultiply(w, neighbourTargets));
+                double other = Skill(sample, actual);
+                average += other / _samples;
+                if (other >= skill) asGood++;
             }
-            blocks.Add(prediction);
+
+            foreach (double shift in shifts)
+            {
+                var moved = recordings.Shifted(x, shift);
+                if (Skill(full, Array.ConvertAll(times, t => moved[t])) >= skill) asReal++;
+            }
+
+            results.Add((cause, skill, skill - average, (1.0 + Math.Max(asGood, asReal)) / (_samples + 1)));
         }
-        var predictions = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
 
-        // Pearson correlation per target column
-        var centeredP = CenterColumns(predictions);
-        var centeredA = CenterColumns(actuals);
-        var covPA = Engine.ReduceSum(Engine.TensorMultiply(centeredP, centeredA), new[] { 0 }, false);
-        var varP = Engine.TensorMax(Engine.ReduceSum(Engine.TensorMultiply(centeredP, centeredP), new[] { 0 }, false), distanceFloor);
-        var varA = Engine.TensorMax(Engine.ReduceSum(Engine.TensorMultiply(centeredA, centeredA), new[] { 0 }, false), distanceFloor);
-        return Engine.TensorDivide(covPA, Engine.TensorSqrt(Engine.TensorMultiply(varP, varA)));
+        return results;
+    }
+
+    /// <summary>The number of past values, up to MaxLag + 1, with which a series predicts its own next value best.</summary>
+    private int BestDimension(double[] own, Recordings recordings)
+    {
+        int best = 1;
+        double highest = double.NegativeInfinity;
+        for (int dimension = 1; dimension <= MaxLag + 1; dimension++)
+        {
+            // Every time but the last one of its recording: a time with one more earlier value, moved one step back.
+            var times = Array.ConvertAll(recordings.Times(dimension), t => t - 1);
+            if (times.Length < dimension + 3) break;
+            var neighbours = Neighbours(Distances(own, times, dimension), times.Length, Enumerable.Range(0, times.Length).ToArray(), dimension + 1);
+            double skill = Skill(neighbours, Array.ConvertAll(times, t => own[t + 1]));
+            if (!(skill > highest)) continue;
+            (best, highest) = (dimension, skill);
+        }
+
+        return best;
+    }
+
+    /// <summary>The Euclidean distance between the last <paramref name="dimension"/> values at every two times.</summary>
+    private static double[] Distances(double[] own, int[] times, int dimension)
+    {
+        int n = times.Length;
+        var distances = new double[n * n];
+        for (int a = 0; a < n; a++)
+        {
+            for (int b = 0; b < a; b++)
+            {
+                double squares = 0;
+                for (int back = 0; back < dimension; back++)
+                {
+                    double difference = own[times[a] - back] - own[times[b] - back];
+                    squares += difference * difference;
+                }
+
+                distances[(a * n) + b] = distances[(b * n) + a] = Math.Sqrt(squares);
+            }
+        }
+
+        return distances;
+    }
+
+    /// <summary>For every time its <paramref name="count"/> nearest others among <paramref name="library"/>, and their weights.</summary>
+    private static (int[] Index, double[] Weight) Neighbours(double[] distances, int n, int[] library, int count)
+    {
+        var index = new int[n * count];
+        var weight = new double[n * count];
+        var nearest = new double[count];
+        for (int t = 0; t < n; t++)
+        {
+            int kept = 0, first = t * count;
+            foreach (int other in library)
+            {
+                double distance = distances[(t * n) + other];
+                if (other == t || (kept == count && distance >= nearest[count - 1])) continue;
+                int place = kept < count ? kept++ : count - 1;
+                for (; place > 0 && nearest[place - 1] > distance; place--)
+                {
+                    nearest[place] = nearest[place - 1];
+                    index[first + place] = index[first + place - 1];
+                }
+
+                nearest[place] = distance;
+                index[first + place] = other;
+            }
+
+            double total = 0;
+            for (int k = 0; k < kept; k++)
+            {
+                // Times that match exactly share the weight.
+                double relative = nearest[0] > 0 ? Math.Exp(-nearest[k] / nearest[0]) : nearest[k] > 0 ? 0 : 1;
+                total += weight[first + k] = Math.Max(relative, SmallestWeight);
+            }
+
+            for (int k = 0; k < kept; k++) weight[first + k] /= total;
+        }
+
+        return (index, weight);
+    }
+
+    /// <summary>The correlation of the weighted averages over the neighbours with the actual values; 0 when either is constant.</summary>
+    private static double Skill((int[] Index, double[] Weight) neighbours, double[] actual)
+    {
+        int n = actual.Length, count = neighbours.Index.Length / n;
+        var estimate = new double[n];
+        for (int k = 0; k < neighbours.Index.Length; k++) estimate[k / count] += neighbours.Weight[k] * actual[neighbours.Index[k]];
+        double meanEstimate = estimate.Average(), meanActual = actual.Average();
+        double product = 0, squaresEstimate = 0, squaresActual = 0;
+        for (int t = 0; t < n; t++)
+        {
+            double e = estimate[t] - meanEstimate, a = actual[t] - meanActual;
+            product += e * a;
+            squaresEstimate += e * e;
+            squaresActual += a * a;
+        }
+
+        double scale = Math.Sqrt(squaresEstimate) * Math.Sqrt(squaresActual);
+        return scale > 0 ? product / scale : 0;
+    }
+
+    /// <summary><paramref name="count"/> different numbers below <paramref name="n"/>.</summary>
+    private static int[] Choose(Random random, int n, int count)
+    {
+        var chosen = new HashSet<int>();
+        while (chosen.Count < count) chosen.Add(random.Next(n));
+        return chosen.OrderBy(k => k).ToArray();
     }
 }

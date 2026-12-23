@@ -48,6 +48,7 @@ public class SeriesLengthsTests
 
     [Theory(Timeout = 120000)]
     [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(CausalDiscoveryAlgorithmType.NTSNOTEARS)]
@@ -61,6 +62,7 @@ public class SeriesLengthsTests
 
     [Theory(Timeout = 120000)]
     [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(CausalDiscoveryAlgorithmType.NTSNOTEARS)]
@@ -128,9 +130,11 @@ public class SeriesLengthsTests
 
     [Theory]
     [InlineData(CausalDiscoveryAlgorithmType.PCMCI)]
+    [InlineData(CausalDiscoveryAlgorithmType.GrangerCausality)]
     [InlineData(CausalDiscoveryAlgorithmType.VARLiNGAM)]
     [InlineData(CausalDiscoveryAlgorithmType.DYNOTEARS)]
     [InlineData(CausalDiscoveryAlgorithmType.NTSNOTEARS)]
+    [InlineData(CausalDiscoveryAlgorithmType.CCM)]
     public void LengthsThatDoNotFitTheData_Throw(CausalDiscoveryAlgorithmType type)
     {
         var rows = JumpBetweenRecordings();
