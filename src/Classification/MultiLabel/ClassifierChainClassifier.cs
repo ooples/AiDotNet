@@ -129,7 +129,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
     /// <summary>
     /// Random number generator for shuffling chain order.
     /// </summary>
-    private readonly Random _random;
+    private readonly int? _seed;
 
     /// <summary>
     /// Whether to use a random chain order.
@@ -191,9 +191,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
         _classifierFactory = classifierFactory;
         _specifiedOrder = chainOrder;
         _useRandomOrder = useRandomOrder;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
     }
 
     #endregion
@@ -287,12 +285,14 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
             order[i] = i;
         }
 
-        if (_useRandomOrder)
+        if (_useRandomOrder && order.Length > 1)
         {
+            var random = AiDotNet.Helpers.FitSeed.Start(_seed, out int usedSeed);
+            UsedSeed = usedSeed;
             // Fisher-Yates shuffle
             for (int i = order.Length - 1; i > 0; i--)
             {
-                int j = _random.Next(i + 1);
+                int j = random.Next(i + 1);
                 (order[i], order[j]) = (order[j], order[i]);
             }
         }
