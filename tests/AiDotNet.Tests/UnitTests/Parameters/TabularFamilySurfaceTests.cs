@@ -39,7 +39,6 @@ public class TabularFamilySurfaceTests
     {
         yield return Row("Mambular", () => new MambularRegression<double>(4));
         yield return Row("NODE", () => new NODERegression<double>(4));
-        yield return Row("SAINT", () => new SAINTRegression<double>(4));
         yield return Row("TabDPT", () => new TabDPTRegression<double>(4));
         yield return Row("TabPFN", () => new TabPFNRegression<double>(4));
         yield return Row("TabR", () => new TabRRegression<double>(4));
@@ -53,7 +52,6 @@ public class TabularFamilySurfaceTests
     {
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
         yield return Pair("NODE", () => new NODERegression<double>(4), () => new NODEClassifier<double>(4, 3));
-        yield return Pair("SAINT", () => new SAINTRegression<double>(4), () => new SAINTClassifier<double>(4, 3));
         yield return Pair("TabDPT", () => new TabDPTRegression<double>(4), () => new TabDPTClassifier<double>(4, 3));
         yield return Pair("TabPFN", () => new TabPFNRegression<double>(4), () => new TabPFNClassifier<double>(4, 3));
         yield return Pair("TabR", () => new TabRRegression<double>(4), () => new TabRClassifier<double>(4, 3));
@@ -72,8 +70,6 @@ public class TabularFamilySurfaceTests
             model => _ = ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("NODE", () => new NODERegression<double>(4),
             model => _ = ((NODERegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return WarmupRow("SAINT", () => new SAINTRegression<double>(4),
-            model => _ = ((SAINTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("TabDPT", () => new TabDPTRegression<double>(4),
             model => _ = ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("TabPFN", () => new TabPFNRegression<double>(4),
@@ -197,7 +193,6 @@ public class TabularFamilySurfaceTests
         {
             new MambularClassifier<double>(4, 3),
             new NODEClassifier<double>(4, 3),
-            new SAINTClassifier<double>(4, 3),
             new TabDPTClassifier<double>(4, 3),
             new TabPFNClassifier<double>(4, 3),
         };
@@ -253,34 +248,6 @@ public class TabularFamilySurfaceTests
         Assert.Equal(before, model.GetParameters().Length);
     }
 
-    [Fact]
-    public void SAINTLayerNorms_ArePartOfTheParameterSurface()
-    {
-        var withoutNorm = new SAINTRegression<double>(4, 1, new SAINTOptions<double>
-        {
-            EmbeddingDimension = 8,
-            NumHeads = 2,
-            NumLayers = 1,
-            UseIntersampleAttention = false,
-            UseLayerNorm = false,
-            MLPHiddenDimensions = [4]
-        });
-        var withNorm = new SAINTRegression<double>(4, 1, new SAINTOptions<double>
-        {
-            EmbeddingDimension = 8,
-            NumHeads = 2,
-            NumLayers = 1,
-            UseIntersampleAttention = false,
-            UseLayerNorm = true,
-            MLPHiddenDimensions = [4]
-        });
-
-        // One block owns two layer norms; each owns gamma and beta of EmbeddingDimension values.
-        const int expectedNormParameters = 2 * 2 * 8;
-        Assert.Equal(withoutNorm.ParameterCount + expectedNormParameters, withNorm.ParameterCount);
-        Assert.Equal(withNorm.ParameterCount, withNorm.GetParameters().Length);
-    }
-
     /// <summary>Every Tabular family, paired with a way to obtain one prediction from it.</summary>
     public static IEnumerable<object[]> FamiliesWithPredict()
     {
@@ -288,8 +255,6 @@ public class TabularFamilySurfaceTests
             model => ((MambularRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("NODE", () => new NODERegression<double>(4),
             model => ((NODERegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return PredictRow("SAINT", () => new SAINTRegression<double>(4),
-            model => ((SAINTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("TabDPT", () => new TabDPTRegression<double>(4),
             model => ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("TabPFN", () => new TabPFNRegression<double>(4),

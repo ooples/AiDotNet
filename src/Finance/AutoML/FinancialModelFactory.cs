@@ -105,6 +105,10 @@ internal sealed class FinancialModelFactory<T>
             (TabTransformerOptions<T> network) => new TabTransformer<T>(_architecture,
                 new TabTransformerRiskOptions<T> { NumFeatures = _architecture.CalculatedInputSize, Network = network }),
             new TabTransformerOptions<T>(), parameters);
+        if (lookupType == typeof(SAINT<>)) return CreateWithOptions(
+            (SAINTOptions<T> network) => new SAINT<T>(_architecture,
+                new SAINTRiskOptions<T> { NumFeatures = _architecture.CalculatedInputSize, Network = network }),
+            new SAINTOptions<T>(), parameters);
 
         throw new NotSupportedException(
             $"Finance AutoML does not support model type '{modelType.Name}'.");
@@ -168,6 +172,11 @@ internal sealed class FinancialModelFactory<T>
         {
             ["HiddenSize"] = null, ["EmbeddingDim"] = "EmbeddingDimension", ["NumAttentionHeads"] = "NumHeads",
             ["DropoutRate"] = "ResidualDropoutRate", ["Epochs"] = null, ["BatchSize"] = null,
+        },
+        [typeof(SAINT<>)] = new(StringComparer.Ordinal)
+        {
+            ["HiddenSize"] = "OutputHiddenDimension", ["EmbeddingDim"] = "EmbeddingDimension", ["NumAttentionHeads"] = "NumHeads",
+            ["DropoutRate"] = "AttentionDropoutRate", ["Epochs"] = null, ["BatchSize"] = null,
         },
     };
 

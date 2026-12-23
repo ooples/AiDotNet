@@ -27,17 +27,6 @@ public class Elementwise03bNumericalRegressionTests
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [Fact]
-    public void ContrastiveLoss_ExcludesSelfBeforeExponentiatingAtLowTemperature()
-    {
-        var module = new ContrastivePretraining<double>(2, 2, projectionDim: 2, temperature: 0.001);
-        var original = new Tensor<double>(new[] { 1.0, 0.0, -1.0, 0.0 }, new[] { 2, 2 });
-        var corrupted = new Tensor<double>(new[] { 0.0, 1.0, 0.0, -1.0 }, new[] { 2, 2 });
-        var method = module.GetType().GetMethod("ComputeInfoNCELoss", PrivateInstance)!;
-        double loss = (double)method.Invoke(module, new object[] { original, corrupted, 2 })!;
-        Assert.Equal(Math.Log(2), loss, 12);
-    }
-
-    [Fact]
     public void SubpixelSigmoidBackward_MatchesCentralDifferencesAtTheInput()
     {
         var layer = new SubpixelConvolutionalLayer<double>(1, 1, 1, activation: new SigmoidActivation<double>());

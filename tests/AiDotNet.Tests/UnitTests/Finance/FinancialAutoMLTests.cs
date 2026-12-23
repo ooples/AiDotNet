@@ -53,6 +53,7 @@ public class FinancialAutoMLTests
     [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), FinancialDomain.Risk)]
     [InlineData(typeof(AiDotNet.Finance.Risk.TabNet<>), FinancialDomain.Risk)]
     [InlineData(typeof(AiDotNet.Finance.Risk.TabTransformer<>), FinancialDomain.Risk)]
+    [InlineData(typeof(AiDotNet.Finance.Risk.SAINT<>), FinancialDomain.Risk)]
     public async Task OneTrialSearch_TrainsTheCandidate(Type candidate, FinancialDomain domain)
     {
         var options = new FinancialAutoMLOptions<double>
@@ -98,6 +99,7 @@ public class FinancialAutoMLTests
     [InlineData(typeof(AiDotNet.Finance.Risk.NeuralVaR<>), typeof(NeuralVaROptions<double>), FinancialDomain.Risk)]
     [InlineData(typeof(AiDotNet.Finance.Risk.TabNet<>), typeof(TabNetOptions<double>), FinancialDomain.Risk)]
     [InlineData(typeof(AiDotNet.Finance.Risk.TabTransformer<>), typeof(TabTransformerOptions<double>), FinancialDomain.Risk)]
+    [InlineData(typeof(AiDotNet.Finance.Risk.SAINT<>), typeof(SAINTOptions<double>), FinancialDomain.Risk)]
     public void EverySearchSpaceKey_NamesAWritableOption(Type candidate, Type optionsType, FinancialDomain domain)
     {
         foreach (var key in new FinancialSearchSpace(domain).GetSearchSpace(candidate).Keys)

@@ -6,7 +6,7 @@ using AiDotNet.Interfaces;
 namespace AiDotNet.NeuralNetworks.Layers;
 
 /// <summary>
-/// The transformer block of FT-Transformer and TabTransformer: self-attention between the columns of a row, then a
+/// The transformer block of FT-Transformer, TabTransformer and SAINT: self-attention between the columns of a row, then a
 /// feed-forward network on each column's token.
 /// </summary>
 /// <remarks>
@@ -68,6 +68,7 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly int _headDimension;
     private readonly bool _useProjectionBias;
     private readonly bool _zeroAttentionBias;
+    private readonly bool _addNormalizedInput;
     private readonly int _attentionDimension;
 
     [SubLayerInput("_embeddingDimension")]
@@ -118,6 +119,10 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
     /// <param name="zeroAttentionBias">
     /// Whether the biases of the attention start at zero, as in FT-Transformer, or uniform as torch's linear layers do.
     /// </param>
+    /// <param name="addNormalizedInput">
+    /// Whether each part of a block that normalizes first is added to its normalized input, <c>n + f(n)</c> with
+    /// <c>n = norm(x)</c> as in SAINT, instead of <c>x + f(norm(x))</c>.
+    /// </param>
     public TabularTransformerBlockLayer(
         [LayerState] int embeddingDimension,
         [LayerState] int numHeads,
@@ -135,7 +140,8 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
         [LayerState] bool firstTokenOnly = false,
         [LayerState] int headDimension = 0,
         [LayerState] bool useProjectionBias = true,
-        [LayerState] bool zeroAttentionBias = true)
+        [LayerState] bool zeroAttentionBias = true,
+        [LayerState] bool addNormalizedInput = false)
         : base(new[] { -1, embeddingDimension }, new[] { firstTokenOnly ? 1 : -1, embeddingDimension })
     {
         if (embeddingDimension <= 0) throw new ArgumentOutOfRangeException(nameof(embeddingDimension));
@@ -156,6 +162,8 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
                 $"Must be 0 or less than the number of tokens ({tokenCount}).");
         if (!normalizeFirst && !normalizeAttentionInput)
             throw new ArgumentException("Only a block that normalizes first can leave out the attention norm.", nameof(normalizeAttentionInput));
+        if (!normalizeFirst && addNormalizedInput)
+            throw new ArgumentException("Only a block that normalizes first can add the normalized input.", nameof(addNormalizedInput));
 
         _embeddingDimension = embeddingDimension;
         _numHeads = numHeads;
@@ -174,6 +182,7 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
         _headDimension = headDimension;
         _useProjectionBias = useProjectionBias;
         _zeroAttentionBias = zeroAttentionBias;
+        _addNormalizedInput = addNormalizedInput;
         _attentionDimension = headDimension > 0 ? headDimension * numHeads : embeddingDimension;
 
         // The authors keep torch's default weights; FT-Transformer's set the biases of the attention projections to zero.
@@ -243,11 +252,12 @@ public partial class TabularTransformerBlockLayer<T> : LayerBase<T>, IShapeContr
                 nameof(input));
         var read = _normalizeFirst && _attentionNorm is not null ? _attentionNorm.Forward(input) : input;
         var attended = Attend(FirstToken(read), read, out attention);
-        var x = Engine.TensorAdd(FirstToken(input), Drop(_attentionResidualDropout, attended));
+        var x = Engine.TensorAdd(FirstToken(_addNormalizedInput ? read : input), Drop(_attentionResidualDropout, attended));
         if (!_normalizeFirst && _attentionNorm is not null) x = _attentionNorm.Forward(x);
 
-        var refined = FeedForward(_normalizeFirst ? _feedForwardNorm.Forward(x) : x);
-        x = Engine.TensorAdd(x, Drop(_feedForwardResidualDropout, refined));
+        var normalized = _normalizeFirst ? _feedForwardNorm.Forward(x) : x;
+        var refined = FeedForward(normalized);
+        x = Engine.TensorAdd(_addNormalizedInput ? normalized : x, Drop(_feedForwardResidualDropout, refined));
         return _normalizeFirst ? x : _feedForwardNorm.Forward(x);
     }
 

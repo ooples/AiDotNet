@@ -1780,7 +1780,6 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabNetSparsityLossTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabPFNContextTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabRRetrievalTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularFeatureImportanceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularPaperDefaultsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkSweepReferenceTests.)
 
@@ -2004,6 +2003,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EntmaxAttentionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.GANDALFNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabTransformerNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SAINTNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.Elementwise02bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.MixtureOfExpertsNoisyGatingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Layers.ObliviousDecisionTreeChoiceFunctionTests.|

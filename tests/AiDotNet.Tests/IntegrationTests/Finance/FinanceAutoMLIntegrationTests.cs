@@ -23,7 +23,8 @@ public class FinanceAutoMLIntegrationTests
             typeof(TFT<>),
             typeof(NeuralVaR<>),
             typeof(TabNet<>),
-            typeof(TabTransformer<>)
+            typeof(TabTransformer<>),
+            typeof(SAINT<>)
         }.Select(modelType => new object[] { modelType });
 
     [Theory]

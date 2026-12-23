@@ -45,6 +45,49 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
     /// </summary>
     private protected virtual bool HasOutdatedLayers => false;
 
+    /// <summary>Trains weights on rows without answers and returns the average loss of each epoch.</summary>
+    /// <param name="rows">The table.</param>
+    /// <param name="epochs">How often to go through the rows.</param>
+    /// <param name="optimizer">The optimizer of this training alone.</param>
+    /// <param name="batches">Makes the batches of one epoch. The first tensor of a batch has its rows.</param>
+    /// <param name="loss">The average loss of a batch.</param>
+    /// <param name="parameters">The weights to train.</param>
+    private protected IReadOnlyList<double> PretrainOn(Tensor<T> rows, int epochs,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, Func<Tensor<T>, IEnumerable<IReadOnlyList<Tensor<T>>>> batches,
+        Func<IReadOnlyList<Tensor<T>>, Tensor<T>> loss, IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (rows.Rank != 2 || rows.Shape[0] == 0)
+            throw new ArgumentException("Pre-training needs a table of [rows, columns] with at least one row.", nameof(rows));
+        var losses = new double[epochs];
+        bool training = IsTrainingMode;
+        SetTrainingMode(true);
+        try
+        {
+            for (int epoch = 0; epoch < losses.Length; epoch++)
+            {
+                int seen = 0;
+                foreach (var batch in batches(rows))
+                {
+                    var average = TrainDeclaredObjective(new Training.TrainingObjective<T>(batch, loss)
+                    {
+                        Optimizer = optimizer,
+                        Parameters = () => parameters,
+                    });
+                    int count = batch[0].Shape[0];
+                    losses[epoch] += NumOps.ToDouble(average) * count;
+                    seen += count;
+                }
+                losses[epoch] /= seen;
+            }
+        }
+        finally
+        {
+            SetTrainingMode(training);
+            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+        }
+        return losses;
+    }
+
     /// <inheritdoc/>
     /// <exception cref="InvalidDataException">The file was saved by an earlier version with other default layers.</exception>
     protected override void DeserializeNetworkSpecificData(BinaryReader reader)

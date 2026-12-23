@@ -2162,6 +2162,9 @@ internal static class OptionSensitivityFixtureSetup
     {
         options.CategoricalColumns = [0, 1];
         options.CategoricalCardinalities = [3, 4];
+        if (options is AiDotNet.Models.Options.SAINTOptions<double> or AiDotNet.Models.Options.SAINTOptions<float>
+            && option == "FeedForwardDropoutRate")
+            SetOption(options, option, 0.1);
         if (options is AiDotNet.Models.Options.FTTransformerOptions<double> or AiDotNet.Models.Options.FTTransformerOptions<float>
             && option == "ShareKeyValueCompression")
             SetOption(options, "KeyValueCompressionRatio", 0.5);

@@ -194,38 +194,8 @@ public partial class TabTransformerNetwork<T> : TabularNeuralNetworkBase<T>
     {
         if (rows is null) throw new ArgumentNullException(nameof(rows));
         var encoder = CategoricalEncoder("Pre-training");
-        if (rows.Rank != 2 || rows.Shape[0] == 0)
-            throw new ArgumentException("Pre-training needs a table of [rows, columns] with at least one row.", nameof(rows));
         var task = new TabularPretrainingTask<T>(Engine, encoder, _options, ModelRandom);
-        var optimizer = CreateAdamW();
-        var losses = new double[_options.PretrainingEpochs];
-        bool training = IsTrainingMode;
-        SetTrainingMode(true);
-        try
-        {
-            for (int epoch = 0; epoch < losses.Length; epoch++)
-            {
-                int seen = 0;
-                foreach (var batch in task.Batches(rows))
-                {
-                    var loss = TrainDeclaredObjective(new Training.TrainingObjective<T>(batch, task.Loss)
-                    {
-                        Optimizer = optimizer,
-                        Parameters = () => task.Parameters,
-                    });
-                    int count = batch[0].Shape[0];
-                    losses[epoch] += NumOps.ToDouble(loss) * count;
-                    seen += count;
-                }
-                losses[epoch] /= seen;
-            }
-        }
-        finally
-        {
-            SetTrainingMode(training);
-            InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-        }
-        return losses;
+        return PretrainOn(rows, _options.PretrainingEpochs, CreateAdamW(), task.Batches, task.Loss, task.Parameters);
     }
 
     /// <inheritdoc/>

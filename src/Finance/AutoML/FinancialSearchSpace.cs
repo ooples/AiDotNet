@@ -62,6 +62,7 @@ public sealed class FinancialSearchSpace
         if (lookupType == typeof(Risk.NeuralVaR<>)) return GetNeuralVaRSearchSpace();
         if (lookupType == typeof(Risk.TabNet<>)) return GetTabNetSearchSpace();
         if (lookupType == typeof(Risk.TabTransformer<>)) return GetTabTransformerSearchSpace();
+        if (lookupType == typeof(Risk.SAINT<>)) return GetSAINTSearchSpace();
 
         return GetDomainAwareDefaultSearchSpace();
     }
@@ -327,6 +328,36 @@ public sealed class FinancialSearchSpace
             Type = ParameterType.Integer,
             MinValue = 8,
             MaxValue = 64,
+            DefaultValue = 32
+        };
+        return searchSpace;
+    }
+
+    /// <summary>
+    /// Gets the search space for SAINT model.
+    /// </summary>
+    /// <returns>Dictionary of parameter ranges for SAINT.</returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> SAINT compares the columns of a row and the rows of a batch. The search tries different vector
+    /// lengths and numbers of attention heads.
+    /// </para>
+    /// </remarks>
+    private Dictionary<string, ParameterRange> GetSAINTSearchSpace()
+    {
+        var searchSpace = GetCommonTabularSearchSpace();
+        searchSpace["NumAttentionHeads"] = new ParameterRange
+        {
+            Type = ParameterType.Integer,
+            MinValue = 1,
+            MaxValue = 8,
+            DefaultValue = 8
+        };
+        searchSpace["EmbeddingDim"] = new ParameterRange
+        {
+            Type = ParameterType.Integer,
+            MinValue = 8,
+            MaxValue = 32,
             DefaultValue = 32
         };
         return searchSpace;

@@ -1,66 +1,51 @@
-using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
 /// <summary>
-/// SAINT (Self-Attention and Intersample Attention Transformer) neural network for tabular data.
+/// SAINT: a network for tables with attention between the columns of a row and between the rows of a batch.
 /// </summary>
 /// <remarks>
 /// <para>
-/// SAINT combines two types of attention for tabular learning:
-/// 1. Self-attention over features (column attention, like FT-Transformer)
-/// 2. Inter-sample attention (row attention, comparing samples within a batch)
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Engine-based tensor operations for CPU/GPU acceleration
-/// - Full autodiff and JIT compilation support
+/// Reference: Somepalli et al. 2021, "SAINT: Improved Neural Networks for Tabular Data via Row Attention and Contrastive
+/// Pre-Training", and the authors' code at github.com/somepago/saint. <see cref="SAINTOptions{T}.Attention"/> picks between the
+/// paper's three variants.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> SAINT is powerful because it learns two things:
-///
-/// Architecture:
-/// 1. **Column Attention**: Which features are related to each other?
-///    - Self-attention within each sample across features
-/// 2. **Row Attention**: Which training samples are similar?
-///    - Inter-sample attention comparing samples in the batch
-/// 3. **Alternating Layers**: Column and row attention alternate through the network
-/// 4. **MLP Head**: Final prediction layers
-///
-/// Key insight: By comparing samples within a batch, SAINT can leverage
-/// patterns that similar samples share, making it especially effective
-/// for semi-supervised learning and when samples have meaningful relationships.
-///
-/// Example flow:
-/// Features [batch, num_features] → Embedding [batch, num_features, embed_dim]
-///                                → Column Attention (features attend to each other)
-///                                → Row Attention (samples attend to each other)
-///                                → Repeat for N layers
-///                                → MLP → Prediction
+/// With attention between rows a prediction depends on the rows passed in together, so predict on batches of about the size
+/// you train with. With <see cref="TabularAttention.Columns"/> every row is predicted on its own.
 /// </para>
 /// <para>
-/// Reference: "SAINT: Improved Neural Networks for Tabular Data via Row Attention
-/// and Contrastive Pre-Training" (2021)
+/// <b>For Beginners:</b> SAINT can look up similar rows while it predicts, which helps when values are missing or noisy. If you
+/// have many rows without an answer and few with one, call <see cref="Pretrain"/> on all of them first.
+/// </para>
+/// <para>
+/// The architecture's task decides the output and the loss: probabilities for binary, multi-class and multi-label
+/// classification, plain numbers for regression.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new SAINTOptions&lt;double&gt; { NumFeatures = 20, EmbeddingDimension = 32, NumHeads = 8, NumLayers = 6 };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-/// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new SAINTNetwork&lt;float&gt;(architecture))
-///     .Build(trainX, trainY);
-/// var output = result.Predict(input);
+/// // A table with columns age, city (50 cities), job (12 jobs) and income, and a yes/no answer.
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
+///     InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification, inputSize: 4, outputSize: 1);
+/// var options = new SAINTOptions&lt;float&gt;
+/// {
+///     CategoricalColumns = new[] { 1, 2 },
+///     CategoricalCardinalities = new[] { 50, 12 }
+/// };
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(new SAINTNetwork&lt;float&gt;(architecture, options))
+///     .ConfigureDataLoader(DataLoaders.FromTensors(trainX, trainY))
+///     .BuildAsync();
+/// var probabilities = result.Predict(testX);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -80,7 +65,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
                 Source = "Somepalli et al. 2021, Training: AdamW with beta1 0.9, beta2 0.999, decay 0.01 and a learning rate of 0.0001 with batches of size 256.")]
 public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
 {
-    private readonly SAINTOptions<T> _options;
+    private SAINTOptions<T> _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
@@ -91,7 +76,7 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     public new SAINTOptions<T> Options => _options;
 
     /// <summary>
-    /// Gets the embedding dimension.
+    /// Gets the length of the vector that stands for a cell.
     /// </summary>
     public int EmbeddingDimension => _options.EmbeddingDimension;
 
@@ -101,49 +86,12 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     public int NumHeads => _options.NumHeads;
 
     /// <summary>
-    /// Gets the number of transformer layers.
+    /// Gets the number of stages.
     /// </summary>
-    public int NumLayers => _options.NumLayers;
+    public int NumLayers => _options.EffectiveNumLayers;
 
     /// <summary>
-    /// Gets whether inter-sample (row) attention is enabled.
-    /// </summary>
-    public bool UseIntersampleAttention => _options.UseIntersampleAttention;
-
-    /// <summary>
-    /// Initializes a new SAINT network with the specified architecture.
-    /// </summary>
-    /// <param name="architecture">The neural network architecture defining input/output dimensions and optional custom layers.</param>
-    /// <param name="options">SAINT-specific options for dual attention configuration.</param>
-    /// <param name="optimizer">Gradient-based optimizer (defaults to Adam).</param>
-    /// <param name="lossFunction">Loss function (defaults based on task type).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This constructor creates a SAINT network based on the architecture you provide.
-    ///
-    /// If you provide custom layers in the architecture, those will be used directly.
-    /// If not, the network will create industry-standard SAINT layers based on the
-    /// original research paper specifications.
-    ///
-    /// Example usage:
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-    ///     inputFeatures: 10,
-    ///     outputSize: 3
-    /// );
-    /// var options = new SAINTOptions&lt;double&gt;
-    /// {
-    ///     EmbeddingDimension = 32,
-    ///     NumHeads = 8,
-    ///     NumLayers = 6,
-    ///     UseIntersampleAttention = true
-    /// };
-    /// var network = new SAINTNetwork&lt;double&gt;(architecture, options);
-    /// </code>
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Initializes a regression network for ten numeric columns and ten outputs.
     /// </summary>
     public SAINTNetwork()
         : this(new NeuralNetworkArchitecture<T>(
@@ -154,109 +102,56 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     {
     }
 
+    /// <summary>
+    /// Initializes the network for a table.
+    /// </summary>
+    /// <param name="architecture">The number of columns and outputs, and the task, which picks the output and the loss.</param>
+    /// <param name="options">The settings, or null for the defaults.</param>
+    /// <param name="optimizer">The optimizer, or null for the paper's AdamW.</param>
+    /// <param name="lossFunction">The loss, or null for the task's default.</param>
     public SAINTNetwork(NeuralNetworkArchitecture<T> architecture,
         SAINTOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new SAINTOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new SAINTOptions<T>()).MaxGradNorm)
     {
+        options.Validate(architecture.CalculatedInputSize);
         _options = options;
         base.Options = _options;
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-
-        // Validate configuration
-        // Guards HiddenDimension, not EmbeddingDimension. The feature tokenizer embeds each
-        // feature into HiddenDimension and every attention layer is built from it, so that is the
-        // width the head count has to divide. EmbeddingDimension is never passed to layer
-        // construction here, so the old check validated a value this model does not use -- it
-        // would accept a genuinely invalid attention geometry and reject a valid one.
-        if (_options.HiddenDimension % _options.NumHeads != 0)
-        {
-            throw new ArgumentException(
-                $"HiddenDimension ({_options.HiddenDimension}) must be divisible by NumHeads ({_options.NumHeads})");
-        }
-
+        _lossFunction = lossFunction;
         InitializeLayers();
+        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, optimizer ?? CreateAdamW());
     }
 
-    /// <summary>The batch the last prediction ran on, attributed by <see cref="GetFeatureImportance"/>.</summary>
-    [Scratch]
-    private Tensor<T>? _importanceBatch;
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>> CreateAdamW()
+        => new(this, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            WeightDecay = _options.WeightDecay,
+            UseAdaptiveLearningRate = false,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = false,
+        });
 
-    /// <summary>
-    /// Initializes the layers of the SAINT network based on the provided architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// This method either uses custom layers provided in the architecture or creates
-    /// default SAINT layers following the original paper specifications.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This method sets up the network structure:
-    /// - If you provided custom layers, those are used
-    /// - Otherwise, it creates the standard SAINT architecture:
-    ///   1. Feature embedding layer
-    ///   2. Alternating column (feature) and row (sample) attention layers
-    ///   3. MLP prediction head
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
         if (Architecture.Layers != null && Architecture.Layers.Count > 0)
         {
-            // Use the layers provided by the user
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
         }
         else
         {
-            // Use default SAINT layer configuration based on original paper specs
-            Layers.AddRange(LayerHelper<T>.CreateDefaultSAINTLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimension: _options.HiddenDimension,
-                numHeads: _options.NumHeads,
-                numLayers: _options.NumLayers,
-                sequenceLength: _options.BatchSize,  // Sequence length for inter-sample attention
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate,
-                feedForwardDimension: _options.FeedForwardDimension,
-                hiddenVectorActivation: _options.HiddenVectorActivation));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultSAINTLayers(Architecture, _options));
         }
     }
 
-    /// <summary>
-    /// Makes a prediction using the SAINT network for the given input tensor.
-    /// </summary>
-    /// <param name="input">The input tensor to make a prediction for.</param>
-    /// <returns>The predicted output tensor after passing through all layers of the network.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method performs a forward pass through the network, transforming the input data through each layer
-    /// to produce a final prediction.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is how the network processes new data to make predictions.
-    ///
-    /// The prediction process:
-    /// 1. Input features are embedded into a hidden representation
-    /// 2. Column attention layers process relationships between features
-    /// 3. Row attention layers (if enabled) process relationships between samples
-    /// 4. MLP head produces the final prediction
-    ///
-    /// The output is the network's best guess based on its current learned parameters.
-    /// </para>
-    /// </remarks>
+    private protected override bool HasOutdatedLayers => Layers.Count > 0 && Layers[0] is FeatureTokenizerLayer<T>;
+
+    /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        // Kept for GetFeatureImportance, which attributes the most recent batch. It outlives this call, so it is a
-        // copy: the input can be an engine result in a tensor arena that a later call recycles.
-        _importanceBatch = TabularMetrics.KeptCopy(input);
-
-        // CPU path: forward pass through each layer sequentially
         return Accelerate(input, () =>
         {
             Tensor<T> currentOutput = input;
@@ -269,50 +164,88 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
         });
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
+    private SAINTEncoderLayer<T> Encoder(string purpose)
+        => Layers.Count > 0 && Layers[0] is SAINTEncoderLayer<T> encoder
+            ? encoder
+            : throw new InvalidOperationException($"{purpose} needs the network's own layers, not custom ones.");
+
     /// <summary>
-    /// Gets the learned feature importance from the attention layers.
+    /// Trains everything below the head on rows without answers. Train the network on the rows with answers afterwards, by
+    /// itself or through the model builder.
     /// </summary>
-    /// <returns>Feature importance dictionary mapping feature indices to importance scores.</returns>
+    /// <param name="rows">The table, <c>[rows, columns]</c>.</param>
+    /// <returns>The average loss of each epoch.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> SAINT learns which features are important through its
-    /// dual attention mechanism. This method aggregates attention weights to show
-    /// which input features matter most for predictions.
+    /// Somepalli et al. 2021, section 4. In a spoiled view of each batch some cells come from other rows, and the vectors of two
+    /// rows are mixed. The network learns to tell which spoiled row belongs to which original (contrastive loss), and to
+    /// recover the original cells (denoising loss). Cells without a value are not recovered. The extra networks this needs are
+    /// discarded at the end.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Answers are often expensive and rows are cheap. Here the network first learns from the rows alone
+    /// how their columns belong together, and then needs fewer answers. The returned losses should go down; if they don't, use
+    /// more epochs or a higher learning rate.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> GetFeatureImportance()
+    /// <exception cref="InvalidOperationException">The network has custom layers, or the weights of all losses are 0.</exception>
+    public IReadOnlyList<double> Pretrain(Tensor<T> rows)
     {
-        var importance = new Dictionary<string, T>();
-        int numFeatures = Architecture.CalculatedInputSize;
-        var batch = _importanceBatch;
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        var task = new SAINTPretrainingTask<T>(Engine, Encoder("Pre-training"), _options, ModelRandom);
+        return PretrainOn(rows, _options.PretrainingEpochs, CreateAdamW(), task.Batches, task.Loss, task.Parameters);
+    }
 
-        // Mean-ablation attribution of the last predicted batch; before any prediction there is no data to
-        // attribute, so every feature keeps the uniform 1 / numFeatures
-        T[] scores;
-        if (batch is not null && batch.Rank == 2 && batch.Shape[1] == numFeatures && batch.Shape[0] > 1)
-        {
-            try
-            {
-                scores = TabularMetrics.MeanAblationImportance(Predict, batch);
-            }
-            finally
-            {
-                _importanceBatch = batch;
-            }
-        }
-        else
-        {
-            scores = Enumerable.Repeat(NumOps.FromDouble(1.0 / Math.Max(numFeatures, 1)), numFeatures).ToArray();
-        }
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Attention depends on the rows it looks at, so this always throws. Use <see cref="GetAttentionFeatureImportance"/>.
+    /// </remarks>
+    public override Dictionary<string, T> GetFeatureImportance()
+        => throw new NotSupportedException(
+            "SAINT measures the importance of columns on data. Call GetAttentionFeatureImportance(rows) instead.");
 
-        for (int f = 0; f < scores.Length; f++)
+    /// <summary>
+    /// Gets how much the [CLS] token, from which the network predicts, attends to each column, averaged over the given rows, all
+    /// heads and all blocks between columns.
+    /// </summary>
+    /// <param name="rows">The table to measure on, <c>[rows, columns]</c>.</param>
+    /// <returns>
+    /// One value per column, named <c>feature_</c> and the column's index in the table. With the share of [CLS] itself they sum
+    /// to 1.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// <b>For Beginners:</b> A column with a high value is one the network looks at a lot. That is a hint, not proof of what
+    /// decides its answer.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The network has custom layers or only attends between rows.</exception>
+    public Dictionary<string, T> GetAttentionFeatureImportance(Tensor<T> rows)
+    {
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        var encoder = Encoder("Attention importance");
+        if (_options.Attention == TabularAttention.Rows)
+            throw new InvalidOperationException("Attention between rows only (TabularAttention.Rows) says nothing about single columns.");
+        bool training = IsTrainingMode;
+        SetTrainingMode(false);
+        try
         {
-            importance[$"feature_{f}"] = scores[f];
+            using var noGrad = new NoGradScope<T>();
+            var attentions = new List<Tensor<T>>();
+            encoder.Refine(encoder.Embed(rows), attentions);
+            int columns = encoder.TokenColumns.Length;
+            var total = attentions
+                .Select(attention => Engine.ReduceMean(
+                    Engine.TensorSlice(attention, new[] { 0, 0, 1 }, new[] { attention.Shape[0], 1, columns }), new[] { 0, 1 }, keepDims: false))
+                .Aggregate(Engine.TensorAdd);
+            var mean = Engine.TensorDivideScalar(total, NumOps.FromDouble(attentions.Count)).ToVector().ToArray();
+            return encoder.TokenColumns.Select((column, i) => (column, value: mean[i])).OrderBy(entry => entry.column)
+                .ToDictionary(entry => $"feature_{entry.column}", entry => entry.value);
         }
-
-        return importance;
+        finally
+        {
+            SetTrainingMode(training);
+        }
     }
 
     /// <inheritdoc/>
@@ -325,24 +258,15 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
                 { "Architecture", "SAINT" },
                 { "NumFeatures", Architecture.CalculatedInputSize },
                 { "OutputDim", Architecture.OutputSize },
+                { "Attention", _options.Attention.ToString() },
                 { "EmbeddingDimension", _options.EmbeddingDimension },
-                { "HiddenDimension", _options.HiddenDimension },
                 { "NumHeads", _options.NumHeads },
-                { "NumLayers", _options.NumLayers },
-                { "UseIntersampleAttention", _options.UseIntersampleAttention },
-                { "UsePreNorm", _options.UsePreNorm },
-                { "DropoutRate", _options.DropoutRate },
-                { "BatchSize", _options.BatchSize },
+                { "NumLayers", NumLayers },
+                { "CategoricalColumns", _options.CategoricalCardinalities?.Length ?? 0 },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() }
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 }

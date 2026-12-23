@@ -162,29 +162,6 @@ public class LayerSeedScopeRootModelTests
             t => t.DeclaringType == typeof(LayerSeedScopeRootModelTests) || t.DeclaringType?.DeclaringType == typeof(LayerSeedScopeRootModelTests));
 
     [Fact]
-    public void ContrastivePretraining_SameSeed_ReproducesItsTrajectory_AndAnotherSeedChangesIt()
-    {
-        static double[] Trajectory(int seed)
-        {
-            var module = new ContrastivePretraining<double>(4, 3, projectionDim: 2, corruptionRate: 0.5, temperature: 0.1, seed: seed);
-            var input = new Tensor<double>(Enumerable.Range(0, 24).Select(i => 0.1 * i).ToArray(), new[] { 8, 3 });
-            var embeddings = new Tensor<double>(Enumerable.Range(0, 32).Select(i => Math.Sin(i)).ToArray(), new[] { 8, 4 });
-            var trajectory = new List<double>();
-            for (int step = 0; step < 3; step++)
-            {
-                trajectory.AddRange(module.CorruptSamples(input).ToArray());
-                trajectory.AddRange(module.GetCorruptionMask(8).ToArray());
-            }
-
-            trajectory.Add(module.ComputeContrastiveLoss(embeddings, embeddings));
-            return trajectory.ToArray();
-        }
-
-        Assert.Equal(Trajectory(5), Trajectory(5));
-        Assert.NotEqual(Trajectory(5), Trajectory(6));
-    }
-
-    [Fact]
     public void InContextLearning_SameSeed_DrawsTheSameContextSubsamples_AndAnotherSeedChangesThem()
     {
         static double[] Subsamples(int seed)
@@ -211,7 +188,6 @@ public class LayerSeedScopeRootModelTests
         // Every tabular family outside NeuralNetworkBase, at its default options with a seed
         yield return Family("Mambular", seed => new MambularRegression<double>(3, options: new MambularOptions<double> { Seed = seed }).GetParameters());
         yield return Family("NODE", seed => new NODERegression<double>(3, options: new NODEOptions<double> { Seed = seed }).GetParameters());
-        yield return Family("SAINT", seed => new SAINTRegression<double>(3, options: new SAINTOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabDPT", seed => new TabDPTRegression<double>(3, options: new TabDPTOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabM", seed => new TabMRegression<double>(3, options: new TabMOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabNet", seed =>

@@ -310,22 +310,6 @@ public class NeuralNetworkSweepReferenceTests
     }
 
     [Fact]
-    public void NetworkImportance_KeepsItsOwnCopyOfThePredictedBatch()
-    {
-        var network = new SAINTNetwork<double>();
-        const int features = 10;
-        var batch = new Tensor<double>(new[] { 4, features });
-        for (int i = 0; i < batch.Length; i++) batch[i] = Math.Sin(0.7 * i + 0.3) * (1 + i % 3);
-        _ = network.Predict(batch);
-
-        // Overwriting the caller's batch must not change what is attributed: a constant batch would be uniform.
-        for (int i = 0; i < batch.Length; i++) batch[i] = 0.0;
-        var importance = network.GetFeatureImportance();
-
-        Assert.Contains(importance.Values, value => Math.Abs(value - 1.0 / features) > 1e-9);
-    }
-
-    [Fact]
     public void VideoClipNucleus_Half_ReachesTopPOverManySmallProbabilities()
     {
         // Three tokens hold 0.618 of the mass and 1900 tokens 2e-4 each. A Half running total stops at 0.618

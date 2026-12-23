@@ -17219,49 +17219,33 @@ public static partial class LayerHelper<T>
             : new DenseLayer<T>(outputSize, vectorActivation);
 
     /// <summary>
-    /// Creates default layers for a SAINT model.
+    /// Creates the layers of SAINT: the encoder of the table, and a head with one hidden layer that reads the [CLS] vector.
     /// </summary>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Somepalli et al. 2021, "SAINT: Improved Neural Networks for Tabular Data via Row Attention and Contrastive Pre-Training".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultSAINTLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int hiddenDimension = 128,
-        int numHeads = 4,
-        int numLayers = 2,
-        int sequenceLength = 1,
-        int numClasses = 2,
-        double dropoutRate = 0.1,
-        int? feedForwardDimension = null,
-        IVectorActivationFunction<T>? hiddenVectorActivation = null)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.SAINTOptions<T>? options = null)
     {
-        // Feature tokenization: embed each feature into its OWN learnable token, producing a real
-        // [features, embedding] sequence. SAINT (Somepalli et al. 2021, "SAINT: Improved Neural
-        // Networks for Tabular Data via Row Attention and Contrastive Pre-Training") operates on
-        // per-feature tokens — the prior single-Dense projection collapsed all features into one
-        // vector (length-1 self-attention, no real column attention) and trained unstably
-        // (MoreData_ShouldNotDegrade diverged with more iterations).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, hiddenDimension);
-
-        // SAINT appends a learnable [CLS] token to every row and predicts from its final representation
-        // (Somepalli et al. 2021, section 3); the head then runs once per row, not once per feature token.
-        yield return new PrependCLSTokenLayer<T>(hiddenDimension);
-
-        // SAINT alternates two attention types per stage:
-        //   1. Self-attention ACROSS features within each sample (column attention) — the standard
-        //      transformer encoder block (residual + layer norm built in).
-        //   2. Intersample attention ACROSS samples for each feature (row attention) — SAINT's
-        //      defining contribution, letting a sample attend to other rows in the batch.
-        for (int i = 0; i < numLayers; i++)
-        {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
-            yield return new IntersampleAttentionLayer<T>(hiddenDimension, numHeads, dropoutRate);
-        }
-
-        yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
-
-        // GELU readout head (ViT/BERT-style; a ReLU head drives the output projection dead during
-        // training). Final activation is task-dependent (GetTabularOutputActivation).
-        yield return TabularHiddenDense(hiddenDimension / 2, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.SAINTOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        yield return new SAINTEncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.EmbeddingDimension, options.NumHeads, options.EffectiveNumLayers, options.Attention, options.HeadDimension,
+            options.RowHeadDimension, options.FeedForwardMultiplier, options.FeedForwardActivation, options.UseProjectionBias,
+            options.AddNormalizedInput, options.AttentionDropoutRate, options.EffectiveFeedForwardDropoutRate, options.ResidualDropoutRate,
+            options.LayerNormEpsilon, options.NumericalHiddenDimension, options.EmbeddingInitScale);
+        var hidden = new DenseLayer<T>(options.OutputHiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>(),
+            new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+        hidden.ResolveFromShape(new[] { options.EmbeddingDimension });
+        yield return hidden;
+        var output = new DenseLayer<T>(architecture.OutputSize, GetTabularOutputActivation(architecture),
+            new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+        output.ResolveFromShape(new[] { options.OutputHiddenDimension });
+        yield return output;
     }
 
     /// <summary>

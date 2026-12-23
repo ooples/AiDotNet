@@ -447,7 +447,7 @@ public class FinanceSearchSpaceIntegrationTests
     public async Task SearchSpace_AllRiskModels_DefaultValues_WithinRange()
     {
         var riskSpace = new FinancialSearchSpace(FinancialDomain.Risk);
-        var riskModels = new[] { typeof(AiDotNet.Finance.Risk.NeuralVaR<>), typeof(AiDotNet.Finance.Risk.TabNet<>), typeof(AiDotNet.Finance.Risk.TabTransformer<>) };
+        var riskModels = new[] { typeof(AiDotNet.Finance.Risk.NeuralVaR<>), typeof(AiDotNet.Finance.Risk.TabNet<>), typeof(AiDotNet.Finance.Risk.TabTransformer<>), typeof(AiDotNet.Finance.Risk.SAINT<>) };
 
         foreach (var modelType in riskModels)
         {
@@ -472,7 +472,7 @@ public class FinanceSearchSpaceIntegrationTests
     public async Task SearchSpace_AllRiskModels_MinLessThanMax()
     {
         var riskSpace = new FinancialSearchSpace(FinancialDomain.Risk);
-        var riskModels = new[] { typeof(AiDotNet.Finance.Risk.NeuralVaR<>), typeof(AiDotNet.Finance.Risk.TabNet<>), typeof(AiDotNet.Finance.Risk.TabTransformer<>) };
+        var riskModels = new[] { typeof(AiDotNet.Finance.Risk.NeuralVaR<>), typeof(AiDotNet.Finance.Risk.TabNet<>), typeof(AiDotNet.Finance.Risk.TabTransformer<>), typeof(AiDotNet.Finance.Risk.SAINT<>) };
 
         foreach (var modelType in riskModels)
         {
@@ -2039,7 +2039,8 @@ public class FinanceSearchSpaceIntegrationTests
             (FinancialDomain.Forecasting, typeof(AiDotNet.Finance.Forecasting.Transformers.TFT<>)),
             (FinancialDomain.Risk, typeof(AiDotNet.Finance.Risk.NeuralVaR<>)),
             (FinancialDomain.Risk, typeof(AiDotNet.Finance.Risk.TabNet<>)),
-            (FinancialDomain.Risk, typeof(AiDotNet.Finance.Risk.TabTransformer<>))
+            (FinancialDomain.Risk, typeof(AiDotNet.Finance.Risk.TabTransformer<>)),
+            (FinancialDomain.Risk, typeof(AiDotNet.Finance.Risk.SAINT<>))
         };
 
         foreach (var (domain, modelType) in allModels)

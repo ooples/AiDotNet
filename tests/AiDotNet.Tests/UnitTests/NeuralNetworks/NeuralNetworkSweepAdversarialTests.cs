@@ -233,7 +233,7 @@ public class NeuralNetworkSweepAdversarialTests
         Assert.Equal(new[] { 2, 1, 0 }, classes);
         Assert.Equal(new[] { -2.0, 3.0, 5.0 }, TabularMetrics.Flat(tail, 3).ToArray());
 
-        // SAINTBase.ApplyRowAttention: [batch, features, dim] -> [features, batch, dim] -> flat.
+        // Attention between rows: [batch, features, dim] -> [features, batch, dim] -> flat.
         var cube = Doubles(new[] { 2, 3, 1 }, 1, 2, 3, 4, 5, 6);
         var byFeature = engine.TensorPermute(cube, new[] { 1, 0, 2 }).Reshape(6).ToArray();
         Assert.Equal(new[] { 1.0, 4.0, 2.0, 5.0, 3.0, 6.0 }, byFeature);

@@ -349,7 +349,8 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
             {
                 typeof(Risk.NeuralVaR<>),
                 typeof(Risk.TabNet<>),
-                typeof(Risk.TabTransformer<>)
+                typeof(Risk.TabTransformer<>),
+                typeof(Risk.SAINT<>)
             },
             _ => new List<Type>()
         };

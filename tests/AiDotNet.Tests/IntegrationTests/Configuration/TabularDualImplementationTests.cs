@@ -39,7 +39,7 @@ public class TabularDualImplementationTests
     /// </summary>
     private static readonly string[] DualImplementationModels =
     {
-        "Mambular", "NODE", "SAINT", "TabDPT", "TabPFN",
+        "Mambular", "NODE", "TabDPT", "TabPFN",
     };
 
     /// <summary>

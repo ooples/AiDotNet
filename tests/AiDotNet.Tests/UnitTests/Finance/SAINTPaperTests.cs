@@ -1,0 +1,123 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Risk;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Finance;
+
+/// <summary>
+/// The value-at-risk model with SAINT's layers. What all value-at-risk models share is tested in
+/// <see cref="TabTransformerPaperTests"/>.
+/// </summary>
+public class SAINTPaperTests
+{
+    private static NeuralNetworkArchitecture<double> Architecture(int columns = 2)
+        => new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: columns, outputSize: 1);
+
+    private static SAINTRiskOptions<double> Small(double confidence = 0.95) => new()
+    {
+        NumFeatures = 2,
+        ConfidenceLevel = confidence,
+        Seed = 5,
+        Network = new SAINTOptions<double>
+        {
+            Attention = TabularAttention.Columns, EmbeddingDimension = 8, NumHeads = 2, HeadDimension = 4, NumLayers = 1, OutputHiddenDimension = 32,
+            CategoricalCardinalities = [2], LearningRate = 3e-3, AttentionDropoutRate = 0, FeedForwardDropoutRate = 0,
+        },
+    };
+
+    // An uninformative number and a rating. The loss is normal with deviation 1 for rating 0 and 3 for rating 1.
+    private static (Tensor<double> X, Tensor<double> Loss) Market(int rows, int seed)
+    {
+        var random = RandomHelper.CreateSeededRandom(seed);
+        var x = new Tensor<double>([rows, 2]);
+        var loss = new Tensor<double>([rows, 1]);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = random.NextDouble() - 0.5;
+            x[i, 1] = i % 2;
+            double normal = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+            loss[i, 0] = (1 + 2 * (i % 2)) * normal;
+        }
+        return (x, loss);
+    }
+
+    private static Tensor<double> Row(double rating) => new([1, 2], new Vector<double>([0.1, rating]));
+
+    [Fact(Timeout = 300000)]
+    public async Task TrainedModel_MeetsItsConfidenceLevelOnUnseenData()
+    {
+        await Task.Yield();
+        var model = new SAINT<double>(Architecture(), Small());
+        var (x, loss) = Market(2000, seed: 1);
+        for (int i = 0; i < 400; i++) model.Train(x, loss);
+
+        // Rejection level 1%, 2000 rows the model hasn't seen, fixed seed.
+        var (unseen, realized) = Market(2000, seed: 2);
+        var test = model.BacktestCoverage(unseen, realized, significanceLevel: 0.01);
+        Assert.Equal(2000, test.Observations);
+        Assert.Equal(0.05, test.ExpectedRate, 12);
+        Assert.False(test.IsRejected, $"{test.Exceptions} of 2000 losses exceed the value at risk (p = {test.PValue}).");
+
+        // Losses are positive: the 95% quantiles are 1.645 and 3 * 1.645.
+        Assert.InRange(model.CalculateRisk(Row(0)), 1.2, 2.2);
+        Assert.InRange(model.CalculateRisk(Row(1)), 3.9, 6.1);
+
+        // Returns instead of losses, or a market twice as wild, must be noticed.
+        var doubled = new Tensor<double>([2000, 1]);
+        for (int i = 0; i < 2000; i++) doubled[i, 0] = 2 * realized[i, 0];
+        Assert.True(model.BacktestCoverage(unseen, doubled, 0.01).IsRejected);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task FileOfTheEarlierVersion_IsRefused()
+    {
+        await Task.Yield();
+        // The start and end of the layers the model built when it predicted an expected value.
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 2, outputSize: 1, layers:
+            [
+                new FeatureTokenizerLayer<double>(2, 8), new GlobalPoolingLayer<double>(PoolingType.Average),
+                new DenseLayer<double>(1, (IActivationFunction<double>)new IdentityActivation<double>()),
+            ]);
+        var earlier = new SAINT<double>(architecture, Small());
+        earlier.Predict(Row(0));
+        byte[] file = earlier.Serialize();
+        var current = new SAINT<double>(Architecture(), Small());
+        Assert.Contains("earlier version", Assert.Throws<InvalidDataException>(() => current.Deserialize(file)).Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Builder_TrainsSavesLoadsAndClones()
+    {
+        var (x, loss) = Market(64, seed: 1);
+        var model = new SAINT<double>(Architecture(), Small());
+        await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(model,
+                new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-2, MaxIterations = 60 }))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, loss))
+            .BuildAsync();
+        double risk = model.CalculateRisk(Row(1));
+
+        var restored = new SAINT<double>(Architecture(), Small());
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(risk, restored.CalculateRisk(Row(1)), 12);
+        var clone = Assert.IsType<SAINT<double>>(model.Clone());
+        Assert.Equal(risk, clone.CalculateRisk(Row(1)), 12);
+        Assert.Equal(0.95, clone.ConfidenceLevel);
+    }
+}
