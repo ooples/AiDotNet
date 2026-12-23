@@ -606,13 +606,25 @@ internal sealed class TapeTrainingStepper<T>
             double lossSum = 0.0;
             for (int i = 0; i < microBatchCount; i++)
             {
+                lossSum += AccumulateMicroBatch(i);
+            }
+
+            // One micro-batch on its own tape. The arena opened around the tape gives the next micro-batch this one's
+            // buffers at once; one the tape opens itself withholds the forward's until a collection shows them unused.
+            // The method is not inlined, so no local of a finished micro-batch keeps its graph alive.
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            double AccumulateMicroBatch(int index)
+            {
+                using var arena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true);
                 using var tape = new GradientTape<T>(TrainingTapeOptions.Step);
-                var loss = microObjective(i);
+                var loss = microObjective(index);
                 if (loss is null)
                     throw new InvalidOperationException("A training objective returned null instead of a scalar loss tensor.");
-                lossSum += loss.Length > 0 ? NumOps.ToDouble(loss[0]) : 0.0;
+                double lossValue = loss.Length > 0 ? NumOps.ToDouble(loss[0]) : 0.0;
                 var lossForBackward = ownerNet is not null ? ownerNet.ScaleLossForMixedPrecision(mpCtx, loss) : loss;
                 var gradients = tape.ComputeGradients(lossForBackward, parameters);
+                // Off the tape: a recorded addition makes the running sum hold every earlier micro-batch's gradients.
+                using var noGrad = new NoGradScope<T>();
                 foreach (var parameter in parameters)
                 {
                     if (parameter is null || !gradients.TryGetValue(parameter, out var gradient))
@@ -628,6 +640,8 @@ internal sealed class TapeTrainingStepper<T>
                         reached.Add(parameter);
                     }
                 }
+
+                return lossValue;
             }
 
             T inverseCount = NumOps.FromDouble(1.0 / microBatchCount);

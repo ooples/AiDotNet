@@ -155,7 +155,11 @@ public class ChronosReferenceTests
             double evaluated = core.EvaluateLoss(windows, new Random(6));
             var gradient = Array.Empty<double>();
             double loss = core.TrainStep(parameters, windows, core.CreateOptimizer(), new Random(6), gradients =>
-                gradient = parameters.Where(p => gradients.ContainsKey(p)).SelectMany(p => gradients[p].ToArray()).ToArray());
+            {
+                gradient = parameters.Where(p => gradients.ContainsKey(p)).SelectMany(p => gradients[p].ToArray()).ToArray();
+                // A sum recorded on a pass's tape keeps every earlier pass's gradients in memory.
+                if (expectedPerPass == 1) Assert.All(gradients.Values, g => Assert.Null(g.GradFn));
+            });
             return (loss, evaluated, gradient, parameters.SelectMany(p => p.ToArray()).ToArray());
         }
 
