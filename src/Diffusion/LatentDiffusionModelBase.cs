@@ -521,8 +521,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         {
             yield return VAE;
             if (Conditioner is { } conditioner) yield return conditioner;
+            if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> denoiser)
+                foreach (var part in denoiser.FrozenParts) yield return part;
         }
     }
+
+    /// <inheritdoc />
+    private protected override void PrepareTrainingParameters() =>
+        (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.PrepareForTraining();
 
     /// <summary>The share of captions a training step replaces by the unconditional text, for classifier-free guidance.</summary>
     private protected virtual double CaptionDropoutProbability =>
@@ -989,7 +995,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         if (settings.MaskCropPadding is not int padding)
         {
             var painted = Paint(inputImage, softMask);
-            return settings.PreserveUnmaskedPixels ? InpaintingImages<T>.Overlay(inputImage, painted, softMask) : painted;
+            return settings.PreserveUnmaskedPixels ? InpaintingImages<T>.Overlay(inputImage, painted, PasteMask(softMask, settings)) : painted;
         }
 
         int generationHeight = settings.MaskCropGenerationHeight ?? height, generationWidth = settings.MaskCropGenerationWidth ?? width;
@@ -1009,7 +1015,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var generated = Paint(CutOut(inputImage), CutOut(softMask));
         var placed = Engine.TensorConcatenate(regions.Select((region, index) =>
             InpaintingImages<T>.PutBack(Engine.TensorNarrow(generated, 0, index, 1).Clone(), region, height, width)).ToArray(), 0);
-        return InpaintingImages<T>.Overlay(inputImage, placed, softMask);
+        return InpaintingImages<T>.Overlay(inputImage, placed, PasteMask(softMask, settings));
     }
 
     private Tensor<T> InpaintWholeImage(
@@ -1299,11 +1305,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     {
         int batch = latents.Shape[0];
         var input = WithChannels(latents, beside);
-        var conditional = NoisePredictor.PredictNoise(input, timestep, ForBatch(prompt, batch));
+        var conditional = PredictStep(input, timestep, ForBatch(prompt, batch), textless: false);
         if (negative is null) return conditional;
 
         negative = ForBatch(negative, batch);
-        var textless = NoisePredictor.PredictNoise(input, timestep, negative);
+        var textless = PredictStep(input, timestep, negative, textless: true);
         var guided = ApplyGuidance(textless, conditional, scale);
         if (beside is null || !ReadsSourceImage) return guided;
 
@@ -1312,9 +1318,16 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             throw new ArgumentOutOfRangeException(nameof(DiffusionOptions.ImageGuidanceScale), imageScale,
                 "The image guidance scale must be finite and not negative.");
         if (imageScale == 1.0) return guided;
-        var imageless = NoisePredictor.PredictNoise(WithChannels(latents, new Tensor<T>(beside._shape)), timestep, negative);
+        var imageless = PredictStep(WithChannels(latents, new Tensor<T>(beside._shape)), timestep, negative, textless: true);
         return Engine.TensorAdd(guided,
             Engine.TensorMultiplyScalar(Engine.TensorSubtract(textless, imageless), NumOps.FromDouble(imageScale - 1.0)));
+    }
+
+    private Tensor<T> PredictStep(Tensor<T> input, int timestep, Tensor<T> text, bool textless)
+    {
+        if (NoisePredictor is not NoisePredictors.NoisePredictorBase<T> denoiser) return NoisePredictor.PredictNoise(input, timestep, text);
+        var timesteps = Scheduler.Timesteps;
+        return denoiser.PredictSamplingStep(input, timestep, text, Math.Max(0, Array.IndexOf(timesteps, timestep)), Math.Max(1, timesteps.Length), textless);
     }
 
     // One prompt serves every image of the batch.
@@ -1364,11 +1377,13 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         using var noGrad = new NoGradScope<T>();
         var vae = VAE;
-        return MaskChannels(new Tensor<T>(new[] { 1, vae.InputChannels, height * vae.DownsampleFactor, width * vae.DownsampleFactor }),
+        // The whole image is masked.
+        return MaskChannels(Tensor<T>.CreateDefault(
+                new[] { 1, vae.InputChannels, height * vae.DownsampleFactor, width * vae.DownsampleFactor }, NumOps.FromDouble(MaskedPixelValue)),
             Tensor<T>.CreateDefault(new[] { 1, 1, height, width }, NumOps.One));
     }
 
-    // The mask at the latent's size, then the latent of the image in which the masked area is already 0.
+    // The mask at the latent's size, then the latent of the image without the masked area.
     private Tensor<T> MaskChannels(Tensor<T> keptImage, Tensor<T> latentMask)
     {
         var kept = EncodeToLatent(keptImage, sampleMode: false);
@@ -1379,8 +1394,26 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         return Engine.TensorConcatenate(new[] { latentMask, kept }, axis: 1);
     }
 
-    private Tensor<T> KeepOutside(Tensor<T> image, Tensor<T> mask) => Engine.TensorMultiply(image,
-        Engine.TensorBroadcastTo(Engine.ScalarMinusTensor(NumOps.One, mask), image._shape));
+    // The image, with the value the network knows as "masked" inside the mask.
+    private Tensor<T> KeepOutside(Tensor<T> image, Tensor<T> mask)
+    {
+        var kept = Engine.TensorMultiply(image, Engine.TensorBroadcastTo(Engine.ScalarMinusTensor(NumOps.One, mask), image._shape));
+        double masked = MaskedPixelValue;
+        return masked == 0.0 ? kept : Engine.TensorAdd(kept,
+            Engine.TensorMultiplyScalar(Engine.TensorBroadcastTo(mask, image._shape), NumOps.FromDouble(masked)));
+    }
+
+    private double MaskedPixelValue => (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.MaskedPixelValue ?? 0.0;
+
+    // How much of the generated image each pixel gets when the original is put back: all of it inside the mask, and with a paste
+    // blur a falling share around it, 1 - (1 - mask)(1 - blurred mask) as in BrushNet's test_brushnet.py.
+    private Tensor<T> PasteMask(Tensor<T> mask, DiffusionInpaintingOptions settings)
+    {
+        if (settings.PasteBlurRadius == 0.0) return mask;
+        var blurred = InpaintingImages<T>.Blur(mask, settings.PasteBlurRadius);
+        return Engine.ScalarMinusTensor(NumOps.One,
+            Engine.TensorMultiply(Engine.ScalarMinusTensor(NumOps.One, mask), Engine.ScalarMinusTensor(NumOps.One, blurred)));
+    }
 
     // What NoImageChannels gives, while one generation runs.
     [Scratch]

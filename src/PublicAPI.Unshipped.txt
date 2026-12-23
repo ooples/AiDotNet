@@ -30710,3 +30710,30 @@ static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateFr
 *REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.RegisterComponents() -> void
 *REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.VAE.get -> AiDotNet.Interfaces.IVAEModel<T>!
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.BrushNetOptions() -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.BrushNetOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningScale.get -> double
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningScale.set -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningStart.get -> double
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningStart.set -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningEnd.get -> double
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.ConditioningEnd.set -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.GuessMode.get -> bool
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.GuessMode.set -> void
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.TrainBaseNetwork.get -> bool
+AiDotNet.Diffusion.ImageEditing.BrushNetOptions<T>.TrainBaseNetwork.set -> void
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PasteBlurRadius.get -> double
+AiDotNet.Models.Options.DiffusionInpaintingOptions.PasteBlurRadius.set -> void
+AiDotNet.Interfaces.IImageEditPlanner<T>
+AiDotNet.Interfaces.IImageEditPlanner<T>.Plan(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! instruction) -> AiDotNet.Diffusion.ImageEditing.ImageEditPlan<T>!
+AiDotNet.Diffusion.ImageEditing.ImageEditPlan<T>
+AiDotNet.Diffusion.ImageEditing.ImageEditPlan<T>.ImageEditPlan(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mask, string! caption) -> void
+AiDotNet.Diffusion.ImageEditing.ImageEditPlan<T>.Mask.get -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.ImageEditing.ImageEditPlan<T>.Caption.get -> string!
+AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>
+AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.BrushEditOptions() -> void
+AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.BrushEditOptions(AiDotNet.Models.Options.DiffusionModelOptions<T>! other) -> void
+AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.Planner.get -> AiDotNet.Interfaces.IImageEditPlanner<T>?
+AiDotNet.Diffusion.ImageEditing.BrushEditOptions<T>.Planner.set -> void
+override AiDotNet.Diffusion.ImageEditing.BrushEditModel<T>.GenerateFromImages(AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

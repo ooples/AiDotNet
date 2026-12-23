@@ -2735,6 +2735,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         if (_cachedTrainableParameters is not null)
             return _cachedTrainableParameters;
 
+        PrepareTrainingParameters();
         var allParams = new List<Tensor<T>>();
         CollectLayerParameters(TrainingParameterRoot, allParams);
         // A frozen part gets no gradient, but an optimizer with weight decay would still shrink it.
@@ -2762,6 +2763,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// denoiser or adapter roots while keeping frozen encoders in checkpoint serialization.
     /// </remarks>
     protected virtual object TrainingParameterRoot => this;
+
+    /// <summary>Called before the parameters training changes are collected, for a model that gets their first values late.</summary>
+    private protected virtual void PrepareTrainingParameters()
+    {
+    }
 
     /// <summary>The parts of the model that training reads but never changes.</summary>
     private protected virtual IEnumerable<object> FrozenTrainingParts => Array.Empty<object>();

@@ -18,8 +18,10 @@ public class BrushEditModelTests : DiffusionModelTestBase<float>
 
     protected override IDiffusionModel<float> CreateModel()
         => new BrushEditModel<float>(
+            // The injected U-Net is untrained, so it is trained along with the second network.
+            options: new BrushNetOptions<float> { TrainBaseNetwork = true },
             predictor: new UNetNoisePredictor<float>(
-                inputChannels: 9, outputChannels: 4, baseChannels: 32,
+                inputChannels: 4, outputChannels: 4, baseChannels: 32,
                 channelMultipliers: new[] { 1, 2 }, numResBlocks: 1,
                 attentionResolutions: new[] { 1 }, contextDim: 768, numHeads: 4, inputHeight: 16,
                 seed: 42),

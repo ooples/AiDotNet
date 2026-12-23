@@ -54,7 +54,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Inpainting)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Free-Form Image Inpainting with Gated Convolution", "https://arxiv.org/abs/1806.03589")]
+[ResearchPaper("FreeInpaint: Tuning-free Prompt Alignment and Visual Rationality Enhancement in Image Inpainting", "https://arxiv.org/abs/2512.21104")]
 public partial class FreeInpaintModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />

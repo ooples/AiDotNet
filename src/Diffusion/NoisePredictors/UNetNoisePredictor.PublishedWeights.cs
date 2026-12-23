@@ -56,6 +56,24 @@ public partial class UNetNoisePredictor<T>
         InvalidateCompiledPlans();
     }
 
+    /// <summary>Loads the parts of a state dict that a network without attention or output layers has.</summary>
+    internal void LoadConvolutionalCopy(ConvolutionalCopy copy, int inputChannels, TorchTensorSource source)
+    {
+        Load(copy.InputConv, inputChannels, _baseChannels, 3, source, "conv_in_condition");
+        Load(copy.TimeMlp1, _baseChannels, _timeEmbeddingDim, source, "time_embedding.linear_1");
+        Load(copy.TimeMlp2, _timeEmbeddingDim, _timeEmbeddingDim, source, "time_embedding.linear_2");
+        if (copy.AddMlp1 is not null && copy.AddMlp2 is not null)
+        {
+            Load(copy.AddMlp1, _addEmbeddingInputDim, _timeEmbeddingDim, source, "add_embedding.linear_1");
+            Load(copy.AddMlp2, _timeEmbeddingDim, _timeEmbeddingDim, source, "add_embedding.linear_2");
+        }
+
+        LoadLevels(copy.Encoder, "down_blocks", source);
+        LoadLevels(copy.Decoder, "up_blocks", source);
+        for (int i = 0; i < copy.Middle.Count; i++)
+            LoadSite(copy.Middle[i], source, $"mid_block.resnets.{i}", $"mid_block.attentions.{i}");
+    }
+
     // A level is a run of residual blocks that a resampler ends; the last level has none.
     private static void LoadLevels(List<UNetBlock> stack, string name, TorchTensorSource source)
     {

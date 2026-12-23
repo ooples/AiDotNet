@@ -55,7 +55,7 @@ namespace AiDotNet.Diffusion.ImageEditing;
 [ModelTask(ModelTask.Editing)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Region-Aware Diffusion for Zero-shot Text-driven Image Editing", "https://arxiv.org/abs/2302.11797")]
+[ResearchPaper("RAD: Region-Aware Diffusion Models for Image Inpainting", "https://arxiv.org/abs/2412.09191")]
 public partial class RADModel<T> : LatentDiffusionModelBase<T>
 {
     /// <inheritdoc />
