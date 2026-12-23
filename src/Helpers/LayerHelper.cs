@@ -17137,67 +17137,31 @@ public static partial class LayerHelper<T>
         };
 
     /// <summary>
-    /// Creates default layers for a TabNet model.
+    /// Creates the layers of TabNet: the encoder with its steps, dropout when it is on, and the output layer with the activation of
+    /// the task.
     /// </summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultTabNetLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int hiddenDimension = 128,
-        int numSteps = 3,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
-    {
-        // TabNet (Arik & Pfister 2019) is a sequential sparse-attention encoder, not a
-        // plain MLP. The decision-step loop (attentive transformer -> sparsemax mask ->
-        // masked feature transformer -> ReLU decision accumulation -> prior relaxation)
-        // is encapsulated in TabNetEncoderLayer, which emits the aggregated
-        // [batch, decisionDim] representation; a linear head maps it to the output.
-        // decisionDim = attentionDim = hiddenDimension (n_d = n_a).
-        yield return new TabNetEncoderLayer<T>(
-            numFeatures: numFeatures,
-            decisionDim: hiddenDimension,
-            attentionDim: hiddenDimension,
-            numSteps: numSteps,
-            relaxationFactor: 1.5);
-
-        // Linear prediction head (activation is task-dependent — see GetTabularOutputActivation).
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
-    }
-
-    /// <summary>
-    /// Creates TabNet's layers from its options: the encoder with every architecture setting the options carry, and the
-    /// linear head.
-    /// </summary>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <returns>The layers in order.</returns>
     /// <remarks>
-    /// n_d (the decision width the head reads) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.OutputDimension"/> and n_a (the attention
-    /// width) is <see cref="AiDotNet.Models.Options.TabNetOptions{T}.FeatureDimension"/>; both default to 64, the width the encoder always had.
-    /// The public overload above passes only the widths and step count, so the shared and step-specific depth, the
-    /// relaxation factor and the ghost batch-norm settings never reached the encoder.
+    /// Arik and Pfister 2021, "TabNet: Attentive Interpretable Tabular Learning".
     /// </remarks>
-    internal static IEnumerable<ILayer<T>> CreateDefaultTabNetLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures,
-        int numClasses,
-        AiDotNet.Models.Options.TabNetOptions<T> options)
+    public static IEnumerable<ILayer<T>> CreateDefaultTabNetLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TabNetOptions<T>? options = null)
     {
-        yield return new TabNetEncoderLayer<T>(
-            numFeatures: numFeatures,
-            decisionDim: options.OutputDimension,
-            attentionDim: options.FeatureDimension,
-            numSteps: options.NumDecisionSteps,
-            numSharedLayers: options.NumSharedLayers,
-            numStepSpecificLayers: options.NumStepSpecificLayers,
-            relaxationFactor: options.RelaxationFactor,
-            virtualBatchSize: options.VirtualBatchSize,
-            momentum: options.BatchNormalizationMomentum,
-            epsilon: options.Epsilon);
-
-        // The paper has no dropout, which the default of 0 keeps (no layer). A positive rate drops units of the
-        // aggregated decision representation before the head.
-        if (options.DropoutRate > 0.0)
-            yield return new DropoutLayer<T>(options.DropoutRate);
-
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.TabNetOptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        yield return new TabNetAttentiveEncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities,
+            options.CategoricalEmbeddingDimensions, options.ColumnGroups, options.OutputDimension, options.FeatureDimension,
+            options.NumDecisionSteps, options.NumSharedLayers, options.NumStepSpecificLayers, options.RelaxationFactor,
+            options.MaskFunction, options.VirtualBatchSize, options.BatchNormalizationMomentum, options.Epsilon);
+        if (options.DropoutRate > 0.0) yield return new DropoutLayer<T>(options.DropoutRate);
+        bool bias = options.UseOutputBias ?? architecture.TaskType == NeuralNetworkTaskType.Regression;
+        var output = new DenseLayer<T>(architecture.OutputSize, GetTabularOutputActivation(architecture),
+            new GlorotUniformInitializationStrategy<T>(), bias ? BiasMode.Always : BiasMode.Never);
+        output.ResolveFromShape(new[] { options.OutputDimension });
+        yield return output;
     }
 
 

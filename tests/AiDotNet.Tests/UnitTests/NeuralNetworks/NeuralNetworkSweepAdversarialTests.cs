@@ -223,7 +223,7 @@ public class NeuralNetworkSweepAdversarialTests
         var targets = engine.TensorRound(engine.TensorNarrow(edges, 1, 1, 1)).Reshape(3).Cast<int>().ToArray();
         Assert.Equal(new[] { 5, 6, 7 }, targets);
 
-        // TabNetBase.SplitTensor + ApplyReLU: the trailing columns.
+        // A slice, then ReLU: the trailing columns.
         var tail = engine.TensorNarrow(Doubles(new[] { 2, 3 }, 1, -2, 3, 4, 5, -6), 1, 1, 2);
         var relu = engine.TensorWhere(engine.TensorGreaterThan(tail, 0.0), tail, engine.TensorZerosLike(tail));
         Assert.Equal(new[] { 0.0, 3.0, 5.0, 0.0 }, relu.ToArray());

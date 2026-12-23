@@ -127,54 +127,6 @@ public class NeuralNetworkSweepReferenceTests
         for (int i = 1; i < n; i++) Assert.Equal(0.0, (double)output[i]);
     }
 
-    private static TabNetOptions<T> SmallTabNetOptions<T>() => new TabNetOptions<T>
-    {
-        NumDecisionSteps = 2,
-        FeatureDimension = 8,
-        OutputDimension = 4,
-        SparsityCoefficient = 0.5
-    };
-
-    [Fact]
-    public void TabNet_TrainStepTrainsTheInitialBatchNorm()
-    {
-        // Arik and Pfister (2021) batch-normalize the raw input with a learned gamma and beta; GetParameters
-        // starts with them (gamma then beta, 4 each).
-        var model = new TabNetRegression<double>(4, SmallTabNetOptions<double>());
-        var input = new Tensor<double>(new[] { 4, 4 }, new Vector<double>(new[]
-        {
-            0.4, -0.7, 1.1, 0.2, 0.6, 0.9, -0.3, 0.5, -1.2, 0.3, 0.8, -0.4, 0.1, 1.4, -0.6, 0.7
-        }));
-        var targets = new Tensor<double>(new[] { 4, 1 }, new Vector<double>(new[] { 0.3, -0.8, 0.5, 1.1 }));
-        var before = model.GetParameters().ToArray();
-
-        _ = model.TrainStep(input, targets, 0.05);
-
-        var after = model.GetParameters().ToArray();
-        Assert.False(before.Take(8).SequenceEqual(after.Take(8)), "The initial batch norm's gamma and beta must train.");
-    }
-
-    [Fact]
-    public void TabNet_Half_SparsityObjectiveIsFiniteWithZeroMaskEntries()
-    {
-        var model = new TabNetRegression<Half>(8, SmallTabNetOptions<Half>());
-        var inputValues = new double[32];
-        for (int i = 0; i < inputValues.Length; i++) inputValues[i] = 3.0 * Math.Sin(1.3 * i + 0.2) * (1 + i % 4);
-        var input = HalfTensor(new[] { 4, 8 }, inputValues);
-        var targets = HalfTensor(new[] { 4, 1 }, 0.3, -0.8, 0.5, 1.1);
-
-        // Sparsemax masks hold exact zeros, whose 0 * log(0 + eps) with eps = 0 in Half was NaN. TrainStep
-        // resets the model state when it returns, which clears the cached masks, so the zeros are read from a
-        // forward pass over the same batch and parameters before the step.
-        _ = model.Forward(input);
-        Assert.Contains(model.GetStepAttentionMasks().Skip(1).SelectMany(m => m.ToArray()), m => (double)m == 0.0);
-
-        Half loss = model.TrainStep(input, targets, (Half)0.01);
-
-        Assert.True(IsFinite((double)loss), $"Loss {(double)loss} must be finite.");
-        Assert.All(model.GetParameters().ToArray(), p => Assert.True(IsFinite((double)p)));
-    }
-
     [Fact]
     public void TabMF1_Half_CountsPast2048()
     {

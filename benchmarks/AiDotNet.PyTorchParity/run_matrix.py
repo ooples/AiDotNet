@@ -61,6 +61,7 @@ TABULAR = {
     "gandalf": dict(family="tabular (gated features)", batch=256, inference=[1, 256, 1024]),
     "tab-transformer": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
     "saint": dict(family="tabular (attention)", batch=256, inference=[1, 256, 1024]),
+    "tabnet": dict(family="tabular (sequential attention)", batch=256, inference=[1, 256, 1024]),
 }
 MODELS = CORE_MODELS + list(FAMILIES)
 ROWS = MODELS + list(TABULAR)

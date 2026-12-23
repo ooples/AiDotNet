@@ -190,13 +190,6 @@ public class LayerSeedScopeRootModelTests
         yield return Family("NODE", seed => new NODERegression<double>(3, options: new NODEOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabDPT", seed => new TabDPTRegression<double>(3, options: new TabDPTOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabM", seed => new TabMRegression<double>(3, options: new TabMOptions<double> { Seed = seed }).GetParameters());
-        yield return Family("TabNet", seed =>
-        {
-            // TabNet's hidden layers resolve their input width on the first forward, so read the weights after one
-            var model = new TabNetRegression<double>(3, new TabNetOptions<double> { Seed = seed });
-            model.Predict(new Tensor<double>(new[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6 }, new[] { 2, 3 }));
-            return model.GetParameters();
-        });
         yield return Family("TabPFN", seed => new TabPFNRegression<double>(3, options: new TabPFNOptions<double> { Seed = seed }).GetParameters());
         yield return Family("TabR", seed => new TabRRegression<double>(3, options: new TabROptions<double> { Seed = seed }).GetParameters());
     }

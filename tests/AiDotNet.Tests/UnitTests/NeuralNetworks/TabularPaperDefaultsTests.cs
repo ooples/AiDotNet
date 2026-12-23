@@ -159,22 +159,6 @@ public class TabularPaperDefaultsTests
     }
 
     /// <summary>
-    /// Issue #2982 item 1: SetTrainingMode(false) did not reach the initial ghost batch norm, so inference kept
-    /// normalizing the raw input with the current batch's statistics (8.6e-2 difference between a 10-row and a
-    /// 150-row batch on Iris). In eval mode pytorch-tabnet's batch norms use running statistics.
-    /// </summary>
-    [Fact]
-    public void TabNet_InferenceDoesNotDependOnTheBatch()
-    {
-        var (x, y) = BatchRows();
-        var model = new TabNetClassifier<double>(4, 3, new TabNetOptions<double> { Seed = 42 });
-        var targets = new Tensor<double>(new[] { 32 }, new Vector<double>(y.Select(v => (double)v).ToArray()));
-        for (int step = 0; step < 5; step++) model.TrainStep(x, targets, 0.01);
-        model.SetTrainingMode(false);
-        AssertBatchIndependent(model.PredictProbabilities, x, 5);
-    }
-
-    /// <summary>
     /// Issue #2982 item 2: every BatchEnsemble layer re-tiled the already expanded batch, so 32 inputs gave 512
     /// probability rows and TrainStep threw. In the TabM reference only the first layer expands the batch to
     /// [B * k] and later layers keep that layout.

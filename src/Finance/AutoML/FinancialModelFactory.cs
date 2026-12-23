@@ -100,7 +100,9 @@ internal sealed class FinancialModelFactory<T>
         if (lookupType == typeof(NeuralVaR<>)) return CreateWithOptions(
             (NeuralVaROptions<T> options) => new NeuralVaR<T>(_architecture, options), new NeuralVaROptions<T>(), parameters);
         if (lookupType == typeof(TabNet<>)) return CreateWithOptions(
-            (TabNetOptions<T> options) => new TabNet<T>(_architecture, options), new TabNetOptions<T>(), parameters);
+            (TabNetOptions<T> network) => new TabNet<T>(_architecture,
+                new TabNetRiskOptions<T> { NumFeatures = _architecture.CalculatedInputSize, Network = network }),
+            new TabNetOptions<T>(), parameters);
         if (lookupType == typeof(TabTransformer<>)) return CreateWithOptions(
             (TabTransformerOptions<T> network) => new TabTransformer<T>(_architecture,
                 new TabTransformerRiskOptions<T> { NumFeatures = _architecture.CalculatedInputSize, Network = network }),

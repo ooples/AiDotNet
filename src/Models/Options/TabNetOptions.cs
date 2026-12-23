@@ -1,280 +1,231 @@
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks.Layers;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for TabNet, an attention-based interpretable deep learning model for tabular data.
+/// Settings of TabNet, a network for tables that picks a few columns in each of several steps.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// TabNet uses sequential attention to choose which features to reason from at each decision step,
-/// enabling interpretable feature selection while achieving performance competitive with gradient boosting.
+/// Reference: Arik and Pfister 2021, "TabNet: Attentive Interpretable Tabular Learning". The defaults are those of the paper's
+/// Forest Cover Type experiment, which the authors' code runs. They train it with batches of 16,384 rows.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> TabNet is a neural network specifically designed for tables of data
-/// (like spreadsheets or databases). Unlike traditional neural networks that use all features
-/// at once, TabNet learns to focus on the most important features for each prediction.
-///
-/// Key advantages of TabNet:
-/// - **Interpretable**: You can see which features the model uses for each prediction
-/// - **Feature Selection**: Automatically selects relevant features at each step
-/// - **No Preprocessing**: Works directly with numerical and categorical data
-/// - **Competitive Performance**: Often matches or beats gradient boosting methods
-///
-/// Example usage:
-/// <code>
-/// var options = new TabNetOptions&lt;double&gt;
-/// {
-///     NumDecisionSteps = 5,
-///     FeatureDimension = 64,
-///     OutputDimension = 64,
-///     RelaxationFactor = 1.5
-/// };
-/// var tabnet = new TabNet&lt;double&gt;(options);
-/// </code>
-/// </para>
-/// <para>
-/// Reference: "TabNet: Attentive Interpretable Tabular Learning" (Arik &amp; Pfister, AAAI 2021)
+/// <b>For Beginners:</b> The defaults suit large tables. For a few thousand rows, try 8 or 16 for <see cref="FeatureDimension"/>
+/// and <see cref="OutputDimension"/> and 128 for <see cref="VirtualBatchSize"/>.
 /// </para>
 /// </remarks>
-public class TabNetOptions<T> : RiskModelOptions<T>
+public class TabNetOptions<T> : TabularNetworkOptions
 {
-    /// <summary>
-    /// Initializes a new instance with TabNet's published defaults.
-    /// </summary>
+    /// <summary>Initializes the settings with the paper's defaults.</summary>
     public TabNetOptions()
     {
-        // TabNet clips at a global norm of 2.0 rather than the library-wide 1.0. This used to live
-        // on a TabNetOptions-specific MaxGradientNorm that nothing read; it is assigned onto the
-        // inherited MaxGradNorm so the published bound actually reaches the training loop.
-        MaxGradNorm = 2.0;
+        // The authors' code only cuts single gradient values at 2000, which never matters in practice.
+        MaxGradNorm = 0.0;
     }
 
-    /// <summary>
-    /// Gets or sets the number of sequential decision steps.
-    /// </summary>
-    /// <value>The number of decision steps, defaulting to 5.</value>
-    /// <remarks>
-    /// <para>
-    /// Each decision step selects a subset of features to process. More steps allow the model
-    /// to capture more complex feature interactions but increase computation and risk of overfitting.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Think of decision steps as rounds of feature selection.
-    /// At each step, the model asks "which features should I focus on next?"
-    ///
-    /// - Fewer steps (3-5): Faster training, simpler patterns
-    /// - More steps (7-10): Can capture complex interactions but slower
-    ///
-    /// Start with 5 steps and adjust based on your data complexity.
-    /// </para>
-    /// </remarks>
+    /// <summary>Copies every setting of another instance.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public TabNetOptions(TabNetOptions<T> other) : base(other)
+    {
+        NumDecisionSteps = other.NumDecisionSteps;
+        FeatureDimension = other.FeatureDimension;
+        OutputDimension = other.OutputDimension;
+        RelaxationFactor = other.RelaxationFactor;
+        SparsityCoefficient = other.SparsityCoefficient;
+        NumSharedLayers = other.NumSharedLayers;
+        NumStepSpecificLayers = other.NumStepSpecificLayers;
+        MaskFunction = other.MaskFunction;
+        ColumnGroups = other.ColumnGroups?.ToArray();
+        CategoricalEmbeddingDimensions = other.CategoricalEmbeddingDimensions?.ToArray();
+        VirtualBatchSize = other.VirtualBatchSize;
+        BatchNormalizationMomentum = other.BatchNormalizationMomentum;
+        DropoutRate = other.DropoutRate;
+        UseOutputBias = other.UseOutputBias;
+        Epsilon = other.Epsilon;
+        LearningRate = other.LearningRate;
+        LearningRateDecayRate = other.LearningRateDecayRate;
+        LearningRateDecaySteps = other.LearningRateDecaySteps;
+        PretrainingEpochs = other.PretrainingEpochs;
+        PretrainingBatchSize = other.PretrainingBatchSize;
+        PretrainingMaskingRate = other.PretrainingMaskingRate;
+        PretrainingNumSharedLayers = other.PretrainingNumSharedLayers;
+        PretrainingNumStepSpecificLayers = other.PretrainingNumStepSpecificLayers;
+    }
+
+    /// <summary>Gets or sets the number of steps. Each step picks columns and adds a decision.</summary>
+    /// <value>Defaults to 5. The paper finds 3 to 10 best for most tables.</value>
     public int NumDecisionSteps { get; set; } = 5;
 
     /// <summary>
-    /// Gets or sets the dimension of the feature transformation.
+    /// Gets or sets the width of what a step passes on to choose the next step's columns, N_a in the paper.
     /// </summary>
-    /// <value>The feature dimension, defaulting to 64.</value>
-    /// <remarks>
-    /// <para>
-    /// This controls the width of the feature transformation layers. Larger values
-    /// allow learning more complex representations but require more data and computation.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is like the "width" of the internal processing.
-    /// Larger values mean the model can learn more complex patterns.
-    ///
-    /// Common values: 8, 16, 32, 64, 128, 256
-    /// - Small datasets: 8-32
-    /// - Medium datasets: 32-64
-    /// - Large datasets: 64-256
-    /// </para>
-    /// </remarks>
+    /// <value>Defaults to 64. The paper keeps it equal to <see cref="OutputDimension"/>.</value>
     public int FeatureDimension { get; set; } = 64;
 
-    /// <summary>
-    /// Gets or sets the dimension of the output at each decision step.
-    /// </summary>
-    /// <value>The output dimension, defaulting to 64.</value>
-    /// <remarks>
-    /// <para>
-    /// Controls the size of the representation passed to the final prediction layer.
-    /// Often set equal to FeatureDimension.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets the width of a step's decision, N_d in the paper.</summary>
+    /// <value>Defaults to 64.</value>
     public int OutputDimension { get; set; } = 64;
 
-    /// <summary>
-    /// Gets or sets the relaxation factor (gamma) for attention mask reuse.
-    /// </summary>
-    /// <value>The relaxation factor, defaulting to 1.5.</value>
-    /// <remarks>
-    /// <para>
-    /// Controls how much the model can reuse features across decision steps.
-    /// A value of 1.0 means strict feature reuse constraint; higher values allow more reuse.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This controls whether the model can look at the same features
-    /// multiple times across decision steps.
-    ///
-    /// - gamma = 1.0: Each feature can only be used once (strictest)
-    /// - gamma = 1.5: Default, moderate feature reuse allowed
-    /// - gamma &gt; 2.0: Features can be reused more freely
-    ///
-    /// Higher values can improve performance but reduce interpretability.
-    /// </para>
-    /// </remarks>
+    /// <summary>Gets or sets how freely a column can be used again in a later step, gamma in the paper.</summary>
+    /// <value>Defaults to 1.5. 1 allows each column in only one step; larger values allow more reuse.</value>
     public double RelaxationFactor { get; set; } = 1.5;
 
     /// <summary>
-    /// Gets or sets the sparsity coefficient for the attention masks.
+    /// Gets or sets the weight of the loss that makes the network use few columns per step, lambda_sparse in the paper.
     /// </summary>
-    /// <value>The sparsity coefficient, defaulting to 1e-3.</value>
-    /// <remarks>
-    /// <para>
-    /// Controls the entropy penalty on attention masks. Higher values encourage
-    /// sparser attention (fewer features selected per step).
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This encourages the model to be "picky" about features.
-    ///
-    /// - Higher values: More sparse attention, fewer features used per step
-    /// - Lower values: Less sparse, more features used
-    ///
-    /// Sparsity improves interpretability (clearer feature selection) but may
-    /// reduce model capacity. Typical range: 1e-5 to 1e-2.
-    /// </para>
-    /// </remarks>
-    public double SparsityCoefficient { get; set; } = 1e-3;
+    /// <value>Defaults to 0.0001. 0 turns it off.</value>
+    public double SparsityCoefficient { get; set; } = 1e-4;
 
-    /// <summary>
-    /// Gets or sets the momentum for batch normalization.
-    /// </summary>
-    /// <value>The batch normalization momentum, defaulting to 0.02.</value>
-    public double BatchNormalizationMomentum { get; set; } = 0.02;
-
-    /// <summary>
-    /// Gets or sets the virtual batch size for Ghost Batch Normalization.
-    /// </summary>
-    /// <value>The virtual batch size, defaulting to 128.</value>
-    /// <remarks>
-    /// <para>
-    /// Ghost Batch Normalization splits the actual batch into virtual batches
-    /// to provide regularization. Smaller virtual batches add more noise/regularization.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Ghost Batch Normalization is a regularization technique
-    /// that helps prevent overfitting by adding controlled noise during training.
-    ///
-    /// The virtual batch size determines how "chunky" this noise is:
-    /// - Smaller values (32-64): More regularization, helps with smaller datasets
-    /// - Larger values (128-256): Less regularization, better for larger datasets
-    ///
-    /// Should typically be smaller than your actual batch size.
-    /// </para>
-    /// </remarks>
-    public int VirtualBatchSize { get; set; } = 128;
-
-    /// <summary>
-    /// Gets or sets the number of shared layers in the feature transformer.
-    /// </summary>
-    /// <value>The number of shared layers, defaulting to 2.</value>
+    /// <summary>Gets or sets the number of layers in a feature transformer that all steps share.</summary>
+    /// <value>Defaults to 2.</value>
     public int NumSharedLayers { get; set; } = 2;
 
-    /// <summary>
-    /// Gets or sets the number of decision-step-specific layers.
-    /// </summary>
-    /// <value>The number of step-specific layers, defaulting to 2.</value>
+    /// <summary>Gets or sets the number of layers in a feature transformer that each step has for itself.</summary>
+    /// <value>Defaults to 2.</value>
     public int NumStepSpecificLayers { get; set; } = 2;
 
+    /// <summary>Gets or sets how a step turns scores into shares of attention.</summary>
+    /// <value>Defaults to sparsemax, the paper's choice.</value>
+    public TabNetMaskFunction MaskFunction { get; set; } = TabNetMaskFunction.Sparsemax;
+
     /// <summary>
-    /// Gets or sets the epsilon value for numerical stability in batch normalization.
+    /// Gets or sets groups of columns that a step uses together or not at all, such as the columns of one one-hot encoding.
     /// </summary>
-    /// <value>The epsilon value, defaulting to 1e-5.</value>
+    /// <value>
+    /// One group number per column of the table; columns with the same number share a mask value. Null, the default, treats
+    /// every column on its own.
+    /// </value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test doesn't know the number of columns, which this needs one entry for; the grouped cases of TabNetNetworkPaperTests cover it.")]
+    public int[]? ColumnGroups { get; set; }
+
+    /// <summary>Gets or sets the length of the vector that stands for a category, for each categorical column.</summary>
+    /// <value>
+    /// One length per entry of <see cref="TabularNetworkOptions.CategoricalCardinalities"/>. Null, the default, means 1 for
+    /// all, as in the paper.
+    /// </value>
+    public int[]? CategoricalEmbeddingDimensions { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of rows that batch norm normalizes together during training (ghost batch norm).
+    /// </summary>
+    /// <value>
+    /// Defaults to 512. 0 normalizes the whole batch at once. A batch that is no multiple is split into about equal parts
+    /// of at most this size.
+    /// </value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which can't be split; the ghost batch case of TabNetNetworkPaperTests covers it.")]
+    public int VirtualBatchSize { get; set; } = 512;
+
+    /// <summary>Gets or sets the weight of a new batch in the averages that batch norm uses for predictions.</summary>
+    /// <value>Defaults to 0.3. The paper writes this as m_B = 0.7, the weight of the old average.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, for which batch norm keeps its averages; the reference values of TabNetNetworkPaperTests cover it.")]
+    public double BatchNormalizationMomentum { get; set; } = 0.3;
+
+    /// <summary>
+    /// Gets or sets the share of the summed decisions that is dropped during training, before the output layer.
+    /// </summary>
+    /// <value>Defaults to 0, because the paper has no dropout.</value>
+    public double DropoutRate { get; set; }
+
+    /// <summary>Gets or sets whether the output layer adds a constant.</summary>
+    /// <value>Null, the default, follows the authors' code: yes for regression, no for classification.</value>
+    public bool? UseOutputBias { get; set; }
+
+    /// <summary>Gets or sets what is added to a mask value before its logarithm in the sparsity loss.</summary>
+    /// <value>Defaults to 0.00001, as in the authors' code.</value>
     public double Epsilon { get; set; } = 1e-5;
 
     /// <summary>
-    /// Gets or sets whether to use pre-training (encoder-decoder) mode.
-    /// </summary>
-    /// <value>True to enable pre-training mode; otherwise, false. Defaults to false.</value>
-    /// <remarks>
-    /// <para>
-    /// TabNet supports self-supervised pre-training by reconstructing masked features.
-    /// This can improve performance when labeled data is limited.
-    /// </para>
-    /// </remarks>
-    public bool EnablePreTraining { get; set; } = false;
-
-    /// <summary>
-    /// Gets or sets the masking ratio for pre-training.
-    /// </summary>
-    /// <value>The masking ratio, defaulting to 0.3.</value>
-    public double PreTrainingMaskingRatio { get; set; } = 0.3;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    /// <value>The dropout rate, defaulting to 0.0 (no dropout).</value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Dropout randomly turns off neurons during training
-    /// to prevent overfitting. Higher values add more regularization.
-    /// </para>
-    /// </remarks>
-    public double DropoutRate { get; set; } = 0.0;
-
-    /// <summary>
-    /// Gets or sets the Adam learning rate used when no optimizer is supplied.
+    /// Gets or sets the learning rate of Adam at the start. It applies when you give the network no optimizer.
     /// </summary>
     /// <value>Defaults to 0.02.</value>
-    /// <remarks>
-    /// Arik &amp; Pfister (2019), "TabNet: Attentive Interpretable Tabular Learning", train with Adam at a learning
-    /// rate chosen from {0.005, 0.01, 0.02, 0.025}; 0.02 is also the reference implementation's default. Pass an
-    /// optimizer to the constructor to train with anything else.
-    /// </remarks>
     public double LearningRate { get; set; } = 0.02;
 
     /// <summary>
-    /// Gets or sets the factor the learning rate is multiplied by every <see cref="LearningRateDecaySteps"/> steps.
+    /// Gets or sets the factor by which the learning rate shrinks over <see cref="LearningRateDecaySteps"/> training steps.
     /// </summary>
-    /// <value>Defaults to 0.95, the paper's Forest Cover Type schedule.</value>
+    /// <value>Defaults to 0.95. 1 keeps the rate constant.</value>
     public double LearningRateDecayRate { get; set; } = 0.95;
 
     /// <summary>
-    /// Gets or sets how many optimizer steps pass between learning-rate decays.
+    /// Gets or sets the number of training steps over which the learning rate shrinks by <see
+    /// cref="LearningRateDecayRate"/>.
     /// </summary>
-    /// <value>Defaults to 500 iterations, the paper's Forest Cover Type schedule.</value>
+    /// <value>Defaults to 500. The rate falls a little with every step, as in the authors' code.</value>
     public int LearningRateDecaySteps { get; set; } = 500;
 
-    // CategoricalEmbeddingDimension was declared here and never read. This TabNet takes a
-    // numeric feature matrix: neither TabNetBase, TabNetNetwork nor TabNetEncoderLayer mentions
-    // categorical features, embeddings or cardinalities anywhere, so there is no embedding table
-    // for a dimension to size.
+    /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
+    /// <value>Defaults to 100, as in the pytorch-tabnet package.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
+    public int PretrainingEpochs { get; set; } = 100;
 
-    /// <summary>
-    /// Creates a copy of the options.
-    /// </summary>
-    /// <returns>A new TabNetOptions&lt;double&gt; instance with the same values.</returns>
-    public TabNetOptions<T> Clone()
+    /// <summary>Gets or sets the number of rows in a step of pre-training.</summary>
+    /// <value>Defaults to 1024, as in the pytorch-tabnet package.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
+    public int PretrainingBatchSize { get; set; } = 1024;
+
+    /// <summary>Gets or sets the share of cells that pre-training hides and the network has to recover.</summary>
+    /// <value>
+    /// Defaults to 0.2, as in the pytorch-tabnet package; the paper gives no value. The columns of a group are hidden
+    /// together.
+    /// </value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
+    public double PretrainingMaskingRate { get; set; } = 0.2;
+
+    /// <summary>Gets or sets the number of layers that the steps of the pre-training decoder share.</summary>
+    /// <value>Defaults to 1, as in the pytorch-tabnet package.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
+    public int PretrainingNumSharedLayers { get; set; } = 1;
+
+    /// <summary>Gets or sets the number of layers that each step of the pre-training decoder has for itself.</summary>
+    /// <value>Defaults to 1, as in the pytorch-tabnet package.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabNetNetwork.Pretrain, which TabNetNetworkPaperTests covers.")]
+    public int PretrainingNumStepSpecificLayers { get; set; } = 1;
+
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
     {
-        return new TabNetOptions<T>
-        {
-            NumDecisionSteps = NumDecisionSteps,
-            FeatureDimension = FeatureDimension,
-            OutputDimension = OutputDimension,
-            RelaxationFactor = RelaxationFactor,
-            SparsityCoefficient = SparsityCoefficient,
-            BatchNormalizationMomentum = BatchNormalizationMomentum,
-            VirtualBatchSize = VirtualBatchSize,
-            NumSharedLayers = NumSharedLayers,
-            NumStepSpecificLayers = NumStepSpecificLayers,
-            Epsilon = Epsilon,
-            EnablePreTraining = EnablePreTraining,
-            PreTrainingMaskingRatio = PreTrainingMaskingRatio,
-            DropoutRate = DropoutRate,
-            LearningRate = LearningRate,
-            LearningRateDecayRate = LearningRateDecayRate,
-            LearningRateDecaySteps = LearningRateDecaySteps,
-            MaxGradNorm = MaxGradNorm
-        };
+        base.Validate(columnCount);
+        Require(NumDecisionSteps, nameof(NumDecisionSteps));
+        Require(FeatureDimension, nameof(FeatureDimension));
+        Require(OutputDimension, nameof(OutputDimension));
+        if (!(RelaxationFactor >= 1)) throw new ArgumentException($"RelaxationFactor is {RelaxationFactor}, but it must be at least 1.");
+        RequireNonNegative(SparsityCoefficient, nameof(SparsityCoefficient));
+        RequireLayers(NumSharedLayers, NumStepSpecificLayers, nameof(NumSharedLayers), nameof(NumStepSpecificLayers));
+        TabNetAttentiveEncoderLayer<T>.CheckGroups(ColumnGroups, columnCount);
+        TabNetAttentiveEncoderLayer<T>.ResolveEmbeddingDimensions(CategoricalCardinalities, CategoricalEmbeddingDimensions);
+        if (VirtualBatchSize < 0 || VirtualBatchSize == 1)
+            throw new ArgumentException($"VirtualBatchSize is {VirtualBatchSize}, but a batch norm needs at least 2 rows. Use 0 for the whole batch.");
+        if (!(BatchNormalizationMomentum > 0 && BatchNormalizationMomentum <= 1))
+            throw new ArgumentException($"BatchNormalizationMomentum is {BatchNormalizationMomentum}, but it must be above 0 and at most 1.");
+        RequireRate(DropoutRate, nameof(DropoutRate));
+        Require(Epsilon, nameof(Epsilon));
+        Require(LearningRate, nameof(LearningRate));
+        if (!(LearningRateDecayRate > 0 && LearningRateDecayRate <= 1))
+            throw new ArgumentException($"LearningRateDecayRate is {LearningRateDecayRate}, but it must be above 0 and at most 1.");
+        Require(LearningRateDecaySteps, nameof(LearningRateDecaySteps));
+        Require(PretrainingEpochs, nameof(PretrainingEpochs));
+        Require(PretrainingBatchSize, nameof(PretrainingBatchSize));
+        if (!(PretrainingMaskingRate > 0 && PretrainingMaskingRate < 1))
+            throw new ArgumentException($"PretrainingMaskingRate is {PretrainingMaskingRate}, but it must be above 0 and below 1.");
+        RequireLayers(PretrainingNumSharedLayers, PretrainingNumStepSpecificLayers,
+            nameof(PretrainingNumSharedLayers), nameof(PretrainingNumStepSpecificLayers));
     }
+
+    private static void RequireLayers(int shared, int own, string sharedName, string ownName)
+    {
+        if (shared < 0) throw new ArgumentException($"{sharedName} is {shared}, but it can't be negative.");
+        if (own < 0) throw new ArgumentException($"{ownName} is {own}, but it can't be negative.");
+        if (shared + own == 0) throw new ArgumentException($"{sharedName} and {ownName} are both 0, but a feature transformer needs a layer.");
+    }
+
+    /// <summary>The learning rate schedule, which counts training steps.</summary>
+    internal LearningRateSchedulers.ExponentialLRScheduler CreateSchedule()
+        => new(LearningRate, Math.Pow(LearningRateDecayRate, 1.0 / LearningRateDecaySteps));
+
+    /// <summary>Copies these settings.</summary>
+    /// <returns>A new instance with the same settings.</returns>
+    public TabNetOptions<T> Clone() => new(this);
 }

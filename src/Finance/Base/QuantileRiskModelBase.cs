@@ -66,7 +66,7 @@ public abstract partial class QuantileRiskModelBase<T> : RiskModelBase<T>
     protected override void DeserializeNetworkSpecificData(BinaryReader reader)
     {
         base.DeserializeNetworkSpecificData(reader);
-        if (Architecture.Layers is not { Count: > 0 } && Layers.Count > 0 && Layers[0] is FeatureTokenizerLayer<T>)
+        if (Architecture.Layers is not { Count: > 0 } && Layers.Count > 0 && Layers[0] is FeatureTokenizerLayer<T> or TabNetEncoderLayer<T>)
             throw new InvalidDataException(
                 $"This {GetType().Name.Split('`')[0]} was saved by an earlier version of AiDotNet, which predicted an expected "
                 + "value instead of a value at risk. Its weights can't be used; train the model again.");

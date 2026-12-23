@@ -356,4 +356,93 @@ class Saint(TableModel):
         yield from linear_weights(self.hidden, self.head)
 
 
-TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer, "saint": Saint}
+def sparsemax(scores: torch.Tensor) -> torch.Tensor:
+    """Martins and Astudillo 2016. Autograd through the threshold gives the published gradient."""
+    ordered = scores.sort(dim=1, descending=True).values
+    excess = ordered.cumsum(1) - 1
+    ranks = torch.arange(1, scores.shape[1] + 1, device=scores.device, dtype=scores.dtype)
+    size = (ranks * ordered > excess).sum(1, keepdim=True)
+    return F.relu(scores - excess.gather(1, size - 1) / size.to(scores.dtype))
+
+
+class GhostBatchNorm(nn.BatchNorm1d):
+    """Batch norm over chunks of at most `rows` rows, as pytorch-tabnet's GBN; 0 is the whole batch."""
+
+    def __init__(self, width: int, rows: int, momentum: float) -> None:
+        super().__init__(width, momentum=momentum)
+        self.rows = rows
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.training or not 0 < self.rows < x.shape[0]:
+            return super().forward(x)
+        return torch.cat([super(GhostBatchNorm, self).forward(chunk) for chunk in x.chunk(math.ceil(x.shape[0] / self.rows))])
+
+
+class TabNet(TableModel):
+    """TabNet (Arik and Pfister 2021) with the settings of the paper's Forest Cover Type experiment: 5 steps, widths 64, two
+    shared and two own layers per feature transformer, ghost batches of 512 rows."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, decision=64,
+                 attention=64, steps=5, shared=2, own=2, relaxation=1.5, ghost=512, momentum=0.3, epsilon=1e-5, sparsity=1e-4,
+                 bias=False) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        self.decision, self.relaxation, self.epsilon, self.sparsity, self.own = decision, relaxation, epsilon, sparsity, own
+        self.vectors = nn.Parameter(torch.randn(sum(self.cardinalities), 1)) if self.cardinalities else None
+        width = decision + attention
+
+        def linear(inputs: int, count: int) -> nn.ModuleList:
+            return nn.ModuleList(nn.Linear(inputs if i == 0 else width, 2 * width, bias=False) for i in range(count))
+
+        self.input_norm = GhostBatchNorm(columns, 0, momentum)
+        self.shared = linear(columns, shared)
+        self.layers = nn.ModuleList(layer for _ in range(steps + 1) for layer in linear(width if shared else columns, own))
+        self.norms = nn.ModuleList(GhostBatchNorm(2 * width, ghost, momentum) for _ in range((steps + 1) * (shared + own)))
+        self.masks = nn.ModuleList(nn.Linear(attention, columns, bias=False) for _ in range(steps))
+        self.mask_norms = nn.ModuleList(GhostBatchNorm(columns, ghost, momentum) for _ in range(steps))
+        self.head = nn.Linear(decision, outputs, bias=bias)
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+        self.entropy = None
+
+    def transform(self, index: int, x: torch.Tensor) -> torch.Tensor:
+        layers = [*self.shared, *self.layers[index * self.own:(index + 1) * self.own]]
+        norms = self.norms[index * len(layers):(index + 1) * len(layers)]
+        for i, (layer, norm) in enumerate(zip(layers, norms)):
+            gated = F.glu(norm(layer(x)), dim=1)
+            x = gated if i == 0 else (x + gated) * math.sqrt(0.5)
+        return x
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        numbers, codes = self.split(x)
+        features = numbers if self.vectors is None else torch.cat([numbers, F.embedding(codes + self.offsets, self.vectors)[:, :, 0]], 1)
+        features = self.input_norm(features)
+        state, prior, total, entropy = self.transform(0, features)[:, self.decision:], 1.0, 0.0, 0.0
+        for step, (layer, norm) in enumerate(zip(self.masks, self.mask_norms)):
+            mask = sparsemax(norm(layer(state)) * prior)
+            if self.training:
+                entropy = entropy - (mask * (mask + self.epsilon).log()).sum(1).mean()
+            prior = prior * (self.relaxation - mask)
+            result = self.transform(step + 1, mask * features)
+            total = total + F.relu(result[:, :self.decision])
+            state = result[:, self.decision:]
+        self.entropy = entropy / len(self.masks)
+        return self.head(total)
+
+    def training_loss(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return F.cross_entropy(self.scores(x), y) + self.sparsity * self.entropy
+
+    def library_order(self):
+        if self.vectors is not None:
+            yield self.vectors
+        for layers in (self.shared, self.layers, self.masks):
+            yield from (layer.weight.T for layer in layers)
+        for norm in (self.input_norm, *self.norms, *self.mask_norms):
+            yield from norm.parameters()
+        yield self.head.weight.T
+        if self.head.bias is not None:
+            yield self.head.bias
+
+
+TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer, "saint": Saint,
+                  "tabnet": TabNet}

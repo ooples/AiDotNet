@@ -2170,6 +2170,18 @@ internal static class OptionSensitivityFixtureSetup
             SetOption(options, "KeyValueCompressionRatio", 0.5);
         if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
             SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.TabNetOptions<double> or AiDotNet.Models.Options.TabNetOptions<float>)
+        {
+            SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+            // The generated network is a regression, whose output layer has a bias by default.
+            SetOption(options, "UseOutputBias", true);
+            // The default takes 500 training steps to shrink the learning rate by 5%.
+            if (option.StartsWith("LearningRateDecay", StringComparison.Ordinal))
+            {
+                SetOption(options, "LearningRateDecaySteps", 2);
+                SetOption(options, "LearningRateDecayRate", 0.5);
+            }
+        }
         if (options is AiDotNet.Models.Options.AutoIntOptions<double> or AiDotNet.Models.Options.AutoIntOptions<float>)
         {
             // The deep part and its batch norm are off by default.

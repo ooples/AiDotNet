@@ -64,6 +64,8 @@ class TabularTwinTests(unittest.TestCase):
         for expected_loss in case["losses"]:
             optimizer.zero_grad()
             loss = objective(model.scores(x), target)
+            if getattr(model, "entropy", None) is not None:
+                loss = loss + model.sparsity * model.entropy
             loss.backward()
             optimizer.step()
             self.assertAlmostEqual(float(loss.detach()), expected_loss, delta=1e-9)
@@ -91,6 +93,12 @@ class TabularTwinTests(unittest.TestCase):
         self.check("saint_reference.json", lambda c: True, lambda c, table:
                    tabular.Saint(**table, outputs=c["outputs"], width=4, stages=c["layers"], head_count=2, attention=c["attention"],
                                  attention_dropout=0.0, feed_forward_dropout=0.0))
+
+    def test_tabnet(self):
+        self.check("tabnet_reference.json", lambda c: c["mask"] == "sparsemax" and not c["groups"] and set(c["embeddingDimensions"]) == {1},
+                   lambda c, table: tabular.TabNet(**table, outputs=c["outputs"], decision=c["decision"], attention=c["attention"],
+                                                   steps=c["steps"], shared=c["shared"], own=c["independent"], ghost=c["ghost"],
+                                                   momentum=0.01, epsilon=1e-15, sparsity=0.05))
 
     def test_rows_train_and_return_probabilities(self):
         for name in tabular.TABULAR_MODELS:

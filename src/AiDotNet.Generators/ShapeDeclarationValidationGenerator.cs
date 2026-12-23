@@ -386,7 +386,7 @@ public class ShapeDeclarationValidationGenerator : IIncrementalGenerator
             // recovered graph is wrong in a way nothing downstream can detect.
             //
             // Scoped to LayerBase descendants, and that scoping is load-bearing rather than tidiness.
-            // Plenty of types declare a Forward(Tensor<T>) that overrides some OTHER base - TabNetClassifier
+            // Plenty of types declare a Forward(Tensor<T>) that overrides some OTHER base - tabular classifiers
             // and ~30 model classes among them - and they are not layers, are not traced, and reporting
             // them would be 60 false errors telling people to rename methods that are already correct.
             if (DerivesFromLayerBase(type))

@@ -436,7 +436,7 @@ Four more rows wrap shipped model classes (`MoreFamilyRows.cs`), each against a 
 `--compile`, a twin with its own objective (`training_loss`, or the GAN's `train_step` networks) is compiled too, so
 compiled training is what gets timed.
 
-Five tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks at their papers' settings on a table shaped like the Adult data set: six numeric and eight categorical columns, two classes, training batch 256, inference batches 1, 256 and 1024. They aren't part of `all` or of the RTX qualification.
+Six tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks at their papers' settings on a table shaped like the Adult data set: six numeric and eight categorical columns, two classes, training batch 256, inference batches 1, 256 and 1024. They aren't part of `all` or of the RTX qualification.
 
 | row | AiDotNet class | parameters |
 |-----|----------------|-----------:|
@@ -445,8 +445,9 @@ Five tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks a
 | `gandalf` | `GANDALFNetwork` | 128,110 |
 | `tab-transformer` | `TabTransformerNetwork` | 908,842 |
 | `saint` | `SAINTNetwork` | 3,843,018 |
+| `tabnet` | `TabNetNetwork` | 446,734 |
 
-The parameter counts are the twins' (`pytorch/tabular.py`). `test_tabular_twins.py` checks each twin's output, losses and three updates against the reference values that AiDotNet's own tests use; they come from the authors' code, or for TabTransformer, whose authors published none, from a torch model written after the paper. These rows have not been measured yet.
+The parameter counts are the twins' (`pytorch/tabular.py`). `test_tabular_twins.py` checks each twin's output, losses and three updates against the reference values that AiDotNet's own tests use; they come from the authors' code, for TabNet from the pytorch-tabnet package, and for TabTransformer, whose authors published none, from a torch model written after the paper. These rows have not been measured yet.
 
 Three audio and speech rows (`AudioRows.cs`, beside the existing `whisper-tiny`) wrap shipped models at their papers'
 shapes, each against a hand-written twin in `benchmark.py` (no torchaudio, librosa or transformers needed):
