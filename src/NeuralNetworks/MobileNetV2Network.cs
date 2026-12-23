@@ -376,7 +376,6 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         SetAllLayersEvalMode();
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         // #1622 verify-then-trust compiled gate; no-op unless acceleration is engaged.
         return Accelerate(input, () => Forward(input));
     }
