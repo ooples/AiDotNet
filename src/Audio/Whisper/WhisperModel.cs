@@ -607,7 +607,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         if (SampleRate == WhisperSampleRate) return audio;
         int rows = audio.Rank == 1 ? 1 : audio.Shape[0], length = audio.Length / rows;
         var resampled = Enumerable.Range(0, rows)
-            .Select(r => Resampling.SoxrResampler.LibrosaResample(ExtractHostAudioSamples(audio, r * length, length), SampleRate, WhisperSampleRate)).ToArray();
+            .Select(r => AudioHelper<double>.ResampleSamples(ExtractHostAudioSamples(audio, r * length, length), SampleRate, WhisperSampleRate)).ToArray();
         var values = resampled.SelectMany(row => row).ToArray();
         var shape = audio.Rank == 1 ? new[] { values.Length } : new[] { rows, resampled[0].Length };
         return new Tensor<double>(shape, new Vector<double>(values)).Cast<T>();
