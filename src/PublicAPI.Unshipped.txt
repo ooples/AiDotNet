@@ -30513,3 +30513,44 @@ AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.get -> AiDotNet
 AiDotNet.Models.Options.WaveletDecompositionOptions<T>.Algorithm.set -> void
 AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.get -> int
 AiDotNet.Models.Options.WaveletDecompositionOptions<T>.MinimumDecompositionLength.set -> void
+*REMOVED*AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.EMDDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Interfaces.IInterpolation<T>? interpolation = null, int maxImf = 10, double threshold = 0.05, AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType algorithm = AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType.Standard) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.EMDDecomposition(AiDotNet.Tensors.LinearAlgebra.Vector<T>! timeSeries, AiDotNet.Models.Options.EMDDecompositionOptions<T>? options = null) -> void
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.IntrinsicModeFunctions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Vector<T>!>!
+AiDotNet.DecompositionMethods.TimeSeriesDecomposition.EMDDecomposition<T>.MultivariateIntrinsicModeFunctions.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Matrix<T>!>!
+AiDotNet.Models.Options.EMDDecompositionOptions<T>
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EMDDecompositionOptions() -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EMDDecompositionOptions(AiDotNet.Models.Options.EMDDecompositionOptions<T>! other) -> void
+virtual AiDotNet.Models.Options.EMDDecompositionOptions<T>.Validate() -> void
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Cubic = 0 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Akima = 1 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Pchip = 2 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.CubicHermite = 3 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Linear = 4 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType.Quadratic = 5 -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.get -> AiDotNet.Enums.AlgorithmTypes.EMDAlgorithmType
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Algorithm.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxImf.get -> int?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxImf.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxSiftingIterations.get -> int
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MaxSiftingIterations.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Envelope.get -> AiDotNet.Enums.AlgorithmTypes.EMDEnvelopeType
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Envelope.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnergyRatioThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnergyRatioThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.StandardDeviationThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.StandardDeviationThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ScaledVarianceThreshold.get -> double
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.ScaledVarianceThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.RangeThreshold.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.RangeThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.TotalPowerThreshold.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.get -> int
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.EnsembleSize.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.get -> double?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.NoiseWidth.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.get -> int?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.Seed.set -> void
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Models.Options.EMDDecompositionOptions<T>.MultivariateSeries.set -> void

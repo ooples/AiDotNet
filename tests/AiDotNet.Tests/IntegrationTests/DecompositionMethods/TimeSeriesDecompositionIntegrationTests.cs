@@ -184,7 +184,7 @@ public class TimeSeriesDecompositionIntegrationTests
     public async Task EMD_GetComponents_ReturnsComponents()
     {
         var ts = CreateSeasonalTimeSeries();
-        var decomp = new EMDDecomposition<double>(ts, maxImf: 5);
+        var decomp = new EMDDecomposition<double>(ts, new EMDDecompositionOptions<double> { MaxImf = 5 });
         var components = decomp.GetComponents();
         Assert.NotNull(components);
         Assert.True(components.Count > 0, "EMD should produce components");
@@ -418,7 +418,7 @@ public class TimeSeriesDecompositionIntegrationTests
             new MultiplicativeDecomposition<double>(posTs),
             new HodrickPrescottDecomposition<double>(ts),
             new WaveletDecomposition<double>(ts, new WaveletDecompositionOptions<double> { Levels = 2 }),
-            new EMDDecomposition<double>(ts, maxImf: 3),
+            new EMDDecomposition<double>(ts, new EMDDecompositionOptions<double> { MaxImf = 3 }),
             new X11Decomposition<double>(ts, seasonalPeriod: 12),
         };
 
