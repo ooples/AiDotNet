@@ -256,6 +256,13 @@ internal sealed class DomainDiscretizer<T>
                 lowerBounds is null ? "DomainLowerBounds" : "DomainUpperBounds");
         }
 
+        int unusable = PrivateDomain.FirstNonFiniteRange(Tensor<T>.FromVector(lowerBounds), Tensor<T>.FromVector(upperBounds),
+            Enumerable.Range(0, d).Select(j => columns[j].IsCategorical).ToArray());
+        if (unusable >= 0)
+        {
+            throw new ArgumentException($"Column {unusable} must have finite numeric bounds and span.", "DomainUpperBounds");
+        }
+
         var engine = AiDotNetEngine.Current;
         var numeric = new Tensor<T>(new[] { d });
         for (int j = 0; j < d; j++)

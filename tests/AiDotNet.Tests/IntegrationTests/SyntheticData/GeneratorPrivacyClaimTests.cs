@@ -166,6 +166,22 @@ public class GeneratorPrivacyClaimTests
         Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(double.NaN, 1.0)]
+    [InlineData(0.0, double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity, 1.0)]
+    [InlineData(-double.MaxValue, double.MaxValue)]
+    public async Task AimAndPrivBayes_RefuseARangeThatIsNotFinite(double low, double high)
+    {
+        await Task.Yield();
+        var lower = new Vector<double>(new[] { low, 0.0 });
+        var upper = new Vector<double>(new[] { high, 0.0 });
+        Assert.Throws<ArgumentException>(() => new AIMGenerator<double>(
+            new AIMOptions<double> { Seed = 1, NumIterations = 2, DomainLowerBounds = lower, DomainUpperBounds = upper }).Fit(Data(), Columns(), 1));
+        Assert.Throws<ArgumentException>(() => new BayesianNetworkSynthGenerator<double>(
+            new BayesianNetworkSynthOptions<double> { Seed = 1, DomainLowerBounds = lower, DomainUpperBounds = upper }).Fit(Data(), Columns(), 1));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task PateGan_StatesEpsilonOnlyForADeclaredDomainAndStaysWithinIt()
     {
