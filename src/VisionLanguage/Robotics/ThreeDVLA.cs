@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Robotics;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.Robotics;
 /// world model. It processes 3D point cloud observations alongside language instructions and
 /// generates both predicted future states (as a world model) and robot actions, enabling
 /// planning through imagination in 3D space.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "3D-VLA: A 3D Vision-Language-Action Generative World Model (UMass, 2024)"</item></list></para>
@@ -42,7 +44,7 @@ namespace AiDotNet.VisionLanguage.Robotics;
 ///
 /// var model = new ThreeDVLA&lt;double&gt;(architecture, new ThreeDVLAOptions());
 /// var image = Tensor&lt;double&gt;.CreateRandom(3, 224, 224);   // [3, H, W] RGB, the architecture's input size
-/// Tensor&lt;double&gt; action = model.PredictAction(image, "pick up the red cup");
+/// Tensor&lt;double&gt; features = model.EncodeImage(image);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -72,7 +74,6 @@ public partial class ThreeDVLA<T> : VisionLanguageModelBase<T>, IVisionLanguageA
     private readonly ThreeDVLAOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -97,7 +98,6 @@ public partial class ThreeDVLA<T> : VisionLanguageModelBase<T>, IVisionLanguageA
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -118,7 +118,6 @@ public partial class ThreeDVLA<T> : VisionLanguageModelBase<T>, IVisionLanguageA
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -148,179 +147,20 @@ public partial class ThreeDVLA<T> : VisionLanguageModelBase<T>, IVisionLanguageA
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from image using 3D-VLA's generative world model approach.
-    /// The VLA processes visual observation and language instruction, projecting into a 3D-aware
-    /// latent space. The world model predicts next state given action candidates, selecting actions
-    /// that move toward the goal described by the instruction.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-
-        int dim = _options.DecoderDim;
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-
-        Tensor<T> fusedInput;
-
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Predicts action using 3D-VLA's generative world model approach. Per the
-    /// paper (UMass 2024), 3D-VLA connects a VLA model to a 3D generative world
-    /// model. The approach: (1) encode the visual observation, (2) project into
-    /// a 3D-aware latent space (WorldModelDim), (3) use the world model to
-    /// predict the next state given an action candidate, (4) select actions
-    /// that move the predicted state toward the goal described by the instruction.
-    /// The 3D world model operates in a learned latent space where spatial
-    /// transformations (translation, rotation) correspond to robot actions.
-    /// </summary>
-    public Tensor<T> PredictAction(Tensor<T> observation, string instruction)
-    {
-        ThrowIfDisposed();
-        int actionDim = _options.ActionDimension;
-        int horizon = _options.PredictionHorizon;
-        int worldDim = _options.WorldModelDim;
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> PredictAction(Tensor<T> observation, string instruction) =>
+        throw NotImplementedToPaper(nameof(PredictAction));
 
-        // Step 1: Encode visual observation
-        var visualFeatures = EncodeImage(observation);
-        int dim = visualFeatures.Length;
-
-        // Step 2: Encode instruction (goal specification)
-        var instrTokens = TokenizeText(instruction);
-        int instrLen = instrTokens.Length;
-
-        // Step 3: Project to 3D world model latent space
-        var engine = Engine;
-        int blockSize = Math.Max(1, dim / worldDim);
-        var worldLatent = BlockMeans(visualFeatures, worldDim, blockSize);
-
-        // Step 4: Compute goal representation from instruction: tanh(instr[w % instrLen] / 100).
-        var goalLatent = instrLen > 0
-            ? engine.TensorTanh(engine.TensorDivideScalar(CyclicTake(instrTokens, worldDim), NumOps.FromDouble(100.0)))
-            : new Tensor<T>([worldDim]);
-
-        // Step 5: Process through VLM decoder for action reasoning.
-        // Condition on world model state and goal difference: vis[d] + 0.2 (goal - world)[d % worldDim].
-        var goalDiff = engine.TensorSubtract(goalLatent, worldLatent);
-        var condInput = engine.TensorAdd(
-            visualFeatures.Reshape([dim]),
-            engine.TensorMultiplyScalar(CyclicTake(goalDiff, dim), NumOps.FromDouble(0.2)));
-
-        var decoderOut = condInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            decoderOut = Layers[i].Forward(decoderOut);
-
-        // Step 6: World model-guided action generation
-        // Generate actions that move the predicted world state toward the goal
-        int totalActions = actionDim * horizon;
-        if (actionDim == 0 && horizon > 0)
-            throw new DivideByZeroException("The world model update maps state dimensions onto zero action dimensions.");
-        if (totalActions == 0)
-            return new Tensor<T>([totalActions]);
-
-        // Decoder output conditioning 0.1 decoderOut[min(actionIdx, length - 1)] of every action.
-        int decoderLength = decoderOut.Length;
-        if (decoderLength == 0)
-            throw new IndexOutOfRangeException("The decoder output has no features to condition the actions on.");
-        var decoderTerm = engine.TensorMultiplyScalar(
-            engine.TensorTake(
-                decoderOut.Reshape([decoderLength]),
-                engine.TensorMin(engine.TensorArange<int>(0, totalActions, 1), decoderLength - 1)),
-            NumOps.FromDouble(0.1));
-
-        // Scale by remaining distance (larger steps when far from goal): 1 - step / horizon.
-        var remainingFraction = engine.ScalarMinusTensor(
-            NumOps.One,
-            engine.TensorDivideScalar(engine.TensorArange<T>(0, horizon, 1), NumOps.FromDouble(horizon)));
-        int wBlockSize = Math.Max(1, worldDim / actionDim);
-        T stateRate = NumOps.FromDouble(0.1);
-        T epsilon = NumOps.FromDouble(1e-8);
-
-        // Current world state (evolves as we predict actions)
-        var currentState = worldLatent;
-        var stepActions = new List<Tensor<T>>(horizon);
-
-        for (int step = 0; step < horizon; step++)
-        {
-            // Compute state-to-goal direction in world model latent space and normalize it
-            // by its L2 norm + 1e-8.
-            var direction = engine.TensorSubtract(goalLatent, currentState);
-            var dirNorm = engine.TensorAddScalar(
-                engine.TensorSqrt(engine.ReduceSum(engine.TensorMultiply(direction, direction), [0], true)), epsilon);
-            direction = engine.TensorDivide(direction, engine.TensorBroadcastTo(dirNorm, [worldDim]));
-
-            // Map world model direction to robot action space
-            // The 7 DOF action maps to: 3 translation + 3 rotation + 1 gripper.
-            // Each action is the mean of its block of world model dimensions, scaled by the
-            // remaining distance, plus the decoder output conditioning.
-            var actionVal = engine.TensorAdd(
-                engine.TensorMultiply(BlockMeans(direction, actionDim, wBlockSize), Pick(remainingFraction, step)),
-                engine.TensorSlice(decoderTerm, [step * actionDim], [actionDim]));
-            stepActions.Add(actionVal);
-
-            // Step 7: World model forward prediction - update current state
-            // Apply predicted action's effect on world state: state[w] += 0.1 action[w % actionDim].
-            currentState = engine.TensorAdd(currentState, engine.TensorMultiplyScalar(CyclicTake(actionVal, worldDim), stateRate));
-        }
-
-        // Step 8: Package result with tanh bounding
-        var result = engine.TensorTanh(engine.TensorConcatenate(stepActions.ToArray(), 0));
-
-        return result;
-    }
-
-    /// <summary>
-    /// The mean of each block b = [b * blockSize, min(b * blockSize + blockSize, n)) of a flat
-    /// sequence, or 0 for a block that starts past the end.
-    /// </summary>
-    /// <param name="values">The sequence (read flattened).</param>
-    /// <param name="blocks">Number of blocks.</param>
-    /// <param name="blockSize">Block width (at least 1).</param>
-    /// <returns>A [blocks] tensor of block means.</returns>
-    private Tensor<T> BlockMeans(Tensor<T> values, int blocks, int blockSize)
-    {
-        var engine = Engine;
-        int n = values.Length;
-        if (n == 0 || blocks == 0)
-            return new Tensor<T>([blocks]);
-
-        var positions = engine.TensorAdd(
-            engine.TensorBroadcastTo(
-                engine.TensorMultiplyScalar(engine.TensorArange<int>(0, blocks, 1), blockSize).Reshape([blocks, 1]),
-                [blocks, blockSize]),
-            engine.TensorBroadcastTo(engine.TensorArange<int>(0, blockSize, 1).Reshape([1, blockSize]), [blocks, blockSize]));
-        var inBlock = engine.TensorLessThan(positions, n).Cast<T>();
-        var blockValues = engine.TensorWhere(
-            inBlock,
-            engine.TensorTake(values.Reshape([n]), engine.TensorMin(positions, n - 1)),
-            new Tensor<T>([blocks, blockSize]));
-        return engine.TensorDivide(
-            engine.ReduceSum(blockValues, [1], false),
-            engine.TensorMax(engine.ReduceSum(inBlock, [1], false), NumOps.One));
-    }
 
     protected override void InitializeLayers()
     {
@@ -355,14 +195,6 @@ public partial class ThreeDVLA<T> : VisionLanguageModelBase<T>, IVisionLanguageA
         _encoderLayerEnd = 1 + _options.NumVisionLayers * lpb + 2;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
