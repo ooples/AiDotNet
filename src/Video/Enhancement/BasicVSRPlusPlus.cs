@@ -152,6 +152,16 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     private readonly List<PixelShuffleLayer<T>> _upsampleLayers;
 
     /// <summary>
+    /// The convolution before each pixel shuffle (mmagic upconv1 and upconv2; LeakyReLU 0.1).
+    /// </summary>
+    private readonly List<ConvolutionalLayer<T>> _upsampleConvs = [];
+
+    /// <summary>
+    /// conv_hr: the 64-channel convolution at the output resolution (LeakyReLU 0.1).
+    /// </summary>
+    private ConvolutionalLayer<T>? _convHr;
+
+    /// <summary>
     /// Final convolution for output reconstruction.
     /// </summary>
     private ConvolutionalLayer<T>? _outputConv;
@@ -438,10 +448,15 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             _forwardConvs.Add((ConvolutionalLayer<T>)Layers[idx++]);
         }
 
-        // Upsampling layers
+        // Upsampler: [upconv, pixel shuffle] per x2 stage, then conv_hr
         int numUpsample = _scaleFactor == 4 ? 2 : 1;
         for (int i = 0; i < numUpsample; i++)
+        {
+            _upsampleConvs.Add((ConvolutionalLayer<T>)Layers[idx++]);
             _upsampleLayers.Add((PixelShuffleLayer<T>)Layers[idx++]);
+        }
+
+        _convHr = (ConvolutionalLayer<T>)Layers[idx++];
 
         // Output convolution
         _outputConv = (ConvolutionalLayer<T>)Layers[idx++];
@@ -544,6 +559,30 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
     #region Native Implementation
 
+    /// <summary>
+    /// mmagic BasicVSRPlusPlus.upsample: upconv -> pixel shuffle -> LeakyReLU per x2 stage, conv_hr, conv_last, plus
+    /// the low-resolution frame upsampled bilinearly (align_corners = false), so the network predicts the residual
+    /// over a bilinear upscale.
+    /// </summary>
+    private Tensor<T> Upsample(Tensor<T> features, Tensor<T> lowResFrame)
+    {
+        var hr = features;
+        for (int i = 0; i < _upsampleLayers.Count; i++)
+            hr = _upsampleLayers[i].Forward(_upsampleConvs[i].Forward(hr));
+        var convHr = _convHr ?? throw new InvalidOperationException("conv_hr has not been initialized.");
+        hr = OutputConv.Forward(convHr.Forward(hr));
+
+        bool unbatched = lowResFrame.Rank == 3;
+        var lq = unbatched
+            ? Engine.Reshape(lowResFrame, new[] { 1, lowResFrame.Shape[0], lowResFrame.Shape[1], lowResFrame.Shape[2] })
+            : lowResFrame;
+        var bilinear = Engine.Interpolate(lq, new[] { lq.Shape[2] * _scaleFactor, lq.Shape[3] * _scaleFactor },
+            AiDotNet.Tensors.Engines.InterpolateMode.Bilinear, false);
+        if (unbatched)
+            bilinear = Engine.Reshape(bilinear, new[] { bilinear.Shape[1], bilinear.Shape[2], bilinear.Shape[3] });
+        return Engine.TensorAdd(hr, bilinear);
+    }
+
     private Tensor<T> EnhanceVideoNative(Tensor<T> frames)
     {
         int numFrames = frames.Shape[0];
@@ -579,10 +618,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             foreach (var block in _residualBlocks)
                 feat = block.Forward(feat);
 
-            foreach (var upsample in _upsampleLayers)
-                feat = upsample.Forward(feat);
-
-            outputFrames.Add(OutputConv.Forward(feat));
+            outputFrames.Add(Upsample(feat, ExtractFrameTape(frames, i)));
         }
 
         // --- 5. Stack the per-frame outputs into [numFrames, C, H*scale, W*scale] ---
@@ -860,9 +896,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var feat = propagated[i];
             foreach (var block in _residualBlocks)
                 feat = block.Forward(feat);
-            foreach (var upsample in _upsampleLayers)
-                feat = upsample.Forward(feat);
-            activations[$"Output_Frame{i}"] = OutputConv.Forward(feat).Clone();
+            activations[$"Output_Frame{i}"] = Upsample(feat, ExtractFrameTape(input, i)).Clone();
         }
 
         return activations;
@@ -895,7 +929,12 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             if (i < _backwardConvs.Count) Layers.Add(_backwardConvs[i]);
             if (i < _forwardConvs.Count) Layers.Add(_forwardConvs[i]);
         }
-        foreach (var layer in _upsampleLayers) Layers.Add(layer);
+        for (int i = 0; i < _upsampleLayers.Count; i++)
+        {
+            if (i < _upsampleConvs.Count) Layers.Add(_upsampleConvs[i]);
+            Layers.Add(_upsampleLayers[i]);
+        }
+        if (_convHr is not null) Layers.Add(_convHr);
         if (_outputConv is not null) Layers.Add(_outputConv);
     }
 

@@ -61,15 +61,13 @@ public class SilhouetteScore<T> : IClusterMetric<T>
     /// <inheritdoc />
     public string Name => "Silhouette Score";
 
+    /// <summary>Gets a value indicating whether a higher value means better clusters.</summary>
+    public bool HigherIsBetter => true;
+
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
         int n = data.Rows;
-
-        if (n < 2)
-        {
-            return 0;
-        }
 
         var metric = _distanceMetric ?? new EuclideanDistance<T>();
 
@@ -87,7 +85,7 @@ public class SilhouetteScore<T> : IClusterMetric<T>
 
         if (uniqueLabels.Count < 2)
         {
-            return 0; // Need at least 2 clusters
+            return double.NaN; // not defined for fewer than two clusters
         }
 
         // Per-sample silhouette scores (zero for noise points and singleton clusters)

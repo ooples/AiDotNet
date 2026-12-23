@@ -56,7 +56,11 @@ public class MCLOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     public int CheckpointFrequency { get; set; } = 500;
     /// <inheritdoc cref="IMetaLearnerOptions{T}.UseFirstOrder"/>
     public bool UseFirstOrder { get; set; } = true;
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the outer objective on the query scores against the prototypes (adaptation builds class
+    /// prototypes from the support embeddings and evaluates no loss); null uses softmax cross-entropy on those scores,
+    /// whatever the meta-model outputs.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
     /// <summary>
     /// Optimizer for the meta-update. When set, it takes the outer step at its own learning rate (so
