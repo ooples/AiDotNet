@@ -166,7 +166,10 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
         _dit = dit ?? new DiTNoisePredictor<T>(
             inputChannels: LATENT_CHANNELS, hiddenSize: PredictorSize.HiddenSize ?? 1536,
             numLayers: PredictorSize.NumLayers ?? 30, numHeads: PredictorSize.NumHeads ?? 16, patchSize: 2,
-            contextDim: CROSS_ATTENTION_DIM, seed: seed);
+            contextDim: CROSS_ATTENTION_DIM, seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.IdentityBlocksAndZeroOutput | TransformerZeroStart.FinalModulation
+        };
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3, latentChannels: LATENT_CHANNELS,

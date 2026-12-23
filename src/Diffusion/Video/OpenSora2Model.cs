@@ -143,7 +143,10 @@ public partial class OpenSora2Model<T> : VideoDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.None
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

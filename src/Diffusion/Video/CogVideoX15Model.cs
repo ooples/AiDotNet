@@ -129,7 +129,10 @@ public partial class CogVideoX15Model<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? 36,
             numHeads: PredictorSize.NumHeads ?? 20,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.BlockModulation | TransformerZeroStart.CrossAttentionOutput
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

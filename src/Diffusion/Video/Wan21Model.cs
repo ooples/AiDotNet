@@ -136,7 +136,10 @@ public partial class Wan21Model<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? 40,
             numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

@@ -138,7 +138,10 @@ public partial class DIAMONDModel<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? 24,
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

@@ -172,7 +172,10 @@ public partial class PixArtSigmaModel<T> : LatentDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 16,
             patchSize: 2,
             contextDim: CROSS_ATTENTION_DIM,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection | TransformerZeroStart.CrossAttentionOutput
+        };
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

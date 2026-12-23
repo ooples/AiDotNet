@@ -299,7 +299,10 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? POINTE_NUM_HEADS,
             patchSize: 1,
             contextDim: POINTE_CONTEXT_DIM,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection
+        };
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,

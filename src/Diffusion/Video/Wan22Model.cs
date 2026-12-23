@@ -145,7 +145,10 @@ public partial class Wan22Model<T> : VideoDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
             contextDim: CONTEXT_DIM,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

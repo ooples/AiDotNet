@@ -366,7 +366,10 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
             numLayers: _numLayers,
             contextDim: 4096,  // T5-XXL hidden dimension
             patchSize: 2,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection | TransformerZeroStart.CrossAttentionOutput
+        };
     }
 
     #region Generation Methods

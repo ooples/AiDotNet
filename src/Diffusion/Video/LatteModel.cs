@@ -281,7 +281,10 @@ public partial class LatteModel<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
             numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: PATCH_SIZE,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.IdentityBlocksAndZeroOutput | TransformerZeroStart.FinalModulation
+        };
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,

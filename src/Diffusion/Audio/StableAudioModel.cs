@@ -194,7 +194,10 @@ public partial class StableAudioModel<T> : AudioDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? NUM_LAYERS,
             numHeads: PredictorSize.NumHeads ?? NUM_HEADS,
             patchSize: 1,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.CrossAttentionOutput | TransformerZeroStart.FeedForwardOutput
+        };
 
         _audioVAE = audioVAE ?? new AudioVAE<T>(
             melBins: STABLE_AUDIO_MEL_CHANNELS,

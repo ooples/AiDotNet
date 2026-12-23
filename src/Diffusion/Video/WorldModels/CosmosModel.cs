@@ -135,7 +135,10 @@ public partial class CosmosModel<T> : VideoDiffusionModelBase<T>
             numLayers: PredictorSize.NumLayers ?? 40,
             numHeads: PredictorSize.NumHeads ?? 24,
             patchSize: 2,
-            contextDim: CONTEXT_DIM);
+            contextDim: CONTEXT_DIM)
+        {
+            ZeroStart = TransformerZeroStart.BlockModulation | TransformerZeroStart.CrossAttentionOutput
+        };
 
         _temporalVAE = temporalVAE ?? new TemporalVAE<T>(
             inputChannels: 3,

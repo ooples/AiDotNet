@@ -12,6 +12,11 @@ namespace AiDotNet.Diffusion.NoisePredictors;
 /// <para>
 /// Architectures that share a network don't all share this choice, so each one names its own set.
 /// </para>
+/// <para>
+/// A model whose official code sets start values follows that code. Where only this library's shared network has a
+/// cross-attention without a gate, its output starts at zero too if the official block starts as the identity. Models
+/// without such code keep the start described for DiT, which is an assumption.
+/// </para>
 /// </remarks>
 [Flags]
 internal enum TransformerZeroStart
@@ -33,6 +38,9 @@ internal enum TransformerZeroStart
 
     /// <summary>The last linear layer, which turns each token into the predicted patch.</summary>
     OutputProjection = 8,
+
+    /// <summary>The second linear layer of each block's feed-forward network.</summary>
+    FeedForwardOutput = 16,
 
     /// <summary>
     /// The start described for DiT: every block is the identity and the final linear layer is zero (Sec. 3.2 and 4).

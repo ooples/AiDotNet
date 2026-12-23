@@ -298,7 +298,10 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
             numHeads: PredictorSize.NumHeads ?? SHAPE_NUM_HEADS,
             patchSize: 1,
             contextDim: SHAPE_CONTEXT_DIM,
-            seed: seed);
+            seed: seed)
+        {
+            ZeroStart = TransformerZeroStart.OutputProjection
+        };
 
         _imageVAE = new StandardVAE<T>(
             inputChannels: 3,

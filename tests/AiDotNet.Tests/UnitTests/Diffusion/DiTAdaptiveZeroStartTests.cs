@@ -120,6 +120,8 @@ public class DiTAdaptiveZeroStartTests
     [InlineData(4)]
     [InlineData(8)]
     [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(31)]
     public void EachChoice_ZeroesExactlyTheLayersItNames(int value)
     {
         var start = (TransformerZeroStart)value;
@@ -132,6 +134,8 @@ public class DiTAdaptiveZeroStartTests
             IsZero(Assert.Single(DenseLayers(predictor, Hidden, 2 * Hidden))));
         Assert.Equal((start & TransformerZeroStart.OutputProjection) != 0,
             IsZero(Assert.Single(DenseLayers(predictor, Hidden, PatchDimension))));
+        Assert.All(DenseLayers(predictor, 4 * Hidden, Hidden),
+            layer => Assert.Equal((start & TransformerZeroStart.FeedForwardOutput) != 0, IsZero(layer)));
     }
 
     [Fact]
