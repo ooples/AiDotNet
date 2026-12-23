@@ -131,7 +131,7 @@ public sealed class TokenizerStateTests : IDisposable
     public void SentencePieceModels_ComeBackWithTheirAddedTokens()
     {
         const string t5 = "AiDotNet.Tokenization.t5_spiece.model.gz";
-        using var stream = EmbeddedData.Open(t5) ?? throw new InvalidDataException(t5);
+        using var stream = AiDotNet.Helpers.EmbeddedData.Open(t5) ?? throw new InvalidDataException(t5);
         var model = SentencePieceModel.FromGzip(stream);
         ComesBack(new SentencePieceModelTokenizer(model, new SpecialTokens
         {

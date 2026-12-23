@@ -413,7 +413,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal ITokenizer? Tokenizer { get; private set; }
 
     /// <summary>
-    /// The token ids that end <see cref="GenerateText"/> by default, in addition to the tokenizer's EOS token:
+    /// The token ids that end <see cref="GenerateText(string, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions)"/> by default, in addition to the tokenizer's EOS token:
     /// every <c>eos_token_id</c> the loaded checkpoint's config declares (Llama 3 lists both
     /// <c>&lt;|end_of_text|&gt;</c> and <c>&lt;|eot_id|&gt;</c>). Empty when the model was not loaded from a config.
     /// </summary>
@@ -6909,7 +6909,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     /// <param name="tokenizer">The tokenizer to attach.</param>
     /// <param name="config">Optional tokenization configuration.</param>
-    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText"/>, such as
+    /// <param name="generationStopTokenIds">Optional default stop-token ids for <see cref="GenerateText(string, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions)"/>, such as
     /// the loaded config's <c>eos_token_id</c> list. <c>null</c> keeps the current set.</param>
     /// <remarks>
     /// This method is internal and used by AiModelBuilder during model construction.

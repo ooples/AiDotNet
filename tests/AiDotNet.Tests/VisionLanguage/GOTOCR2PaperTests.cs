@@ -22,7 +22,7 @@ namespace AiDotNet.Tests.VisionLanguage;
 /// GOT-OCR2 against Hugging Face's network and image processor (tools/reference-data/got_ocr2_reference.py): resized and cut
 /// images, image tokens, scores, a training step, and the text read from a page, a region, squares and several pages.
 /// </summary>
-public sealed class GotOcr2ReferenceTests : IDisposable
+public sealed class GOTOCR2PaperTests : IDisposable
 {
     private static readonly string[] Pieces = { "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<img>", "</img>", "<imgpad>", "\n" };
     private readonly VisualChatReference _reference = new("got_ocr2_reference.json");

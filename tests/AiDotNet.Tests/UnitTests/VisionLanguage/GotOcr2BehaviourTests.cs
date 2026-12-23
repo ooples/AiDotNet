@@ -8,7 +8,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.VisionLanguage;
 
 /// <summary>
-/// Checks of GOT-OCR2's SAM ViTDet encoder and projector on their own; GotOcr2ReferenceTests compares the whole model with the
+/// Checks of GOT-OCR2's SAM ViTDet encoder and projector on their own; GOTOCR2PaperTests compares the whole model with the
 /// official code.
 /// </summary>
 public class GotOcr2BehaviourTests
