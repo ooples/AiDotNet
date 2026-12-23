@@ -19,8 +19,7 @@ namespace AiDotNet.Tests.UnitTests.VisionLanguage;
 
 /// <summary>
 /// Reference checks for the grounding heads and SigLIP 2 heads rebuilt to their papers: Grounding DINO's query decoder
-/// (Liu et al. 2023), coordinate-token grounding (Shikra,
-/// Ferret), Groma's region tokens (Ma et al. 2024), and SigLIP 2's LocCa decoder and masked prediction (Tschannen et al.
+/// (Liu et al. 2023), coordinate-token grounding (Shikra, Ferret), Groma's region tokens (Ma et al. 2024), and SigLIP 2's LocCa decoder and masked prediction (Tschannen et al.
 /// 2025).
 /// </summary>
 public class GroundingHeadPaperTests

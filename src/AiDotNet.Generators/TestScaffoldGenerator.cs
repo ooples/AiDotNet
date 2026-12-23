@@ -2467,7 +2467,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // FP32. Preserve the production architecture and paper defaults; cap only the repeated
         // generated training probes (float -> cap, with no fixture shrink unless this still fails).
         "VinVL",
-        // NOTE: GLaMM / OWLViT and the other VisionLanguage.Grounding.* models are NOT listed here —
+        // NOTE: GLaMM and the other VisionLanguage.Grounding.* models are NOT listed here —
         // the grounding InputShape branch (see EmitGeneratedTestClass) now emits the smoke-iteration
         // override for the WHOLE grounding family (they share CreateDefaultGroundingDetectionLayers, a
         // paper-scale ViT encoder + fusion + detection decoder). Listing them here too would
@@ -15541,12 +15541,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // NumVisionLayers 12–24) + a cross-modal fusion stack + a detection decoder — 24–36
             // residual transformer blocks in total. A single Adam step walks the entire stack, so the
             // default many-iteration training invariants (Training 10, MoreData 50/200, memorization
-            // 100) overrun the 120/180 s xUnit timeouts on CPU (verified: OWLViT.MoreData and
-            // GLaMM.DifferentInputs both time out at 120 s). Apply the same smoke-test iteration
+            // 100) overrun the 120/180 s xUnit timeouts on CPU (verified: GLaMM.DifferentInputs
+            // times out at 120 s). Apply the same smoke-test iteration
             // override the paper-scale VL branch uses — the encoder depth/width stay paper-faithful;
             // only the iteration COUNT drops so the train path is still exercised (loss -> backward ->
             // update, gradient direction, no first-step explosion) without stalling CI. Single-forward
-            // tests (DifferentInputs / Clone / Metadata) run at full fidelity. GLaMM/OWLViT are
+            // tests (DifferentInputs / Clone / Metadata) run at full fidelity. GLaMM is
             // deliberately NOT in HeavyTrainingTimeoutClassNames so this fires exactly once.
             sb.AppendLine("    protected override int TrainingIterations => 1;");
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");

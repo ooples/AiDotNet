@@ -22,15 +22,14 @@ internal sealed record GroundingDetectorLoss<T>(Tensor<T> Total, GroundingSetLos
 
 /// <summary>
 /// The set-prediction loss of the DETR-family grounding detectors (DETR, Carion et al. 2020, section 3.1; Deformable
-/// DETR / DINO's focal variant; Grounding DINO, Liu et al. 2023, section 3.5; OWL-ViT, Minderer et al. 2022,
-/// section 3.2): queries and ground-truth boxes are matched one-to-one by the Hungarian algorithm on a cost of the focal
+/// DETR / DINO's focal variant; Grounding DINO, Liu et al. 2023, section 3.5): queries and ground-truth boxes are matched one-to-one by the Hungarian algorithm on a cost of the focal
 /// class cost, the L1 box distance and the negative GIoU; every query then takes a sigmoid focal loss against its
 /// target (its matched box's positive logits, or none), and the matched queries an L1 and a GIoU box loss, each summed
 /// and divided by the number of ground-truth boxes.
 /// </summary>
 /// <remarks>
 /// <para>Logit columns are whatever the head scores a query against: text tokens for Grounding DINO's contrastive head
-/// (the target is the token span of the box's phrase), text queries for OWL-ViT (the box's query), or one objectness
+/// (the target is the token span of the box's phrase), or one objectness
 /// column for a class-agnostic proposer. Grounding DINO's defaults: matching costs class 1, L1 5, GIoU 2; loss weights
 /// class 2, L1 5, GIoU 2; focal alpha 0.25 and gamma 2.</para>
 /// <para>The cost and the matching are not differentiated (the assignment is a constant of the loss); the loss terms

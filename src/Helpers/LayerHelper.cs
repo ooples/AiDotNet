@@ -25582,7 +25582,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates layers for grounding/detection VLMs with cross-modal feature fusion.
     /// Architecture: ViT + text encoder -> feature fusion -> detection decoder.
-    /// Used by GroundingDINO-1.5, DINO-X, OWL-ViT and OWLv2.
+    /// Used by DINO-X.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultGroundingDetectionLayers(
         int visionDim = 1024,
