@@ -43,7 +43,7 @@ public interface IAdaptedMetaModel<T>
     /// to produce task-adapted predictions.
     /// </summary>
     /// <remarks>
-    /// <para><b>For Beginners:</b> Some algorithms (like NPBML) compute a set of numbers that
+    /// <para><b>For Beginners:</b> Some algorithms compute a set of numbers that
     /// scale the model's internal weights for each specific task. This property lets you
     /// inspect those scaling factors. They are stored in the model's numeric type T and
     /// applied cyclically: weight i is scaled by factor (i mod factor count).

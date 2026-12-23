@@ -133,6 +133,28 @@ public class TabularRlReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void WatkinsQLambda_judges_the_next_action_greedy_against_Q_before_the_update()
+    {
+        // Sutton & Barto (1998), Fig. 7.14, worked by hand: a* = argmax_b Q(s', b) is taken BEFORE the update, and
+        // a' wins ties. alpha 0.5, gamma 0.9, lambda 0.7, Q starts at 0, one state s0:
+        //   1) (s0, a=0, r=1, s0); the next action is a'=1. Q(s0, .) = (0, 0), so a'=1 ties for the max and is
+        //      greedy: the trace e(s0, 0) = 0.63 survives, although Q(s0, 0) = 0.5 > Q(s0, 1) after the update.
+        //   2) (s0, a=1, r=1, terminal): delta = 1, so Q(s0, 0) = 0.5 + 0.5 * 0.63 = 0.815 and Q(s0, 1) = 0.5.
+        var agent = new WatkinsQLambdaAgent<double>(new WatkinsQLambdaOptions<double>
+        {
+            StateSize = 2, ActionSize = 2, Lambda = 0.7, LearningRate = 0.5, DiscountFactor = Gamma, Seed = 1
+        });
+        var s0 = OneHot(0, 2);
+        agent.ResetEpisode();
+        agent.StoreExperience(s0, OneHot(0, 2), 1.0, s0, false);
+        agent.StoreExperience(s0, OneHot(1, 2), 1.0, OneHot(1, 2), true);
+
+        Assert.Equal(0.815, agent.QValue(s0, 0), 12);
+        Assert.Equal(0.5, agent.QValue(s0, 1), 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void Lstd_solves_the_joint_LSTDQ_system_and_improves_on_each_Train()
     {
         var agent = new LSTDAgent<double>(new LSTDOptions<double>
