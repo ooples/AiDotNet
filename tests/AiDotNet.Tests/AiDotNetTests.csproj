@@ -155,6 +155,7 @@
     <Content Include="../../catalog/v1/index.json" Link="catalog/v1/index.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="TextToSpeech\ReferenceData\cldr_rbnf_reference.txt.gz" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\*.safetensors" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\metavoice_public_*.pt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="TextToSpeech\ReferenceData\metavoice_invariant_*.pt" CopyToOutputDirectory="PreserveNewest" />
