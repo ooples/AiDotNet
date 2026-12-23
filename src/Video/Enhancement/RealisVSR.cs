@@ -326,7 +326,7 @@ public partial class RealisVSR<T> : VideoSuperResolutionBase<T>, ITrainingObject
         // resolution. Predict defers the base class's resolution to the real forward (#1622), so on a fresh instance
         // that hook never ran and the branch materialized with its own random weights. Every native forward resolves
         // here first; once resolved it returns at once.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         bool batched = frames.Rank == 5;
         var clips = batched ? frames : Engine.Reshape(frames, new[] { 1 }.Concat(frames._shape).ToArray());
         int b = clips.Shape[0], f = clips.Shape[1], h = clips.Shape[3], w = clips.Shape[4], s = _options.ScaleFactor;
@@ -432,7 +432,7 @@ public partial class RealisVSR<T> : VideoSuperResolutionBase<T>, ITrainingObject
     {
         // A standalone objective evaluation on a fresh instance is a native forward too: without resolving first it
         // scored the branch's own random weights, which the first prediction then overwrote with the main blocks.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         var random = RandomHelper.CreateSeededRandom(1729);
         int b = batch.Latents.Shape[0], n = _sigmas.Length;
         Tensor<T>? total = null;

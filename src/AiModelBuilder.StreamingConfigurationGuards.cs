@@ -51,13 +51,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "unlabeled inputs before the supervised fit starts.");
         }
 
-        if (_trainingGroups is not null)
-        {
-            refused.Add(
-                $"{nameof(ConfigureTrainingGroups)}: the group ids are matched to training rows by position, and " +
-                "a shuffled stream has no stable row positions.");
-        }
-
         if (_dataPreparationPipeline is { Count: > 0 })
         {
             refused.Add(

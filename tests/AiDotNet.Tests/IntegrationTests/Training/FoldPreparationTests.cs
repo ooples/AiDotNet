@@ -60,8 +60,7 @@ public class FoldPreparationTests
             .ConfigurePreprocessing(new StandardScaler<double>());
 
     /// <summary>
-    /// Fits the scalers by hand on the rows each fold trains on, which are all but the last sixth that its optimizer
-    /// validates on, and predicts the held-out rows with them.
+    /// Fits the scalers by hand on the training rows each direct-fit ridge model uses, and predicts the held-out rows with them.
     /// </summary>
     private static void CheckFolds(
         List<FoldResult<double, Matrix<double>, Vector<double>>> folds, Matrix<double> x, Vector<double> y, bool scaledTargets)
@@ -71,7 +70,7 @@ public class FoldPreparationTests
             int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
             int[] heldOut = fold.ValidationIndices ?? throw new InvalidOperationException("No held-out rows.");
             var model = fold.Model ?? throw new InvalidOperationException("No model.");
-            int[] fitted = training.Take(training.Length - (training.Length / 6)).ToArray();
+            int[] fitted = training;
             var scaler = new StandardScaler<double>();
             scaler.FitTransform(Select(x, fitted));
             double[] targets = Select(y, fitted).ToArray();
@@ -136,8 +135,9 @@ public class FoldPreparationTests
     {
         public CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
             IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> X, Vector<double> y,
-            IOptimizer<double, Matrix<double>, Vector<double>> optimizer)
-            => KFold(2).Validate(model, X, y, optimizer);
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            AiDotNet.Models.Inputs.TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
+            => KFold(2).Validate(model, X, y, optimizer, rowData);
     }
 
     [Fact(Timeout = 120000)]
