@@ -1,6 +1,7 @@
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Vocoders;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;

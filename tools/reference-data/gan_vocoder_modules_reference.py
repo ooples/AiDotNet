@@ -2,7 +2,8 @@
 
 - descriptinc/melgan-neurips 6488045: the generator with one residual block per stage (ngf 1, 2 mel bands);
 - gemelo-ai/vocos eb39abf: DiscriminatorR (FFT 32, 2 channels) and FeatureMatchingLoss;
-- kaistmm/fregrad 29889cb: remove_cutoff_frequency (the priors) and remove_cutoff_alias (the generated sub-bands).
+- kaistmm/fregrad 29889cb: remove_cutoff_frequency (the priors), remove_cutoff_alias (the generated sub-bands) and
+  NumpyDataset.__getitem__ (a mel spectrogram to the two priors, with file reading and the mel transform replaced).
 
 Only the classes and functions named above are executed, unchanged, from the pinned files. Each weight-normalized
 convolution is stored as v, g and bias, one after the other. The weights are drawn here and rounded, so a few digits
@@ -12,6 +13,7 @@ Needs torch, torchaudio, einops and numpy. Default: verify against the committed
 """
 import ast
 import hashlib
+import types
 import urllib.request
 
 import numpy as np
@@ -100,12 +102,24 @@ def fregrad():
     space = dict(torchaudio=torchaudio, torch=torch)
     prior = official("fregrad/29889cb7c634c5cacf9a8013eb8793490c4a6225/dataset.py", ["remove_cutoff_frequency"], space)[0]
     alias = official("inference.py", ["remove_cutoff_alias"], space)[0]
+    # The whole path from a mel spectrogram to the priors, as the official data set runs it.
+    frames = torch.arange(12, dtype=torch.float64)
+    mel = torch.stack([-4 + 0.02 * band + 1.5 * torch.sin(0.7 * frames + 0.1 * band) for band in range(80)])[None]
+    silence = np.zeros(12 * 256)
+    data_space = dict(torch=torch, torchaudio=torchaudio, np=np, random=None, MAX_WAV_VALUE=32768.0, normalize=lambda a: a,
+                      read=lambda name: (22050, silence), get_mel=lambda audio, params: mel, remove_cutoff_frequency=prior)
+    dataset_class = official("dataset.py", ["NumpyDataset"], data_space)[0]
+    dataset = object.__new__(dataset_class)
+    dataset.__dict__.update(filenames=["recording"], params=types.SimpleNamespace(sample_rate=22050, hop_samples=256),
+                            is_training=False, use_prior=True, max_energy_override=4.0, energy_max=4.0, energy_min=0.0241, std_min=0.1)
+    item = dataset[0]
     time = torch.arange(40, dtype=torch.float64)
     levels = 0.1 + 0.8 * torch.sin(time * 0.3).abs()
     low, high = 0.9 * torch.sin(time * 0.2) + 0.4, 1.2 * torch.cos(time * 2.9)
     low_out, high_out = alias(low[None], high[None])
     return dict(levels=values(levels), filtered_levels=values(prior(levels[None])), low=values(low), high=values(high),
-                filtered_low=values(low_out), filtered_high=values(high_out))
+                filtered_low=values(low_out), filtered_high=values(high_out),
+                mel=values(mel), prior_low=values(item["target_std"]), prior_high=values(item["target_std_hb"]))
 
 
 def main():

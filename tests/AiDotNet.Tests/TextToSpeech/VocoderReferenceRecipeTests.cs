@@ -103,6 +103,34 @@ public class VocoderReferenceRecipeTests
     }
 
     [Fact]
+    public void FreGradDefaults_GiveTheOfficialPriorsAndFilteredWaveform()
+    {
+        using var document = Reference();
+        var item = document.RootElement.GetProperty("fregrad");
+
+        // The official data set's path from a mel spectrogram to the two priors, with our default options.
+        var options = new FreGradOptions { EnergyMin = 0.0241, ResChannels = 4, NumResLayers = 2 };
+        using var model = FreGradPaperTests.CreateProbe(options);
+        var std = model.PriorStd(new Tensor<double>(Values(item.GetProperty("mel")), new[] { 1, 80, 12 })).ToArray();
+        int repeat = std.Length / 24;
+        var perFrame = Enumerable.Range(0, 24).Select(i => std[i * repeat]).ToArray();
+        Close(perFrame.Take(12).ToArray(), item.GetProperty("prior_low"), 1e-10, "low prior");
+        Close(perFrame.Skip(12).ToArray(), item.GetProperty("prior_high"), 1e-10, "high prior");
+
+        // Generated sub-bands: the official filter, then the inverse Haar transform.
+        var low = Values(item.GetProperty("filtered_low"));
+        var high = Values(item.GetProperty("filtered_high"));
+        var wave = model.Waveform(new Tensor<double>(Values(item.GetProperty("low")).Concat(Values(item.GetProperty("high"))).ToArray(),
+            new[] { 1, 2, low.Length })).ToArray();
+        Assert.Equal(2 * low.Length, wave.Length);
+        for (int i = 0; i < low.Length; i++)
+        {
+            Assert.Equal((low[i] + high[i]) / Math.Sqrt(2), wave[2 * i], 10);
+            Assert.Equal((low[i] - high[i]) / Math.Sqrt(2), wave[2 * i + 1], 10);
+        }
+    }
+
+    [Fact]
     public void FreGradPriorFilter_IsAnOption()
     {
         double[] Std(bool filter)

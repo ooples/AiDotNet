@@ -30,10 +30,10 @@ public class FreGradPaperTests
     };
 
     // The constant Adam rate the probes measure learning at; built outside the model type, which carries the paper recipe.
-    private static Probe CreateProbe(FreGradOptions options)
+    internal static Probe CreateProbe(FreGradOptions options)
         => new(options, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
 
-    private sealed class Probe : FreGrad<double>
+    internal sealed class Probe : FreGrad<double>
     {
         public Probe(FreGradOptions options, AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
             : base(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
