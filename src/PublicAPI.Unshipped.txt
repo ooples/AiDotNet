@@ -31099,7 +31099,7 @@ override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.CopyGeneratedLayerAliasesTo(A
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+override AiDotNet.Audio.AudioNeuralNetworkBase<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
 *REMOVED*override AiDotNet.Audio.Effects.AudioSuperResolution<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.get -> double
 AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.set -> void

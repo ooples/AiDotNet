@@ -345,6 +345,10 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
         return PostprocessOutput(IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(input) : Described(input, training: false));
     }
 
+    /// <inheritdoc />
+    /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
+
     /// <summary>The emotions' scores before the softmax, which the loss applies itself.</summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {

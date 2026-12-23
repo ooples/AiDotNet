@@ -303,6 +303,10 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     }
 
     /// <inheritdoc />
+    /// <remarks>True when LayerDrop is positive: a skipped layer is not stepped that step.</remarks>
+    private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
+
+    /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         ThrowIfDisposed();

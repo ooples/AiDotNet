@@ -22,7 +22,7 @@ public class WavLMSpeakerPaperTests
         -0.5892841729833999, 1.1393578262096213, 1.112272466424336, 0.8201904873081307, -0.7544325219309866,
     };
 
-    private static WavLMSpeaker<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static WavLMSpeaker<double> Create(params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
         BandSplitRNNReference.Changed(new WavLMSpeakerOptions
         {
@@ -103,6 +103,18 @@ public class WavLMSpeakerPaperTests
         Assert.Equal(512, model.Predict(new Tensor<float>(new[] { 5200 })).Length);
         Assert.Equal(100229465, model.Layers.Sum(l => ((LayerBase<float>)l).GetTrainableParameters().Sum(t => (long)t.Length)));
     }
+    [Fact]
+    public void Training_DoesNotStepASkippedLayer()
+    {
+        // Every layer after the first is always skipped. Weight decay alone would move one that is only gated off.
+        using var model = Create(("Seed", 3), ("LayerDropRate", 1.0), ("WeightDecay", 0.1));
+        double[] Query(int layer) => model.Network.EncoderLayers[layer].Query.GetTrainableParameters()[0].ToArray();
+        double[] first = Query(0), second = Query(1);
+        for (int i = 0; i < 3; i++) model.Train(Clips(), Labels());
+        Assert.NotEqual(first, Query(0));
+        Assert.Equal(second, Query(1));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

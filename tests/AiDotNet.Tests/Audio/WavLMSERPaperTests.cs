@@ -22,7 +22,7 @@ public class WavLMSERPaperTests
         0.0057940725377963465, 0.04780600324513236, 0.4296316210784983, 0.7298934972294406, 0.1786575544262725,
     };
 
-    private static WavLMSER<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static WavLMSER<double> Create(params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
         BandSplitRNNReference.Changed(new WavLMSEROptions
         {
@@ -93,6 +93,18 @@ public class WavLMSERPaperTests
             Assert.True(Math.Abs((norm / expected[i].Norm) - 1) < 1e-5, $"gradient {i}: {norm}, expected {expected[i].Norm}");
         }
     }
+    [Fact]
+    public void Training_DoesNotStepASkippedLayer()
+    {
+        // Every layer after the first is always skipped. Weight decay alone would move one that is only gated off.
+        using var model = Create(("Seed", 3), ("LayerDropRate", 1.0), ("WeightDecay", 0.1));
+        double[] Query(int layer) => model.Network.EncoderLayers[layer].Query.GetTrainableParameters()[0].ToArray();
+        double[] first = Query(0), second = Query(1);
+        for (int i = 0; i < 3; i++) model.Train(Clips(), Labels());
+        Assert.NotEqual(first, Query(0));
+        Assert.Equal(second, Query(1));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -149,6 +161,10 @@ public class WavLMSERPaperTests
         Assert.NotEqual(0, model.RecognizeEmotion(clip).Arousal);
         Assert.Equal(0, without.RecognizeEmotion(clip).Arousal);
         Assert.Equal(0, without.RecognizeEmotion(clip).Valence);
+
+        using var three = Create(("NumClasses", 3), ("EmotionLabels", new[] { "angry", "happy", "sad" }));
+        Assert.Equal(3, three.Predict(clip).Length);
+        Assert.Throws<ArgumentException>(() => Create(("NumClasses", 3)));
 
         // Half a second is 8,000 samples at 16 kHz and 4,000 at 8 kHz.
         using var slower = Create(("SampleRate", 8000));

@@ -22,7 +22,7 @@ public class HuBERTSERPaperTests
         -0.22212717822315606, 0.07620498275745713, 0.42817240298423187, 0.6947728917034908, 0.12061130713334828,
     };
 
-    private static HuBERTSER<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static HuBERTSER<double> Create(params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
         BandSplitRNNReference.Changed(new HuBERTSEROptions
         {

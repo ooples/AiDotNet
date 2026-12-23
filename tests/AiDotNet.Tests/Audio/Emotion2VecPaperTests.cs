@@ -21,7 +21,7 @@ public class Emotion2VecPaperTests
         2.1260528059774253, -0.18318618471766152, 0.8216319676996477, 2.0713814764534906, -1.1619437443672453,
     };
 
-    private static Emotion2Vec<double> Create(params (string Option, object Value)[] changes) => new(
+    internal static Emotion2Vec<double> Create(params (string Option, object Value)[] changes) => new(
         new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5),
         BandSplitRNNReference.Changed(new Emotion2VecOptions
         {

@@ -97,6 +97,7 @@ public class WavLMSEROptions : ModelOptions
     #region Emotion Classes
 
     /// <summary>Gets or sets the number of emotion classes.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It has to match EmotionLabels, so it cannot change alone. WavLMSERPaperTests.RecognitionOptions_ChangeTheResult checks it.")]
     public int NumClasses { get; set; } = 7;
 
     /// <summary>Gets or sets the emotion label names.</summary>

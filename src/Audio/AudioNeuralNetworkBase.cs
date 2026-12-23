@@ -466,6 +466,12 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
             "single pooled frame, which gives any downstream attention a sequence of length one.");
     }
 
+    /// <inheritdoc />
+    /// <remarks>A recording's samples and frames are not columns to choose from, so a selection changes nothing.</remarks>
+    public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+    {
+    }
+
     /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>
