@@ -206,6 +206,30 @@ public sealed class BestEpochScoreTests
     }
 
     /// <summary>
+    /// R-squared is 0 for class indices in every epoch, which counted as converged after two epochs even with early
+    /// stopping off. A run that does end by its tolerance says so.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunWithoutEarlyStopping_TakesAllItsEpochs_UnlessTheToleranceEndsIt(bool converges)
+    {
+        await Task.Yield();
+        var (x, y) = Labelled(indices: true, noise: 0.5);
+        var network = Classifier();
+        var options = new AdamOptions { InitialLearningRate = 0.02, MaxIterations = 15, BatchSize = 10, UseEarlyStopping = false };
+        if (converges) options.Tolerance = 1e6;
+        var optimizer = new Adam(network, options);
+        int epochs = 0;
+        optimizer.SetEpochProgressCallback((_, _) => { epochs++; return true; });
+
+        optimizer.Optimize(Splits(x, y));
+
+        Assert.Equal(converges ? 2 : 15, epochs);
+        Assert.Equal(converges ? (int?)2 : null, optimizer.ToleranceStopEpoch);
+    }
+
+    /// <summary>
     /// The case in which default options stopped a build after ten epochs at 0.41 accuracy, where training the network
     /// directly reached 0.95: R-squared fell while the classifier learned.
     /// </summary>

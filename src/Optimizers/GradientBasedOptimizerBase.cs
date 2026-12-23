@@ -1431,9 +1431,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         OptimizationStepData<T, TInput, TOutput> previous,
         double tolerance)
     {
-        if (epoch <= 0) return false;
-        return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
+        ToleranceStopEpoch = null;
+        if (epoch <= 0 || !FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance)) return false;
+        ToleranceStopEpoch = epoch + 1;
+        return true;
     }
+
+    /// <summary>
+    /// The epoch after which the last run ended because the score had changed by less than the tolerance, or null.
+    /// </summary>
+    internal int? ToleranceStopEpoch { get; private set; }
 
     /// <summary>The L2 norm of a whole tensor as a scalar, one engine reduction (zero for an empty tensor).</summary>
     protected T TensorL2Norm(Tensor<T> tensor)
