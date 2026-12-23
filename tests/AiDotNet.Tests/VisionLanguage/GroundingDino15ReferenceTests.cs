@@ -230,4 +230,18 @@ public class GroundingDino15ReferenceTests
         Assert.Equal(after, clone.EvaluateTrainingObjective(sample), 10);
         Assert.Equal(model.Predict(image).ToArray(), loaded.Predict(image).ToArray());
     }
+
+    [Fact(Timeout = 600000)]
+    public async Task FileOfAnotherNetwork_IsRefused_AndTheModelStaysAsItWas()
+    {
+        await Task.Yield();
+        using var model = new GroundingDINO15<double>(Architecture(), Small());
+        var before = model.GetParameters().ToArray();
+        var options = Small();
+        options.NumDecoderLayers = 2;
+        using var larger = new GroundingDINO15<double>(Architecture(), options);
+        var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(larger.Serialize()));
+        Assert.Contains("earlier release", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
+    }
 }

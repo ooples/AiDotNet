@@ -32464,3 +32464,4 @@ override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(
 *REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 *REMOVED*override AiDotNet.VisionLanguage.Reasoning.QVQ72B<T>.TrainingUnavailableReason.get -> string?
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
