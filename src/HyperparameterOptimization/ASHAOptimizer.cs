@@ -11,7 +11,7 @@ namespace AiDotNet.HyperparameterOptimization;
 /// <remarks>
 /// <b>For Beginners:</b> ASHA is an improved version of Hyperband that:
 /// - Doesn't wait for all configurations at a level before promoting some
-/// - Can promote promising configurations as soon as they outperform enough peers
+/// - Promotes a configuration as soon as it is among the best 1/eta that finished its level
 /// - Is naturally suited for parallel/distributed training
 /// - Typically converges faster than synchronous Hyperband
 ///
@@ -22,18 +22,24 @@ namespace AiDotNet.HyperparameterOptimization;
 ///
 /// ASHA uses the same exponential resource increase as Hyperband but allows
 /// asynchronous promotion based on relative performance.
+///
+/// Through AiModelBuilder, a trial's resource is its share of the configured epochs. As in the paper, a promoted
+/// trial goes on from where it stopped, with its weights and its optimizer's state. RestartPromotedTrials in the search
+/// options trains it again from the start instead. A search with a cross-validator or row data always does, and so does
+/// an optimizer written outside this library.
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for models.</typeparam>
 /// <typeparam name="TOutput">The output data type for models.</typeparam>
 public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, TInput, TOutput>
 {
-    private readonly Random _random;
     private readonly INumericOperations<T> _numOps;
     private readonly int _maxResource;
+
+    internal override int? MaxResource => _maxResource;
+
     private readonly int _reductionFactor;
     private readonly int _minResource;
-    private readonly double _promotionThreshold;
 
     // Track configurations at each rung
     private readonly Dictionary<int, List<RungEntry>> _rungs;
@@ -48,17 +54,15 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     /// <param name="maxResource">Maximum resource budget per configuration (e.g., max epochs).</param>
-    /// <param name="reductionFactor">Factor between successive rungs (typically 2-4).</param>
+    /// <param name="reductionFactor">Factor between successive rungs (typically 2-4). A rung promotes its best 1/<paramref name="reductionFactor"/>.</param>
     /// <param name="minResource">Minimum resource budget (first rung).</param>
-    /// <param name="promotionThreshold">Fraction of configurations that must complete a rung before promotion (default 0.5).</param>
     /// <param name="seed">Random seed for reproducibility. If null, uses a random seed.</param>
     public ASHAOptimizer(
         bool maximize = true,
         int maxResource = 81,
         int reductionFactor = 3,
         int minResource = 1,
-        double promotionThreshold = 0.5,
-        int? seed = null) : base(maximize)
+        int? seed = null) : base(maximize, seed)
     {
         if (maxResource < 1)
             throw new ArgumentException("maxResource must be at least 1.", nameof(maxResource));
@@ -68,15 +72,11 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
             throw new ArgumentException("minResource must be at least 1.", nameof(minResource));
         if (minResource > maxResource)
             throw new ArgumentException("minResource cannot exceed maxResource.", nameof(minResource));
-        if (promotionThreshold <= 0 || promotionThreshold > 1)
-            throw new ArgumentException("promotionThreshold must be in (0, 1].", nameof(promotionThreshold));
 
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
         _numOps = MathHelper.GetNumericOperations<T>();
         _maxResource = maxResource;
         _reductionFactor = reductionFactor;
         _minResource = minResource;
-        _promotionThreshold = promotionThreshold;
 
         // Calculate rung levels: r, r*eta, r*eta^2, ..., R
         Rungs = new List<int>();
@@ -85,7 +85,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
         {
             Rungs.Add(r);
             if (r == _maxResource) break;
-            r = Math.Min((int)(r * _reductionFactor), _maxResource);
+            r = (int)Math.Min((long)r * _reductionFactor, _maxResource);
         }
 
         _rungs = new Dictionary<int, List<RungEntry>>();
@@ -115,77 +115,20 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
         }
 
         var startTime = DateTime.UtcNow;
-        var configQueue = new Queue<ConfigurationState>();
 
         lock (SyncLock)
         {
-            int trialId = 0;
-
-            // Main ASHA loop
-            while (trialId < nTrials || configQueue.Count > 0)
+            int started = 0;
+            while (NextJob(searchSpace, ref started, nTrials) is { } job)
             {
-                // Either promote an existing configuration or start a new one
-                ConfigurationState configToRun;
-
-                if (configQueue.Count > 0)
-                {
-                    // Continue with a configuration waiting for more resources
-                    configToRun = configQueue.Dequeue();
-                }
-                else if (trialId < nTrials)
-                {
-                    // Start a new configuration at the first rung
-                    var newConfig = SampleRandomConfiguration(searchSpace);
-                    configToRun = new ConfigurationState(
-                        newConfig,
-                        Rungs[0],
-                        0,
-                        trialId++
-                    );
-                }
-                else
-                {
-                    break;
-                }
-
-                // Evaluate at current resource level
-                var trial = new HyperparameterTrial<T>(configToRun.TrialId);
-                var configWithResource = new Dictionary<string, object>(configToRun.Configuration)
-                {
-                    ["resource"] = configToRun.CurrentResource
-                };
-
-                EvaluateTrialSafely(trial, objectiveFunction, configWithResource);
+                var trial = new HyperparameterTrial<T>(job.TrialId);
+                var parameters = new Dictionary<string, object>(job.Configuration) { ["resource"] = Rungs[job.RungIndex] };
+                EvaluateTrialSafely(trial, objectiveFunction, parameters);
                 Trials.Add(trial);
 
-                if (trial.Status != TrialStatus.Complete || trial.ObjectiveValue == null)
+                if (trial.Status == TrialStatus.Complete && trial.ObjectiveValue is { } objective)
                 {
-                    continue; // Skip failed configurations
-                }
-
-                // Record result at this rung
-                var rungEntry = new RungEntry(
-                    configToRun.Configuration,
-                    trial.ObjectiveValue,
-                    configToRun.TrialId
-                );
-                _rungs[configToRun.CurrentResource].Add(rungEntry);
-
-                // Check if this configuration should be promoted
-                if (ShouldPromote(configToRun.CurrentResource, trial.ObjectiveValue))
-                {
-                    int nextRungIndex = configToRun.RungIndex + 1;
-                    if (nextRungIndex < Rungs.Count)
-                    {
-                        // Promote to next rung
-                        var promotedConfig = new ConfigurationState(
-                            configToRun.Configuration,
-                            Rungs[nextRungIndex],
-                            nextRungIndex,
-                            configToRun.TrialId
-                        );
-                        configQueue.Enqueue(promotedConfig);
-                    }
+                    _rungs[Rungs[job.RungIndex]].Add(new RungEntry(job.Configuration, objective, job.TrialId));
                 }
             }
         }
@@ -195,39 +138,47 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     }
 
     /// <summary>
-    /// Determines if a configuration should be promoted to the next rung.
+    /// The paper's get_job: the highest rung with a trial among its best 1/eta that has not been promoted yet, else a new
+    /// configuration, until <paramref name="nTrials"/> were started.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
-    private bool ShouldPromote(int currentRung, T objectiveValue)
+    private ConfigurationState? NextJob(HyperparameterSearchSpace searchSpace, ref int started, int nTrials)
     {
-        var rungEntries = _rungs[currentRung];
-
-        // Need enough configurations at this rung to make a decision
-        int requiredCount = Math.Max(1, (int)Math.Ceiling(_reductionFactor * _promotionThreshold));
-        if (rungEntries.Count < requiredCount)
+        for (int rung = Rungs.Count - 2; rung >= 0; rung--)
         {
-            return true; // Not enough data, promote optimistically
+            var entries = _rungs[Rungs[rung]];
+            var promotable = BestFirst(entries).Take(entries.Count / _reductionFactor).FirstOrDefault(entry => !entry.Promoted);
+            if (promotable is not null) return Promote(promotable, rung + 1);
         }
 
-        // Check if this configuration is in the top 1/eta
-        // Count how many configurations are strictly better than the current one
-        double currentValue = _numOps.ToDouble(objectiveValue);
-        int betterCount = 0;
-
-        foreach (var entry in rungEntries)
+        if (started < nTrials)
         {
-            double entryValue = _numOps.ToDouble(entry.ObjectiveValue);
-            bool isBetter = Maximize
-                ? entryValue > currentValue
-                : entryValue < currentValue;
-            if (isBetter) betterCount++;
+            return new ConfigurationState(SampleRandomConfiguration(searchSpace), 0, started++);
         }
 
-        // Rank is the number of configurations strictly better (0 = best)
-        int rank = betterCount;
-        int promotionCutoff = Math.Max(1, rungEntries.Count / _reductionFactor);
-        return rank < promotionCutoff;
+        // The paper searches until its time is up. This search ends, and with few trials no rung may hold eta of them, so
+        // the best trial of the highest rung goes on until one trial has the full budget.
+        for (int rung = Rungs.Count - 1; rung >= 0; rung--)
+        {
+            var entries = _rungs[Rungs[rung]];
+            if (rung == Rungs.Count - 1 && entries.Count > 0) return null;
+            var best = BestFirst(entries).FirstOrDefault(entry => !entry.Promoted);
+            if (best is not null) return Promote(best, rung + 1);
+        }
+
+        return null;
     }
+
+    private static ConfigurationState Promote(RungEntry entry, int rungIndex)
+    {
+        entry.Promoted = true;
+        return new ConfigurationState(entry.Configuration, rungIndex, entry.TrialId);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
+    private IEnumerable<RungEntry> BestFirst(List<RungEntry> entries)
+        => Maximize
+            ? entries.OrderByDescending(entry => _numOps.ToDouble(entry.ObjectiveValue))
+            : entries.OrderBy(entry => _numOps.ToDouble(entry.ObjectiveValue));
 
     /// <summary>
     /// Suggests the next hyperparameter configuration to try.
@@ -251,7 +202,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
         var config = new Dictionary<string, object>();
         foreach (var param in searchSpace.Parameters)
         {
-            config[param.Key] = param.Value.Sample(_random);
+            config[param.Key] = param.Value.Sample(Draws);
         }
         return config;
     }
@@ -320,14 +271,12 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
     private class ConfigurationState
     {
         public Dictionary<string, object> Configuration { get; }
-        public int CurrentResource { get; }
         public int RungIndex { get; }
         public int TrialId { get; }
 
-        public ConfigurationState(Dictionary<string, object> configuration, int currentResource, int rungIndex, int trialId)
+        public ConfigurationState(Dictionary<string, object> configuration, int rungIndex, int trialId)
         {
             Configuration = configuration;
-            CurrentResource = currentResource;
             RungIndex = rungIndex;
             TrialId = trialId;
         }
@@ -338,6 +287,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
         public Dictionary<string, object> Configuration { get; }
         public T ObjectiveValue { get; }
         public int TrialId { get; }
+        public bool Promoted { get; set; }
 
         public RungEntry(Dictionary<string, object> configuration, T objectiveValue, int trialId)
         {

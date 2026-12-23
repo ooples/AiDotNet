@@ -49,7 +49,7 @@ public sealed class MgieEditImageDependenceTests
             numHeads: 2, inputHeight: 8, seed: 3);
         var vae = new StandardVAE<double>(inputChannels: 3, latentChannels: 4, baseChannels: 32,
             channelMultipliers: new[] { 1, 1 }, numResBlocksPerLevel: 1, latentScaleFactor: 0.18215, seed: 3);
-        return new MGIE<double>(options: new MGIEOptions
+        return new MGIE<double>(options: new MGIEOptions<double>
         {
             ImageSize = 16, OutputImageSize = 16, VisionPatchSize = 8, VisionDim = 16, DecoderDim = 16,
             NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, EditHiddenDim = 16, EditNumHeads = 2,

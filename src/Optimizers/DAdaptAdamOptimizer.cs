@@ -233,12 +233,15 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         ValidationHelper<T>.ValidateInputData(inputData);
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        Reset();
-        InitializeAdaptiveParameters();
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
+        if (run is null)
+        {
+            Reset();
+            InitializeAdaptiveParameters();
+        }
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -256,6 +259,7 @@ public class DAdaptAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
                 break;
             previousStepData = currentStepData;
         }
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

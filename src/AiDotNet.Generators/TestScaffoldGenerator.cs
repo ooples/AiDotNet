@@ -8386,10 +8386,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumHeads = 2, VocabSize = 64, MaxSequenceLength = 64, " +
                     "EditHiddenDim = 8, EditNumHeads = 2, EditTokenCount = 2, EditQueryCount = 3, " +
                     "EditHeadLayers = 1, NumDiffusionSteps = 2, MaxGenerationLength = 2, " +
-                    "EnableExpressiveInstructions = false, DropoutRate = 0, Seed = 42 }, " +
-                    "diffusionOptions: new AiDotNet.Models.Options.DiffusionModelOptions<double> { " +
-                    "DefaultInferenceSteps = 2, TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, " +
-                    "BetaSchedule = AiDotNet.Enums.BetaSchedule.ScaledLinear, Seed = 42 }, " +
+                    "EnableExpressiveInstructions = false, DropoutRate = 0, DefaultInferenceSteps = 2, Seed = 42 }, " +
                     "unet: new AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<double>(" +
                     "inputChannels: 8, outputChannels: 4, baseChannels: 32, channelMultipliers: new[] { 1 }, " +
                     "numResBlocks: 1, attentionResolutions: new[] { 1 }, contextDim: 768, numHeads: 2, inputHeight: 8, seed: 42), " +
@@ -9158,7 +9155,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             {
                 // Biaffine-NER (Yu et al., ACL 2020) keeps the BERT-base span-scoring stack in
                 // production: 768-wide, 12 layers, 12 heads, 3072 FFN, 256-token sequences,
-                // 256-d span embeddings and NegativeSpanSampleRatio = 100. A span-based tagger
+                // 256-d span embeddings and NegativeSpansPerSentence = 100. A span-based tagger
                 // scores every candidate span, so its cost grows with
                 // MaxSequenceLength x MaxSpanLength and is then multiplied by the negative
                 // sampling ratio — which is why it is the third most expensive class in the
@@ -9168,7 +9165,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // encoder so the reduction actually reaches the dominant term. Production
                 // defaults and every customization point are unchanged.
                 //
-                // The span bound is tighter than it was, and NegativeSpanSampleRatio is gone,
+                // The span bound is tighter than it was, and the negative sampling setting is gone,
                 // because the model no longer subsamples negatives: Yu et al. score every
                 // candidate span and the sampling was removed as unfaithful. That made the
                 // dominant term grow rather than shrink and pushed DifferentInputs_AfterTraining

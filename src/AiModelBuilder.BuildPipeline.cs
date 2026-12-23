@@ -2729,44 +2729,62 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// than replacing it.
     /// </para>
     /// <para>
-    /// A cross-validator failing must not destroy a completed training run, so the failure is
-    /// surfaced and the result is left null — matching the documented "not performed" meaning.
+    /// A cross-validator that fails stops the build: its scores were asked for, and a missing result reads as "not
+    /// performed".
     /// </para>
     /// </remarks>
-    /// <summary>
-    /// Why a configured cross-validator failed, if it did. Kept so the failure is inspectable
-    /// rather than inferred from a null result.
-    /// </summary>
-    internal Exception? _crossValidationFailure;
-
     private void RunConfiguredCrossValidation(
         AiModelResult<T, TInput, TOutput> result,
-        TInput preparedX, TOutput preparedY,
-        IOptimizer<T, TInput, TOutput>? optimizer)
+        TInput x, TOutput y,
+        IOptimizer<T, TInput, TOutput>? optimizer,
+        TrainingRowData<T, TInput, TOutput>? rowData)
     {
-        if (_crossValidator is null || _model is null || optimizer is null)
+        var untrained = _untrainedForFolds ?? _model;
+        _untrainedForFolds = null;
+        if (_crossValidator is null || untrained is null || optimizer is null)
         {
             return;
         }
 
+        result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
+            _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), rowData, FoldPreparation());
+    }
+
+    // The configured or winning model as it was before the final training, which sees the rows that the folds are scored
+    // on. A model that fits completely in Train starts over each time and needs no copy.
+    private IFullModel<T, TInput, TOutput>? _untrainedForFolds;
+
+    private void KeepUntrainedModelForFolds()
+        => _untrainedForFolds = _crossValidator is not null && _model is not null and not IDirectFitModel { FitsInTrain: true }
+            ? _model.DeepCopy()
+            : null;
+
+    /// <summary>
+    /// A copy of the optimizer for the folds, so that the returned model's optimizer keeps the state of the final
+    /// training. An optimizer that cannot be copied is lent to the folds.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> CreateFoldOptimizer(
+        IFullModel<T, TInput, TOutput> untrained, IOptimizer<T, TInput, TOutput> optimizer)
+    {
+        if (optimizer is not GradientBasedOptimizerBase<T, TInput, TOutput> trained) return optimizer;
+        GradientBasedOptimizerBase<T, TInput, TOutput> copy;
         try
         {
-            result.CrossValidationResult = _crossValidator.Validate(_model, preparedX, preparedY, optimizer);
+            copy = (GradientBasedOptimizerBase<T, TInput, TOutput>)CloneEngine.RebuildOptimizer(trained, untrained);
         }
-        catch (Exception ex)
+        catch (InvalidOperationException)
         {
-            // Surfaced, not swallowed silently: a caller who configured cross-validation and gets a
-            // null result would otherwise read it as "not performed" (per its own docs) with no clue
-            // that it ran and failed. The trained model is deliberately left intact.
-            System.Diagnostics.Trace.TraceWarning(
-                $"Configured cross-validator '{_crossValidator.GetType().Name}' failed: {ex}. " +
-                "The trained model is unaffected; CrossValidationResult is left unset.");
-            _crossValidationFailure = ex;
-
-            // Surface the failure on the result so facade users can distinguish "ran and failed" from
-            // "never performed" (a null CrossValidationResult reads the same for both otherwise).
-            result.CrossValidationError = ex;
+            return optimizer;
         }
+
+        if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
+        if (_regularization is not null) copy.SetRegularization(_regularization);
+        if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
+        {
+            copy.EnableMixedPrecision(ResolveMixedPrecisionConfig(_mixedPrecisionConfig));
+        }
+
+        return copy;
     }
 
     /// <summary>
@@ -2802,6 +2820,126 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         supportsLoss.SetLossFunction(_configuredLossFunction);
+    }
+
+    /// <summary>
+    /// The optimizer that trains <paramref name="model"/>: the configured one or a default, with the configured caching
+    /// and regularization applied.
+    /// </summary>
+    private IOptimizer<T, TInput, TOutput> ResolveBuildOptimizer(IFullModel<T, TInput, TOutput> model)
+    {
+        // Use defaults for the optimizer if not set; a neural network's own was adopted above. ConfigureRegularization
+        // and ConfigureDistributedTraining both require gradient semantics:
+        // regularization is applied in GradientBasedOptimizerBase, and DDP
+        // synchronizes gradients before applying an update. In those configured
+        // paths, promote the default to AdamOptimizer instead of constructing
+        // NormalOptimizer and failing later in the requested feature path.
+        //
+        // A model that fits completely in its own Train (IDirectFitModel: closed-form regression, trees and
+        // ensembles, kernel models) is the exception. A gradient optimizer never calls Train: it steps its own
+        // initial parameters along the gradient, which replaces the model's fit with a far worse one and reports no
+        // error (#2759: ridge regression R2 -1097 under Adam against 0.979 from its closed form). Such a model is
+        // trained through its Train whatever gradient optimizer was configured or would have been the default,
+        // unless the build is federated, distributed or distilling, which are gradient methods by definition.
+        IOptimizer<T, TInput, TOutput> optimizer;
+        bool gradientTrainingRequired = _federatedLearningOptions is not null
+            || _distributedBackend is not null
+            || _distributedConfiguration is not null
+            || _knowledgeDistillationOptions is not null
+            || _configuredDistillationStrategy is not null;
+        bool fitsInTrain = !gradientTrainingRequired
+            && model is IDirectFitModel { FitsInTrain: true };
+        bool regularizationIgnoredForDirectFit = false;
+        // Type names without the generic arity suffix ("RidgeRegression", not "RidgeRegression`1").
+        static string DisplayName(object instance)
+        {
+            string name = instance.GetType().Name;
+            int arity = name.IndexOf('`');
+            return arity < 0 ? name : name.Substring(0, arity);
+        }
+
+        if (fitsInTrain && (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, TInput, TOutput>))
+        {
+            if (_optimizer is not null)
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] Warning: {DisplayName(_optimizer)} was configured for {DisplayName(model)}, which fits " +
+                    "completely in its own Train (closed form, tree induction or a kernel solver). A gradient optimizer " +
+                    "would replace that fit, so it is ignored and the model is trained with its own method. Remove the " +
+                    "ConfigureOptimizer call for this model to silence this warning.");
+            }
+
+            if (_regularization is not null)
+            {
+                // The builder's regularization is applied in the gradient step, which this model does not take.
+                regularizationIgnoredForDirectFit = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"[AiDotNet] Warning: ConfigureRegularization has no effect on {DisplayName(model)}, which fits " +
+                    "completely in its own Train: the builder applies regularization in a gradient step this model does " +
+                    "not take. Pass the regularization to the model itself (its constructor or options) instead.");
+            }
+
+            optimizer = new NormalOptimizer<T, TInput, TOutput>(model);
+        }
+        else if (_optimizer is not null)
+        {
+            optimizer = _optimizer;
+        }
+        else if (_regularization is not null
+            || _distributedBackend is not null
+            || _distributedConfiguration is not null)
+        {
+            optimizer = new Optimizers.AdamOptimizer<T, TInput, TOutput>(model);
+        }
+        else
+        {
+            optimizer = new NormalOptimizer<T, TInput, TOutput>(model);
+        }
+
+        // Wire ConfigureCaching through to the optimizer's in-training caches (gradient + model-eval).
+        // ConfigureCaching stored a CacheConfig on the builder but nothing consumed it, so the bounded
+        // gradient/model caches always ran at their built-in defaults. Apply the user's capacity /
+        // eviction-policy / enabled choices here; ApplyCacheConfiguration swaps the caches at runtime so
+        // an optimizer constructed before ConfigureCaching was called still honors the config.
+        if (_cacheConfig is not null
+            && optimizer is Optimizers.OptimizerBase<T, TInput, TOutput> optForCache)
+        {
+            optForCache.ApplyCacheConfiguration(_cacheConfig);
+        }
+
+        // Wire ConfigureRegularization through to the optimizer. Without
+        // this, the user's regularization was stored on the builder
+        // (_regularization) but the gradient-application loop inside
+        // GradientBasedOptimizerBase read its own default L2 instead —
+        // a stored-but-not-consumed bug discovered by AiDotNet#1345
+        // Bucket7 ConfigureRegularization test. The setter on
+        // GradientBasedOptimizerBase swaps the protected field at runtime
+        // so optimizers constructed before ConfigureRegularization was
+        // called still pick up the user's choice.
+        if (_regularization is not null && !regularizationIgnoredForDirectFit)
+        {
+            if (optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradOptForReg)
+            {
+                gradOptForReg.SetRegularization(_regularization);
+            }
+            else
+            {
+                // Non-gradient optimizers (NormalOptimizer, evolutionary,
+                // any custom IOptimizer outside the GradientBasedOptimizerBase
+                // family) don't have a Regularization slot. Fail fast here
+                // so the misconfiguration surfaces at Build time rather than
+                // as silently-dropped regularization at training time
+                // (review #1368).
+                throw new InvalidOperationException(
+                    "ConfigureRegularization is only supported on gradient-based optimizers " +
+                    $"(AdamOptimizer / SGDOptimizer / AdamWOptimizer / etc.); the active optimizer " +
+                    $"is {optimizer.GetType().Name} which has no Regularization slot. " +
+                    "Either switch to a GradientBasedOptimizerBase subclass or remove the " +
+                    "ConfigureRegularization call.");
+            }
+        }
+
+        return optimizer;
     }
 
     /// <summary>
@@ -2942,16 +3080,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        // A multi-fold splitter yields one train/test partition on this path. That is a real
-        // reduction of what was asked for, so say so instead of quietly using fold 0 — k-fold
-        // training belongs to ConfigureCrossValidation, which drives the folds properly.
-        if (splitter.NumSplits > 1)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Splitter '{splitter.Description}' defines {splitter.NumSplits} folds, but the " +
-                "supervised build trains once and uses the first split only. Use " +
-                "ConfigureCrossValidation to train across every fold.");
-        }
+        WarnIfOnlyTheFirstFoldIsUsed(splitter);
 
         if (preparedX is Matrix<T> x)
         {
@@ -5133,7 +5262,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         EpochProgressBridge? epochBridge = null,
         IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
         OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
-        long? maxSteps = null)
+        long? maxSteps = null,
+        int startEpoch = 0)
     {
         var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -5156,7 +5286,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
-        for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
+        for (int epoch = startEpoch; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             T lossSum = numOps.Zero;
             int batches = 0;
@@ -5650,6 +5780,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (xSamples != ySamples)
             throw new ArgumentException("Number of rows in features must match length of actual values", nameof(x));
 
+        var rowData = ConfiguredRowData();
+        if (rowData is not null) ValidateRowData(rowData, xSamples);
+
         // Convert inputs to Matrix/Vector for internal processing
         var convertedX = ConversionsHelper.ConvertToMatrix<T, TInput>(x);
         var convertedY = ConversionsHelper.ConvertToVector<T, TOutput>(y);
@@ -5696,8 +5829,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             TInput autoMLPreparedX = x;
             TOutput autoMLPreparedY = y;
 
-            bool shuffleBeforeSplit = !(_autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
-                || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection);
+            // A time series is split and cross-validated in time order.
+            var supervisedSearch = _autoMLModel as AiDotNet.AutoML.SupervisedAutoMLModelBase<T, TInput, TOutput>;
+            bool timeSeriesTask = AiDotNet.AutoML.TrialFolds.IsTimeSeriesTask(_autoMLOptions?.TaskFamilyOverride);
+            if (supervisedSearch is not null) supervisedSearch.IsTimeSeriesTask = timeSeriesTask;
+            bool shuffleBeforeSplit = !(timeSeriesTask || supervisedSearch is { IsTimeSeriesSearch: true }
+                || supervisedSearch?.CrossValidationOptions?.ValidationType == CrossValidationType.TimeSeries
+                || searchSpace?.CandidateModels?.Any(AiDotNet.AutoML.TrialFolds.IsTimeSeriesModel) == true);
 
             var splitResult = DataSplitter.Split<T, TInput, TOutput>(
                 autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
@@ -5706,23 +5844,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var autoMLXVal = splitResult.XVal;
             var autoMLYVal = splitResult.yVal;
 
+            // The loader's own transform learns from the search's training rows.
+            autoMLXTrain = FitLoaderTransform(autoMLXTrain);
+            autoMLXVal = ApplyLearnedLoaderTransform(autoMLXVal);
+
             // Step 2: Apply data preparation (SMOTE, outlier removal) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (autoMLXTrain is Matrix<T> xMatrix && autoMLYTrain is Vector<T> yVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(xMatrix, yVector);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
-                }
-                else if (autoMLXTrain is Tensor<T> xTensor && autoMLYTrain is Tensor<T> yTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(xTensor, yTensor);
-                    autoMLXTrain = (TInput)(object)prepX;
-                    autoMLYTrain = (TOutput)(object)prepY;
-                }
-            }
+            (autoMLXTrain, autoMLYTrain) = ResampleTrainingRows(autoMLXTrain, autoMLYTrain);
 
             // Step 3: Apply preprocessing pipeline (scaling, encoding, etc.) to training only
             if (_preprocessingPipeline != null)
@@ -5735,7 +5863,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 int featureCount = InputHelper<T, TInput>.GetInputSize(autoMLXTrain);
                 var resolvedTaskFamily = _autoMLOptions?.TaskFamilyOverride
-                    ?? AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain);
+                    ?? (_targetPipeline is not null
+                        ? AutoMLTaskFamily.Regression
+                        : AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(autoMLYTrain));
                 var budgetPreset = _autoMLOptions?.Budget.Preset ?? AutoMLBudgetPreset.Standard;
                 var defaultCandidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
                     resolvedTaskFamily,
@@ -5758,6 +5888,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 }
             }
 
+            (autoMLYTrain, autoMLYVal) = ScaleSearchTargets(autoMLXTrain, autoMLYTrain, autoMLYVal);
+            supervisedSearch?.CheckCrossValidation(autoMLYTrain);
+
             // Wire the per-candidate hook so the user's WeightStreamingConfig
             // (force-on, force-off, or threshold override) applies to every
             // candidate the search instantiates — not just the post-search
@@ -5777,6 +5910,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
 
+            // Cross-validated trials fit the same transforms on each fold instead of using the ones fitted above.
+            if (supervisedSearch is not null) supervisedSearch.UntransformedRows = AutoMLFoldRows(splitResult.XTrain, splitResult.yTrain);
+
             IFullModel<T, TInput, TOutput> bestModel;
             try
             {
@@ -5792,6 +5928,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 _autoMLModel.OnCandidateCreated -= OnAutoMLCandidate;
+                if (supervisedSearch is not null) supervisedSearch.UntransformedRows = null;
             }
 
             _model = bestModel;
@@ -5814,6 +5951,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             Console.WriteLine("AutoML search complete.");
             Console.WriteLine($"Best score: {_autoMLModel.BestScore}");
+            if (_targetPipeline is not null && _autoMLModel is not AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>)
+            {
+                Console.WriteLine(
+                    $"The scores of {_autoMLModel.GetType().Name} are in the scaled units of the targets, not in the original " +
+                    "ones: ConfigureTargetScaling is set, and a search engine that does not derive from AutoMLModelBase scores " +
+                    "the targets as it gets them.");
+            }
+
             Console.WriteLine($"Trials completed: {_autoMLModel.GetTrialHistory().Count}");
         }
 
@@ -5864,122 +6009,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // AutoML may have chosen the model since the build started.
         AdoptModelOptimizer();
 
-        // Use defaults for the optimizer if not set; a neural network's own was adopted above. ConfigureRegularization
-        // and ConfigureDistributedTraining both require gradient semantics:
-        // regularization is applied in GradientBasedOptimizerBase, and DDP
-        // synchronizes gradients before applying an update. In those configured
-        // paths, promote the default to AdamOptimizer instead of constructing
-        // NormalOptimizer and failing later in the requested feature path.
-        //
-        // A model that fits completely in its own Train (IDirectFitModel: closed-form regression, trees and
-        // ensembles, kernel models) is the exception. A gradient optimizer never calls Train: it steps its own
-        // initial parameters along the gradient, which replaces the model's fit with a far worse one and reports no
-        // error (#2759: ridge regression R2 -1097 under Adam against 0.979 from its closed form). Such a model is
-        // trained through its Train whatever gradient optimizer was configured or would have been the default,
-        // unless the build is federated, distributed or distilling, which are gradient methods by definition.
-        IOptimizer<T, TInput, TOutput> optimizer;
-        bool gradientTrainingRequired = _federatedLearningOptions is not null
-            || _distributedBackend is not null
-            || _distributedConfiguration is not null
-            || _knowledgeDistillationOptions is not null
-            || _configuredDistillationStrategy is not null;
-        bool fitsInTrain = !gradientTrainingRequired
-            && _model is IDirectFitModel { FitsInTrain: true };
-        bool regularizationIgnoredForDirectFit = false;
-        // Type names without the generic arity suffix ("RidgeRegression", not "RidgeRegression`1").
-        static string DisplayName(object instance)
-        {
-            string name = instance.GetType().Name;
-            int arity = name.IndexOf('`');
-            return arity < 0 ? name : name.Substring(0, arity);
-        }
-
-        if (fitsInTrain && (_optimizer is null || _optimizer is IGradientBasedOptimizer<T, TInput, TOutput>))
-        {
-            if (_optimizer is not null)
-            {
-                System.Diagnostics.Trace.TraceWarning(
-                    $"[AiDotNet] Warning: {DisplayName(_optimizer)} was configured for {DisplayName(_model)}, which fits " +
-                    "completely in its own Train (closed form, tree induction or a kernel solver). A gradient optimizer " +
-                    "would replace that fit, so it is ignored and the model is trained with its own method. Remove the " +
-                    "ConfigureOptimizer call for this model to silence this warning.");
-            }
-
-            if (_regularization is not null)
-            {
-                // The builder's regularization is applied in the gradient step, which this model does not take.
-                regularizationIgnoredForDirectFit = true;
-                System.Diagnostics.Trace.TraceWarning(
-                    $"[AiDotNet] Warning: ConfigureRegularization has no effect on {DisplayName(_model)}, which fits " +
-                    "completely in its own Train: the builder applies regularization in a gradient step this model does " +
-                    "not take. Pass the regularization to the model itself (its constructor or options) instead.");
-            }
-
-            optimizer = new NormalOptimizer<T, TInput, TOutput>(_model);
-        }
-        else if (_optimizer is not null)
-        {
-            optimizer = _optimizer;
-        }
-        else if (_regularization is not null
-            || _distributedBackend is not null
-            || _distributedConfiguration is not null)
-        {
-            optimizer = new Optimizers.AdamOptimizer<T, TInput, TOutput>(_model);
-        }
-        else
-        {
-            optimizer = new NormalOptimizer<T, TInput, TOutput>(_model);
-        }
+        IOptimizer<T, TInput, TOutput> optimizer = ResolveBuildOptimizer(_model);
 
         // Federated clients train for the configured local epochs.
         long? recipeSteps = ApplyTrainingLength(
             optimizer.GetOptions(),
             StepsPerEpoch((long)(InputHelper<T, TInput>.GetBatchSize(x) * 0.7), ResolveConfiguredDirectBatchSize(32)),
             lengthSetElsewhere: _federatedLearningOptions is not null);
-
-        // Wire ConfigureCaching through to the optimizer's in-training caches (gradient + model-eval).
-        // ConfigureCaching stored a CacheConfig on the builder but nothing consumed it, so the bounded
-        // gradient/model caches always ran at their built-in defaults. Apply the user's capacity /
-        // eviction-policy / enabled choices here; ApplyCacheConfiguration swaps the caches at runtime so
-        // an optimizer constructed before ConfigureCaching was called still honors the config.
-        if (_cacheConfig is not null
-            && optimizer is Optimizers.OptimizerBase<T, TInput, TOutput> optForCache)
-        {
-            optForCache.ApplyCacheConfiguration(_cacheConfig);
-        }
-
-        // Wire ConfigureRegularization through to the optimizer. Without
-        // this, the user's regularization was stored on the builder
-        // (_regularization) but the gradient-application loop inside
-        // GradientBasedOptimizerBase read its own default L2 instead —
-        // a stored-but-not-consumed bug discovered by AiDotNet#1345
-        // Bucket7 ConfigureRegularization test. The setter on
-        // GradientBasedOptimizerBase swaps the protected field at runtime
-        // so optimizers constructed before ConfigureRegularization was
-        // called still pick up the user's choice.
-        if (_regularization is not null && !regularizationIgnoredForDirectFit)
-        {
-            if (optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradOptForReg)
-            {
-                gradOptForReg.SetRegularization(_regularization);
-            }
-            else
-            {
-                // Non-gradient optimizers (NormalOptimizer, evolutionary,
-                // any custom IOptimizer outside the GradientBasedOptimizerBase
-                // family) don't have a Regularization slot. Fail fast here
-                // so the misconfiguration surfaces at Build time rather than
-                // as silently-dropped regularization at training time
-                // (review #1368).
-                throw new InvalidOperationException(
-                    "ConfigureRegularization is only supported on gradient-based optimizers " +
-                    $"(AdamOptimizer / SGDOptimizer / AdamWOptimizer / etc.); the active optimizer " +
-                    $"is {optimizer.GetType().Name} which has no Regularization slot. " +
-                    "Either switch to a GradientBasedOptimizerBase subclass or remove the " +
-                    "ConfigureRegularization call.");
-            }
-        }
 
         // LORA ADAPTATION (if configured)
         // Apply LoRA adapters to neural network layers for parameter-efficient fine-tuning. The streaming path
@@ -5988,7 +6024,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // probe is the model's input only when there is no pipeline.
         await ApplyConfiguredLoRAAdaptersAsync(
             () => Task.FromResult(TrySliceFirstSampleForLoRAWarmup(x)),
-            sampleIsModelInput: _preprocessingPipeline is null).ConfigureAwait(false);
+            sampleIsModelInput: _preprocessingPipeline is null && UnfittedLoader is null).ConfigureAwait(false);
 
 
         // Wrap model and optimizer for distributed training if configured
@@ -6139,6 +6175,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TInput? XTest = default;
         TOutput? yTest = default;
 
+        // The training rows before any transform, for a search that cross-validates and fits the transforms per fold.
+        TInput rawXTrain = x;
+        TOutput rawYTrain = y;
+
+        // The row data as the model sees it: for the training rows, and for models that train on every row.
+        int[] trainRows = Array.Empty<int>();
+        TrainingRowData<T, TInput, TOutput>? trainRowData = null;
+        TrainingRowData<T, TInput, TOutput>? fullRowData = null;
+
         if (usePartitionedFederatedData)
         {
             // Federated path: all data is training data — FitResample on everything is correct.
@@ -6209,17 +6254,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
-            // ConfigureTrainingGroups indices are defined by the CALLER against original row order
-            // (e.g. one trading date's cross-section per group). A shuffled split would make it
-            // impossible to know which original rows landed in the training partition, so groups
-            // force an order-preserving split: training rows = the first floor(0.7·n) rows.
-            bool shuffleBeforeSplit = !isTimeSeriesModel && _trainingGroups is null;
+            bool shuffleBeforeSplit = !isTimeSeriesModel;
 
             // An explicitly configured splitter wins over the built-in ratio split. Without this,
             // ConfigureDataSplitter silently dropped its argument — which also left every splitter
             // under Preprocessing/DataPreparation/Splitting (walk-forward, purged k-fold,
             // combinatorial purged, ...) unreachable from the facade despite being implemented.
-            if (TrySplitWithConfiguredSplitter(preparedX, preparedY,
+            if (rowData is not null)
+            {
+                // The row data has to follow its rows, so this path decides the rows first and then selects them.
+                var split = SplitRows(
+                    preparedX, preparedY, rowData, shuffleBeforeSplit, DefaultChronologicalEmbargo(isTimeSeriesModel));
+                trainRows = split.Train;
+                (XTrain, yTrain) = (SelectRows(preparedX, split.Train), SelectRows(preparedY, split.Train));
+
+                // A given validation set takes the place of held-out rows, and goes through the same transforms below.
+                (XVal, yVal) = rowData.ValidationFeatures is { } givenX && rowData.ValidationLabels is { } givenY
+                    ? (givenX, givenY)
+                    : (SelectRows(preparedX, split.Validation), SelectRows(preparedY, split.Validation));
+                (XTest, yTest) = (SelectRows(preparedX, split.Test), SelectRows(preparedY, split.Test));
+            }
+            else if (TrySplitWithConfiguredSplitter(preparedX, preparedY,
                     out var splitXTrain, out var splitYTrain, out var splitXVal, out var splitYVal,
                     out var splitXTest, out var splitYTest))
             {
@@ -6236,6 +6291,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     preparedX, preparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit,
                     embargo: splitEmbargo);
             }
+
+            (rawXTrain, rawYTrain) = (XTrain, yTrain);
+
+            // The loader's own transform is fitted on the training rows; from here on every reader sees its output.
+            XTrain = FitLoaderTransform(XTrain);
+            if (XVal is not null) XVal = ApplyLearnedLoaderTransform(XVal);
+            if (XTest is not null) XTest = ApplyLearnedLoaderTransform(XTest);
+            preparedX = ApplyLearnedLoaderTransform(preparedX);
 
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
             // here, before preparation, preprocessing and every later reader: the student only ever sees x.
@@ -6256,21 +6319,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Apply data preparation (SMOTE, outlier removal, etc.) to training data ONLY after split.
             // Applying before split would leak test/validation information via synthetic samples.
-            if (_dataPreparationPipeline != null && _dataPreparationPipeline.Count > 0)
-            {
-                if (XTrain is Matrix<T> trainMatrix && yTrain is Vector<T> trainVector)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResample(trainMatrix, trainVector);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-                else if (XTrain is Tensor<T> trainTensor && yTrain is Tensor<T> trainYTensor)
-                {
-                    var (prepX, prepY) = _dataPreparationPipeline.FitResampleTensor(trainTensor, trainYTensor);
-                    XTrain = (TInput)(object)prepX;
-                    yTrain = (TOutput)(object)prepY;
-                }
-            }
+            (XTrain, yTrain) = ResampleTrainingRows(XTrain, yTrain);
 
             // TARGET scaling (ConfigureTargetScaling): fit on TRAINING targets only, transform val/test
             // into the same scaled space so in-build metrics compare like-with-like. Predict inverse-
@@ -6316,95 +6365,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        // Resolve the effective augmenter: explicit CustomAugmenter wins,
-        // otherwise fall back to the modality factory which translates the
-        // ImageSettings / TabularSettings / AudioSettings / TextSettings /
-        // VideoSettings blocks into a pipeline of built-in augmenters
-        // (review #1368 C6WKu). The factory returns null when no modality
-        // settings are populated, leaving augmentation disabled — that
-        // preserves the prior no-op behavior for callers who only set
-        // IsEnabled without populating a settings block.
-        object? effectiveAugmenter = null;
-        if (_augmentationConfig is { IsEnabled: true } augCfg)
+        if (rowData is not null)
         {
-            effectiveAugmenter = augCfg.CustomAugmenter ?? ResolveModalityAugmenter(augCfg);
-        }
-        // Apply ConfigureAugmentation if an augmenter (explicit or
-        // modality-derived) resolved. Applied once before the optimizer
-        // runs (offline data augmentation); per-batch / per-epoch (online)
-        // augmentation would require deeper hooks into the optimizer's
-        // batch loop. Discovered by AiDotNet#1345 Bucket8 ConfigureAugmentation
-        // test.
-        if (effectiveAugmenter is not null && _augmentationConfig is not null)
-        {
-            object customAug = effectiveAugmenter;
-            // Split the cast check + the TInput cast into two separate
-            // branches so the diagnostic can distinguish "augmenter type
-            // mismatch" from "preprocessed input is not the expected
-            // TInput at this point" (review #1368 C4TP1: a correctly-
-            // typed augmenter with a TInput-changing preprocessor was
-            // misleadingly blamed on the augmenter under the prior
-            // combined-conditional).
-            if (customAug is not AiDotNet.Augmentation.IAugmentation<T, TInput> typedAug)
+            fullRowData = TrainingRows.Copy(rowData);
+            if (rowData.ValidationFeatures is not null)
             {
-                throw new InvalidOperationException(
-                    $"ConfigureAugmentation: CustomAugmenter of type {customAug.GetType().Name} is not " +
-                    $"IAugmentation<{typeof(T).Name}, {typeof(TInput).Name}>. " +
-                    "The augmenter's TData generic argument must match the AiModelBuilder's TInput. " +
-                    "Use AugmentationConfig.SetCustomAugmenter<TNum, TData>(...) or the strongly-typed " +
-                    "AugmentationConfig<T, TInput>.Augmenter property for a compile-time-checked " +
-                    "setter that catches this at the call site.");
-            }
-            // `preprocessedX` is statically `TInput` (declared at L2799), so the
-            // earlier `preprocessedX is not TInput` pattern-match was effectively
-            // an always-false branch for non-null values — the reviewer (review
-            // #1368 C6WKa) correctly flagged it as dead. Keep an explicit null
-            // guard since TInput may be a reference type and a buggy upstream
-            // preprocessing pipeline could legitimately produce null (caught
-            // here at Build time instead of NRE-ing inside the augmenter).
-            if (preprocessedX is null)
-            {
-                throw new InvalidOperationException(
-                    "ConfigureAugmentation: the preprocessing pipeline output is null. " +
-                    "ConfigurePreprocessing transformers must not return null for non-empty input. " +
-                    "Check the configured pipeline's FitTransform implementation.");
+                (fullRowData.ValidationFeatures, fullRowData.ValidationLabels) = (XVal, yVal);
             }
 
-            var augContext = new AiDotNet.Augmentation.AugmentationContext<T>(
-                isTraining: true,
-                seed: _augmentationConfig.Seed);
-            // typedAug is IAugmentation<T, TInput>, so Apply returns
-            // TInput directly — no runtime cast needed (review #1368 C88R8:
-            // prior `augmented is TInput` was trivially true for reference
-            // types and a compile-time-known true for value types).
-            TInput augmented = typedAug.Apply(preprocessedX, augContext);
-            // Update the train-side X with the augmented data so the
-            // optimizer sees the transformed inputs.
-            preprocessedX = augmented;
-            XTrain = augmented;
-            // Emit the two ConfigureAugmentation constraint warnings
-            // ONCE per process (not per Build) so multi-Build / CI
-            // pipelines that exercise ConfigureAugmentation many times
-            // don't get the same two lines in every trace (review
-            // #1368 C4TPM). The flags are static so they're shared
-            // across all AiModelBuilder<T, TInput, TOutput> instances —
-            // the contract is process-wide informational.
-            if (System.Threading.Interlocked.Exchange(ref AugmentationWarningLatch.OfflineEmitted, 1) == 0)
-            {
-                System.Diagnostics.Trace.TraceInformation(
-                    "ConfigureAugmentation: applied a single offline pass to the training set before the optimizer runs. " +
-                    "Per-epoch / per-batch stochastic augmentation is not yet wired into the optimizer batch loop; " +
-                    "non-deterministic augmenters (random crop, noise, masking) will produce one fixed augmented " +
-                    "copy reused every epoch. (This message logs once per process.)");
-            }
-            if (System.Threading.Interlocked.Exchange(ref AugmentationWarningLatch.XOnlyEmitted, 1) == 0)
-            {
-                System.Diagnostics.Trace.TraceInformation(
-                    "ConfigureAugmentation: only transforms training X, not labels y. The configured augmenter " +
-                    "must be 1:1 row-preserving on inputs (no row reorder / drop / N->M expansion). " +
-                    "Non-1:1 augmenters will silently desynchronise X and y. (This message logs once per process.)");
-            }
+            trainRowData = TrainingRows.Select(fullRowData, trainRows);
         }
+
+        XTrain = preprocessedX = AugmentTrainingRows(preprocessedX);
 
         // Cross-validation can be performed using the new evaluation framework via AiModelResult.
         // Users can call CrossValidationEngine<T> directly for cross-validation needs.
@@ -6559,118 +6531,68 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         HyperparameterOptimizationResult<T>? hyperparameterOptimizationResult = null;
         int? bestHyperparameterTrialId = null;
-        Dictionary<string, object>? bestHyperparameters = null;
 
         if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
         {
-            var numOps = MathHelper.GetNumericOperations<T>();
+            if (_trainingMonitor is not null && monitorSessionId is not null)
+            {
+                _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
+            }
 
+#pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
+            var searchData = new SearchData(
+                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(XTrain, yTrain, XVal, yVal, XTest, yTest),
+                trainRowData,
+                () => TrySliceFirstSampleForLoRAWarmup(x),
+                rawXTrain, rawYTrain,
+                rowData is null ? null : TrainingRows.Select(rowData, trainRows));
+#pragma warning restore CS8604
             try
             {
-                // Log hyperparameter optimization start
-                if (_trainingMonitor is not null && monitorSessionId is not null)
-                {
-                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info, "Starting hyperparameter optimization...");
-                }
-
-                // Create objective function that trains the model and returns validation loss
-                T ObjectiveFunction(Dictionary<string, object> trialHyperparameters)
-                {
-                    // Apply trial hyperparameters first so Reset() initializes adaptive state from them
-                    var optimizerOptions = finalOptimizer.GetOptions();
-                    ApplyTrialHyperparameters(optimizerOptions, trialHyperparameters);
-
-                    // Reset optimizer state to reinitialize adaptive parameters from new hyperparameters
-                    finalOptimizer.Reset();
-
-                    // Ensure the optimizer has a model set (required if optimizer was constructed without one)
-                    finalOptimizer.SetModel(model);
-
-                    // Log hyperparameters for this trial to experiment tracker
-                    if (experimentRun is not null)
+                // The winner is a fresh model and optimizer with the winning values; the rest of the build trains it.
+                (hyperparameterOptimizationResult, model, finalOptimizer) = SearchHyperparameters(
+                    _hyperparameterOptimizer, _hyperparameterSearchSpace, model, finalOptimizer, searchData,
+                    trialValues =>
                     {
-                        foreach (var kvp in trialHyperparameters)
-                        {
-                            experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
-                        }
-                    }
-
-                    // Train with current hyperparameters
-#pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
-                    OptimizationResult<T, TInput, TOutput> trialResult;
-                    // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
-                    using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
-                    {
-                        trialResult = finalOptimizer.Optimize(
-                            OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                XTrain, yTrain, XVal, yVal, XTest, yTest));
-                    }
-#pragma warning restore CS8604
-
-                    // Return validation MSE as objective (minimizing)
-                    if (trialResult.ValidationResult.ErrorStats is not null)
-                    {
-                        return trialResult.ValidationResult.ErrorStats.MSE;
-                    }
-
-                    // Fallback to training loss if validation unavailable
-                    if (trialResult.TrainingResult.ErrorStats is not null)
-                    {
-                        return trialResult.TrainingResult.ErrorStats.MSE;
-                    }
-
-                    // Return maximum value for failed trials to penalize them heavily
-                    // when minimizing (zero would incorrectly indicate perfect performance)
-                    return numOps.MaxValue;
-                }
-
-                // Run hyperparameter optimization
-                // No arena scope here (#1804): the HPO sampler runs no tensor ops of its own;
-                // all actual training happens inside ObjectiveFunction -> finalOptimizer.Optimize,
-                // which is already arena-scoped above. An outer arena here would only redundantly
-                // enclose the per-trial arena.
-                hyperparameterOptimizationResult = _hyperparameterOptimizer.Optimize(
-                    ObjectiveFunction,
-                    _hyperparameterSearchSpace,
-                    _hyperparameterTrials);
-
-                // Extract best trial information
-                if (hyperparameterOptimizationResult.BestTrial is not null)
-                {
-                    bestHyperparameterTrialId = hyperparameterOptimizationResult.BestTrial.TrialNumber;
-                    bestHyperparameters = hyperparameterOptimizationResult.BestParameters;
-
-                    // Log best hyperparameters to experiment tracker
-                    if (experimentRun is not null && bestHyperparameters is not null)
-                    {
-                        foreach (var kvp in bestHyperparameters)
-                        {
-                            experimentRun.LogParameter($"best_{kvp.Key}", kvp.Value);
-                        }
-
-                        var bestValue = hyperparameterOptimizationResult.BestTrial.ObjectiveValue ?? numOps.Zero;
-                        experimentRun.LogMetric("best_trial_objective", bestValue);
-                    }
-
-                    if (_trainingMonitor is not null && monitorSessionId is not null)
-                    {
-                        _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info,
-                            $"HPO complete: best trial={bestHyperparameterTrialId}, completed={hyperparameterOptimizationResult.CompletedTrials}");
-                    }
-                }
-
-                // Reset optimizer for final training
-                finalOptimizer.Reset();
+                        if (experimentRun is null) return;
+                        foreach (var kvp in trialValues) experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                    },
+                    cancellationToken);
             }
             catch (Exception ex)
             {
-                // Hyperparameter optimization is optional - log warning and continue
                 if (_trainingMonitor is not null && monitorSessionId is not null)
                 {
-                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Warning, $"HPO failed: {ex.Message}");
+                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Error, $"Hyperparameter search failed: {ex.Message}");
+                    _trainingMonitor.EndSession(monitorSessionId);
+                }
+
+                throw;
+            }
+
+            optimizer = finalOptimizer;
+            if (hyperparameterOptimizationResult.BestTrial is { } bestTrial)
+            {
+                bestHyperparameterTrialId = bestTrial.TrialNumber;
+                if (experimentRun is not null)
+                {
+                    foreach (var kvp in hyperparameterOptimizationResult.BestParameters)
+                    {
+                        experimentRun.LogParameter($"best_{kvp.Key}", kvp.Value);
+                    }
+
+                    if (bestTrial.ObjectiveValue is { } bestScore) experimentRun.LogMetric("best_trial_objective", bestScore);
+                }
+
+                if (_trainingMonitor is not null && monitorSessionId is not null)
+                {
+                    _trainingMonitor.LogMessage(monitorSessionId, LogLevel.Info,
+                        $"HPO complete: best trial={bestHyperparameterTrialId}, completed={hyperparameterOptimizationResult.CompletedTrials}");
                 }
             }
         }
+
+        KeepUntrainedModelForFolds();
 
         // Uncertainty quantification: create deep ensemble template before optimization
         var deepEnsembleTemplate = _uncertaintyQuantificationOptions is { Enabled: true, Method: UncertaintyQuantificationMethod.DeepEnsemble }
@@ -6966,7 +6888,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
-                    model.Train(directX, directY);
+                    TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
                 }
                 finally
                 {
@@ -7175,78 +7097,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // Trained above; the standard-supervised branches are skipped.
                     optimizationResult = imageSpaceResult;
                 }
-                else if (_trainingGroups is not null
+                else if (trainRowData?.QueryGroups is { } queryGroups
+                    && TrainsInGroups(model)
                     && model is NeuralNetworks.NeuralNetworkBase<T> groupedNet
                     && XTrain is Tensor<T> groupedX && yTrain is Tensor<T> groupedY)
                 {
-                    // GROUPED training (ConfigureTrainingGroups): one fit per QUERY GROUP per epoch — the
-                    // shape pairwise/listwise ranking losses require (pooled fits give the loss conflicting
-                    // targets across groups and the net collapses to a constant). Epoch budget comes from the
-                    // configured optimizer's MaxIterations, matching the facade's standard epoch source.
-                    int groupedEpochs = finalOptimizer.GetOptions()?.MaxIterations ?? 100;
-                    foreach (var group in _trainingGroups)
-                    {
-                        foreach (var idx in group)
-                        {
-                            if (idx < 0 || idx >= groupedX.Shape[0])
-                            {
-                                throw new ArgumentOutOfRangeException(nameof(_trainingGroups),
-                                    $"Training-group row index {idx} is outside the training partition (0..{groupedX.Shape[0] - 1}). " +
-                                    "With training groups configured the split is ORDER-PRESERVING (no shuffle): the training " +
-                                    "partition is the first floor(0.7·n) rows of the loaded data in their original order, so " +
-                                    "group indices must reference rows inside that leading block. Rows beyond it form the " +
-                                    "validation/test partitions (for date-grouped data, sort rows by date ascending so the " +
-                                    "held-out partitions are the most RECENT dates — a leak-free temporal split).");
-                            }
-                        }
-                    }
-
-                    bool tracksGroupLoss = finalOptimizer.GetOptions()?.UseEarlyStopping == true;
-                    var groupLossOps = MathHelper.GetNumericOperations<T>();
-                    for (int epoch = 0; epoch < groupedEpochs; epoch++)
-                    {
-                        T groupLossSum = groupLossOps.Zero;
-                        int trainedGroups = 0;
-                        foreach (var group in _trainingGroups)
-                        {
-                            if (group.Count == 0)
-                            {
-                                continue;
-                            }
-
-                            var groupX = GatherRows(groupedX, group);
-                            var groupY = GatherRows(groupedY, group);
-                            if (groupY.Rank == 1)
-                            {
-                                // Batch training produces [B, outputSize] predictions — promote rank-1
-                                // targets to a column [B, 1], exactly as TryStackTensorBatch does for
-                                // the streaming path's per-sample [1] targets.
-                                groupY = groupY.Reshape(new[] { groupY.Shape[0], 1 });
-                            }
-
-                            groupedNet.Train(groupX, groupY);
-                            if (tracksGroupLoss)
-                            {
-                                groupLossSum = AddLossScalars(groupLossSum, groupedNet.GetLastLoss());
-                                trainedGroups++;
-                            }
-                        }
-
-                        // The training loss, not the validation rows: a ranking objective is defined within a group,
-                        // and the held-out rows have no groups to score it on.
-                        if (trainedGroups > 0
-                            && OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
-                                finalOptimizer, epoch,
-                                () => groupLossOps.Divide(groupLossSum, groupLossOps.FromDouble(trainedGroups))))
-                        {
-                            break;
-                        }
-                    }
-
+                    TrainInGroups(
+                        groupedNet, groupedX, groupedY, queryGroups, finalOptimizer,
+                        finalOptimizer.GetOptions()?.MaxIterations ?? 100);
                     optimizationResult = new OptimizationResult<T, TInput, TOutput>
                     {
                         BestSolution = model,
                     };
+                }
+                else if (trainRowData is not null)
+                {
+                    optimizationResult = TrainWithRowData(
+                        model, trainRowData, XTrain, yTrain, XVal, yVal, XTest, yTest);
                 }
                 else if (ShouldUseDirectSupervisedNeuralTraining(model)
                     && model is IOwnTrainingSetup<T> neuralNetwork
@@ -7675,7 +7542,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, preparedX, preparedY, optimizer);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer, rowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);

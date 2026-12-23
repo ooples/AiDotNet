@@ -199,9 +199,9 @@ public partial class ARIMAXModel<T> : TimeSeriesModelBase<T>, IExogenousForecast
     /// If you don't provide options, default values will be used, but it's usually best
     /// to choose values that make sense for your specific data.
     /// </remarks>
-    public ARIMAXModel(ARIMAXModelOptions<T>? options = null) : base(options ?? new ARIMAXModelOptions<T>())
+    public ARIMAXModel(ARIMAXModelOptions<T>? options = null) : base(options ??= new ARIMAXModelOptions<T>())
     {
-        _arimaxOptions = options ?? new();
+        _arimaxOptions = options;
         _arCoefficients = new Vector<T>(_arimaxOptions.AROrder);
         _maCoefficients = new Vector<T>(_arimaxOptions.MAOrder);
         _exogenousCoefficients = new Vector<T>(_arimaxOptions.ExogenousVariables);

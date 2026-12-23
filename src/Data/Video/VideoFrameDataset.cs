@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -44,6 +45,8 @@ public class VideoFrameDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
     private int _featureCount;
     private int _numClasses;
     private List<string> _classNames = new List<string>();
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.NormalizePixels);
 
     /// <inheritdoc/>
     public override string Name => "VideoFrame";
@@ -235,7 +238,7 @@ public class VideoFrameDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
             : RandomHelper.CreateSecureRandom();
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(LoadedFeatures ?? throw new InvalidOperationException("Not loaded."),
                     shuffled.Take(trainSize).ToArray()),
@@ -251,7 +254,7 @@ public class VideoFrameDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tens
                     shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(LoadedLabels ?? throw new InvalidOperationException("Not loaded."),
                     shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static string[] GetSortedFramePaths(string videoDir, HashSet<string> extensions)

@@ -348,28 +348,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures GROUPED training for ranking-style objectives: each inner list is a set of TRAINING row
-    /// indices forming one coherent query group (e.g. one date's cross-section for a learning-to-rank
-    /// model). Per epoch the model trains once per GROUP slice instead of once on the pooled set —
-    /// pooled training gives pairwise/listwise ranking losses conflicting targets across groups (the same
-    /// features map to different within-group ranks on different dates), collapsing the net to a constant.
-    /// Neural models with Tensor inputs only; epochs come from the configured optimizer's MaxIterations.
-    /// </summary>
-    /// <param name="groups">The query groups; each inner list holds the training row indices of one group.</param>
-    /// <returns>This builder instance for method chaining.</returns>
-    /// <exception cref="ArgumentException"><paramref name="groups"/> is <c>null</c> or empty.</exception>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureTrainingGroups(IReadOnlyList<IReadOnlyList<int>> groups)
-    {
-        if (groups is null || groups.Count == 0)
-        {
-            throw new ArgumentException("At least one training group is required.", nameof(groups));
-        }
-
-        _trainingGroups = groups;
-        return this;
-    }
-
-    /// <summary>
     /// Configures the optimization algorithm to find the best model parameters.
     /// </summary>
     /// <param name="optimizationAlgorithm">The optimization algorithm to use.</param>
@@ -1494,7 +1472,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         try
         {
-            return BuildCoreAsync(cancellationToken);
+            return _hyperparameterSearchOptions?.ModelFactory is null
+                ? BuildCoreAsync(cancellationToken)
+                : BuildWithModelFactoryAsync(cancellationToken);
         }
         finally
         {
@@ -1508,6 +1488,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
         ResetPerBuildRobustnessState();
+        ThrowIfRowDataNeverReachesTraining();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
@@ -1617,7 +1598,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             cancellationToken.ThrowIfCancellationRequested();
 
             // Get features and labels from the typed loader
-            var features = inputOutputLoader.Features;
+            var features = BuildFeatures(inputOutputLoader);
             var labels = inputOutputLoader.Labels;
 
             // Delegate to the internal supervised training method
@@ -1626,10 +1607,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 result = NodesOfTheModelsGraph(features, labels) is { } graph
                     ? BuildGraphInternal([graph], cancellationToken)
                     : await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                RememberLoaderTransform(result);
             }
             finally
             {
                 ReleaseModelOptimizer();
+                RestoreConfigurationAfterSearch();
             }
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
@@ -2407,12 +2390,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             postprocessingTrainingInput,
             nameof(BuildSelfSupervisedInternalAsync));
 
-        return CreateOwnObjectiveResult(
+        var result = CreateOwnObjectiveResult(
             optimizationResult,
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
             quantizationRetentionReport: quantizationRetentionReport);
+        RememberLoaderTransform(result);
+        return result;
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
@@ -2508,6 +2493,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 await _dataLoader.LoadAsync(cancellationToken).ConfigureAwait(false);
             }
+            // Every row trains here, so a transform that still has to learn may learn from all of them.
+            _learnedLoaderTransform = null;
             SplitBatchedSamples(loader.Features, samples);
         }
         return samples;

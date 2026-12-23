@@ -168,10 +168,10 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// </para>
     /// </remarks>
     public MultilayerPerceptronRegression(MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>(), regularization)
     {
         _olsIntercept = NumOps.Zero;
-        _options = options ?? new MultilayerPerceptronOptions<T, Matrix<T>, Vector<T>>();
+        _options = options;
         _optimizer = _options.Optimizer ?? new AdamOptimizer<T, Matrix<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Matrix<T>, Vector<T>>
         {
             // The documented LearningRate is the step size of the default Adam optimizer.
@@ -689,15 +689,17 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// <remarks>
     /// <para>
     /// This method updates the weights and biases of the neural network based on the computed gradients and the optimizer's
-    /// update rule. It scales the gradients by the batch size to compute the average gradients, applies the optimizer's
-    /// update rule, and then applies regularization to prevent overfitting.
+    /// update rule. It scales the gradients by the batch size to compute the average gradients, adds the regularization
+    /// penalty's gradient for the weights, and applies the optimizer's update rule. The penalty is added to the mean loss
+    /// of a batch. With the default mean squared error and an L2 penalty of <c>Strength</c> s, that is the objective of
+    /// scikit-learn's <c>alpha</c> = s times half the batch size.
     /// </para>
     /// <para><b>For Beginners:</b> This method adjusts the network's weights and biases to reduce prediction errors.
     /// 
     /// The updating process:
     /// 1. Scales the gradients by the batch size to get the average gradient
-    /// 2. Uses the optimizer to determine how much to change each weight and bias
-    /// 3. Applies regularization to prevent the weights from growing too large
+    /// 2. Adds the regularization penalty, which keeps the weights from growing too large
+    /// 3. Uses the optimizer to determine how much to change each weight and bias
     /// 
     /// It's like adjusting the recipe for a dish based on feedback, where the gradients
     /// indicate which ingredients need more or less, and the optimizer determines
@@ -713,26 +715,25 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
 
         for (int i = 0; i < _weights.Count; i++)
         {
-            Matrix<T> avgWeightGradient = Engine.TensorMultiplyScalar(
-                Tensor<T>.FromMatrix(weightGradients[i]), scaleFactor).ToMatrix();
+            // The penalty is part of the objective, so its gradient joins the loss gradient. Biases are not penalized.
+            Vector<T> weights = _weights[i].ToRowVector();
+            Vector<T> weightGradient = Regularization.Regularize(
+                Engine.Multiply(weightGradients[i].ToRowVector(), scaleFactor), weights);
             Vector<T> avgBiasGradient = Engine.Multiply(biasGradients[i], scaleFactor);
 
             if (_optimizer is IGradientBasedOptimizer<T, Matrix<T>, Vector<T>>)
             {
-                parameterParts.Add(_weights[i].ToRowVector());
+                parameterParts.Add(weights);
                 parameterParts.Add(_biases[i]);
-                gradientParts.Add(avgWeightGradient.ToRowVector());
+                gradientParts.Add(weightGradient);
                 gradientParts.Add(avgBiasGradient);
             }
             else
             {
-                _weights[i] = _weights[i].Subtract(avgWeightGradient.Multiply(learningRate));
+                _weights[i] = RegressionEngineOps2.FromRowMajor(
+                    Engine.Subtract(weights, Engine.Multiply(weightGradient, learningRate)), _weights[i].Rows, _weights[i].Columns);
                 _biases[i] = _biases[i].Subtract(avgBiasGradient.Multiply(learningRate));
             }
-
-            // Regularization for neural network weights is applied through
-            // gradient-based methods (L2 weight decay), not post-hoc matrix replacement.
-            // The Regularize(Matrix) API returns a penalty matrix, not regularized weights.
         }
 
         if (_optimizer is IGradientBasedOptimizer<T, Matrix<T>, Vector<T>> gradientOptimizer)

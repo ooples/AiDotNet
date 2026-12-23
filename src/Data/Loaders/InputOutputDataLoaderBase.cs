@@ -1,7 +1,11 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using AiDotNet.Data.Transforms;
+using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
+using AiDotNet.Models.Inputs;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Data.Loaders;
@@ -32,7 +36,8 @@ namespace AiDotNet.Data.Loaders;
 /// </remarks>
 public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
     DataLoaderBase<T>,
-    IInputOutputDataLoader<T, TInput, TOutput>
+    IInputOutputDataLoader<T, TInput, TOutput>,
+    IPreparedInputs<T>
 {
     /// <summary>
     /// Numeric operations helper for type T.
@@ -94,6 +99,91 @@ public abstract class InputOutputDataLoaderBase<T, TInput, TOutput> :
             return LoadedLabels
                 ?? throw new InvalidOperationException("Labels have not been loaded.");
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Null unless a loader provides it.</remarks>
+    public virtual AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? RowData => null;
+
+    /// <summary>
+    /// Whether a model built from this loader prepares the inputs of <c>Predict</c> the way this loader prepared its rows.
+    /// Default <c>Automatic</c>.
+    /// </summary>
+    /// <remarks>
+    /// It has an effect for loaders that scale pixel values (their <c>Normalize</c> setting) or apply a transform you gave
+    /// them. The result starts with this value, and it can be changed there, also after loading.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Set to <c>On</c> for a loader whose scaling cannot be repeated on new inputs.
+    /// </exception>
+    public NewInputTransformation TransformNewInputs
+    {
+        get => _transformNewInputs;
+        set
+        {
+            InputScaling?.Require(value);
+            _transformNewInputs = value;
+        }
+    }
+
+    /// <summary>How <c>Automatic</c> recognises pixel values that are scaled already. The result starts with it.</summary>
+    /// <exception cref="ArgumentNullException">Set to null.</exception>
+    public PixelValueLimits PixelValueLimits
+    {
+        get => _pixelValueLimits;
+        set => _pixelValueLimits = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    private NewInputTransformation _transformNewInputs;
+    private PixelValueLimits _pixelValueLimits = new();
+
+    // For a loader that holds a part of another one.
+    private InputScaling? _givenScaling;
+    private LoaderTransform<T>? _givenTransform;
+
+    /// <summary>The fixed scaling this loader builds into its features.</summary>
+    internal virtual InputScaling? InputScaling => _givenScaling;
+
+    /// <summary>The user's transform this loader's features went through.</summary>
+    internal virtual LoaderTransform<T>? AppliedTransform => _givenTransform;
+
+    /// <summary>A user's transform that still has to learn from the training rows.</summary>
+    internal virtual ITransform<T[], T[]>? UnfittedTransform => null;
+
+    /// <summary>The features before <see cref="UnfittedTransform"/>.</summary>
+    internal virtual Tensor<T>? SourceFeatures => null;
+
+    NewInputTransformation IPreparedInputs<T>.NewInputs => TransformNewInputs;
+
+    InputScaling? IPreparedInputs<T>.Scaling => InputScaling?.With(PixelValueLimits);
+
+    LoaderTransform<T>? IPreparedInputs<T>.EarlierTransform => null;
+
+    ITransform<T[], T[]>? IPreparedInputs<T>.UnfittedTransform => UnfittedTransform;
+
+    Tensor<T>? IPreparedInputs<T>.SourceFeatures => SourceFeatures;
+
+    TrainingRowData<T, Tensor<T>, Tensor<T>>? IPreparedInputs<T>.SourceRowData
+        => (object?)RowData as TrainingRowData<T, Tensor<T>, Tensor<T>>;
+
+    LoaderTransform<T>? IPreparedInputs<T>.AppliedTransform => AppliedTransform;
+
+    /// <summary>Tells the parts of a split what was done to their features.</summary>
+    internal (IInputOutputDataLoader<T, TInput, TOutput> Train, IInputOutputDataLoader<T, TInput, TOutput> Validation,
+        IInputOutputDataLoader<T, TInput, TOutput> Test) Describe(
+        (IInputOutputDataLoader<T, TInput, TOutput> Train, IInputOutputDataLoader<T, TInput, TOutput> Validation,
+            IInputOutputDataLoader<T, TInput, TOutput> Test) parts, LoaderTransform<T>? transform = null)
+    {
+        foreach (var part in new[] { parts.Train, parts.Validation, parts.Test })
+        {
+            if (part is not InputOutputDataLoaderBase<T, TInput, TOutput> loader) continue;
+            loader._givenScaling = InputScaling;
+            loader._givenTransform = transform ?? AppliedTransform;
+            loader._transformNewInputs = _transformNewInputs;
+            loader._pixelValueLimits = _pixelValueLimits;
+        }
+
+        return parts;
     }
 
     /// <inheritdoc/>

@@ -20,9 +20,9 @@ Console.WriteLine($"Training set: {trainFeatures.Length} samples, Test set: {tes
 Console.WriteLine("Features: sqft, bedrooms, bathrooms, age, location_score\n");
 
 // ── Hyperparameter optimizer + search space ────────────────────────────────
-var hpo = new RandomSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: false, seed: 42);
+var hpo = new RandomSearchOptimizer<double, Matrix<double>, Vector<double>>(seed: 42);
 var searchSpace = new HyperparameterSearchSpace();
-searchSpace.AddContinuous("learning_rate", 0.01, 0.3);
+searchSpace.AddContinuous("LearningRate", 0.01, 0.3);
 
 Console.WriteLine("Searching hyperparameters through AiModelBuilder.ConfigureHyperparameterOptimizer ...");
 try

@@ -26457,6 +26457,30 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         destination.StreamingTrainingWeightDecay = StreamingTrainingWeightDecay;
     }
 
+    /// <summary>The trainable layers outside <see cref="Layers"/>.</summary>
+    internal IEnumerable<ILayer<T>?> ExtraLayers => GetExtraTrainableLayers();
+
+    /// <summary>Whether training keeps optimizer state outside the optimizer, in the store the weights stream from.</summary>
+    internal bool HoldsStreamingOptimizerState => _streamingOptimizerState is not null;
+
+    /// <summary>Writes the positions of the network's own random streams, without those of its layers.</summary>
+    internal void SaveRandomStreams(BinaryWriter writer)
+    {
+        writer.Write(_layerRandomSeedsWired);
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, _modelRandom);
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, _constructionSequence);
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, _creditRuleRandom);
+    }
+
+    /// <summary>Puts back what <see cref="SaveRandomStreams"/> wrote.</summary>
+    internal void LoadRandomStreams(BinaryReader reader)
+    {
+        _layerRandomSeedsWired = reader.ReadBoolean();
+        _modelRandom = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(_modelRandom));
+        _constructionSequence = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(_constructionSequence));
+        _creditRuleRandom = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(_creditRuleRandom)) ?? _creditRuleRandom;
+    }
+
     /// <summary>
     /// Transfers each layer's <see cref="Layers.LayerBase{T}.RandomSeed"/> (and the one-shot
     /// <see cref="_layerRandomSeedsWired"/> latch) from THIS network to a freshly built clone,

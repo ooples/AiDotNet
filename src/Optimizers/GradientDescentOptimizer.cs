@@ -147,12 +147,15 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = EvaluateSolution(currentSolution, inputData);
-        var previousStepData = bestStepData;
-        InitializeAdaptiveParameters();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? EvaluateSolution(currentSolution, inputData);
+        var previousStepData = run?.Previous ?? bestStepData;
+        if (run is null)
+        {
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _gdOptions.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _gdOptions.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _gdOptions.BatchSize, epoch);
@@ -178,6 +181,7 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

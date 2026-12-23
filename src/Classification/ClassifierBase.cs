@@ -30,7 +30,7 @@ namespace AiDotNet.Classification;
 /// functionality.
 /// </para>
 /// </remarks>
-public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
+public abstract partial class ClassifierBase<T> : IClassifier<T>, ISampleWeightedModel<T, Matrix<T>, Vector<T>>, IConfigurableModel<T>, IModelShape, IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>, IDirectFitModel
 {
     /// <inheritdoc/>
     public virtual bool FitsInTrain => true;
@@ -240,6 +240,32 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
     /// </remarks>
     public abstract void Train(Matrix<T> x, Vector<T> y);
 
+    /// <inheritdoc/>
+    public virtual bool SupportsSampleWeights => false;
+
+    /// <summary>
+    /// Gets whether negative sample weights are accepted. Override it where scikit-learn's counterpart accepts them.
+    /// </summary>
+    private protected virtual bool AllowsNegativeSampleWeights => false;
+
+    /// <inheritdoc/>
+    public void Train(Matrix<T> x, Vector<T> y, Vector<T> sampleWeights)
+    {
+        if (!SupportsSampleWeights) throw TrainingWeights.NotSupported(this);
+        TrainingWeights.Validate(sampleWeights, x.Rows, AllowsNegativeSampleWeights);
+        TrainWeighted(x, y, sampleWeights);
+    }
+
+    /// <summary>
+    /// Trains the model with optional sample weights. A model that supports them overrides this and
+    /// <see cref="SupportsSampleWeights"/>, and calls it with null from its unweighted training, so both are one fit.
+    /// </summary>
+    /// <param name="x">The input features matrix.</param>
+    /// <param name="y">The target values.</param>
+    /// <param name="sampleWeights">One checked weight per row, or null when every row weighs 1.</param>
+    protected virtual void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
+        => throw TrainingWeights.NotSupported(this);
+
     /// <summary>
     /// Predicts class labels for the given input data.
     /// </summary>
@@ -298,56 +324,6 @@ public abstract partial class ClassifierBase<T> : IClassifier<T>, IConfigurableM
         }
 
         return Engine.TensorUnique(y.AsTensor(), sorted: true).AsVector();
-    }
-
-    /// <summary>
-    /// Computes class weights for handling imbalanced datasets.
-    /// </summary>
-    /// <param name="y">The target labels vector.</param>
-    /// <returns>An array of weights for each class.</returns>
-    protected virtual double[] ComputeClassWeights(Vector<T> y)
-    {
-        if (Options.ClassWeights != null && Options.ClassWeights.Length == NumClasses)
-        {
-            return Options.ClassWeights;
-        }
-
-        if (!Options.UseClassWeights)
-        {
-            var uniformWeights = new double[NumClasses];
-            for (int i = 0; i < NumClasses; i++)
-            {
-                uniformWeights[i] = 1.0;
-            }
-            return uniformWeights;
-        }
-
-        // Count samples per class
-        // Unknown labels map to -1; shifting by one sends them to bin 0, which is dropped.
-        var classCounts = new int[NumClasses];
-        if (y.Length > 0)
-        {
-            var shifted = Engine.TensorAddScalar(GetClassIndexTensor(y), 1);
-            var binCounts = Engine.TensorBinCount(shifted, NumClasses + 1).ToArray();
-            Array.Copy(binCounts, 1, classCounts, 0, Math.Min(NumClasses, binCounts.Length - 1));
-        }
-
-        // Compute weights: n_samples / (n_classes * n_samples_per_class)
-        var weights = new double[NumClasses];
-        double nSamples = y.Length;
-        for (int i = 0; i < NumClasses; i++)
-        {
-            if (classCounts[i] > 0)
-            {
-                weights[i] = nSamples / ((double)NumClasses * classCounts[i]);
-            }
-            else
-            {
-                weights[i] = 1.0;
-            }
-        }
-
-        return weights;
     }
 
     /// <summary>

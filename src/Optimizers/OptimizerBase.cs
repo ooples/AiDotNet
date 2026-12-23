@@ -1864,13 +1864,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             _bestChanged = true;
             _restartBestSolution = false;
             RestartRefusedNonFiniteCandidate = false;
-            bestStepData.Solution = currentStepData.Solution;
-            bestStepData.FitnessScore = currentStepData.FitnessScore;
-            bestStepData.FitDetectionResult = currentStepData.FitDetectionResult;
-            bestStepData.EvaluationData = currentStepData.EvaluationData;
-            bestStepData.CopySelectedFeaturesFrom(currentStepData);
-            bestStepData.SelectedFeatureIndices = currentStepData.SelectedFeatureIndices;
-            CopyDataSubsets(currentStepData, bestStepData);
+            CopyStep(currentStepData, bestStepData);
             bestStepData.IsUninitializedPlaceholder = false;
             return;
         }
@@ -1920,6 +1914,19 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
         return !double.IsNaN(value) && !double.IsInfinity(value);
     }
 
+    private static void CopyStep(OptimizationStepData<T, TInput, TOutput> source,
+        OptimizationStepData<T, TInput, TOutput> destination)
+    {
+        destination.Solution = source.Solution;
+        destination.FitnessScore = source.FitnessScore;
+        destination.FitDetectionResult = source.FitDetectionResult;
+        destination.EvaluationData = source.EvaluationData;
+        destination.CopySelectedFeaturesFrom(source);
+        destination.SelectedFeatureIndices = source.SelectedFeatureIndices;
+        CopyDataSubsets(source, destination);
+        destination.IsUninitializedPlaceholder = source.IsUninitializedPlaceholder;
+    }
+
     // The best step's data subsets go with it into the optimization result (its TrainingResult / ValidationResult /
     // TestResult X): without this they stayed the placeholder's empty inputs, so the result reported no data.
     private static void CopyDataSubsets(OptimizationStepData<T, TInput, TOutput> source,
@@ -1965,7 +1972,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
     /// </summary>
     public virtual void Reset()
     {
+        _pausedRun = null;
         ModelCache.ClearCache();
+        // Early stopping compares a run with this history; left in place, it would stop the next run in its first epochs.
+        FitnessList.Clear();
+        IterationHistoryList.Clear();
         ResetAdaptiveParameters();
         ResetSolverState();
     }
@@ -2963,6 +2974,262 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IOptimizer<T, TInput, 
             solution[i] = randomValue;
         }
         return solution;
+    }
+
+    /// <summary>
+    /// The number of epochs after which <c>Optimize</c> pauses, counted from the start of the run, or null to run to the
+    /// end. The next <c>Optimize</c> call goes on from there, so training in stages equals training in one go. Unlike a
+    /// smaller <c>MaxIterations</c>, a pause does not shorten the run.
+    /// </summary>
+    internal int? PauseAfterEpochs { get; set; }
+
+    /// <summary>Whether the last run was paused, rather than finished or stopped early.</summary>
+    internal bool IsPaused => _pausedRun is not null;
+
+    /// <summary>
+    /// Whether this optimizer's <c>Optimize</c> can pause a run and go on with it. The epoch loops of this library can; a
+    /// loop that a caller's own optimizer brings cannot.
+    /// </summary>
+    internal bool CanContinueRuns => GetType()
+        .GetMethod(nameof(Optimize), new[] { typeof(OptimizationInputData<T, TInput, TOutput>) })?.DeclaringType?.Assembly
+        == typeof(OptimizerBase<T, TInput, TOutput>).Assembly;
+
+    private PausedRun? _pausedRun;
+    private int? _pausedAtEpoch;
+
+    /// <summary>
+    /// What <c>Optimize</c> holds in local variables. Everything else a run needs, such as moments, step counts, the
+    /// learning rate, its schedule and the early-stopping history, stays in the optimizer's fields.
+    /// </summary>
+    private protected sealed class PausedRun
+    {
+        internal PausedRun(
+            IFullModel<T, TInput, TOutput> model, IFullModel<T, TInput, TOutput> solution, bool inModel,
+            int nextEpoch, OptimizationStepData<T, TInput, TOutput> best,
+            OptimizationStepData<T, TInput, TOutput> previous, Vector<T>? previousGradient)
+        {
+            Model = model;
+            Solution = solution;
+            InModel = inModel;
+            NextEpoch = nextEpoch;
+            Best = best;
+            Previous = previous;
+            PreviousGradient = previousGradient;
+        }
+
+        internal IFullModel<T, TInput, TOutput> Model { get; }
+
+        internal IFullModel<T, TInput, TOutput> Solution { get; }
+
+        /// <summary>Whether <see cref="Solution"/> is a copy of weights that belong in <see cref="Model"/> itself.</summary>
+        internal bool InModel { get; }
+
+        internal int NextEpoch { get; }
+
+        internal OptimizationStepData<T, TInput, TOutput> Best { get; }
+
+        internal OptimizationStepData<T, TInput, TOutput> Previous { get; }
+
+        internal Vector<T>? PreviousGradient { get; }
+    }
+
+    /// <summary>
+    /// Starts a run, or goes on with the paused one. <paramref name="continued"/> is null for a new run; only then may
+    /// the caller clear its state.
+    /// </summary>
+    private protected IFullModel<T, TInput, TOutput> BeginRun(TInput trainingData, out PausedRun? continued)
+    {
+        _pausedAtEpoch = null;
+        var model = RequireModel();
+        continued = _pausedRun is { } paused && ReferenceEquals(paused.Model, model) ? paused : null;
+        _pausedRun = null;
+        if (continued is null) return InitializeWorkingSolution(trainingData);
+
+        // The pause left the model with the best weights so far, as every finished run does.
+        if (!continued.InModel) return continued.Solution;
+        AiDotNet.Models.Parameters.ParameterTransfer.Copy(
+            InterfaceGuard.Parameterizable(continued.Solution), InterfaceGuard.Parameterizable(model));
+        return model;
+    }
+
+    /// <summary>Whether the run has an epoch <paramref name="epoch"/>, and is not to be paused before it.</summary>
+    private protected bool RunsEpoch(int epoch, int maxIterations)
+    {
+        if (epoch >= maxIterations) return false;
+        if (PauseAfterEpochs is not { } epochs || epoch < epochs) return true;
+        _pausedAtEpoch = epoch;
+        return false;
+    }
+
+    /// <summary>
+    /// Keeps a run that <see cref="RunsEpoch"/> paused. Call it after the epoch loop, before anything changes the best
+    /// solution or the model.
+    /// </summary>
+    private protected void KeepRun(
+        IFullModel<T, TInput, TOutput> currentSolution, OptimizationStepData<T, TInput, TOutput> bestStepData,
+        OptimizationStepData<T, TInput, TOutput> previousStepData, Vector<T>? previousGradient = null)
+    {
+        if (_pausedAtEpoch is not { } nextEpoch) return;
+        var model = RequireModel();
+        bool inModel = ReferenceEquals(currentSolution, model);
+        var best = new OptimizationStepData<T, TInput, TOutput>();
+        CopyStep(bestStepData, best);
+        _pausedRun = new PausedRun(
+            model, inModel ? model.DeepCopy() : currentSolution, inModel, nextEpoch, best, previousStepData,
+            previousGradient);
+    }
+
+    /// <summary>Whether this optimizer has trained anything since it was created or reset.</summary>
+    internal virtual bool HasStepped => IsPaused || FitnessList.Count > 0;
+
+    /// <summary>
+    /// Writes everything the next <c>Optimize</c> call needs to go on with this training: the state that
+    /// <see cref="Serialize"/> covers, the early-stopping history, the random stream and the paused run. The bound model
+    /// itself is the caller's to save. No training rows are written.
+    /// </summary>
+    /// <param name="saveModel">Writes a model with its random streams.</param>
+    /// <exception cref="NotSupportedException">The run cannot be saved; the message says why.</exception>
+    internal void SaveRun(BinaryWriter writer, Action<BinaryWriter, IFullModel<T, TInput, TOutput>> saveModel)
+    {
+        byte[] state = Serialize();
+        writer.Write(state.Length);
+        writer.Write(state);
+
+        using (var history = new MemoryStream())
+        {
+            using var historyWriter = new BinaryWriter(history);
+            WriteRunState(historyWriter);
+            historyWriter.Flush();
+            writer.Write((int)history.Length);
+            writer.Write(history.ToArray());
+        }
+
+        writer.Write(_pausedRun is not null);
+        if (_pausedRun is not { } run) return;
+        if (run.Best.SelectedFeatureIndices.Where((feature, position) => feature != position).Any())
+        {
+            throw new NotSupportedException("the optimizer selects random features, and the columns it chose are training data");
+        }
+
+        writer.Write(run.InModel);
+        writer.Write(run.NextEpoch);
+        saveModel(writer, run.Solution);
+        writer.Write(run.Best.IsUninitializedPlaceholder);
+        SerializationHelper<T>.WriteValue(writer, run.Best.FitnessScore);
+        if (!run.Best.IsUninitializedPlaceholder) saveModel(writer, run.Best.Solution);
+        writer.Write(run.Previous.IsUninitializedPlaceholder);
+        SerializationHelper<T>.WriteValue(writer, run.Previous.FitnessScore);
+        writer.Write(run.PreviousGradient is not null);
+        if (run.PreviousGradient is not null) SerializationHelper<T>.SerializeVector(writer, run.PreviousGradient);
+    }
+
+    /// <summary>
+    /// Restores what <see cref="SaveRun"/> wrote into a new optimizer with the same options, bound to the restored model.
+    /// </summary>
+    /// <param name="loadModel">Restores a model that <c>saveModel</c> wrote into the untrained copy it is given.</param>
+    /// <param name="inputData">The data of the run, on which the best solution so far is evaluated again.</param>
+    internal void LoadRun(
+        BinaryReader reader, Action<BinaryReader, IFullModel<T, TInput, TOutput>> loadModel,
+        OptimizationInputData<T, TInput, TOutput> inputData)
+    {
+        Deserialize(reader.ReadBytes(reader.ReadInt32()));
+        byte[] history = reader.ReadBytes(reader.ReadInt32());
+        void RestoreHistory()
+        {
+            using var historyReader = new BinaryReader(new MemoryStream(history));
+            ReadRunState(historyReader);
+        }
+
+        RestoreHistory();
+        _pausedRun = null;
+        if (!reader.ReadBoolean()) return;
+
+        var model = RequireModel();
+        bool inModel = reader.ReadBoolean();
+        int nextEpoch = reader.ReadInt32();
+        var solution = Load();
+        bool noBest = reader.ReadBoolean();
+        T bestFitness = SerializationHelper<T>.ReadValue(reader);
+        var best = new OptimizationStepData<T, TInput, TOutput>();
+        if (!noBest)
+        {
+            CopyStep(PrepareAndEvaluateSolution(Load(), inputData), best);
+            best.FitnessScore = bestFitness;
+            BestSolutionReference = best.Solution;
+        }
+
+        var previous = new OptimizationStepData<T, TInput, TOutput>
+        {
+            IsUninitializedPlaceholder = reader.ReadBoolean(),
+            FitnessScore = SerializationHelper<T>.ReadValue(reader),
+        };
+        var previousGradient = reader.ReadBoolean() ? SerializationHelper<T>.DeserializeVector(reader) : null;
+        _pausedRun = new PausedRun(model, solution, inModel, nextEpoch, best, previous, previousGradient);
+
+        // The evaluation above drew random numbers and added to the history.
+        RestoreHistory();
+
+        IFullModel<T, TInput, TOutput> Load()
+        {
+            var copy = model.DeepCopy();
+            loadModel(reader, copy);
+            return copy;
+        }
+    }
+
+    /// <summary>
+    /// Writes the fields of a run in progress that <see cref="Serialize"/> leaves out, because a new run starts them over.
+    /// </summary>
+    private protected virtual void WriteRunState(BinaryWriter writer)
+    {
+        AiDotNet.Models.ModelStateRegistry<T>.SaveRandom(writer, Random);
+        writer.Write(FitnessList.Count);
+        foreach (T fitness in FitnessList) SerializationHelper<T>.WriteValue(writer, fitness);
+        writer.Write(IterationHistoryList.Count);
+        foreach (var iteration in IterationHistoryList)
+        {
+            writer.Write(iteration.Iteration);
+            SerializationHelper<T>.WriteValue(writer, iteration.Fitness);
+            writer.Write(JsonConvert.SerializeObject(iteration.FitDetectionResult));
+        }
+
+        writer.Write(_plateauReductionsUsed);
+        writer.Write(_earlyStopHistoryFloor);
+        writer.Write(_historyHoldsLosses);
+        writer.Write(_restartBestSolution);
+        writer.Write(RestartRefusedNonFiniteCandidate);
+        writer.Write(IterationsWithoutImprovement);
+        writer.Write(IterationsWithImprovement);
+        SerializationHelper<T>.WriteValue(writer, CurrentLearningRate);
+        SerializationHelper<T>.WriteValue(writer, CurrentMomentum);
+    }
+
+    /// <summary>Reads what <see cref="WriteRunState"/> wrote.</summary>
+    private protected virtual void ReadRunState(BinaryReader reader)
+    {
+        Random = AiDotNet.Models.ModelStateRegistry<T>.LoadRandom(reader, nameof(Random)) ?? Random;
+        FitnessList.Clear();
+        for (int count = reader.ReadInt32(); count > 0; count--) FitnessList.Add(SerializationHelper<T>.ReadValue(reader));
+        IterationHistoryList.Clear();
+        for (int count = reader.ReadInt32(); count > 0; count--)
+        {
+            IterationHistoryList.Add(new OptimizationIterationInfo<T>
+            {
+                Iteration = reader.ReadInt32(),
+                Fitness = SerializationHelper<T>.ReadValue(reader),
+                FitDetectionResult = JsonConvert.DeserializeObject<FitDetectorResult<T>>(reader.ReadString()) ?? new FitDetectorResult<T>(),
+            });
+        }
+
+        _plateauReductionsUsed = reader.ReadInt32();
+        _earlyStopHistoryFloor = reader.ReadInt32();
+        _historyHoldsLosses = reader.ReadBoolean();
+        _restartBestSolution = reader.ReadBoolean();
+        RestartRefusedNonFiniteCandidate = reader.ReadBoolean();
+        IterationsWithoutImprovement = reader.ReadInt32();
+        IterationsWithImprovement = reader.ReadInt32();
+        CurrentLearningRate = SerializationHelper<T>.ReadValue(reader);
+        CurrentMomentum = SerializationHelper<T>.ReadValue(reader);
     }
 
     /// <summary>

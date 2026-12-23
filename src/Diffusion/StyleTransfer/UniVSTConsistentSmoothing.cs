@@ -32,7 +32,7 @@ public class UniVSTConsistentSmoothing<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
-    private readonly UniVSTOptions _options;
+    private readonly UniVSTOptions<T> _options;
 
     /// <summary>
     /// The ambient tensor engine. Read per use rather than captured in the constructor, so the
@@ -49,9 +49,9 @@ public class UniVSTConsistentSmoothing<T>
 
     /// <summary>Creates the smoother.</summary>
     /// <param name="options">Configuration; defaults are the paper's.</param>
-    public UniVSTConsistentSmoothing(UniVSTOptions? options = null)
+    public UniVSTConsistentSmoothing(UniVSTOptions<T>? options = null)
     {
-        _options = options ?? new UniVSTOptions();
+        _options = options ?? new UniVSTOptions<T>();
         _options.Validate();
     }
 

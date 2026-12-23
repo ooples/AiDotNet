@@ -98,6 +98,25 @@ public abstract class LearningRateSchedulerBase : ILearningRateScheduler
     }
 
     /// <summary>
+    /// Copies this schedule, back at its first step, with another base rate.
+    /// </summary>
+    /// <returns>The copy, or <c>null</c> when the schedule's rates do not depend on its base rate.</returns>
+    internal LearningRateSchedulerBase? WithBaseLearningRate(double baseLearningRate)
+    {
+        if (baseLearningRate <= 0)
+            throw new ArgumentException("Base learning rate must be positive.", nameof(baseLearningRate));
+
+        var copy = (LearningRateSchedulerBase)MemberwiseClone();
+        copy._baseLearningRate = baseLearningRate;
+        copy.Reset();
+        if (baseLearningRate == _baseLearningRate) return copy;
+
+        // A schedule made of others, or one with its own peak rate, would ignore the new base.
+        int[] steps = { 1, 2, 10, 100, 1000 };
+        return steps.Any(step => copy.GetLearningRateAtStep(step) != GetLearningRateAtStep(step)) ? copy : null;
+    }
+
+    /// <summary>
     /// Computes the learning rate for a given step.
     /// </summary>
     /// <param name="step">The step number.</param>

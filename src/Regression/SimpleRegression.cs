@@ -129,7 +129,16 @@ public class SimpleRegression<T> : RegressionBase<T>
     /// This means a house has a base price of $100,000 plus $100 for each square foot.
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         if (x.Columns != 1)
         {
@@ -139,27 +148,6 @@ public class SimpleRegression<T> : RegressionBase<T>
         }
 
         TrainingFeatureCount = x.Columns;
-
-        if (Options.UseIntercept)
-        {
-            // OLS with intercept: augment X with a constant column
-            var xWithInt = x.AddConstantColumn(NumOps.One);
-            var xTx = xWithInt.Transpose().Multiply(xWithInt);
-            var xTy = xWithInt.Transpose().Multiply(y);
-            // Scale-adaptive regularization: use relative epsilon based on diagonal magnitude
-            xTx = RegressionEngineOps2.AddRelativeDiagonalJitter(xTx, NumOps.FromDouble(1e-12), NumOps.FromDouble(1e-30));
-            var solution = SolveSystem(xTx, xTy);
-            Intercept = solution[0];
-            Coefficients = solution.Slice(1, x.Columns);
-        }
-        else
-        {
-            // OLS without intercept: slope = (X'X)^(-1) X'y
-            var xTx = x.Transpose().Multiply(x);
-            var xTy = x.Transpose().Multiply(y);
-            xTx = RegressionEngineOps2.AddRelativeDiagonalJitter(xTx, NumOps.FromDouble(1e-12), NumOps.FromDouble(1e-30));
-            Coefficients = SolveSystem(xTx, xTy);
-            Intercept = NumOps.Zero;
-        }
+        FitLeastSquares(x, y, sampleWeights);
     }
 }

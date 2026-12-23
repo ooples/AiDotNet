@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using AiDotNet.Data.Geometry;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Tensors.Helpers;
@@ -31,6 +32,8 @@ public class FashionMnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
     private readonly FashionMnistDataLoaderOptions _options;
     private readonly string _dataPath;
     private int _sampleCount;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "FashionMNIST";
@@ -200,7 +203,7 @@ public class FashionMnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         var features = LoadedFeatures ?? throw new InvalidOperationException("Features not loaded. Call LoadAsync() first.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Labels not loaded. Call LoadAsync() first.");
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Take(trainSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Take(trainSize).ToArray())),
@@ -210,7 +213,7 @@ public class FashionMnistDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(
                 ExtractTensorBatch(features, shuffled.Skip(trainSize + valSize).ToArray()),
                 ExtractTensorBatch(labels, shuffled.Skip(trainSize + valSize).ToArray()))
-        );
+        ));
     }
 
     private static int ReadBigEndianInt32(byte[] data, int offset)

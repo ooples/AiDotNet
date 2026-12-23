@@ -120,9 +120,9 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// If you don't provide options, default values will be used, but it's usually best
     /// to choose values that make sense for your specific data.
     /// </remarks>
-    public MAModel(MAModelOptions<T>? options = null) : base(options ?? new MAModelOptions<T>())
+    public MAModel(MAModelOptions<T>? options = null) : base(options ??= new MAModelOptions<T>())
     {
-        _maOptions = options ?? new MAModelOptions<T>();
+        _maOptions = options;
         _mean = NumOps.Zero;
         _maCoefficients = new Vector<T>(_maOptions.MAOrder);
         _recentErrors = new Vector<T>(_maOptions.MAOrder);

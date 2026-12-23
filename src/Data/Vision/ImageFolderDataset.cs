@@ -1,4 +1,5 @@
 ﻿using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -43,6 +44,8 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
     private int _featureCount;
     private int _numClasses;
     private List<string> _classNames = new List<string>();
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.NormalizePixels);
 
     /// <inheritdoc/>
     public override string Name => "ImageFolder";
@@ -229,11 +232,11 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         var testFeatures = ExtractTensorBatch(LoadedFeatures, shuffled.Skip(trainSize + valSize).ToArray());
         var testLabels = ExtractTensorBatch(LoadedLabels, shuffled.Skip(trainSize + valSize).ToArray());
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(trainFeatures, trainLabels),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(valFeatures, valLabels),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(testFeatures, testLabels)
-        );
+        ));
     }
 
     private T[] LoadImagePixels(string filePath, int targetWidth, int targetHeight, int targetChannels)

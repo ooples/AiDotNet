@@ -267,7 +267,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             throw new InvalidOperationException("AutoML trial parameters must include a ModelType entry.");
         }
 
-        var (rungTrainInputs, rungTrainTargets) = CreateRungTrainingSubset(
+        var (rungTrainInputs, rungTrainTargets, rungRows) = CreateRungTrainingSubset(
             inputs,
             targets,
             modelType,
@@ -279,7 +279,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             [FidelityFractionKey] = fraction
         };
 
-        var (score, model) = await ExecuteTrialCoreAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
+        var (score, model) = await ExecuteTrialCoreAsync(modelType, trialParameters, rungTrainInputs, rungTrainTargets, validationInputs, validationTargets, cancellationToken, rungRows).ConfigureAwait(false);
 
         return (score, model is not null, model);
     }
@@ -563,7 +563,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
         return indices;
     }
 
-    private static (TInput Inputs, TOutput Targets) CreateRungTrainingSubset(
+    private (TInput Inputs, TOutput Targets, (int[] Rows, int Of)? Selected) CreateRungTrainingSubset(
         TInput inputs,
         TOutput targets,
         Type modelType,
@@ -593,31 +593,16 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
         if (subsetSize >= x.Rows)
         {
-            return (inputs, targets);
+            return (inputs, targets, null);
         }
 
-        IEnumerable<int> indices = IsTimeSeriesModel(modelType)
+        int[] indices = (IsTimeSeriesSearch || TrialFolds.IsTimeSeriesModel(modelType)
             ? Enumerable.Range(0, subsetSize)
-            : shuffledRowIndices.Take(subsetSize);
+            : shuffledRowIndices.Take(subsetSize)).ToArray();
 
         var xs = x.GetRows(indices);
         var ys = y.GetElements(indices);
 
-        return ((TInput)(object)xs, (TOutput)(object)ys);
-    }
-
-    private static bool IsTimeSeriesModel(Type modelType)
-    {
-        // Check for ModelCategory.TimeSeriesModel attribute (preferred)
-        var checkType = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
-        var categoryAttrs = checkType.GetCustomAttributes(typeof(ModelCategoryAttribute), inherit: true);
-        foreach (var attr in categoryAttrs)
-        {
-            if (attr is ModelCategoryAttribute cat && cat.Category == ModelCategory.TimeSeriesModel)
-                return true;
-        }
-
-        // No ModelCategory attribute found — not a time series model
-        return false;
+        return ((TInput)(object)xs, (TOutput)(object)ys, (indices, x.Rows));
     }
 }

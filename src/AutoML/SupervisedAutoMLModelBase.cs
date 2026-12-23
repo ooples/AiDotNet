@@ -69,10 +69,35 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// train/validation split. This provides more robust performance estimates but increases
     /// computation time by a factor of k (the number of folds).
     /// </para>
+    /// <para>
+    /// <see cref="CrossValidationOptions.ValidationType"/> decides how the folds are cut. A time series, meaning a time series
+    /// task or a time series model among the candidates, always gets
+    /// <see cref="CrossValidationType.TimeSeries"/> folds in place of k-fold ones: every fold trains on the rows before the
+    /// ones it is scored on, and rows are never shuffled. <see cref="CrossValidationType.GroupKFold"/> and
+    /// <see cref="CrossValidationType.Nested"/> are not supported.
+    /// </para>
     /// <para><b>For Beginners:</b> Cross-validation trains the model k times, each on a different
     /// portion of the data. The final score is the average, giving a more reliable estimate.</para>
     /// </remarks>
     public CrossValidationOptions? CrossValidationOptions { get; set; }
+
+    /// <summary>Set by the builder during a search when it transforms the rows; null when there is nothing to fit.</summary>
+    internal UntransformedRows<T, TInput, TOutput>? UntransformedRows { get; set; }
+
+    /// <summary>Set by the builder when the configured task is a time series one.</summary>
+    internal bool IsTimeSeriesTask { get; set; }
+
+    /// <summary>
+    /// Whether the rows must stay in time order: the task is a time series one, or a candidate is a time series model. All
+    /// candidates then share the same folds, or their scores could not be compared.
+    /// </summary>
+    internal bool IsTimeSeriesSearch
+    {
+        get
+        {
+            lock (_lock) return IsTimeSeriesTask || _candidateModels.Any(TrialFolds.IsTimeSeriesModel);
+        }
+    }
 
     /// <summary>
     /// Gets or sets the compute budget preset used to choose sensible built-in defaults.
@@ -128,7 +153,8 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         TOutput trainTargets,
         TInput validationInputs,
         TOutput validationTargets,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        (int[] Rows, int Of)? selectedRows = null)
     {
         var trialStart = DateTime.UtcNow;
 
@@ -147,6 +173,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                     trialParameters,
                     trainInputs,
                     trainTargets,
+                    selectedRows,
                     cancellationToken).ConfigureAwait(false);
             }
             else
@@ -235,66 +262,56 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         Dictionary<string, object> trialParameters,
         TInput trainInputs,
         TOutput trainTargets,
+        (int[] Rows, int Of)? selectedRows,
         CancellationToken cancellationToken)
     {
-        var cvOptions = CrossValidationOptions;
-        int numFolds = (cvOptions ?? throw new InvalidOperationException("cvOptions is null where it is required.")).NumberOfFolds;
+        var cvOptions = CrossValidationOptions
+            ?? throw new InvalidOperationException("CrossValidationOptions is null where it is required.");
+        bool timeSeries = IsTimeSeriesSearch;
+        TrialFolds.Check(cvOptions, timeSeries, _optimizationMetric);
 
-        // Get row count based on input type
-        int totalRows = GetRowCount(trainInputs);
+        // With transforms to fit, the folds are cut from the untransformed rows.
+        var untransformed = UntransformedRows;
+        var allInputs = untransformed is null ? trainInputs : untransformed.Features;
+        var allTargets = untransformed is null ? trainTargets : untransformed.Targets;
+        int[] rows = untransformed is null
+            ? Enumerable.Range(0, GetRowCount(trainInputs)).ToArray()
+            : untransformed.RowsFor(selectedRows, GetRowCount(untransformed.Features));
 
-        if (numFolds > totalRows)
+        Vector<T>? labels = null;
+        object? LabelOf(int row)
         {
-            throw new ArgumentException(
-                $"Number of folds ({numFolds}) cannot exceed the number of training samples ({totalRows}).",
-                nameof(CrossValidationOptions));
+            labels ??= ConversionsHelper.ConvertToVector<T, TOutput>(allTargets);
+            if (labels.Length != GetRowCount(allInputs))
+            {
+                throw new NotSupportedException("StratifiedKFold needs one class label per row as the target.");
+            }
+
+            return labels[row];
         }
 
+        var rng = cvOptions.Seed.HasValue ? RandomHelper.CreateSeededRandom(cvOptions.Seed.Value) : Random;
+        var folds = TrialFolds.Create(cvOptions, rows, timeSeries, rng, LabelOf);
         var foldScores = new List<double>();
 
-        // Create fold indices
-        var allIndices = Enumerable.Range(0, totalRows).ToArray();
-
-        if (cvOptions.ShuffleData)
-        {
-            var rng = cvOptions.Seed.HasValue ? RandomHelper.CreateSeededRandom(cvOptions.Seed.Value) : Random;
-            for (int i = allIndices.Length - 1; i > 0; i--)
-            {
-                int j = rng.Next(i + 1);
-                (allIndices[i], allIndices[j]) = (allIndices[j], allIndices[i]);
-            }
-        }
-
-        // Calculate fold sizes
-        int baseFoldSize = totalRows / numFolds;
-        int remainder = totalRows % numFolds;
-
-        int startIdx = 0;
-        var folds = new List<int[]>();
-        for (int fold = 0; fold < numFolds; fold++)
-        {
-            int foldSize = baseFoldSize + (fold < remainder ? 1 : 0);
-            folds.Add(allIndices.Skip(startIdx).Take(foldSize).ToArray());
-            startIdx += foldSize;
-        }
-
-        // Execute cross-validation
-        for (int foldIdx = 0; foldIdx < numFolds; foldIdx++)
+        foreach (var (trainIndices, valIndices) in folds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Get validation indices for this fold
-            var valIndices = folds[foldIdx];
-
-            // Get training indices (all other folds)
-            var trainIndices = folds
-                .Where((_, idx) => idx != foldIdx)
-                .SelectMany(f => f)
-                .ToArray();
-
-            // Create subset data for this fold
-            var (foldTrainInputs, foldTrainTargets) = CreateSubset(trainInputs, trainTargets, trainIndices);
-            var (foldValInputs, foldValTargets) = CreateSubset(trainInputs, trainTargets, valIndices);
+            var (foldTrainInputs, foldTrainTargets) = CreateSubset(allInputs, allTargets, trainIndices);
+            var (foldValInputs, foldValTargets) = CreateSubset(allInputs, allTargets, valIndices);
+            if (untransformed is not null)
+            {
+                var prepared = untransformed.Prepare(foldTrainInputs, foldTrainTargets);
+                (foldTrainInputs, foldTrainTargets) = (prepared.TrainingFeatures, prepared.TrainingTargets);
+                foldValInputs = prepared.Features(foldValInputs);
+                if (prepared.ScalesTargets)
+                {
+                    var scaled = prepared.Targets(foldValTargets);
+                    ScoreInOriginalUnits(scaled, foldValTargets, prepared);
+                    foldValTargets = scaled;
+                }
+            }
 
             // Create and train model for this fold
             var foldModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
@@ -515,7 +532,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 return;
             }
 
-            var predictionType = PredictionTypeInference.Infer(targetVector);
+            var predictionType = AreScaled(trainTargets) ? PredictionType.Regression : PredictionTypeInference.Infer(targetVector);
             var weights = SelectEnsembleWeights(members, memberPredictions, predictionType, validationInputs, validationTargets, deadlineUtc, cancellationToken);
             var ensemble = new AutoMLEnsembleModel<T>(members, predictionType, weights);
 
@@ -661,6 +678,17 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         }
     }
 
+    /// <summary>Throws when the configured cross-validation cannot be used, before any trial runs.</summary>
+    internal void CheckCrossValidation(TOutput targets)
+    {
+        if (CrossValidationOptions is null) return;
+        EnsureDefaultOptimizationMetric(targets);
+        TrialFolds.Check(CrossValidationOptions, IsTimeSeriesSearch, _optimizationMetric);
+    }
+
+    private protected AutoMLTaskFamily TaskFamilyOf(TOutput targets)
+        => AreScaled(targets) ? AutoMLTaskFamily.Regression : AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(targets);
+
     /// <summary>
     /// Applies an industry-default metric if the user didn't explicitly choose one.
     /// </summary>
@@ -671,7 +699,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             return;
         }
 
-        var taskFamily = AutoMLTaskFamilyInference.InferFromTargets<T, TOutput>(targets);
+        var taskFamily = TaskFamilyOf(targets);
         var (metric, maximize) = AutoMLDefaultMetricPolicy.GetDefault(taskFamily);
         SetOptimizationMetric(metric, maximize);
 

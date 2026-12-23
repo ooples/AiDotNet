@@ -42,14 +42,14 @@ public class InstructionEditConditioningTests
         unet.SetParameters(parameters);
     }
 
-    private static EmuEditOptions EmuOptions(int crossAttentionDim) => new()
+    private static EmuEditOptions<double> EmuOptions(int crossAttentionDim) => new()
     {
         UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
         CrossAttentionDim = crossAttentionDim, NumHeads = 2, EditHeadLayers = 1, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 },
         VaeNumResBlocksPerLevel = 1, ImageSize = 16, OutputImageSize = 16, NumDiffusionSteps = 2, VocabSize = 512, MaxSequenceLength = 32,
     };
 
-    private static SmartEditOptions SmartOptions(int crossAttentionDim) => new()
+    private static SmartEditOptions<double> SmartOptions(int crossAttentionDim) => new()
     {
         UNetBaseChannels = 32, UNetChannelMultipliers = new[] { 1, 1 }, UNetNumResBlocks = 1, UNetAttentionResolutions = new[] { 1 },
         CrossAttentionDim = crossAttentionDim, NumHeads = 2, EditHeadLayers = 1, VaeBaseChannels = 32, VaeChannelMultipliers = new[] { 1, 1 },
@@ -188,5 +188,85 @@ public class InstructionEditConditioningTests
             AiDotNet.Enums.LanguageModelBackbone.OPT, vocabSize: 300);
         Assert.Throws<NotSupportedException>(() => model.InstructionTokenizer = bpe);
         Assert.Null(model.InstructionTokenizer);
+    }
+
+    private static Vector<double> WeightsAfterOneEditStep(Action<EmuEditOptions<double>> change)
+    {
+        var options = EmuOptions(8);
+        options.DropoutRate = 0;
+        options.Seed = 3;
+        change(options);
+        using var model = new EmuEdit<double>(options: options);
+        PerturbUNet(model.NoisePredictor);
+        model.TrainEdit(Image(1), "make the sky red", Image(2));
+        return model.GetParameters();
+    }
+
+    private static double LargestDifference(Vector<double> a, Vector<double> b)
+    {
+        Assert.Equal(a.Length, b.Length);
+        double largest = 0;
+        for (int i = 0; i < a.Length; i++) largest = Math.Max(largest, Math.Abs(a[i] - b[i]));
+        return largest;
+    }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task TrainingSettings_ChangeTheTrainedWeights()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var baseline = WeightsAfterOneEditStep(_ => { });
+
+        Assert.Equal(0.0, LargestDifference(baseline, WeightsAfterOneEditStep(_ => { })));
+        Assert.True(LargestDifference(baseline, WeightsAfterOneEditStep(o => o.LearningRate = 1e-3)) > 1e-5);
+        Assert.True(LargestDifference(baseline, WeightsAfterOneEditStep(o => o.WeightDecay = 0)) > 1e-9);
+        Assert.Throws<InvalidOperationException>(() => WeightsAfterOneEditStep(o => o.WeightDecay = -1));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task WithoutPreciseEditing_TheTaskPartsAreLeftOut()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var options = EmuOptions(8);
+        using var full = new EmuEdit<double>(options: options, seed: 3);
+        using var plain = new EmuEdit<double>(options: new EmuEditOptions<double>(options) { EnablePreciseEditing = false }, seed: 3);
+
+        // Sixteen tasks at width 8: a classifier of 16 x 8 weights and 16 biases, and a 16 x 8 embedding table.
+        Assert.Equal(16 * 8 + 16 + 16 * 8, full.ParameterCount - plain.ParameterCount);
+        Assert.Equal(new[] { 3, 16, 16 }, plain.EditImage(Image(1), "make the sky red").Shape.ToArray());
+
+        using var copy = Assert.IsType<EmuEdit<double>>(plain.Clone());
+        Assert.Equal(plain.ParameterCount, copy.ParameterCount);
+    }
+
+    [Fact]
+    public void Defaults_AreThePublishedStableDiffusionProcessWithAdamW()
+    {
+        foreach (var options in new AiDotNet.Models.Options.DiffusionModelOptions<double>[]
+                 { new EmuEditOptions<double>(), new SmartEditOptions<double>(), new MGIEOptions<double>() })
+        {
+            Assert.Equal(1e-4, options.LearningRate);
+            Assert.Equal(1000, options.TrainTimesteps);
+            Assert.Equal(0.00085, options.BetaStart);
+            Assert.Equal(0.012, options.BetaEnd);
+            Assert.Equal(AiDotNet.Enums.BetaSchedule.ScaledLinear, options.BetaSchedule);
+        }
+
+        Assert.Equal(0.01, new EmuEditOptions<double>().WeightDecay);
+        Assert.Equal(0.01, new SmartEditOptions<double>().WeightDecay);
+        Assert.Equal(0.01, new MGIEOptions<double>().WeightDecay);
+    }
+
+    [Fact]
+    public void TheModelUsesTheObjectItReports_AndItsNoiseSchedule()
+    {
+        var emuOptions = EmuOptions(8);
+        emuOptions.TrainTimesteps = 500;
+        using var emu = new EmuEdit<double>(options: emuOptions, seed: 3);
+        Assert.Same(emuOptions, emu.GetOptions());
+        Assert.Equal(500, emu.Scheduler.Config.TrainTimesteps);
+
+        var smartOptions = SmartOptions(8);
+        using var smart = new SmartEdit<double>(options: smartOptions, seed: 3);
+        Assert.Same(smartOptions, smart.GetOptions());
     }
 }

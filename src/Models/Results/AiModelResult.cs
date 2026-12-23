@@ -313,6 +313,100 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal PreprocessingInfo<T, TInput, TOutput>? PreprocessingInfo { get; private set; }
 
     /// <summary>
+    /// Whether the inputs of <c>Predict</c> are prepared the way the data loader prepared the training rows: pixel values
+    /// divided by 255, and the transform you gave the loader.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It starts with the loader's <c>TransformNewInputs</c> and is saved with the model. <c>Automatic</c> always applies
+    /// your transform, and divides pixel values by 255 when they are not scaled yet; <see cref="PixelValueLimits"/> says
+    /// how that is decided. <c>Off</c> is for inputs that are prepared already. The steps of <c>ConfigurePreprocessing</c>
+    /// always run. To serve several kinds of input at once, use several results: a clone has its own setting.
+    /// </para>
+    /// </remarks>
+    /// <value><c>Off</c> when the data loader prepared nothing.</value>
+    /// <exception cref="InvalidOperationException">
+    /// Set to anything but <c>Off</c> on a result without such a preparation, or to <c>On</c> when the loader's scaling
+    /// cannot be repeated on new inputs.
+    /// </exception>
+    [JsonIgnore]
+    public NewInputTransformation TransformNewInputs
+    {
+        get => PreprocessingInfo is { } info && (info.LoaderTransform is not null || info.InputScaling is not null)
+            ? info.TransformNewInputs
+            : NewInputTransformation.Off;
+        set
+        {
+            if (value == TransformNewInputs) return;
+            if (PreprocessingInfo is not { } info || (info.LoaderTransform is null && info.InputScaling is null))
+            {
+                throw new InvalidOperationException(
+                    "This model has no data loader transform. It was built without one, or was saved without it because " +
+                    "the transform cannot be saved.");
+            }
+
+            info.InputScaling?.Require(value);
+            PreprocessingInfo = info.With(info.LoaderTransform, value);
+        }
+    }
+
+    /// <summary>
+    /// How <c>Automatic</c> recognises images whose pixel values are scaled already. Starts with the loader's
+    /// <c>PixelValueLimits</c> and is saved with the model.
+    /// </summary>
+    /// <value>The defaults when the model was not trained on images from a loader that scales them.</value>
+    /// <exception cref="ArgumentNullException">Set to null.</exception>
+    /// <exception cref="InvalidOperationException">The model was not trained on images from such a loader.</exception>
+    [JsonIgnore]
+    public PixelValueLimits PixelValueLimits
+    {
+        get => PreprocessingInfo?.InputScaling?.Limits ?? new PixelValueLimits();
+        set
+        {
+            if (value is null) throw new ArgumentNullException(nameof(value));
+            if (PreprocessingInfo is not { InputScaling: { } scaling } info)
+            {
+                throw new InvalidOperationException("This model was not trained on images from a data loader that scales them.");
+            }
+
+            var changed = info.With(info.LoaderTransform, info.TransformNewInputs);
+            changed.InputScaling = scaling.With(value);
+            PreprocessingInfo = changed;
+        }
+    }
+
+    /// <summary>Hands a loaded model the data loader transform of your own that it was saved with.</summary>
+    /// <param name="transform">
+    /// A new instance of the class. It is given the settings from the file, so its own do not matter.
+    /// </param>
+    /// <remarks>
+    /// Needed only for a class of your own that implements <c>ISavableTransform</c>; <c>Predict</c> names it when it is
+    /// missing. Call this once for each of them, in the order they were applied.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The model was saved with another class.</exception>
+    /// <exception cref="InvalidOperationException">The model is not missing a transform.</exception>
+    public void RestoreTransform(AiDotNet.Data.Transforms.ISavableTransform transform)
+    {
+        if (transform is null) throw new ArgumentNullException(nameof(transform));
+        if (PreprocessingInfo is not { LoaderTransform: { } loaderTransform } info)
+        {
+            throw new InvalidOperationException("This model is not missing a transform.");
+        }
+
+        PreprocessingInfo = info.With(loaderTransform.Restore(transform), info.TransformNewInputs);
+    }
+
+    /// <summary>Remembers what the training loader did to its features.</summary>
+    internal void RememberLoaderInputs(AiDotNet.Data.Transforms.LoaderTransform<T>? transform,
+        AiDotNet.Data.Transforms.InputScaling? scaling, NewInputTransformation transformNewInputs)
+    {
+        if (transform is null && scaling is null) return;
+        var info = (PreprocessingInfo ?? new PreprocessingInfo<T, TInput, TOutput>()).With(transform, transformNewInputs);
+        info.InputScaling = scaling;
+        PreprocessingInfo = info;
+    }
+
+    /// <summary>
     /// Postprocessing pipeline configured via
     /// <see cref="AiModelBuilder{T,TInput,TOutput}.ConfigurePostprocessing(AiDotNet.Postprocessing.PostprocessingPipeline{T,TOutput,TOutput})"/>.
     /// Applied inside <see cref="Predict(TInput)"/> after the model produces its
@@ -602,14 +696,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </para>
     /// </remarks>
     public CrossValidationResult<T, TInput, TOutput>? CrossValidationResult { get; internal set; }
-
-    /// <summary>
-    /// The error that occurred if a configured cross-validation ran but failed, or <c>null</c> when
-    /// cross-validation succeeded or was never configured. Lets callers tell a genuine "not performed"
-    /// (<see cref="CrossValidationResult"/> null and this null) apart from a failed run (this non-null),
-    /// rather than reading both as "not performed".
-    /// </summary>
-    public Exception? CrossValidationError { get; internal set; }
 
     /// <summary>
     /// Values of the metrics supplied to <c>ConfigureRegressionMetric</c> /
@@ -1974,6 +2060,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </remarks>
     public ModelMetadata<T> GetModelMetadata()
     {
+        if (PreprocessingInfo?.InputScaling is { } scaling) ModelMetaData.SetProperty("TrainedInputRange", scaling.TrainedOn);
+        if (PreprocessingInfo?.NewInputsNotice is { } notice) ModelMetaData.SetProperty("NewInputsNotice", notice);
         return ModelMetaData;
     }
 
@@ -6128,6 +6216,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public byte[] Serialize(ModelSaveOptions? options)
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+        PreprocessingInfo?.RequireSavableTransform();
 
         // The reduced view is swapped into this instance for the write and swapped back after it. Two saves at
         // once would capture each other's reduced view as "the full result": one could then write the training
@@ -7684,7 +7773,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// Whether <see cref="Predict(TInput)"/> transforms inputs or predictions around the model's own prediction.
     /// </summary>
     internal bool HasPredictionTransforms =>
-        PreprocessingInfo?.IsFitted == true
+        PreprocessingInfo?.ChangesInputs == true
         || PreprocessingInfo?.IsTargetFitted == true
         || (PostprocessingPipeline is not null && PostprocessingPipeline.Count > 0)
         // A custom safety filter, or the default one with a content classifier, can rewrite a finite input row or

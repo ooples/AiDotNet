@@ -1,3 +1,4 @@
+using AiDotNet.Data.Transforms;
 using System.Globalization;
 using AiDotNet.Geometry.IO;
 using AiDotNet.PointCloud.Data;
@@ -47,6 +48,8 @@ public sealed class ScanNetSemanticSegmentationDataLoader<T> : PointCloudDataset
     private readonly string _dataPath;
     private readonly bool _autoDownload;
     private List<string> _classNames = new();
+
+    internal override InputScaling? InputScaling => _options.IncludeColors ? InputScaling.PixelColumns(_options.NormalizeColors, first: 3, count: 3) : null;
 
     /// <inheritdoc />
     public override string Name => "ScanNetSemanticSegmentation";

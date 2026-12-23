@@ -122,9 +122,9 @@ public partial class TransferFunctionModel<T> : TimeSeriesModelBase<T>
     /// These parameters start empty and will be filled with values during the training process.
     /// </para>
     /// </remarks>
-    public TransferFunctionModel(TransferFunctionOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ?? new())
+    public TransferFunctionModel(TransferFunctionOptions<T, Matrix<T>, Vector<T>>? options = null) : base(options ??= new())
     {
-        _tfOptions = options ?? new TransferFunctionOptions<T, Matrix<T>, Vector<T>>();
+        _tfOptions = options;
         _y = Vector<T>.Empty();
         // At their fitted sizes from the start: a copy of a trained model has its coefficients written into these.
         _arParameters = new Vector<T>(Math.Max(0, _tfOptions.AROrder));

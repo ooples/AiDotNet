@@ -50,7 +50,7 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// var model = new SmartEdit&lt;double&gt;();
 ///
 /// // Or start from its options and change what you need.
-/// var configured = new SmartEdit&lt;double&gt;(options: new SmartEditOptions());
+/// var configured = new SmartEdit&lt;double&gt;(options: new SmartEditOptions&lt;double&gt;());
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -80,7 +80,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
 
     #region Fields
 
-    private readonly SmartEditOptions _editOptions;
+    private readonly SmartEditOptions<T> _editOptions;
     private UNetNoisePredictor<T> _unet;
     private StandardVAE<T> _vae;
 
@@ -129,32 +129,24 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
     /// <summary>Creates a SmartEdit model.</summary>
     /// <param name="architecture">Optional architecture; a default is supplied when omitted.</param>
     /// <param name="options">SmartEdit options. Defaults follow the paper.</param>
-    /// <param name="diffusionOptions">Diffusion schedule; defaults to StableDiffusion's.</param>
     /// <param name="scheduler">Noise scheduler; defaults to StableDiffusion's.</param>
     /// <param name="unet">Optional pre-built denoiser.</param>
     /// <param name="vae">Optional pre-built VAE.</param>
     /// <param name="seed">Optional seed for reproducible initialization.</param>
     public SmartEdit(
         NeuralNetworkArchitecture<T>? architecture = null,
-        SmartEditOptions? options = null,
-        DiffusionModelOptions<T>? diffusionOptions = null,
+        SmartEditOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? unet = null,
         StandardVAE<T>? vae = null,
         int? seed = null)
         : base(
-            diffusionOptions ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ??= new SmartEditOptions<T>(),
+            scheduler ?? new EulerDiscreteScheduler<T>(options.CreateSchedulerConfig()),
             architecture)
     {
-        _editOptions = options ?? new SmartEditOptions();
-        InitializeComponents(unet, vae, seed);
+        _editOptions = options;
+        InitializeComponents(unet, vae, seed ?? _editOptions.Seed);
     }
 
     [MemberNotNull(nameof(_unet), nameof(_vae), nameof(_guidance))]
@@ -164,19 +156,20 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
             architecture: Architecture,
             inputChannels: INPUT_CHANNELS,
             outputChannels: LATENT_CHANNELS,
-            baseChannels: _editOptions.UNetBaseChannels,
+            baseChannels: PredictorSize.BaseChannels ?? _editOptions.UNetBaseChannels,
             channelMultipliers: _editOptions.UNetChannelMultipliers,
-            numResBlocks: _editOptions.UNetNumResBlocks,
+            numResBlocks: PredictorSize.NumResBlocks ?? _editOptions.UNetNumResBlocks,
             attentionResolutions: _editOptions.UNetAttentionResolutions,
             contextDim: _editOptions.CrossAttentionDim,
+            numHeads: PredictorSize.NumHeads ?? 8,
             seed: seed);
 
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: LATENT_CHANNELS,
-            baseChannels: _editOptions.VaeBaseChannels,
+            baseChannels: VaeSize.BaseChannels ?? _editOptions.VaeBaseChannels,
             channelMultipliers: _editOptions.VaeChannelMultipliers,
-            numResBlocksPerLevel: _editOptions.VaeNumResBlocksPerLevel,
+            numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? _editOptions.VaeNumResBlocksPerLevel,
             latentScaleFactor: 0.18215,
             seed: seed);
 
@@ -337,6 +330,8 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
 
     /// <inheritdoc />
     public override ModelOptions GetOptions() => _editOptions;
+
+    private protected override double DefaultWeightDecay => _editOptions.WeightDecay;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

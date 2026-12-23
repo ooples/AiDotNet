@@ -1,3 +1,5 @@
+using System.Globalization;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Results;
@@ -29,9 +31,15 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     protected readonly List<HyperparameterTrial<T>> Trials;
 
     /// <summary>
-    /// Whether to maximize (true) or minimize (false) the objective function.
+    /// Whether the search looks for the highest (true) or the lowest (false) objective value.
     /// </summary>
-    protected readonly bool Maximize;
+    public bool Maximize { get; }
+
+    /// <summary>
+    /// The budget of a fully trained trial, or <c>null</c> for a search that trains every trial fully. A search with a
+    /// budget adds a "resource" value to each trial: that trial's part of this maximum.
+    /// </summary>
+    internal virtual int? MaxResource => null;
 
     /// <summary>The builder's view of <see cref="Maximize"/>.</summary>
     internal bool LooksForHighest => Maximize;
@@ -51,10 +59,27 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
     /// </summary>
     /// <param name="maximize">Whether to maximize the objective (true) or minimize it (false).</param>
     protected HyperparameterOptimizerBase(bool maximize = true)
+        : this(maximize, seed: null)
+    {
+    }
+
+    /// <summary>Initializes a search that draws random numbers.</summary>
+    private protected HyperparameterOptimizerBase(bool maximize, int? seed)
     {
         Trials = new List<HyperparameterTrial<T>>();
         Maximize = maximize;
+        Seed = seed;
+        Draws = seed is { } given ? RandomHelper.CreateSeededRandom(given) : RandomHelper.CreateSecureRandom();
     }
+
+    /// <summary>The seed the user gave the search, or null.</summary>
+    internal int? Seed { get; }
+
+    /// <summary>The random numbers of this search.</summary>
+    private protected Random Draws { get; private set; }
+
+    /// <summary>Starts the random numbers of this search from a seed, so that it proposes the same trials again.</summary>
+    internal void StartDrawing(int seed) => Draws = RandomHelper.CreateSeededRandom(seed);
 
     /// <summary>
     /// Searches for the best hyperparameter configuration.
@@ -179,7 +204,17 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IHyperpa
         if (completedTrials.Count == 0)
             throw new InvalidOperationException("No trials completed successfully.");
 
-        var bestTrial = FindBestTrial(completedTrials);
+        // Scores of partly trained trials do not compare with those of longer trained ones, so the winner comes from the
+        // trials with the largest budget.
+        var candidates = completedTrials;
+        if (MaxResource is not null)
+        {
+            int largest = completedTrials.Max(t => Convert.ToInt32(t.Parameters["resource"], CultureInfo.InvariantCulture));
+            candidates = completedTrials
+                .Where(t => Convert.ToInt32(t.Parameters["resource"], CultureInfo.InvariantCulture) == largest).ToList();
+        }
+
+        var bestTrial = FindBestTrial(candidates);
 
         return new HyperparameterOptimizationResult<T>
         {

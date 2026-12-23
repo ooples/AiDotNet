@@ -973,6 +973,24 @@ public sealed class ModelStateRegistry<T>
                 $"destination has {destination?.Length.ToString() ?? "no"} values.");
         }
     }
+    /// <summary>Writes a random generator's position in its stream; null is written too.</summary>
+    internal static void SaveRandom(BinaryWriter writer, Random? random) => WriteRandomState(writer, random);
+
+    /// <summary>
+    /// A new random generator at the position that <see cref="SaveRandom"/> wrote. The payload only names the generator's
+    /// class to compare it; nothing is created from that name.
+    /// </summary>
+    internal static Random? LoadRandom(BinaryReader reader, string name)
+    {
+        Random? loaded = null;
+        ReadRandomState(reader, random: null, restored => loaded = restored, name);
+        return loaded;
+    }
+
+    /// <summary>Moves <paramref name="random"/> itself to the position that <see cref="SaveRandom"/> wrote.</summary>
+    internal static void LoadRandomInto(BinaryReader reader, Random random, string name)
+        => ReadRandomState(reader, random, set: null, name);
+
     private static void WriteRandomState(BinaryWriter writer, Random? random)
     {
         if (random is null) { writer.Write(false); return; }

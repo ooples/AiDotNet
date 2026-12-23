@@ -224,9 +224,9 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     /// <para>If you don't provide options, default values will be used, but it's usually best
     /// to choose values that make sense for your specific data.</para>
     /// </remarks>
-    public ARIMAModel(ARIMAOptions<T>? options = null) : base(options ?? new())
+    public ARIMAModel(ARIMAOptions<T>? options = null) : base(options ??= new())
     {
-        _arimaOptions = options ?? new();
+        _arimaOptions = options;
         _constant = NumOps.Zero;
         _arCoefficients = Vector<T>.Empty();
         _maCoefficients = Vector<T>.Empty();

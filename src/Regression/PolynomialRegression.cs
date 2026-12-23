@@ -53,9 +53,9 @@ public partial class PolynomialRegression<T> : RegressionBase<T>
     /// if you don't have enough data.
     /// </remarks>
     public PolynomialRegression(PolynomialRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new PolynomialRegressionOptions<T>(), regularization)
     {
-        _polyOptions = options ?? new PolynomialRegressionOptions<T>();
+        _polyOptions = options;
     }
 
     /// <summary>
@@ -77,29 +77,19 @@ public partial class PolynomialRegression<T> : RegressionBase<T>
     /// The algorithm creates additional features by raising your original features to different powers,
     /// then finds the best combination of these features to predict your target values.
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         TrainingFeatureCount = x.Columns;
-        var polyX = CreatePolynomialFeatures(x);
-
-        if (Options.UseIntercept)
-            polyX = polyX.AddConstantColumn(NumOps.One);
-
-        var xTx = polyX.Transpose().Multiply(polyX);
-        var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-        var xTy = polyX.Transpose().Multiply(y);
-
-        var solution = SolveSystem(regularizedXTx, xTy);
-
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = new Vector<T>([.. solution.Skip(1)]);
-        }
-        else
-        {
-            Coefficients = new Vector<T>(solution);
-        }
+        FitLeastSquares(CreatePolynomialFeatures(x), y, sampleWeights);
     }
 
     /// <summary>

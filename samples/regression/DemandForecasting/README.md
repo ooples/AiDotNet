@@ -244,6 +244,6 @@ Lasso regression automatically identifies the most important features:
 
 ## Next Steps
 
-- [PricePrediction](../PricePrediction/) - Bayesian hyperparameter optimization
+- [PricePrediction](../PricePrediction/) - Hyperparameter search
 - [BasicRegression](../../getting-started/BasicRegression/) - Simpler regression example
 - [AnomalyDetection](../../clustering/AnomalyDetection/) - Detect unusual demand patterns

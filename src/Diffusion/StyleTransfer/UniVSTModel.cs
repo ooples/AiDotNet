@@ -89,7 +89,7 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
     private readonly int _latentChannels;
-    private readonly UniVSTOptions _univstOptions;
+    private readonly UniVSTOptions<T> _univstOptions;
 
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
@@ -106,7 +106,7 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// <inheritdoc />
 
     /// <summary>Gets the UniVST-specific settings (schedules and mask hyperparameters).</summary>
-    public UniVSTOptions UniVSTOptions => _univstOptions;
+    public UniVSTOptions<T> UniVSTOptions => _univstOptions;
 
     /// <summary>Gets the point-matching mask propagator.</summary>
     public UniVSTMaskPropagation<T> MaskPropagation { get; }
@@ -130,11 +130,8 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
 
     /// <summary>Creates a UniVST model.</summary>
     /// <param name="architecture">Optional network architecture.</param>
-    /// <param name="options">
-    /// Diffusion options. Defaults match Stable Diffusion v1.5's schedule, which is the backbone the
-    /// paper steers.
+    /// <param name="options">Settings of UniVST and of its diffusion model. Defaults to the published values.</param>
     /// </param>
-    /// <param name="univstOptions">UniVST's own schedules and mask settings; defaults are the paper's.</param>
     /// <param name="scheduler">Noise scheduler. Defaults to DDIM, which UniVST requires for inversion.</param>
     /// <param name="predictor">Optional pretrained noise predictor.</param>
     /// <param name="vae">Optional pretrained VAE.</param>
@@ -142,29 +139,25 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     /// <param name="seed">Optional seed for weight initialization and anchor downsampling.</param>
     public UniVSTModel(
         NeuralNetworkArchitecture<T>? architecture = null,
-        DiffusionModelOptions<T>? options = null,
-        UniVSTOptions? univstOptions = null,
+        UniVSTOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? predictor = null,
         StandardVAE<T>? vae = null,
         IConditioningModule<T>? conditioner = null,
         int? seed = null)
-        : base(options ?? new DiffusionModelOptions<T>
-        {
-            TrainTimesteps = 1000, BetaStart = 0.00085, BetaEnd = 0.012, BetaSchedule = BetaSchedule.ScaledLinear,
-        },
+        : base(options ??= new UniVSTOptions<T>(),
             // DDIM specifically: UniVST's mask propagation reads features from a DDIM INVERSION pass,
             // which a non-invertible sampler cannot provide.
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
     {
-        _univstOptions = univstOptions ?? new UniVSTOptions();
+        _univstOptions = options;
         _univstOptions.Validate();
         _conditioner = conditioner;
 
         // A supplied VAE is authoritative: its latent depth is a property of trained weights, so it
         // wins over a requested value that would silently disagree with them.
-        int requested = options?.LatentChannels ?? DEFAULT_LATENT_CHANNELS;
+        int requested = options.LatentChannels ?? DEFAULT_LATENT_CHANNELS;
         _latentChannels = vae?.LatentChannels ?? requested;
 
         InitializeLayers(predictor, vae, seed);
@@ -196,9 +189,9 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <summary>
-    /// Maps a DDIM step index to the fraction of T that UniVST's schedules are expressed in.
+    /// Maps a DDIM timestep index to the fraction of T that UniVST's schedules are expressed in.
     /// </summary>
-    /// <param name="step">Zero-based step index.</param>
+    /// <param name="step">Zero-based index by noise level: 0 is the cleanest timestep, so denoising counts down.</param>
     /// <remarks>
     /// The paper writes every boundary as a fraction of T (0.4T, [0.1T, 0.15T], ...), so schedules
     /// stay meaningful when the step count changes. Converting here keeps that conversion in one place
@@ -210,9 +203,101 @@ public partial class UniVSTModel<T> : LatentDiffusionModelBase<T>
         if (step < 0 || step >= steps)
             throw new ArgumentOutOfRangeException(nameof(step), step, $"step must be in [0, {steps - 1}].");
 
-        // (step + 1) / steps, so the final step maps to exactly 1.0 and the key/value ramp reaches its
+        // (step + 1) / steps, so the noisiest step maps to exactly 1.0 and the key/value ramp starts at its
         // documented end value.
         return (step + 1) / (double)steps;
+    }
+
+    /// <summary>
+    /// Follows a region through a video: the user marks it in the first frame, and points of later frames take the label of
+    /// the points with the most similar features (paper, section IV-A and Algorithm 1).
+    /// </summary>
+    /// <param name="frames">The video, <c>[frames, 3, height, width]</c> in [-1, 1].</param>
+    /// <param name="firstFrameMask">The region in the first frame, <c>[height, width]</c>; values above 0.5 belong to it.</param>
+    /// <returns>One mask per frame, <c>[frames, height, width]</c>, of zeros and ones; the first is the given one.</returns>
+    /// <remarks>
+    /// The features are those of decoder level <see cref="UniVSTOptions{T}.MaskFeatureUpBlockIndex"/> when the video's
+    /// latents, inverted with DDIM, reach <see cref="UniVSTOptions{T}.MaskFeatureTimestepFraction"/> of the noise schedule.
+    /// </remarks>
+    public Tensor<T> PropagateMask(Tensor<T> frames, Tensor<T> firstFrameMask)
+    {
+        if (frames is null) throw new ArgumentNullException(nameof(frames));
+        if (firstFrameMask is null) throw new ArgumentNullException(nameof(firstFrameMask));
+        if (frames.Rank != 4 || frames.Shape[1] != _vae.InputChannels)
+            throw new ArgumentException($"Expected a video [frames, {_vae.InputChannels}, height, width].", nameof(frames));
+        int count = frames.Shape[0], height = frames.Shape[2], width = frames.Shape[3];
+        if (firstFrameMask.Rank != 2 || firstFrameMask.Shape[0] != height || firstFrameMask.Shape[1] != width)
+            throw new ArgumentException($"Expected a mask [{height}, {width}], the size of the frames.", nameof(firstFrameMask));
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var features = new List<Tensor<T>>(count);
+        for (int start = 0; start < count; start += _univstOptions.NumFrames)
+        {
+            int batch = Math.Min(_univstOptions.NumFrames, count - start);
+            var maps = Engine.TensorPermute(
+                InversionFeatures(Engine.TensorNarrow(frames, 0, start, batch)), new[] { 0, 2, 3, 1 }).Contiguous();
+            var shape = new[] { maps.Shape[1], maps.Shape[2], maps.Shape[3] };
+            for (int frame = 0; frame < batch; frame++)
+                features.Add(Engine.Reshape(Engine.TensorNarrow(maps, 0, frame, 1), shape));
+        }
+
+        int rows = features[0].Shape[0], columns = features[0].Shape[1];
+        var region = Engine.TensorGreaterThan(firstFrameMask, NumOps.FromDouble(0.5));
+        // The mask is read at the centre of each feature cell.
+        int[] Centres(int cells, int pixels) => Enumerable.Range(0, cells).Select(i => (int)(((2L * i) + 1) * pixels / (2L * cells))).ToArray();
+        var small = Engine.TensorIndexSelect(
+            Engine.TensorIndexSelect(region, new Tensor<int>(Centres(rows, height), new[] { rows }), 0),
+            new Tensor<int>(Centres(columns, width), new[] { columns }), 1);
+        var propagated = MaskPropagation.Propagate(features, small);
+
+        var masks = new Tensor<T>[count];
+        masks[0] = Engine.Reshape(region, new[] { 1, height, width });
+        for (int frame = 1; frame < count; frame++)
+        {
+            var full = Engine.Interpolate(Engine.Reshape(propagated[frame], new[] { 1, 1, rows, columns }), new[] { height, width },
+                InterpolateMode.Bilinear, alignCorners: false);
+            masks[frame] = Engine.Reshape(Engine.TensorGreaterThan(full, NumOps.FromDouble(0.5)), new[] { 1, height, width });
+        }
+
+        return Engine.TensorConcatenate(masks, 0);
+    }
+
+    // DDIM inversion (Song et al. 2021) of the frames' latents without a prompt, up to the timestep the features come from.
+    private Tensor<T> InversionFeatures(Tensor<T> frames)
+    {
+        if (Scheduler is not Schedulers.DDIMScheduler<T>)
+            throw new InvalidOperationException("Mask propagation inverts the video with DDIM, so the scheduler must be a DDIMScheduler.");
+        Scheduler.SetTimesteps(_univstOptions.DdimSteps);
+        var timesteps = Scheduler.Timesteps.OrderBy(t => t).ToArray();
+        int target = Math.Min(timesteps.Length - 1, (int)Math.Round(_univstOptions.MaskFeatureTimestepFraction * timesteps.Length));
+        var latent = EncodeToLatent(frames, sampleMode: false);
+        var noPrompt = _conditioner?.GetUnconditionalEmbedding(frames.Shape[0]);
+        double SignalAt(int timestep) => NumOps.ToDouble(Scheduler.GetAlphaCumulativeProduct(timestep));
+        double signal = Scheduler.Config.SetAlphaToOne ? 1.0 : SignalAt(0);
+        for (int step = 0; ; step++)
+        {
+            int timestep = timesteps[step];
+            if (step == target)
+                return _predictor.PredictNoiseWithDecoderFeatures(latent, timestep, noPrompt, _univstOptions.MaskFeatureUpBlockIndex).Features;
+
+            // z_t = sqrt(a_t) (z - sqrt(1 - a) e) / sqrt(a) + sqrt(1 - a_t) e, with a the signal the latent has now.
+            var output = _predictor.PredictNoise(latent, timestep, noPrompt);
+            double next = SignalAt(timestep), noise = Math.Sqrt(1.0 - signal);
+            if (Scheduler.Config.PredictionType == DiffusionPredictionType.VPrediction)
+            {
+                output = Engine.TensorAdd(Engine.TensorMultiplyScalar(output, NumOps.FromDouble(Math.Sqrt(signal))),
+                    Engine.TensorMultiplyScalar(latent, NumOps.FromDouble(noise)));
+            }
+            else if (Scheduler.Config.PredictionType != DiffusionPredictionType.Epsilon)
+            {
+                throw new InvalidOperationException($"Mask propagation cannot invert a {Scheduler.Config.PredictionType} model.");
+            }
+
+            double scale = Math.Sqrt(next / signal);
+            latent = Engine.TensorAdd(Engine.TensorMultiplyScalar(latent, NumOps.FromDouble(scale)),
+                Engine.TensorMultiplyScalar(output, NumOps.FromDouble(Math.Sqrt(1.0 - next) - (scale * noise))));
+            signal = next;
+        }
     }
 
     /// <summary>

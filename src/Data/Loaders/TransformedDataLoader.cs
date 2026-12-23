@@ -1,6 +1,7 @@
-﻿using System.Buffers;
-using AiDotNet.Data.Transforms;
+﻿using AiDotNet.Data.Transforms;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Data.Loaders;
@@ -12,7 +13,18 @@ namespace AiDotNet.Data.Loaders;
 /// <remarks>
 /// <para>
 /// This wrapper applies an <see cref="ITransform{TInput, TOutput}"/> to every sample's feature
-/// data when batches are retrieved. The underlying loader's data remains unmodified.
+/// data, in batches as well as in <see cref="Features"/> and in the validation features of the row data. The underlying
+/// loader's data remains unmodified, so no sample is transformed twice.
+/// </para>
+/// <para>
+/// A transform that still has to learn its statistics (<see cref="IFittableTransform{TInput, TOutput}"/>) learns them
+/// from training rows only. <c>AiModelBuilder</c> fits it on the rows it trains on, and <see cref="Split"/> on its
+/// training part, for all three parts. A loader that is read without a split uses all its rows. Statistics given to a
+/// transform's constructor are used as they are.
+/// </para>
+/// <para>
+/// A model built from this loader remembers the transform and applies it to the inputs of <c>Predict</c>, also after
+/// saving and loading; see <see cref="TransformNewInputs"/>. It comes before the steps of <c>ConfigurePreprocessing</c>.
 /// </para>
 /// <para><b>For Beginners:</b> Use this to add normalization, scaling, or other preprocessing
 /// to any existing data loader without modifying the original loader:
@@ -30,10 +42,18 @@ namespace AiDotNet.Data.Loaders;
 /// </remarks>
 public class TransformedDataLoader<T> :
     DataLoaderBase<T>,
-    IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>
+    IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>,
+    IPreparedInputs<T>
 {
     private readonly InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T>> _inner;
     private readonly ITransform<T[], T[]> _transform;
+
+    // The transform with its statistics, once they are known.
+    private LoaderTransform<T>? _fitted;
+
+    // The transformed copy of everything the source holds, kept while the source holds the same tensor.
+    private (Tensor<T> Source, Tensor<T> Result)? _transformedFeatures;
+    private (TrainingRowData<T, Tensor<T>, Tensor<T>> Source, Tensor<T> Features, TrainingRowData<T, Tensor<T>, Tensor<T>> Result)? _transformedRowData;
 
     /// <inheritdoc/>
     public override string Name => $"Transformed({_inner.Name})";
@@ -45,10 +65,49 @@ public class TransformedDataLoader<T> :
     public override int TotalCount => _inner.TotalCount;
 
     /// <inheritdoc/>
-    public Tensor<T> Features => _inner.Features;
+    public Tensor<T> Features
+    {
+        get
+        {
+            var source = _inner.Features;
+            if (_transformedFeatures is { } kept && ReferenceEquals(kept.Source, source)) return kept.Result;
+            var result = Transformed(source);
+            _transformedFeatures = (source, result);
+            return result;
+        }
+    }
 
     /// <inheritdoc/>
     public Tensor<T> Labels => _inner.Labels;
+
+    /// <inheritdoc/>
+    /// <remarks>Its validation features go through the transform, like <see cref="Features"/>.</remarks>
+    TrainingRowData<T, Tensor<T>, Tensor<T>>? IInputOutputDataLoader<T, Tensor<T>, Tensor<T>>.RowData
+    {
+        get
+        {
+            if (_inner.RowData is not { ValidationFeatures: { } features } source) return _inner.RowData;
+            if (_transformedRowData is { } kept && ReferenceEquals(kept.Source, source)
+                && ReferenceEquals(kept.Features, features))
+            {
+                return kept.Result;
+            }
+
+            var result = new TrainingRowData<T, Tensor<T>, Tensor<T>>
+            {
+                SampleWeights = source.SampleWeights,
+                InitialScores = source.InitialScores,
+                QueryGroups = source.QueryGroups,
+                LabelLowerBounds = source.LabelLowerBounds,
+                LabelUpperBounds = source.LabelUpperBounds,
+                ValidationFeatures = Transformed(features),
+                ValidationLabels = source.ValidationLabels,
+                ValidationRowData = source.ValidationRowData,
+            };
+            _transformedRowData = (source, features, result);
+            return result;
+        }
+    }
 
     /// <inheritdoc/>
     public int FeatureCount => _inner.FeatureCount;
@@ -83,7 +142,7 @@ public class TransformedDataLoader<T> :
         var (features, labels) = _inner.GetNextBatch();
         CurrentIndex = _inner.CurrentIndex;
         CurrentBatchIndex = _inner.CurrentBatchIndex;
-        return (ApplyTransformToTensor(features), labels);
+        return (Transformed(features), labels);
     }
 
     /// <inheritdoc/>
@@ -93,7 +152,7 @@ public class TransformedDataLoader<T> :
         {
             CurrentIndex = _inner.CurrentIndex;
             CurrentBatchIndex = _inner.CurrentBatchIndex;
-            batch = (ApplyTransformToTensor(innerBatch.Features), innerBatch.Labels);
+            batch = (Transformed(innerBatch.Features), innerBatch.Labels);
             return true;
         }
 
@@ -133,11 +192,11 @@ public class TransformedDataLoader<T> :
                 "Expected InputOutputDataLoaderBase instances.");
         }
 
-        return (
-            new TransformedDataLoader<T>(trainBase, _transform),
-            new TransformedDataLoader<T>(valBase, _transform),
-            new TransformedDataLoader<T>(testBase, _transform)
-        );
+        // Statistics that are still to be learned come from the training part, for all three parts.
+        var fitted = LoaderTransform<T>.Fit(_transform, trainBase.Features).Transform;
+        TransformedDataLoader<T> Part(InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T>> part)
+            => new(part, fitted) { TransformNewInputs = TransformNewInputs };
+        return (Part(trainBase), Part(valBase), Part(testBase));
     }
 
     /// <inheritdoc/>
@@ -149,7 +208,7 @@ public class TransformedDataLoader<T> :
     {
         foreach (var (features, labels) in _inner.GetBatches(batchSize, shuffle, dropLast, seed))
         {
-            yield return (ApplyTransformToTensor(features), labels);
+            yield return (Transformed(features), labels);
         }
     }
 
@@ -165,7 +224,7 @@ public class TransformedDataLoader<T> :
         await foreach (var (features, labels) in _inner.GetBatchesAsync(
             batchSize, shuffle, dropLast, seed, prefetchCount, cancellationToken).ConfigureAwait(false))
         {
-            yield return (ApplyTransformToTensor(features), labels);
+            yield return (Transformed(features), labels);
         }
     }
 
@@ -179,76 +238,56 @@ public class TransformedDataLoader<T> :
     protected override void UnloadDataCore()
     {
         _inner.Unload();
+        _fitted = null;
+        _transformedFeatures = null;
+        _transformedRowData = null;
     }
 
     /// <summary>
-    /// Applies the transform to each sample row in the tensor.
+    /// Whether a model built from this loader also transforms the inputs it is given later. Default <c>Automatic</c>.
     /// </summary>
-    private Tensor<T> ApplyTransformToTensor(Tensor<T> tensor)
+    /// <remarks>
+    /// <c>Automatic</c> and <c>On</c> both apply the transform; set it to <c>Off</c> when new inputs arrive transformed
+    /// already. When the source loader scales pixel values, that scaling follows this setting too, before the transform.
+    /// It can be changed on the result, also after loading. It does not affect <c>ConfigurePreprocessing</c>.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Set to <c>On</c> over a source loader whose scaling cannot be repeated on new inputs.
+    /// </exception>
+    public NewInputTransformation TransformNewInputs
     {
-        if (tensor.Shape.Length < 2)
+        get => _transformNewInputs;
+        set
         {
-            // 1D tensor: treat as single sample
-            var data = new T[tensor.Data.Length];
-            tensor.Data.Span.CopyTo(data.AsSpan());
-            var transformed = _transform.Apply(data);
-
-            if (transformed.Length != data.Length)
-            {
-                throw new InvalidOperationException(
-                    $"Transform returned {transformed.Length} elements, expected {data.Length}. " +
-                    "Transform must preserve sample element count.");
-            }
-
-            return new Tensor<T>(transformed, tensor._shape);
+            _inner.InputScaling?.Require(value);
+            _transformNewInputs = value;
         }
-
-        int sampleCount = tensor.Shape[0];
-        int elementsPerSample = 1;
-        try
-        {
-            for (int d = 1; d < tensor.Shape.Length; d++)
-            {
-                elementsPerSample = checked(elementsPerSample * tensor.Shape[d]);
-            }
-        }
-        catch (OverflowException)
-        {
-            throw new InvalidOperationException(
-                "Tensor shape dimensions overflow int range. Shape is too large for transform.");
-        }
-
-        var resultData = new T[sampleCount * elementsPerSample];
-        var sourceSpan = tensor.Data.Span;
-
-        var pool = ArrayPool<T>.Shared;
-        T[] sampleBuffer = pool.Rent(elementsPerSample);
-        try
-        {
-            for (int i = 0; i < sampleCount; i++)
-            {
-                // Extract sample into rented buffer
-                sourceSpan.Slice(i * elementsPerSample, elementsPerSample).CopyTo(sampleBuffer.AsSpan());
-
-                // Apply transform
-                var transformedSample = _transform.Apply(sampleBuffer.AsSpan(0, elementsPerSample).ToArray());
-
-                if (transformedSample.Length != elementsPerSample)
-                {
-                    throw new InvalidOperationException(
-                        $"Transform returned {transformedSample.Length} elements, expected {elementsPerSample}. " +
-                        "Transform must preserve sample element count.");
-                }
-
-                // Copy back
-                Array.Copy(transformedSample, 0, resultData, i * elementsPerSample, elementsPerSample);
-            }
-        }
-        finally
-        {
-            pool.Return(sampleBuffer);
-        }
-
-        return new Tensor<T>(resultData, tensor._shape);
     }
+
+    private NewInputTransformation _transformNewInputs;
+
+    /// <summary>
+    /// Whether a build has to learn the statistics on its training rows. Reading this loader's features, which learns
+    /// from all of them, does not change that.
+    /// </summary>
+    internal bool NeedsFit => LoaderTransform<T>.NeedsFit(_transform);
+
+    NewInputTransformation IPreparedInputs<T>.NewInputs => TransformNewInputs;
+
+    InputScaling? IPreparedInputs<T>.Scaling => _inner.InputScaling?.With(_inner.PixelValueLimits);
+
+    LoaderTransform<T>? IPreparedInputs<T>.EarlierTransform => _inner.AppliedTransform;
+
+    ITransform<T[], T[]>? IPreparedInputs<T>.UnfittedTransform => NeedsFit ? _transform : null;
+
+    Tensor<T>? IPreparedInputs<T>.SourceFeatures => _inner.Features;
+
+    TrainingRowData<T, Tensor<T>, Tensor<T>>? IPreparedInputs<T>.SourceRowData => _inner.RowData;
+
+    LoaderTransform<T>? IPreparedInputs<T>.AppliedTransform => Fitted;
+
+    /// <summary>The transform with its statistics, learned from all rows of this loader when nothing gave them.</summary>
+    internal LoaderTransform<T> Fitted => _fitted ??= LoaderTransform<T>.Fit(_transform, _inner.Features);
+
+    private Tensor<T> Transformed(Tensor<T> samples) => LoaderTransform<T>.ApplyToRows(Fitted.Transform, samples);
 }

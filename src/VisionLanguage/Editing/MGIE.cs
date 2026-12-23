@@ -51,7 +51,7 @@ namespace AiDotNet.VisionLanguage.Editing;
 /// var model = new MGIE&lt;double&gt;();
 ///
 /// // Or start from its options and change what you need.
-/// var configured = new MGIE&lt;double&gt;(options: new MGIEOptions());
+/// var configured = new MGIE&lt;double&gt;(options: new MGIEOptions&lt;double&gt;());
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -91,7 +91,7 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
 
     #region Fields
 
-    private readonly MGIEOptions _editOptions;
+    private readonly MGIEOptions<T> _editOptions;
     private UNetNoisePredictor<T> _unet;
     private StandardVAE<T> _vae;
 
@@ -140,20 +140,18 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
     /// <summary>Creates an MGIE model.</summary>
     /// <param name="architecture">Optional architecture; a default is supplied when omitted.</param>
     /// <param name="options">MGIE options. Defaults follow the paper.</param>
-    /// <param name="diffusionOptions">Diffusion schedule; defaults to StableDiffusion-v1's.</param>
     /// <param name="scheduler">Noise scheduler; defaults to StableDiffusion-v1's.</param>
     /// <param name="unet">Optional pre-built denoiser.</param>
     /// <param name="vae">Optional pre-built VAE.</param>
     /// <param name="seed">Optional seed for reproducible initialization.</param>
     public MGIE(
         NeuralNetworkArchitecture<T>? architecture = null,
-        MGIEOptions? options = null,
-        DiffusionModelOptions<T>? diffusionOptions = null,
+        MGIEOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? unet = null,
         StandardVAE<T>? vae = null,
         int? seed = null)
-        : this(options, null, architecture, diffusionOptions, scheduler, unet, vae, seed)
+        : this(options, null, architecture, scheduler, unet, vae, seed)
     {
     }
 
@@ -163,29 +161,22 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
     /// the joint hidden-state contract required here; their existing LLaVA generation API is unchanged.
     /// </summary>
     public MGIE(LLaVANeuralNetwork<T> instructionEncoder,
-        NeuralNetworkArchitecture<T>? architecture = null, MGIEOptions? options = null,
-        DiffusionModelOptions<T>? diffusionOptions = null, INoiseScheduler<T>? scheduler = null,
+        NeuralNetworkArchitecture<T>? architecture = null, MGIEOptions<T>? options = null,
+        INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? unet = null, StandardVAE<T>? vae = null, int? seed = null)
         : this(options, instructionEncoder ?? throw new ArgumentNullException(nameof(instructionEncoder)),
-            architecture, diffusionOptions, scheduler, unet, vae, seed)
+            architecture, scheduler, unet, vae, seed)
     {
     }
 
-    private MGIE(MGIEOptions? options, LLaVANeuralNetwork<T>? instructionEncoder,
-        NeuralNetworkArchitecture<T>? architecture, DiffusionModelOptions<T>? diffusionOptions,
-        INoiseScheduler<T>? scheduler, UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
+    private MGIE(MGIEOptions<T>? options, LLaVANeuralNetwork<T>? instructionEncoder,
+        NeuralNetworkArchitecture<T>? architecture, INoiseScheduler<T>? scheduler, UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
         : base(
-            diffusionOptions ?? new DiffusionModelOptions<T>
-            {
-                TrainTimesteps = 1000,
-                BetaStart = 0.00085,
-                BetaEnd = 0.012,
-                BetaSchedule = BetaSchedule.ScaledLinear
-            },
-            scheduler ?? new EulerDiscreteScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
+            options ??= new MGIEOptions<T>(),
+            scheduler ?? new EulerDiscreteScheduler<T>(options.CreateSchedulerConfig()),
             architecture)
     {
-        _editOptions = new MGIEOptions(options ?? new MGIEOptions());
+        _editOptions = options;
         ValidateEditingOptions(_editOptions);
         InitializeComponents(unet, vae, instructionEncoder, seed);
     }
@@ -201,7 +192,7 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
             throw new ArgumentException("MGIE requires an RGB/four-latent-channel VAE.", nameof(vae));
         int downsample = vae?.DownsampleFactor ?? 8;
         if (downsample <= 0 || _editOptions.OutputImageSize % downsample != 0)
-            throw new ArgumentOutOfRangeException(nameof(MGIEOptions.OutputImageSize), "Output size must be divisible by the VAE downsampling factor.");
+            throw new ArgumentOutOfRangeException(nameof(MGIEOptions<T>.OutputImageSize), "Output size must be divisible by the VAE downsampling factor.");
         if (instructionEncoder is not null &&
             (instructionEncoder.EmbeddingDimension != _editOptions.DecoderDim ||
              instructionEncoder.ImageSize != _editOptions.ImageSize ||
@@ -261,7 +252,9 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
     #region Metadata
 
     /// <inheritdoc />
-    public override ModelOptions GetOptions() => new MGIEOptions(_editOptions);
+    public override ModelOptions GetOptions() => _editOptions;
+
+    private protected override double DefaultWeightDecay => _editOptions.WeightDecay;
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()

@@ -142,12 +142,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
         AiDotNet.Preprocessing.PreprocessingPipeline<T, TOutput, TOutput>? pipeline = null);
 
     /// <summary>
-    /// Configures GROUPED training (one fit per query group per epoch) for ranking-style objectives —
-    /// see the builder method for semantics. Neural models with Tensor inputs only.
-    /// </summary>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureTrainingGroups(IReadOnlyList<IReadOnlyList<int>> groups);
-
-    /// <summary>
     /// Configures the output postprocessing pipeline for the model using a fluent builder.
     /// </summary>
     /// <remarks>
@@ -2003,6 +1997,31 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </remarks>
     AiModelResult<T, TInput, TOutput> Build(TInput features, TOutput labels);
 
+    /// <summary>Builds the model against data supplied directly, with sample weights or other per-row data.</summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <param name="cancellationToken">A token that cancels the build.</param>
+    /// <returns>The built result.</returns>
+    /// <remarks>
+    /// The settings follow their rows through the split. A given validation set takes the place of the rows the build
+    /// would otherwise hold out for validation. A setting the model cannot use is an error.
+    /// </remarks>
+    Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Builds the model against data supplied directly, with sample weights or other per-row data, blocking until the
+    /// build completes.
+    /// </summary>
+    /// <param name="features">The training inputs.</param>
+    /// <param name="labels">The training targets.</param>
+    /// <param name="rowData">The per-row data, in the row order of <paramref name="features"/>.</param>
+    /// <returns>The built result.</returns>
+    AiModelResult<T, TInput, TOutput> Build(
+        TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData);
+
     /// <summary>
     /// Builds a survival model from covariates, observed times, and who was censored.
     /// </summary>
@@ -2299,13 +2318,18 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// - Early stopping of unpromising trials
     /// </para>
     /// <para>
+    /// Every trial trains a fresh model, and the final model is trained with the winning trial's values. A name in the
+    /// search space is the name of an option of the model or of its optimizer; letter case, <c>_</c> and <c>-</c> do not
+    /// matter. Write <c>model.</c> or <c>optimizer.</c> in front of a name that both of them have. A name that matches
+    /// nothing, or a value that does not convert, is an error before the first trial.
+    /// </para>
+    /// <para>
     /// Example:
     /// <code>
     /// var searchSpace = new HyperparameterSearchSpace();
-    /// searchSpace.AddContinuous("learning_rate", 0.0001, 0.1, logScale: true);
-    /// searchSpace.AddInteger("hidden_units", 32, 256);
+    /// searchSpace.AddContinuous("model.Alpha", 0.0001, 10, logScale: true);
     ///
-    /// var optimizer = new RandomSearchOptimizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;(maximize: false);
+    /// var optimizer = new RandomSearchOptimizer&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;();
     /// var result = builder
     ///     .ConfigureModel(model)
     ///     .ConfigureHyperparameterOptimizer(optimizer, searchSpace, nTrials: 20)
@@ -2316,11 +2340,14 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="optimizer">The hyperparameter optimizer implementation to use.</param>
     /// <param name="searchSpace">The hyperparameter search space defining parameter ranges. If null, hyperparameter optimization is disabled.</param>
     /// <param name="nTrials">Number of trials to run. Default is 10.</param>
+    /// <param name="options">How trials are scored. If null, the validation rows are scored with root mean squared error
+    /// for numeric targets and accuracy for class labels.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureHyperparameterOptimizer(
         IHyperparameterOptimizer<T, TInput, TOutput> optimizer,
         HyperparameterSearchSpace? searchSpace = null,
-        int nTrials = 10);
+        int nTrials = 10,
+        HyperparameterSearchOptions<T, TInput, TOutput>? options = null);
 
     /// <summary>
     /// Configures data augmentation for training and inference.

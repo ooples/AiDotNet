@@ -132,9 +132,9 @@ public partial class TweedieRegression<T> : RegressionBase<T>
     /// </remarks>
     /// <exception cref="ArgumentException">Thrown when the power parameter is in the invalid range (0, 1).</exception>
     public TweedieRegression(TweedieRegressionOptions<T>? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new TweedieRegressionOptions<T>(), regularization)
     {
-        _options = options ?? new TweedieRegressionOptions<T>();
+        _options = options;
         _options.Validate();
         _dispersion = NumOps.FromDouble(_options.InitialDispersion);
     }

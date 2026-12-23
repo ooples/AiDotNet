@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Data.Vision.Benchmarks;
@@ -33,6 +34,8 @@ public class TinyImageNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
     private readonly string _dataPath;
     private int _sampleCount;
     private int _imageSize;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "Tiny ImageNet";
@@ -179,11 +182,11 @@ public class TinyImageNetDataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>,
         var trainIndices = shuffled.Take(trainSize).ToArray();
         var valIndices = shuffled.Skip(trainSize).Take(valSize).ToArray();
         var testIndices = shuffled.Skip(trainSize + valSize).ToArray();
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, trainIndices), ExtractTensorBatchLocal(labels, trainIndices)),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, valIndices), ExtractTensorBatchLocal(labels, valIndices)),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(ExtractTensorBatchLocal(features, testIndices), ExtractTensorBatchLocal(labels, testIndices))
-        );
+        ));
     }
 
     private string ResolveDataDir()

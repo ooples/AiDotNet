@@ -107,6 +107,9 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     private readonly BetaRegressionOptions _options;
 
     /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
     public override int NumberOfTrees => 1;
 
     // SupportsParameterInitialization=false is inherited from AsyncDecisionTreeRegressionBase
@@ -127,9 +130,13 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public Vector<T>? PrecisionCoefficients => _precisionCoefficients;
 
     /// <summary>
-    /// Gets the precision (or its intercept if constant).
+    /// Gets the precision of the fitted Beta distributions: larger means less spread around the mean.
     /// </summary>
-    public T Precision => _precisionIntercept;
+    /// <remarks>
+    /// With variable precision (see <see cref="PrecisionCoefficients"/>) this is the precision where every feature is
+    /// zero.
+    /// </remarks>
+    public T Precision => NumOps.Exp(_precisionIntercept);
 
     /// <summary>
     /// Initializes a new instance of BetaRegression.
@@ -540,7 +547,9 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         {
             BetaLinkFunction.Logit => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu)),
             BetaLinkFunction.Probit => Engine.Reciprocal(StandardNormalPdf(InverseStandardNormalCdf(mu))),
-            BetaLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu))),
+            // 1 / ((1 - mu) * -log(1 - mu)), positive because log(1 - mu) is negative.
+            BetaLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(
+                Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu)), NumOps.Negate(NumOps.One))),
             BetaLinkFunction.Log => Engine.Reciprocal(mu),
             _ => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu))
         };

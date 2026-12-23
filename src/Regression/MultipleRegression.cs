@@ -106,32 +106,17 @@ public class MultipleRegression<T> : RegressionBase<T>
     /// - Each point in neighborhood rating adds $25,000 to the price
     /// </para>
     /// </remarks>
-    public override void Train(Matrix<T> x, Vector<T> y)
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each row's squared error is multiplied by its weight, so a weight of 2 is the same as having the row twice.
+    /// </remarks>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        if (Options.UseIntercept)
-            x = x.AddConstantColumn(NumOps.One);
-        Vector<T> solution;
-        if (Regularization is NoRegularization<T, Matrix<T>, Vector<T>> && Options.DecompositionMethod is null)
-        {
-            // Ordinary least squares: solved from the design, so no conditioning ridge biases the fit
-            // and collinear columns give the minimum-norm solution instead of blowing up.
-            solution = RegressionEngineOps2.SolveLeastSquares(x, y);
-        }
-        else
-        {
-            var xTx = x.Transpose().Multiply(x);
-            var regularizedXTx = xTx.Add(Regularization.Regularize(xTx));
-            var xTy = x.Transpose().Multiply(y);
-            solution = SolveSystem(regularizedXTx, xTy);
-        }
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = new Vector<T>([.. solution.Skip(1)]);
-        }
-        else
-        {
-            Coefficients = new Vector<T>(solution);
-        }
+        FitLeastSquares(x, y, sampleWeights);
     }
 }

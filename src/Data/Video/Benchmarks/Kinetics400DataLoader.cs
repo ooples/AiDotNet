@@ -1,4 +1,5 @@
 using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Transforms;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Data.Video.Benchmarks;
@@ -32,6 +33,8 @@ public class Kinetics400DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
     private readonly string _dataPath;
     private int _sampleCount;
     private int _featureSize;
+
+    internal override InputScaling? InputScaling => InputScaling.Pixels(_options.Normalize);
 
     /// <inheritdoc/>
     public override string Name => "Kinetics-400";
@@ -166,11 +169,11 @@ public class Kinetics400DataLoader<T> : InputOutputDataLoaderBase<T, Tensor<T>, 
         var shuffled = Enumerable.Range(0, _sampleCount).OrderBy(_ => random.Next()).ToArray();
         var features = LoadedFeatures ?? throw new InvalidOperationException("Not loaded.");
         var labels = LoadedLabels ?? throw new InvalidOperationException("Not loaded.");
-        return (
+        return Describe((
             CreateSplitLoader(features, labels, shuffled.Take(trainSize).ToArray()),
             CreateSplitLoader(features, labels, shuffled.Skip(trainSize).Take(valSize).ToArray()),
             CreateSplitLoader(features, labels, shuffled.Skip(trainSize + valSize).ToArray())
-        );
+        ));
     }
 
     private static InMemoryDataLoader<T, Tensor<T>, Tensor<T>> CreateSplitLoader(Tensor<T> features, Tensor<T> labels, int[] indices)

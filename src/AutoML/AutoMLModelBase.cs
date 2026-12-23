@@ -437,7 +437,7 @@ namespace AiDotNet.AutoML
             // the optimizer-evaluator P0. NeuralBatchHelper dispatches NN
             // models to PredictInBatches; everything else falls through.
             var predictions = NeuralBatchHelper.PredictMaybeBatched(model, inputs);
-            return EvaluatePredictionsDirectly(model, inputs, targets, predictions);
+            return EvaluateInOriginalUnits(model, inputs, targets, predictions);
         }
 
         /// <summary>
@@ -450,17 +450,61 @@ namespace AiDotNet.AutoML
             TOutput targets,
             TOutput predictions)
         {
-            return ExtractMetricFromEvaluation(EvaluatePredictionsDirectly(model, inputs, targets, predictions));
+            return ExtractMetricFromEvaluation(EvaluateInOriginalUnits(model, inputs, targets, predictions));
         }
 
-        private ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
+        /// <summary>Scaled targets, found by the object itself, with what restores their units.</summary>
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ScaledTargets> _scaledTargets = new();
+
+        private sealed class ScaledTargets
+        {
+            public ScaledTargets(TOutput original, AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> scaling)
+            {
+                Original = original;
+                Scaling = scaling;
+            }
+
+            public TOutput Original { get; }
+
+            public AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> Scaling { get; }
+        }
+
+        /// <summary>Has models that are evaluated against scaled targets scored in the original units.</summary>
+        /// <param name="scaled">The targets that will be passed on as training or validation targets.</param>
+        /// <param name="original">The same targets before scaling.</param>
+        /// <param name="scaling">The scaling that was applied to them.</param>
+        internal void ScoreInOriginalUnits(
+            TOutput scaled, TOutput original, AiDotNet.CrossValidators.PreparedFold<T, TInput, TOutput> scaling)
+        {
+            if (scaled is not object key) return;
+            lock (_scaledTargets)
+            {
+                _scaledTargets.Remove(key);
+                _scaledTargets.Add(key, new ScaledTargets(original, scaling));
+            }
+        }
+
+        /// <summary>Only numeric targets are scaled, so scaled ones make the task a regression.</summary>
+        private protected bool AreScaled(TOutput targets) => targets is object key && _scaledTargets.TryGetValue(key, out _);
+
+        private ModelEvaluationData<T, TInput, TOutput> EvaluateInOriginalUnits(
+            IFullModel<T, TInput, TOutput> model, TInput inputs, TOutput targets, TOutput predictions)
+        {
+            return targets is object key && _scaledTargets.TryGetValue(key, out var scaled)
+                ? EvaluatePredictionsDirectly(model, inputs, scaled.Scaling.ScoredTargets(scaled.Original),
+                    scaled.Scaling.ScoredPredictions(predictions), PredictionType.Regression)
+                : EvaluatePredictionsDirectly(model, inputs, targets, predictions);
+        }
+
+        private static ModelEvaluationData<T, TInput, TOutput> EvaluatePredictionsDirectly(
             IFullModel<T, TInput, TOutput> model,
             TInput inputs,
             TOutput targets,
-            TOutput predictions)
+            TOutput predictions,
+            PredictionType? task = null)
         {
             var inputSize = InputHelper<T, TInput>.GetInputSize(inputs);
-            var predictionType = PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
+            var predictionType = task ?? PredictionTypeInference.InferFromTargets<T, TOutput>(targets);
 
             if (!TryGetAlignedVectors(targets, predictions, predictionType, out var actual, out var predicted))
             {
@@ -1088,36 +1132,56 @@ namespace AiDotNet.AutoML
         /// </summary>
         protected virtual double ExtractMetricFromEvaluation(ModelEvaluationData<T, TInput, TOutput> evaluationData)
         {
+            return ReadMetric(evaluationData, _optimizationMetric)
+                ?? (_maximize ? double.NegativeInfinity : double.PositiveInfinity);
+        }
+
+        /// <summary>
+        /// Scores predictions with a metric, or returns <c>null</c> when it cannot be computed from them.
+        /// </summary>
+        internal static double? ScorePredictions(
+            IFullModel<T, TInput, TOutput> model,
+            TInput inputs,
+            TOutput targets,
+            TOutput predictions,
+            PredictionType predictionType,
+            MetricType metric)
+            => TryGetAlignedVectors(targets, predictions, predictionType, out _, out _)
+                ? ReadMetric(EvaluatePredictionsDirectly(model, inputs, targets, predictions, predictionType), metric)
+                : null;
+
+        private static double? ReadMetric(ModelEvaluationData<T, TInput, TOutput> evaluationData, MetricType metric)
+        {
             var validationStats = evaluationData.ValidationSet;
 
             var numOps = MathHelper.GetNumericOperations<T>();
 
-            if (evaluationData.ModelStats.HasMetric(_optimizationMetric))
+            if (evaluationData.ModelStats.HasMetric(metric))
             {
-                return numOps.ToDouble(evaluationData.ModelStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(evaluationData.ModelStats.GetMetric(metric));
             }
 
-            if (validationStats.ErrorStats.HasMetric(_optimizationMetric))
+            if (validationStats.ErrorStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.ErrorStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.ErrorStats.GetMetric(metric));
             }
 
-            if (validationStats.PredictionStats.HasMetric(_optimizationMetric))
+            if (validationStats.PredictionStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.PredictionStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.PredictionStats.GetMetric(metric));
             }
 
-            if (validationStats.ActualBasicStats.HasMetric(_optimizationMetric))
+            if (validationStats.ActualBasicStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.ActualBasicStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.ActualBasicStats.GetMetric(metric));
             }
 
-            if (validationStats.PredictedBasicStats.HasMetric(_optimizationMetric))
+            if (validationStats.PredictedBasicStats.HasMetric(metric))
             {
-                return numOps.ToDouble(validationStats.PredictedBasicStats.GetMetric(_optimizationMetric));
+                return numOps.ToDouble(validationStats.PredictedBasicStats.GetMetric(metric));
             }
 
-            return _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+            return null;
         }
 
         /// <summary>

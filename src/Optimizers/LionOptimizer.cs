@@ -148,14 +148,17 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </remarks>
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            InitializeAdaptiveParameters();
+        }
 
-        var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
+        var previousStepData = run?.Previous ?? PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -191,6 +194,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

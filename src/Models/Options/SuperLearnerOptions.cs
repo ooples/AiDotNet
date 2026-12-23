@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -36,7 +38,7 @@ namespace AiDotNet.Models.Options;
 /// Statistical Applications in Genetics and Molecular Biology.
 /// </para>
 /// </remarks>
-public class SuperLearnerOptions
+public class SuperLearnerOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the number of cross-validation folds for generating meta-features.
@@ -96,11 +98,6 @@ public class SuperLearnerOptions
     public double MetaLearnerRegularization { get; set; } = 0.01;
 
     /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
-
-    /// <summary>
     /// Gets or sets whether to retrain base models on full data after cross-validation.
     /// </summary>
     /// <value>Default is true.</value>
@@ -108,6 +105,7 @@ public class SuperLearnerOptions
     /// When true, base models are retrained on the full dataset after determining
     /// optimal weights. This typically improves final performance.
     /// </remarks>
+    [PaperDefault(true, Source = "van der Laan et al. 2007, Sec. 2: every candidate is fitted on the entire learning set")]
     public bool RetrainOnFullData { get; set; } = true;
 
     /// <summary>

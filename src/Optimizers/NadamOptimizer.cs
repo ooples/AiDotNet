@@ -153,18 +153,21 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        // Clear the tape-side moments / step so a reused optimizer instance starts a
-        // new run with fresh Nadam state instead of resuming the previous run's.
-        _tapeM.Clear();
-        _tapeV2.Clear();
-        _tapeStep = 0;
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            // Clear the tape-side moments / step so a reused optimizer instance starts a
+            // new run with fresh Nadam state instead of resuming the previous run's.
+            _tapeM.Clear();
+            _tapeV2.Clear();
+            _tapeStep = 0;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -201,6 +204,7 @@ public partial class NadamOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

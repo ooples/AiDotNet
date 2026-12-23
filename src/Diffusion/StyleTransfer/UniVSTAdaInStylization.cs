@@ -32,12 +32,12 @@ public class UniVSTAdaInStylization<T>
     /// <summary>Guards the division when a channel is constant, so a flat channel passes through.</summary>
     public const double Epsilon = 1e-8;
 
-    private readonly UniVSTOptions _options;
+    private readonly UniVSTOptions<T> _options;
 
     /// <summary>Creates the stylization helper.</summary>
-    public UniVSTAdaInStylization(UniVSTOptions? options = null)
+    public UniVSTAdaInStylization(UniVSTOptions<T>? options = null)
     {
-        _options = options ?? new UniVSTOptions();
+        _options = options ?? new UniVSTOptions<T>();
         _options.Validate();
     }
 

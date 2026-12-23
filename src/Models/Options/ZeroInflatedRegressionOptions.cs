@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -26,7 +28,7 @@ namespace AiDotNet.Models.Options;
 /// This gives more accurate predictions and proper uncertainty estimates.
 /// </para>
 /// </remarks>
-public class ZeroInflatedRegressionOptions
+public class ZeroInflatedRegressionOptions : ModelOptions
 {
     /// <summary>
     /// Gets or sets the maximum number of iterations for optimization.
@@ -44,6 +46,7 @@ public class ZeroInflatedRegressionOptions
     /// Gets or sets the base count distribution family.
     /// </summary>
     /// <value>Default is Poisson.</value>
+    [PaperDefault(ZeroInflatedDistributionFamily.Poisson, Source = "Lambert 1992, Sec. 2: counts are Poisson")]
     public ZeroInflatedDistributionFamily DistributionFamily { get; set; } = ZeroInflatedDistributionFamily.Poisson;
 
     /// <summary>
@@ -60,12 +63,14 @@ public class ZeroInflatedRegressionOptions
     /// Gets or sets the link function for the count model.
     /// </summary>
     /// <value>Default is Log.</value>
+    [PaperDefault(ZeroInflatedCountLink.Log, Source = "Lambert 1992, Sec. 2: log(lambda) = B beta")]
     public ZeroInflatedCountLink CountLink { get; set; } = ZeroInflatedCountLink.Log;
 
     /// <summary>
     /// Gets or sets the link function for the zero-inflation model.
     /// </summary>
     /// <value>Default is Logit.</value>
+    [PaperDefault(ZeroInflatedZeroLink.Logit, Source = "Lambert 1992, Sec. 2: logit(p) = G gamma")]
     public ZeroInflatedZeroLink ZeroLink { get; set; } = ZeroInflatedZeroLink.Logit;
 
     /// <summary>
@@ -79,11 +84,6 @@ public class ZeroInflatedRegressionOptions
     /// </summary>
     /// <value>Default is 0.01.</value>
     public double RegularizationStrength { get; set; } = 0.01;
-
-    /// <summary>
-    /// Gets or sets the random seed for reproducibility.
-    /// </summary>
-    public int? Seed { get; set; }
 }
 
 /// <summary>

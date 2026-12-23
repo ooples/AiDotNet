@@ -239,6 +239,22 @@ public static class LayerCloning
         return layerType.Assembly != typeof(LayerCloning).Assembly;
     }
 
+    /// <summary>
+    /// The fields in which a layer class keeps random generators of its own and the counters its draws are derived from,
+    /// always in the same order.
+    /// </summary>
+    internal static IEnumerable<FieldInfo> RandomStateFields<T>(Type layerType)
+    {
+        for (Type? type = layerType; type is not null && type != typeof(LayerBase<T>); type = type.BaseType)
+        {
+            foreach (var field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public
+                | BindingFlags.DeclaredOnly).OrderBy(field => field.Name, StringComparer.Ordinal))
+            {
+                if (field.FieldType == typeof(Random) || IsStochasticCounter(field)) yield return field;
+            }
+        }
+    }
+
     private static bool IsStochasticCounter(FieldInfo field)
     {
         if (field.IsInitOnly || field.IsStatic

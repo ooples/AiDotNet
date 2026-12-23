@@ -143,11 +143,11 @@ public abstract class PointCloudDatasetLoaderBase<T> : InputOutputDataLoaderBase
         var testFeatures = ExtractTensorBatch(GetLoadedFeatures(), testIndices);
         var testLabels = ExtractTensorBatch(GetLoadedLabels(), testIndices);
 
-        return (
+        return Describe((
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(trainFeatures, trainLabels),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(valFeatures, valLabels),
             new InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(testFeatures, testLabels)
-        );
+        ));
     }
 
     /// <summary>

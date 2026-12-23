@@ -16,7 +16,7 @@ namespace AiDotNet.Data.Transforms;
 /// </code>
 /// </para>
 /// </remarks>
-public class Compose<T> : ITransform<T, T>
+public class Compose<T> : IFittableTransform<T, T>
 {
     private readonly ITransform<T, T>[] _transforms;
 
@@ -52,6 +52,34 @@ public class Compose<T> : ITransform<T, T>
     /// Gets the number of transforms in this composition.
     /// </summary>
     public int Count => _transforms.Length;
+
+    /// <summary>The transforms in the order they are applied.</summary>
+    internal IReadOnlyList<ITransform<T, T>> Steps => _transforms;
+
+    /// <inheritdoc/>
+    /// <remarks>True when no transform in it still has to be fitted.</remarks>
+    public bool IsFitted => _transforms.All(transform => transform is not IFittableTransform<T, T> { IsFitted: false });
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Each transform is fitted on the samples as the ones before it leave them. A transform that is fitted already keeps
+    /// its statistics.
+    /// </remarks>
+    public ITransform<T, T> Fit(IReadOnlyList<T> samples)
+    {
+        if (samples is null) throw new ArgumentNullException(nameof(samples));
+        var fitted = (ITransform<T, T>[])_transforms.Clone();
+        int last = Array.FindLastIndex(fitted, transform => transform is IFittableTransform<T, T> { IsFitted: false });
+        for (int i = 0; i <= last; i++)
+        {
+            if (fitted[i] is IFittableTransform<T, T> { IsFitted: false } unfitted) fitted[i] = unfitted.Fit(samples);
+            if (i == last) break;
+            var step = fitted[i];
+            samples = samples.Select(sample => step.Apply(sample)).ToArray();
+        }
+
+        return new Compose<T>(fitted);
+    }
 
     /// <inheritdoc/>
     public T Apply(T input)

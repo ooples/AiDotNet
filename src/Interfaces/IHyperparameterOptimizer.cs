@@ -29,6 +29,16 @@ namespace AiDotNet.Interfaces;
 public interface IHyperparameterOptimizer<T, TInput, TOutput>
 {
     /// <summary>
+    /// Whether the search looks for the highest (<c>true</c>) or the lowest (<c>false</c>) objective value.
+    /// </summary>
+    /// <remarks>
+    /// <para>This matters when you call <see cref="Optimize"/> with your own objective function: pass a search that
+    /// maximizes for a score and one that minimizes for a loss. <c>AiModelBuilder</c> reads it and matches its own score
+    /// to it, so there the best trial wins either way.</para>
+    /// </remarks>
+    bool Maximize { get; }
+
+    /// <summary>
     /// Searches for the best hyperparameter configuration.
     /// </summary>
     /// <remarks>

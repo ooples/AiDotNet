@@ -217,9 +217,9 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     /// </para>
     /// </remarks>
     public ProphetModel(ProphetOptions<T, TInput, TOutput>? options = null)
-        : base(options ?? new ProphetOptions<T, TInput, TOutput>())
+        : base(options ??= new ProphetOptions<T, TInput, TOutput>())
     {
-        _prophetOptions = options ?? new ProphetOptions<T, TInput, TOutput>();
+        _prophetOptions = options;
 
         // Initialize model components (piecewise-linear trend g(t) = m + k*t + sum_j delta_j*max(0, t - s_j))
         _m = NumOps.FromDouble(_prophetOptions.InitialTrendValue);

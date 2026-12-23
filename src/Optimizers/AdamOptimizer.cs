@@ -403,27 +403,30 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         // Initialize with random solution
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
 
-        ResetHalfTapeState();
-        // Reset the NN tape-side state. It uses parameter-tensor-keyed dictionaries
-        // (_tapeM, _tapeV, _tapeVMax) and a separate _tapeStep counter
-        // that PERSIST across Optimize calls on the same optimizer
-        // instance. Without this clear, a second Optimize call on the
-        // same optimizer would carry the prior run's first/second moments
-        // (and AMSGrad's running maximum) plus a pre-advanced bias-
-        // correction counter, biasing every per-parameter step from
-        // iteration 1.
-        _tapeM.Clear();
-        _tapeV.Clear();
-        _tapeVMax.Clear();
-        _fp32StepCache.Clear();
-        DisposeCachedGpuGradBuffers();
-        _tapeStep = 0;
+        if (run is null)
+        {
+            ResetHalfTapeState();
+            // Reset the NN tape-side state. It uses parameter-tensor-keyed dictionaries
+            // (_tapeM, _tapeV, _tapeVMax) and a separate _tapeStep counter
+            // that PERSIST across Optimize calls on the same optimizer
+            // instance. Without this clear, a second Optimize call on the
+            // same optimizer would carry the prior run's first/second moments
+            // (and AMSGrad's running maximum) plus a pre-advanced bias-
+            // correction counter, biasing every per-parameter step from
+            // iteration 1.
+            _tapeM.Clear();
+            _tapeV.Clear();
+            _tapeVMax.Clear();
+            _fp32StepCache.Clear();
+            DisposeCachedGpuGradBuffers();
+            _tapeStep = 0;
 
-        // Initialize parameters
-        InitializeAdaptiveParameters();
+            // Initialize parameters
+            InitializeAdaptiveParameters();
+        }
 
         // Switch the model into training mode so dropout/batchnorm/etc. layers
         // behave correctly during gradient computation. Without this the
@@ -465,9 +468,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         {
             // Baseline eval: the full-dataset PrepareAndEvaluateSolution also runs an initial
             // full Train pass and a full forward; skip it entirely in mini-batch-loss mode.
-            var previousStepData = useTrainingLoss
+            var previousStepData = run?.Previous ?? (useTrainingLoss
                 ? BuildTrainingLossStepData(currentSolution, NumOps.FromDouble(double.MaxValue))
-                : PrepareAndEvaluateSolution(currentSolution, inputData);
+                : PrepareAndEvaluateSolution(currentSolution, inputData));
             if (useTrainingLoss)
             {
                 // Gradient-based optimizers skip Train() inside evaluation; mark the flag so any
@@ -475,7 +478,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 OnInitialTrainingCompleted();
             }
 
-            for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+            for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
             {
                 // Notify sampler of new epoch (for curriculum/self-paced learning)
                 NotifyEpochStart(epoch);
@@ -600,6 +603,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 // this one. Calling it here as well would advance the schedule twice per epoch.
             }
 
+            KeepRun(currentSolution, bestStepData, previousStepData);
             return CreateOptimizationResult(bestStepData, inputData);
         }
         finally

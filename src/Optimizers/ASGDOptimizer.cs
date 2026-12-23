@@ -175,17 +175,20 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     {
         ValidationHelper<T>.ValidateInputData(inputData);
 
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = new OptimizationStepData<T, TInput, TOutput>();
-        // Reset the tape-side state (see RAdam/AMSGrad for why this is not optional): both the per-parameter
-        // averages and the step counter persist across Optimize calls on the same instance, and a carried-over
-        // counter would put the schedule and the averaging window in the wrong place from iteration 1.
-        _tapeAx.Clear();
-        _tapeStep = 0;
-        InitializeAdaptiveParameters();
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? new OptimizationStepData<T, TInput, TOutput>();
+        if (run is null)
+        {
+            // Reset the tape-side state (see RAdam/AMSGrad for why this is not optional): both the per-parameter
+            // averages and the step counter persist across Optimize calls on the same instance, and a carried-over
+            // counter would put the schedule and the averaging window in the wrong place from iteration 1.
+            _tapeAx.Clear();
+            _tapeStep = 0;
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
@@ -216,6 +219,7 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         TryPromoteAveragedSolution(currentSolution, inputData, ref bestStepData);
 
         return CreateOptimizationResult(bestStepData, inputData);

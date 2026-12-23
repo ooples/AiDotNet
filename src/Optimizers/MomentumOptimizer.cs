@@ -184,16 +184,19 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
         ValidationHelper<T>.ValidateInputData(inputData);
 
         // Initialize with random solution
-        var currentSolution = InitializeWorkingSolution(inputData.XTrain);
-        var bestStepData = new OptimizationStepData<T, TInput, TOutput>();
-        var previousStepData = PrepareAndEvaluateSolution(currentSolution, inputData);
+        var currentSolution = BeginRun(inputData.XTrain, out var run);
+        var bestStepData = run?.Best ?? new OptimizationStepData<T, TInput, TOutput>();
+        var previousStepData = run?.Previous ?? PrepareAndEvaluateSolution(currentSolution, inputData);
 
-        // Clear the tape-side velocity so a reused optimizer instance starts a new
-        // run with fresh momentum instead of bleeding the previous run's.
-        _tapeVelocity.Clear();
-        InitializeAdaptiveParameters();
+        if (run is null)
+        {
+            // Clear the tape-side velocity so a reused optimizer instance starts a new
+            // run with fresh momentum instead of bleeding the previous run's.
+            _tapeVelocity.Clear();
+            InitializeAdaptiveParameters();
+        }
 
-        for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
+        for (int epoch = run?.NextEpoch ?? 0; RunsEpoch(epoch, _options.MaxIterations); epoch++)
         {
             // Notify sampler of new epoch (for curriculum/self-paced learning)
             NotifyEpochStart(epoch);
@@ -235,6 +238,7 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
             previousStepData = currentStepData;
         }
 
+        KeepRun(currentSolution, bestStepData, previousStepData);
         return CreateOptimizationResult(bestStepData, inputData);
     }
 

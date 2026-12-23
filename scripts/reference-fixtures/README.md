@@ -35,6 +35,24 @@ The script exits if any installed version differs from its `PINNED` table. Notes
 Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
 `ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
 
+## Class weights
+
+`class_weights.py` writes `ModelFamilyTests/Classification/ReferenceData/class_weights.json`: scikit-learn 1.10.0's
+`compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
+`TrainingWeightsTests` reads it.
+
+## Linear models
+
+`linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's
+`LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
+tiny-target data. `LinearModelReferenceTests` reads it.
+
+## Robust, beta and isotonic regression
+
+`robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
+`RLM` with each weight function at its default constant, `BetaModel` with each link, and scikit-learn's isotonic
+prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:
@@ -130,3 +148,5 @@ fixture as provenance but is not pinned, so the verify run ignores it; every lib
 every stored value is still compared. After changing the cases, run
 `TimeSeriesReferenceCoverageTests`: it fails when a time-series model has no case, external
 reference or exemption, and when a stored case is checked by no test.
+
+`mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.

@@ -13,10 +13,17 @@ namespace AiDotNet.Data.Transforms.Numeric;
 /// which helps neural networks train faster and more stably.
 /// </para>
 /// </remarks>
-public class NormalizeTransform<T> : ITransform<T[], T[]>
+public class NormalizeTransform<T> : ITransform<T[], T[]>, ISavedByStatistics<T>
 {
     private readonly T[] _mean;
     private readonly T[] _std;
+
+    SavedTransformStep<T> ISavedByStatistics<T>.Save() => new()
+    {
+        Kind = TransformStepKind.Normalize,
+        First = new Vector<T>(_mean),
+        Second = new Vector<T>(_std),
+    };
 
     /// <summary>
     /// Creates a normalize transform with per-element mean and standard deviation.

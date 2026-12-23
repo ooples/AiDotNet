@@ -922,6 +922,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             supervised.EnsembleOptions = _autoMLOptions.Ensembling ?? ResolveDefaultEnsembling(_autoMLOptions.Budget.Preset);
             supervised.BudgetPreset = _autoMLOptions.Budget.Preset;
+            supervised.CrossValidationOptions = _autoMLOptions.CrossValidation;
         }
 
         if (_autoMLOptions.OptimizationMetricOverride.HasValue)
@@ -949,6 +950,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// instead of the strategy-selected default built by <see cref="ConfigureAutoML(AutoMLOptions{T,TInput,TOutput})"/>.
     /// This is also the overload the YAML loader targets when an <c>autoML.type</c> is specified — the named
     /// implementation is resolved from the type registry and passed here.
+    /// </para>
+    /// <para>
+    /// With <see cref="ConfigureTargetScaling"/> the search gets scaled targets. An engine derived from AutoMLModelBase
+    /// scores in the original units; any other engine scores in the scaled units it is given.
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> Most users should use the options overload and let AiDotNet pick the engine. Reach
@@ -1017,6 +1022,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             MetricType.BIC => false,
             MetricType.AICAlt => false,
             MetricType.Perplexity => false,
+            MetricType.MeanAbsolutePercentageError => false,
+            MetricType.MedianAbsoluteError => false,
+            MetricType.MaxError => false,
+            MetricType.TheilUStatistic => false,
+            MetricType.SampleStandardError => false,
+            MetricType.PopulationStandardError => false,
+            MetricType.CRPS => false,
+            MetricType.BrierScore => false,
+            MetricType.CalibrationError => false,
+            MetricType.KLDivergence => false,
+            MetricType.LevenshteinDistance => false,
+            MetricType.BhattacharyyaDistance => false,
             _ => true
         };
     }
@@ -2057,6 +2074,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="optimizer">The hyperparameter optimizer implementation to use.</param>
     /// <param name="searchSpace">The hyperparameter search space defining parameter ranges. If null, hyperparameter optimization is disabled.</param>
     /// <param name="nTrials">Number of trials to run. Default is 10.</param>
+    /// <param name="options">How trials are scored. If null, the validation rows are scored with root mean squared error
+    /// for numeric targets and accuracy for class labels.</param>
     /// <returns>The builder instance for method chaining.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Hyperparameter optimization automatically finds the best settings
@@ -2065,8 +2084,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureHyperparameterOptimizer(
         IHyperparameterOptimizer<T, TInput, TOutput> optimizer,
         HyperparameterSearchSpace? searchSpace = null,
-        int nTrials = 10)
+        int nTrials = 10,
+        HyperparameterSearchOptions<T, TInput, TOutput>? options = null)
     {
+        _hyperparameterSearchOptions = options;
         _hyperparameterOptimizer = optimizer;
         _hyperparameterSearchSpace = searchSpace;
         _hyperparameterTrials = nTrials;
