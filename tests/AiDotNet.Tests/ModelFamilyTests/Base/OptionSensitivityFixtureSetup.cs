@@ -211,6 +211,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T> && option is "MaskThreshold" or "SamDecoderHeads" ? "grounded-sam2-" + option
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoice<T> && option == "SpeechTokenizerHeads" ? "cosy-native-s3-heads"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && option == "TopK" ? "cosy-top-k"
+            : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && VoiceCloningOptionFixture.Handles(option) ? "cosy-reference"
             : network is AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T> && IsCosyFlowOption(option) ? "cosy-flow"
             : network is AiDotNet.TextToSpeech.Classic.ForwardTacotron<T> ? option switch
             {
@@ -930,6 +931,9 @@ internal static class OptionSensitivityFixtureSetup
         if (network is AiDotNet.VisionLanguage.Grounding.GroundedSAM2<T> groundedSam && option is "MaskThreshold" or "SamDecoderHeads")
             return AiDotNet.Tests.VisionLanguage.GroundedSam2OptionFixture.Observe(groundedSam, input);
 
+        if (VoiceCloningOptionFixture.Handles(option) && VoiceCloningOptionFixture.Observe(network) is { } acceptedRecordings)
+            return acceptedRecordings;
+
         if (network is AiDotNet.TextToSpeech.CodecBased.CosyVoice<T> cosyTokenizer && option == "SpeechTokenizerHeads")
             return CosyVoiceTokenizerOptionFixture.Observe(cosyTokenizer);
 
@@ -1083,7 +1087,7 @@ internal static class OptionSensitivityFixtureSetup
             return GptSoVitsFixture.Observe(gptSoVits, input, option);
 
         if (network is AiDotNet.TextToSpeech.CodecBased.VALLEX<T> vallEX
-            && VallEXCloneFixture.Observe(vallEX, option, input) is { } vallEXObservation)
+            && VallEXFixture.Observe(vallEX, option, input) is { } vallEXObservation)
             return vallEXObservation;
 
         if (network is AiDotNet.TextToSpeech.CodecBased.FireRedTTS<T> fireRed
@@ -2698,7 +2702,7 @@ internal static class OptionSensitivityFixtureSetup
             GptSoVitsFixture.PrepareOptions(gptSoVits, option);
 
         if (options is AiDotNet.TextToSpeech.CodecBased.VALLEXOptions vallEX)
-            VallEXCloneFixture.PrepareOptions(vallEX, option);
+            VallEXFixture.PrepareOptions(vallEX, option);
 
         if (options is AiDotNet.TextToSpeech.CodecBased.FireRedTTSOptions fireRed)
             FireRedTtsFixture.PrepareOptions(fireRed, option);
@@ -2828,6 +2832,7 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (options is AiDotNet.TextToSpeech.CodecBased.VoiceboxOptions voicebox && option == "MaximumAudioFrames")
             voicebox.MaximumPhoneDuration = 1;
+        if (VoiceCloningOptionFixture.Handles(option)) VoiceCloningOptionFixture.PrepareOptions(options);
         if (options is AiDotNet.TextToSpeech.CodecBased.CosyVoiceConformerOptions cosy && IsCosyFlowOption(option))
             cosy.TrainingCfgRate = 0.5;
         if (options is AiDotNet.TextToSpeech.CodecBased.CosyVoice3Options dit && option == "DiTTrainingCfgRate")

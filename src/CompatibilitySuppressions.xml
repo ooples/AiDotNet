@@ -34526,21 +34526,21 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions</Target>
     <Left>lib/net10.0/AiDotNet.dll</Left>
     <Right>lib/net10.0/AiDotNet.dll</Right>
@@ -35002,21 +35002,21 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions</Target>
     <Left>lib/net471/AiDotNet.dll</Left>
     <Right>lib/net471/AiDotNet.dll</Right>
@@ -35478,21 +35478,21 @@
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0007</DiagnosticId>
+    <DiagnosticId>CP0001</DiagnosticId>
     <Target>T:AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions</Target>
     <Left>lib/net8.0/AiDotNet.dll</Left>
     <Right>lib/net8.0/AiDotNet.dll</Right>

@@ -7,7 +7,6 @@ using AiDotNet.Optimizers;
 using AiDotNet.Regularization;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech;
-using AiDotNet.TextToSpeech.VoiceCloning;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -28,11 +27,8 @@ public class CosyVoiceOptimizerOptionsTests
             SpeakerEncoderChannels = 8, SpeakerEncoderGrowthRate = 4, SpeakerEmbeddingDim = 8,
             MelChannels = 8, DropoutRate = 0, IncludeDiscriminators = false,
         };
-        CosyVoiceOptions o = family switch
-        {
-            "v1" => new CosyVoiceOptions(),
-            "clone" => new CosyVoiceCloneOptions(), _ => throw new ArgumentOutOfRangeException(nameof(family)),
-        };
+        if (family != "v1") throw new ArgumentOutOfRangeException(nameof(family));
+        var o = new CosyVoiceOptions();
         o.LLMDim = 16; o.NumLLMLayers = 1; o.NumHeads = 2; o.LmFeedForwardDim = 32;
         o.FlowDim = 16; o.FlowHeads = 2; o.FlowFeedForwardDim = 32; o.FlowEncoderLayers = 1;
         o.DecoderChannels = [16]; o.DecoderHeads = 2; o.DecoderHeadDim = 8;
@@ -52,7 +48,6 @@ public class CosyVoiceOptimizerOptionsTests
             inputSize: 1, outputSize: 1) { RandomSeed = 2294 };
         return o switch
         {
-            CosyVoiceCloneOptions clone => new CosyVoiceClone<double>(arch, clone),
             CosyVoiceOptions v1 => new CosyVoice<double>(arch, v1),
             CosyVoice2Options v2 => new CosyVoice2<double>(arch, v2),
             CosyVoice3Options v3 => new CosyVoice3<double>(arch, v3),
@@ -91,10 +86,6 @@ public class CosyVoiceOptimizerOptionsTests
     [InlineData("v3", "flow")]
     [InlineData("v3", "vocoder")]
     [InlineData("v3", "discriminator")]
-    [InlineData("clone", "language model")]
-    [InlineData("clone", "flow")]
-    [InlineData("clone", "vocoder")]
-    [InlineData("clone", "discriminator")]
     public void NativeStageAdamMatchesReleasedRecipeDefaults(string family, string component)
     {
         // FunAudioLLM/CosyVoice examples/libritts/{cosyvoice,cosyvoice2,cosyvoice3}/conf/*.yaml.
@@ -103,9 +94,9 @@ public class CosyVoiceOptimizerOptionsTests
         var actual = Optimizer(model, component);
         var settings = Assert.IsType<AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(actual.GetOptions());
         bool lmOrFlow = component is "language model" or "flow";
-        double expected = lmOrFlow ? family is "v1" or "clone" ? 1e-3 : 1e-5 : 2e-4;
+        double expected = lmOrFlow ? family is "v1" ? 1e-3 : 1e-5 : 2e-4;
         Assert.Equal(expected, settings.InitialLearningRate);
-        Assert.Equal(family is "v1" or "clone" ? 1e-3 : 1e-5, options.LearningRate);
+        Assert.Equal(family is "v1" ? 1e-3 : 1e-5, options.LearningRate);
         Assert.Equal(0, options.WeightDecay);
         Assert.Equal(0.9, settings.Beta1); Assert.Equal(0.999, settings.Beta2); Assert.Equal(1e-8, settings.Epsilon);
         Assert.False(settings.UseAdaptiveBetas);
@@ -120,7 +111,6 @@ public class CosyVoiceOptimizerOptionsTests
     [InlineData("v1")]
     [InlineData("v2")]
     [InlineData("v3")]
-    [InlineData("clone")]
     public void ConfiguredRateAndCoupledDecayReachActualNativeStageOptimizers(string family)
     {
         var options = Options(family);
@@ -139,9 +129,6 @@ public class CosyVoiceOptimizerOptionsTests
     [InlineData("v1", 0)]
     [InlineData("v1", 3)]
     [InlineData("v1", 2500)]
-    [InlineData("clone", 0)]
-    [InlineData("clone", 3)]
-    [InlineData("clone", 2500)]
     [InlineData("v2", 0)]
     [InlineData("v2", 1)]
     [InlineData("v2", 3)]
@@ -157,7 +144,7 @@ public class CosyVoiceOptimizerOptionsTests
         options.LearningRate = 0.002; options.WarmupSteps = warmup;
         using var model = Create(options);
         var optimizer = Optimizer(model, "language model");
-        bool inverseRoot = family is "v1" or "clone";
+        bool inverseRoot = family is "v1";
         foreach (int completed in new[] { 0, 1, 2, 99, 2499, 2500, 9999, 99999 })
         {
             double t = completed + 1.0;
@@ -175,7 +162,6 @@ public class CosyVoiceOptimizerOptionsTests
     [InlineData("v1")]
     [InlineData("v2")]
     [InlineData("v3")]
-    [InlineData("clone")]
     public void CoupledDecayTrainsOnlyTheActiveNativeComponent(string family)
     {
         var options = Options(family);

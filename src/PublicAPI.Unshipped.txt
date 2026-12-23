@@ -20662,8 +20662,6 @@ AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.VoiceEncoderPartialFrames.g
 AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.VoiceEncoderPartialFrames.set -> void
 AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.VoiceEncoderPartialRate.get -> double
 AiDotNet.TextToSpeech.VoiceCloning.ChatterboxOptions.VoiceEncoderPartialRate.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions.MinReferenceDurationSec.get -> double
-AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions.MinReferenceDurationSec.set -> void
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T>.EncodeText(string! text) -> int[]!
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio, int sampleRate) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B<T>.HasPaperPipeline.get -> bool
@@ -20773,19 +20771,6 @@ AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T>.ConvertVoice(AiDotNet.Tensors.
 AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2<T>.LoadConverterCheckpoint(string! path) -> void
 AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.Training.get -> AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceTrainingOptions!
 AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2Options.Training.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.SynthesizeWithVoice(string! text, string! referenceText, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.MinReferenceDurationSec.get -> double
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.MinReferenceDurationSec.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.ReferenceText.get -> string!
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.ReferenceText.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.SeedTTSCloneOptions(AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions! other) -> void
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.SynthesizeWithVoice(string! text, string! referenceText, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.MinReferenceDurationSec.get -> double
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.MinReferenceDurationSec.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.ReferenceText.get -> string!
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.ReferenceText.set -> void
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.VALLEXCloneOptions(AiDotNet.TextToSpeech.CodecBased.VALLEXOptions! other) -> void
-AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.VALLEXCloneOptions(AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions! other) -> void
 AiDotNet.TextToSpeech.VoiceCloning.XTTSv2<T>.ConditioningAttentionBlocks.get -> int
 AiDotNet.TextToSpeech.VoiceCloning.XTTSv2<T>.ConditioningLatentCount.get -> int
 AiDotNet.TextToSpeech.VoiceCloning.XTTSv2<T>.CreateVoice(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.TextToSpeech.TtsVoice<T>!
@@ -21083,7 +21068,6 @@ static AiDotNet.TextToSpeech.CodecBased.VoiceCraftOptions.Official830M() -> AiDo
 static AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths.operator !=(AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths? left, AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths? right) -> bool
 static AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths.operator ==(AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths? left, AiDotNet.TextToSpeech.FlowDiffusion.E3TTSCheckpointPaths? right) -> bool
 static AiDotNet.TextToSpeech.VoiceCloning.Chatterbox<T>.NormalizeText(string! text) -> string!
-static AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.CommunityCheckpoint() -> AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions!
 static AiDotNet.TextToSpeech.VoiceCloning.XTTSv2<T>.NormalizeText(string! text, string! language) -> string!
 static AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Options.OfficialGptFineTuning() -> AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Options!
 static readonly AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Options.ReleasedLanguages -> string![]!
@@ -31488,3 +31472,61 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.CosyVoiceClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.CosyVoiceClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions? options = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.MinReferenceDuration.get -> double
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.SpeakerEmbeddingDim.get -> int
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions.CosyVoiceCloneOptions() -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions.CosyVoiceCloneOptions(AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions! other) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.MinReferenceDuration.get -> double
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.SeedTTSClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.SeedTTSClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions? options = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.SpeakerEmbeddingDim.get -> int
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions.SeedTTSCloneOptions() -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.MinReferenceDuration.get -> double
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.SpeakerEmbeddingDim.get -> int
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.VALLEXClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.VALLEXClone(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions? options = null) -> void
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions
+*REMOVED*AiDotNet.TextToSpeech.VoiceCloning.VALLEXCloneOptions.VALLEXCloneOptions() -> void
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.MinReferenceDuration.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.SpeakerEmbeddingDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.SeedTTS<T>.ExtractSpeakerEmbedding(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.SeedTTS<T>.MinReferenceDuration.get -> double
+AiDotNet.TextToSpeech.CodecBased.SeedTTS<T>.SpeakerEmbeddingDim.get -> int
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceBase<T>.SynthesizeWithVoice(string! text, string! referenceText, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.SeedTTS<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.SeedTTS<T>.SynthesizeWithVoice(string! text, string! referenceText, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.VALLEX<T>.SynthesizeWithVoice(string! text, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.VALLEX<T>.SynthesizeWithVoice(string! text, string! referenceText, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! referenceAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceFamilyOptions.MinReferenceDurationSec.get -> double
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceFamilyOptions.MinReferenceDurationSec.set -> void
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceFamilyOptions.ReferenceText.get -> string!
+AiDotNet.TextToSpeech.CodecBased.CosyVoiceFamilyOptions.ReferenceText.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MinReferenceDurationSec.get -> double
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.MinReferenceDurationSec.set -> void
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.ReferenceText.get -> string!
+AiDotNet.TextToSpeech.CodecBased.SeedTTSOptions.ReferenceText.set -> void
+AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.MinReferenceDurationSec.get -> double
+AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.MinReferenceDurationSec.set -> void
+AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.ReferenceText.get -> string!
+AiDotNet.TextToSpeech.CodecBased.VALLEXOptions.ReferenceText.set -> void

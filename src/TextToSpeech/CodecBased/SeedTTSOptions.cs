@@ -90,7 +90,23 @@ public class SeedTTSOptions : CodecTtsOptions
         DiscriminatorWindows = (int[])other.DiscriminatorWindows.Clone();
         DiscriminatorChannels = other.DiscriminatorChannels;
         DiscriminatorWidthDivisor = other.DiscriminatorWidthDivisor;
+        MinReferenceDurationSec = other.MinReferenceDurationSec;
+        ReferenceText = other.ReferenceText;
     }
+
+    private double _minReferenceDurationSec = 3.0;
+
+    /// <summary>Gets or sets the shortest reference recording, in seconds, that voice cloning accepts. The paper's evaluation uses recordings of 3 to 20 seconds.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double MinReferenceDurationSec
+    {
+        get => _minReferenceDurationSec;
+        set => _minReferenceDurationSec = VoiceCloning.ReferenceRecording.MinimumSeconds(value, nameof(MinReferenceDurationSec));
+    }
+
+    /// <summary>Gets or sets the transcript of the reference recording for the <c>SynthesizeWithVoice</c> call that takes none.
+    /// Empty (the default) continues the recording without its text.</summary>
+    public string ReferenceText { get; set; } = string.Empty;
 
     /// <summary>Continuous width produced by the tokenizer and consumed by diffusion and the vocoder.</summary>
     public int AcousticDimension { get; set; } = 64;

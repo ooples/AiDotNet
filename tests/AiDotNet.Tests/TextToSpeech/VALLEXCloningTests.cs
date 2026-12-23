@@ -4,39 +4,36 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.TextToSpeech.VoiceCloning;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
 
-/// <summary>Regression tests for the voice-cloning facade over the native VALL-E X graph.</summary>
-public class VALLEXClonePaperTests
+/// <summary>Tests of VALL-E X on a bounded native graph: voice cloning, options, codec and training.</summary>
+public class VALLEXCloningTests
 {
     [Theory]
     [InlineData("MaxTextLength")]
     [InlineData("UseCommunityPhoneTokenizer")]
     [InlineData("SynthesisLanguage")]
-    [InlineData("MinReferenceDurationSec")]
     [InlineData("StopOnMostLikelyEndToken")]
     public void TaskObserversExerciseActualFrontendLanguageAndEnrollmentBoundaries(string option)
     {
         var options = Tiny();
-        VallEXCloneFixture.PrepareOptions(options, option);
-        var changedOptions = new VALLEXCloneOptions(options);
+        VallEXFixture.PrepareOptions(options, option);
+        var changedOptions = new VALLEXOptions(options);
         switch (option)
         {
             case "MaxTextLength": changedOptions.MaxTextLength++; break;
             case "UseCommunityPhoneTokenizer": changedOptions.UseCommunityPhoneTokenizer = true; break;
             case "SynthesisLanguage": changedOptions.SynthesisLanguage = VallEXLanguage.Mandarin; break;
-            case "MinReferenceDurationSec": changedOptions.MinReferenceDurationSec = 0.02; break;
             case "StopOnMostLikelyEndToken": changedOptions.StopOnMostLikelyEndToken = false; break;
         }
         using var control = Create(options);
         using var changed = Create(changedOptions);
         var before = control.GetParameters().ToArray();
-        var observed = VallEXCloneFixture.Observe(control, option);
+        var observed = VallEXFixture.Observe(control, option);
         Assert.NotNull(observed);
-        Assert.NotEqual(observed, VallEXCloneFixture.Observe(changed, option));
+        Assert.NotEqual(observed, VallEXFixture.Observe(changed, option));
         Assert.Equal(before, control.GetParameters().ToArray());
     }
 
@@ -93,7 +90,7 @@ public class VALLEXClonePaperTests
         var controlOptions = Tiny();
         controlOptions.WarmupSteps = 0;
         controlOptions.TrainingSteps = 8;
-        var changedOptions = new VALLEXCloneOptions(controlOptions);
+        var changedOptions = new VALLEXOptions(controlOptions);
         if (option == "WarmupSteps") changedOptions.WarmupSteps = 4;
         else changedOptions.TrainingSteps = 2;
         using var control = Create(controlOptions);
@@ -112,8 +109,8 @@ public class VALLEXClonePaperTests
     public void InitializationSeedIsReproducibleAndSeparateFromSamplingSeed()
     {
         var firstOptions = Tiny(); firstOptions.Seed = 11;
-        var repeatOptions = new VALLEXCloneOptions(firstOptions) { SamplingSeed = 1 };
-        var changedOptions = new VALLEXCloneOptions(firstOptions) { Seed = 12 };
+        var repeatOptions = new VALLEXOptions(firstOptions) { SamplingSeed = 1 };
+        var changedOptions = new VALLEXOptions(firstOptions) { Seed = 12 };
         using var first = Create(firstOptions);
         using var repeat = Create(repeatOptions);
         using var changed = Create(changedOptions);
@@ -134,12 +131,12 @@ public class VALLEXClonePaperTests
         Assert.Throws<ArgumentException>(() => Create(options));
     }
 
-    private static VALLEXCloneOptions Tiny(string referenceText = "a prompt") => VallEXCloneFixture.Options(referenceText);
+    private static VALLEXOptions Tiny(string referenceText = "a prompt") => VallEXFixture.Options(referenceText);
 
     private static NeuralNetworkArchitecture<double> Architecture() =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1) { RandomSeed = 7 };
 
-    private static VALLEXClone<double> Create(VALLEXCloneOptions? options = null) =>
+    private static VALLEX<double> Create(VALLEXOptions? options = null) =>
         new(Architecture(), options ?? Tiny());
 
     private static Tensor<double> Tone(int samples = 640)
@@ -160,9 +157,9 @@ public class VALLEXClonePaperTests
     }
 
     [Fact]
-    public void Defaults_AreThePaperVallEXGraphAndThreeSecondEnrollment()
+    public void Defaults_AreThePapersModelAndThreeSecondsOfReference()
     {
-        var options = new VALLEXCloneOptions();
+        var options = new VALLEXOptions();
 
         Assert.Equal(24000, options.SampleRate);
         Assert.Equal(320, options.HopSize);
@@ -178,47 +175,45 @@ public class VALLEXClonePaperTests
     }
 
     [Fact]
-    public void Facade_InheritsTheCanonicalBilingualArNarAndCodecGraph()
-    {
-        var options = Tiny();
-        using var clone = Create(options);
-        using var canonical = new VALLEX<double>(Architecture(), new VALLEXOptions(options));
-
-        Assert.IsAssignableFrom<VALLEX<double>>(clone);
-        Assert.Equal(canonical.GetParameters().Length, clone.GetParameters().Length);
-        Assert.Equal(canonical.AutoRegressiveLayers.Count, clone.AutoRegressiveLayers.Count);
-        Assert.Equal(canonical.NonAutoRegressiveLayers.Count, clone.NonAutoRegressiveLayers.Count);
-        Assert.Equal(3, clone.SpeakerEmbeddingDim);
-        Assert.Equal("VoiceCloning", clone.GetModelMetadata().AdditionalInfo["TaskFacade"]);
-    }
-
-    [Fact]
-    public void TranscriptlessInterface_RejectsMissingEquationThreeCondition()
+    public void SynthesizeWithVoice_RejectsMissingEquationThreeCondition()
     {
         using var model = Create(Tiny(referenceText: string.Empty));
 
         var error = Assert.Throws<InvalidOperationException>(() => model.SynthesizeWithVoice("你好", Tone()));
 
         Assert.Contains("reference transcript", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Throws<ArgumentException>(() => model.SynthesizeWithVoice("你好", " ", Tone()));
     }
 
     [Fact]
-    public void ExtractSpeakerEmbedding_ReturnsActualVariableLengthCodecPrompt()
+    public void SynthesizeWithVoice_IsAVoiceMadeForOneCallAndNoLonger()
+    {
+        using var cloning = Create();
+        using var byHand = Create();
+        var kept = new TtsVoice<double> { LanguageId = 1 };
+        cloning.Voice = kept;
+        byHand.Voice = byHand.CreateVoice(Tone(), "a prompt");
+
+        var expected = byHand.Synthesize("你好，世界。");
+        var actual = cloning.SynthesizeWithVoice("你好，世界。", Tone());
+
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+        Assert.Same(kept, cloning.Voice);
+    }
+
+    [Fact]
+    public void SynthesizeWithVoice_RejectsAShortRecording()
     {
         using var model = Create();
-        var audio = Tone();
 
-        var representation = model.ExtractSpeakerEmbedding(audio);
-        var direct = model.EncodeToTokens(audio);
+        var error = Assert.Throws<ArgumentException>(() => model.SynthesizeWithVoice("你好", "a prompt", Tone(239)));
 
-        Assert.Equal(2, representation.Rank);
-        Assert.Equal(3, representation.Shape[1]);
-        Assert.Equal(direct.ToArray(), representation.ToArray());
-        Assert.All(representation.ToArray(), value => Assert.InRange(value, 0, 63));
+        Assert.Contains("240 samples", error.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VALLEXOptions { MinReferenceDurationSec = double.NaN });
     }
 
     [Fact]
-    public void CrossLingualClone_RunsCanonicalPromptedArAndNarInference()
+    public void CrossLingualCloning_RunsBothPromptedModels()
     {
         using var model = Create();
 
@@ -232,7 +227,7 @@ public class VALLEXClonePaperTests
     [Theory]
     [InlineData(VallETrainingStage.AutoRegressive)]
     [InlineData(VallETrainingStage.NonAutoRegressive)]
-    public void FacadeTraining_UsesTheCanonicalStageSpecificObjective(VallETrainingStage stage)
+    public void Training_UsesTheStagesObjective(VallETrainingStage stage)
     {
         using var model = Create();
         model.CurrentStage = stage;
@@ -255,20 +250,10 @@ public class VALLEXClonePaperTests
     }
 
     [Fact]
-    public void ReferenceCheckpointLoader_IsInheritedFromTheCanonicalImplementation()
-    {
-        var method = typeof(VALLEXClone<double>).GetMethod(nameof(VALLEX<double>.LoadReferenceWeights));
-
-        Assert.NotNull(method);
-        Assert.Equal(typeof(VallEModelBase<double>), method!.DeclaringType);
-        Assert.ThrowsAny<IOException>(() => Create().LoadReferenceWeights("missing-vallex-checkpoint.safetensors"));
-    }
-
-    [Fact]
-    public void CopyConstructor_DeepCopiesCodecAndFacadeSettings()
+    public void CopyConstructor_CopiesCodecAndCloningSettings()
     {
         var original = Tiny();
-        var copy = new VALLEXCloneOptions(original);
+        var copy = new VALLEXOptions(original);
         copy.Codec.Ratios[0] = 4;
         copy.ReferenceText = "changed";
 

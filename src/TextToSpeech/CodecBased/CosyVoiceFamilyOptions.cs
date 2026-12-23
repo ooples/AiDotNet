@@ -89,7 +89,23 @@ public abstract class CosyVoiceFamilyOptions : ModelOptions
         MaxReferenceSeconds = other.MaxReferenceSeconds;
         SpeechTokenizerPath = other.SpeechTokenizerPath;
         SpeakerEncoderOnnxPath = other.SpeakerEncoderOnnxPath;
+        MinReferenceDurationSec = other.MinReferenceDurationSec;
+        ReferenceText = other.ReferenceText;
     }
+
+    private double _minReferenceDurationSec = 3.0;
+
+    /// <summary>Gets or sets the shortest reference recording, in seconds, that voice cloning accepts (3).</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative or not finite.</exception>
+    public double MinReferenceDurationSec
+    {
+        get => _minReferenceDurationSec;
+        set => _minReferenceDurationSec = VoiceCloning.ReferenceRecording.MinimumSeconds(value, nameof(MinReferenceDurationSec));
+    }
+
+    /// <summary>Gets or sets the transcript of the reference recording for the <c>SynthesizeWithVoice</c> call that takes none.
+    /// Empty (the default) clones across languages: only the flow reads the recording.</summary>
+    public string ReferenceText { get; set; } = string.Empty;
 
     /// <summary>Maximum prompt duration accepted by the released frontend (30 seconds).</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("This limit applies when the optional released ONNX speech frontend is configured. ChatterboxOptionContextTests loads a contract graph, verifies rejection at a one-second limit and executes the same two-second input at a two-second limit; native fixtures without the graph do not exercise this boundary.")]

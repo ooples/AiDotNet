@@ -52,7 +52,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
     Year = 2024,
     Authors = "Anastassiou et al."
 )]
-public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>
+public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>, IVoiceCloner<T>
 {
     private readonly SeedTTSOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -139,7 +139,7 @@ public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     /// <summary>
     /// Performs the paper's in-context continuation from a text/audio prompt. Prompt text may be empty for the
-    /// cross-lingual, transcript-free convenience path used by <c>IVoiceCloner</c>.
+    /// cross-lingual path without a transcript.
     /// </summary>
     public Tensor<T> SynthesizeWithPrompt(string text, string promptText, Tensor<T>? referenceAudio)
     {
@@ -167,6 +167,39 @@ public partial class SeedTTS<T> : TtsModelBase<T>, ICodecTts<T>
         var acoustic = _tokenDiffusion!.Refine(tokenTensor, timbre);
         return PostprocessAudio(_acousticVocoder!.Decode(acoustic));
     }
+
+    /// <inheritdoc />
+    public double MinReferenceDuration => _options.MinReferenceDurationSec;
+
+    /// <inheritdoc />
+    public int SpeakerEmbeddingDim => _options.SpeakerEmbeddingDim;
+
+    /// <inheritdoc />
+    /// <remarks>The recording's transcript is the option <see cref="SeedTTSOptions.ReferenceText"/>.</remarks>
+    public Tensor<T> SynthesizeWithVoice(string text, Tensor<T> referenceAudio)
+        => SynthesizeWithVoice(text, _options.ReferenceText, referenceAudio);
+
+    /// <summary>Continues a transcribed recording of the speaker (<see cref="SynthesizeWithPrompt"/>) once it is long enough.</summary>
+    /// <param name="text">The text to synthesize.</param>
+    /// <param name="referenceText">The recording's transcript; empty for none.</param>
+    /// <param name="referenceAudio">The recording of the speaker, at the model's sample rate.</param>
+    /// <returns>The waveform.</returns>
+    public Tensor<T> SynthesizeWithVoice(string text, string referenceText, Tensor<T> referenceAudio)
+    {
+        RequireReference(referenceAudio);
+        return SynthesizeWithPrompt(text, referenceText, referenceAudio);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The timbre embedding of <see cref="ExtractTimbreEmbedding"/>.</remarks>
+    public Tensor<T> ExtractSpeakerEmbedding(Tensor<T> referenceAudio)
+    {
+        RequireReference(referenceAudio);
+        return ExtractTimbreEmbedding(referenceAudio);
+    }
+
+    private void RequireReference(Tensor<T> recording)
+        => VoiceCloning.ReferenceRecording.RequireDuration(recording, MinReferenceDuration, _options.SampleRate, "Seed-TTS");
 
     /// <inheritdoc />
     public Tensor<T> EncodeToTokens(Tensor<T> audio)

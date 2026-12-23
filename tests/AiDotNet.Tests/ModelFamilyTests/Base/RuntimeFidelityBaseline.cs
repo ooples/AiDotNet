@@ -3415,7 +3415,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.CodecBased.ChatTTS`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             // CodecFrameRate, FftSize, MaxTextLength and SampleRate read as sensitive only against a control another
             // option's probe had prepared; against the option-independent control they leave the fixture's output
-            // unchanged (as CosyVoice, CosyVoice3 and CosyVoiceClone record).
+            // unchanged (as CosyVoice and CosyVoice3 record).
             { "AiDotNet.TextToSpeech.CodecBased.CosyVoice2`1::CodecFrameRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.CodecBased.CosyVoice2`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.CodecBased.CosyVoice2`1::HopSize", OptionSensitivityOutcome.Insensitive },
@@ -3735,12 +3735,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.Vocoders.WaveRNN`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.Vocoders.WaveRNN`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.Chatterbox`1::CodecFrameRate", OptionSensitivityOutcome.Insensitive },
-            // Read as sensitive only against a control another option had prepared; against the option-independent
-            // control FftSize, MaxTextLength and MinReferenceDurationSec leave the fixture's output unchanged.
-            { "AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1::FftSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1::HopSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1::MaxTextLength", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1::MinReferenceDurationSec", OptionSensitivityOutcome.Insensitive },
             // The released MetaVoice codec fixes 24 kHz, hop320, eight 1024-entry codebooks and two coarse streams.
             { "AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1::CodecLatentDim", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1::FirstStageCodebooks", OptionSensitivityOutcome.NoValidPerturbation },
@@ -3789,16 +3783,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1::VocabSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1::WeightDecay", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::CodecFrameRate", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::FftSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::HiddenDim", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::HopSize", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::MaxCodecFrames", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::MaxMelLength", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::MelChannels", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::MinReferenceDurationSec", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::NumDecoderLayers", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.TextToSpeech.VoiceCloning.SeedTTSClone`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Clone`1::CodecFrameRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Clone`1::FftSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.TextToSpeech.VoiceCloning.XTTSv2Clone`1::HiddenDim", OptionSensitivityOutcome.Insensitive },

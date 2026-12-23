@@ -23,12 +23,12 @@ public sealed class CosyVoice2ReleasedReferenceTests
     }
 
     [Fact]
-    public void ReleasedFrontendPaths_CopyThroughBothCloningAndCosyVoice3Options()
+    public void ReleasedFrontendPaths_CopyThroughCosyVoiceAndCosyVoice3Options()
     {
-        var clone = new CosyVoiceCloneOptions { SpeechTokenizerPath = "v2.onnx", SpeakerEncoderOnnxPath = "cam.onnx", MaxReferenceSeconds = 17 };
-        var cloned = new CosyVoiceCloneOptions(clone);
-        Assert.Equal("v2.onnx", cloned.SpeechTokenizerPath); Assert.Equal("cam.onnx", cloned.SpeakerEncoderOnnxPath);
-        Assert.Equal(17, cloned.MaxReferenceSeconds);
+        var one = new CosyVoiceOptions { SpeechTokenizerPath = "v2.onnx", SpeakerEncoderOnnxPath = "cam.onnx", MaxReferenceSeconds = 17 };
+        var copy = new CosyVoiceOptions(one);
+        Assert.Equal("v2.onnx", copy.SpeechTokenizerPath); Assert.Equal("cam.onnx", copy.SpeakerEncoderOnnxPath);
+        Assert.Equal(17, copy.MaxReferenceSeconds);
         var three = new CosyVoice3Options { SpeechTokenizerPath = "v3.onnx", SpeakerEncoderOnnxPath = "cam3.onnx", MaxReferenceSeconds = 23 };
         var copied = new CosyVoice3Options(three);
         Assert.Equal("v3.onnx", copied.SpeechTokenizerPath); Assert.Equal("cam3.onnx", copied.SpeakerEncoderOnnxPath);

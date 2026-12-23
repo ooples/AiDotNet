@@ -3,12 +3,11 @@ using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.TextToSpeech.VoiceCloning;
 
 namespace AiDotNet.Tests.TextToSpeech;
 
-/// <summary>The paper tests' bounded native bilingual AR/NAR and 75 Hz EnCodec cloning facade.</summary>
-internal static class VallEXCloneFixture
+/// <summary>The paper tests' bounded VALL-E X: both Transformers and a 75 Hz EnCodec.</summary>
+internal static class VallEXFixture
 {
     private sealed class FirstCodeRandom : Random
     {
@@ -83,13 +82,6 @@ internal static class VallEXCloneFixture
         if (option is "MaxTextLength" or "UseCommunityPhoneTokenizer")
             return TtsPaperNumerics.Fingerprint(
                 model.TextToTokens("hello world, this is a longer sentence").Select(value => ops.ToDouble(value)));
-        if (option == "MinReferenceDurationSec" && model is VALLEXClone<T> clone)
-        {
-            var audio = new Tensor<T>(new[] { 320 });
-            for (int i = 0; i < audio.Length; i++) audio[i] = ops.FromDouble(0.3 * Math.Sin(i * 0.17));
-            try { return clone.ExtractSpeakerEmbedding(audio).Length; }
-            catch (ArgumentException) { return -1; }
-        }
         if (option != "SynthesisLanguage") return null;
         model.SetTrainingMode(false);
         var target = model.TextToTokens("hello world").Select(value => (int)ops.ToDouble(value)).ToArray();
@@ -108,7 +100,7 @@ internal static class VallEXCloneFixture
         return TtsPaperNumerics.Fingerprint(values);
     }
 
-    internal static VALLEXCloneOptions Options(string referenceText = "a prompt") => new()
+    internal static VALLEXOptions Options(string referenceText = "a prompt") => new()
     {
         HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDim = 32,
         TextTokens = 192, NumCodebooks = 3, CodebookSize = 64, MaxCodesPerTextToken = 2,
@@ -123,7 +115,7 @@ internal static class VallEXCloneFixture
         }
     };
 
-    internal static VALLEXClone<T> Create<T>() =>
+    internal static VALLEX<T> Create<T>() =>
         new(new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1) { RandomSeed = 7 }, Options());
 }

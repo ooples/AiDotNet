@@ -44,11 +44,11 @@ internal static class CosyVoiceReleasedAudit
             var values = Values(expected);
             if (actual.Length != values.Length) throw new InvalidDataException(label + " shape differs.");
             double error = actual.ToArray().Zip(values, (a, b) => Math.Abs(a - b)).Max();
-            Console.WriteLine($"Complete original 300M facade {label}: maximum error {error:R}.");
+            Console.WriteLine($"Complete original 300M model {label}: maximum error {error:R}.");
             if (!double.IsFinite(error) || error > tolerance) throw new InvalidDataException(label + " differs.");
         }
-        Console.WriteLine("Creating the complete released CosyVoice-300M cloning facade.");
-        using var model = new CosyVoiceClone<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+        Console.WriteLine("Creating the complete released CosyVoice-300M model.");
+        using var model = new CosyVoice<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
             NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1));
         model.DisableAutoStreaming();
         Console.WriteLine("Loading all original llm.pt/flow.pt/hift.pt and frozen ONNX components through LoadPretrainedWeights.");
@@ -74,7 +74,7 @@ internal static class CosyVoiceReleasedAudit
         var vocoderRandom = new RecordedRandom(Values(hiftReference.GetProperty("harmonic_noise")), Values(hiftReference.GetProperty("phases")));
         var waveform = model.MelToAudio(mel, vocoderRandom); vocoderRandom.VerifyConsumed();
         Check("public MelToAudio with replayed original sampling draws", waveform, hiftReference.GetProperty("waveform"));
-        Console.WriteLine("PASS: full original-file 300M facade import, LM, prompted flow and actual stochastic vocoder pipeline.");
+        Console.WriteLine("PASS: full original-file 300M model import, LM, prompted flow and actual stochastic vocoder pipeline.");
     }
 
     internal static void Vocoder(string directory, string fixturePath)
@@ -225,7 +225,7 @@ internal static class CosyVoiceReleasedAudit
         using var document = JsonDocument.Parse(File.ReadAllText(fixture));
         // Preserve actual frozen frontend graphs and output widths. Unused neural networks are small.
         CosyVoiceFamilyOptions options = variant == 1
-            ? new CosyVoiceCloneOptions { TextEncoderDim = 16, LLMDim = 16, NumEncoderLayers = 1,
+            ? new CosyVoiceOptions { TextEncoderDim = 16, LLMDim = 16, NumEncoderLayers = 1,
                 NumLLMLayers = 1, NumHeads = 2, LmFeedForwardDim = 32 }
             : new CosyVoice2Options { LLMDim = 16, NumLLMLayers = 1, NumHeads = 2, KeyValueHeads = 1, LmFeedForwardDim = 32 };
         options.FlowDim = 16; options.FlowHeads = 2; options.FlowFeedForwardDim = 32; options.FlowEncoderLayers = 1;
@@ -239,7 +239,7 @@ internal static class CosyVoiceReleasedAudit
         options.SpeakerEncoderOnnxPath = Path.Combine(directory, "campplus.onnx");
         var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Generative,
             inputSize: 1, outputSize: 1);
-        using CosyVoiceBase<double> model = variant == 1 ? new CosyVoiceClone<double>(architecture, (CosyVoiceCloneOptions)options)
+        using CosyVoiceBase<double> model = variant == 1 ? new CosyVoice<double>(architecture, (CosyVoiceOptions)options)
             : new CosyVoice2<double>(architecture, (CosyVoice2Options)options);
         model.DisableAutoStreaming(); model.SetTrainingMode(false);
         static double[] Values(JsonElement value) => value.EnumerateArray().Select(x => x.GetDouble()).ToArray();

@@ -64,7 +64,7 @@ The repository tests are `FastSpeech2AcousticReferenceTests` (including AdaSpeec
 
 ## Original CosyVoice and CosyVoice 2
 
-The original `CosyVoiceClone` wraps the 300M CosyVoice model. Use author source `8555549e882236e6541748b1042d95693caa82ba` (tag v2.0), weights `FunAudioLLM/CosyVoice-300M@24c40509c3c5ea6fe06b5f8790ff99e3714a6bee`, and the original `llm.pt`, `flow.pt`, `hift.pt`, `speech_tokenizer_v1.onnx`, and `campplus.onnx`. Modern legacy frontend code hardcodes a different feature sample rate; it must not be substituted for the original 300M oracle. Generate the following files in one reference directory:
+`CosyVoice` is the 300M model. Use author source `8555549e882236e6541748b1042d95693caa82ba` (tag v2.0), weights `FunAudioLLM/CosyVoice-300M@24c40509c3c5ea6fe06b5f8790ff99e3714a6bee`, and the original `llm.pt`, `flow.pt`, `hift.pt`, `speech_tokenizer_v1.onnx`, and `campplus.onnx`. Modern legacy frontend code hardcodes a different feature sample rate; it must not be substituted for the original 300M oracle. Generate the following files in one reference directory:
 
 ```text
 python tools/reference-data/cosyvoice_pretrained_reference.py <v2-author-checkout> <weights> <references>/cosyvoice1-pretrained-reference.json

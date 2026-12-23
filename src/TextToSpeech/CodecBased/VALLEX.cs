@@ -287,6 +287,43 @@ public partial class VALLEX<T> : VallEModelBase<T>
             : core.NarGenerate(target, prompt, first.ToArray(), random, OnText ? targetLanguages : null);
     }
 
+    /// <summary>Synthesizes <paramref name="text"/> in the voice of a recording whose transcript is
+    /// <see cref="VALLEXOptions.ReferenceText"/>.</summary>
+    /// <param name="text">The text to synthesize.</param>
+    /// <param name="referenceAudio">The recording of the speaker, at the model's sample rate.</param>
+    /// <returns>The waveform.</returns>
+    /// <exception cref="InvalidOperationException"><see cref="VALLEXOptions.ReferenceText"/> is empty.</exception>
+    public Tensor<T> SynthesizeWithVoice(string text, Tensor<T> referenceAudio)
+    {
+        if (string.IsNullOrWhiteSpace(XOptions.ReferenceText))
+            throw new InvalidOperationException(
+                "VALL-E X needs the reference transcript. Set VALLEXOptions.ReferenceText or use the overload that takes it.");
+        return SynthesizeWithVoice(text, XOptions.ReferenceText, referenceAudio);
+    }
+
+    /// <summary>Synthesizes <paramref name="text"/> in the voice of a transcribed recording, and leaves
+    /// <see cref="TtsModelBase{T}.Voice"/> as it was. VALL-E X has no speaker embedding: the recording's codec tokens are its prompt.</summary>
+    /// <param name="text">The text to synthesize.</param>
+    /// <param name="referenceText">The recording's transcript.</param>
+    /// <param name="referenceAudio">The recording of the speaker, at the model's sample rate.</param>
+    /// <returns>The waveform.</returns>
+    public Tensor<T> SynthesizeWithVoice(string text, string referenceText, Tensor<T> referenceAudio)
+    {
+        VoiceCloning.ReferenceRecording.RequireDuration(referenceAudio, XOptions.MinReferenceDurationSec, XOptions.SampleRate, "VALL-E X");
+        if (string.IsNullOrWhiteSpace(referenceText))
+            throw new ArgumentException("VALL-E X needs the transcript of the reference audio.", nameof(referenceText));
+        var previous = Voice;
+        try
+        {
+            Voice = CreateVoice(referenceAudio, referenceText);
+            return Synthesize(text);
+        }
+        finally
+        {
+            Voice = previous;
+        }
+    }
+
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {

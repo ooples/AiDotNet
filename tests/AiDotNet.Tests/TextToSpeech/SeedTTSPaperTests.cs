@@ -7,7 +7,6 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.TextToSpeech.VoiceCloning;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -112,10 +111,10 @@ public class SeedTTSPaperTests
     {
         var canonical = new SeedTTSOptions { DiffusionTrainingSteps = 64, DiffusionSteps = 4,
             DiffusionBetaStart = .002, DiffusionBetaEnd = .08 };
-        var clone = new SeedTTSCloneOptions { DiffusionTrainingSteps = 80, DiffusionSteps = 5,
+        var clone = new SeedTTSOptions { DiffusionTrainingSteps = 80, DiffusionSteps = 5,
             DiffusionBetaStart = .003, DiffusionBetaEnd = .09 };
         foreach (var (source, copy) in new[] { (canonical, new SeedTTSOptions(canonical)),
-            ((SeedTTSOptions)clone, (SeedTTSOptions)new SeedTTSCloneOptions(clone)) })
+            ((SeedTTSOptions)clone, (SeedTTSOptions)new SeedTTSOptions(clone)) })
         {
             Assert.Equal(source.DiffusionTrainingSteps, copy.DiffusionTrainingSteps);
             Assert.Equal(source.DiffusionSteps, copy.DiffusionSteps);
@@ -334,9 +333,9 @@ public class SeedTTSPaperTests
     }
 
     [Fact]
-    public void Clone_IsATaskFacadeOverTheSamePipeline()
+    public void VoiceCloning_ContinuesTheTranscribedRecording()
     {
-        var options = new SeedTTSCloneOptions
+        var options = new SeedTTSOptions
         {
             CodecRates = new[] { 2, 2, 2 },
             TokenizerChannels = 4,
@@ -362,15 +361,18 @@ public class SeedTTSPaperTests
             MinReferenceDurationSec = 0.01,
             ReferenceText = "reference",
         };
-        var clone = new SeedTTSClone<double>(Architecture(), options,
+        var model = new SeedTTS<double>(Architecture(), options,
             new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
 
-        var embedding = clone.ExtractSpeakerEmbedding(Audio(16));
-        var speech = clone.SynthesizeWithVoice("hello", Audio(16));
+        var embedding = model.ExtractSpeakerEmbedding(Audio(16));
+        var speech = model.SynthesizeWithVoice("hello", Audio(16));
 
-        Assert.True(clone.HasPaperPipeline);
-        Assert.Equal(4, embedding.Length);
-        Assert.NotEmpty(speech.ToArray());
-        Assert.Equal("Seed-TTS", clone.GetModelMetadata().AdditionalInfo["Architecture"]);
+        Assert.Equal(model.SpeakerEmbeddingDim, embedding.Length);
+        Assert.Equal(model.ExtractTimbreEmbedding(Audio(16)).ToArray(), embedding.ToArray());
+        Assert.Equal(model.SynthesizeWithPrompt("hello", "reference", Audio(16)).ToArray(), speech.ToArray());
+        Assert.Throws<ArgumentException>(() => model.SynthesizeWithVoice("hello", Audio(7)));
+        var copy = new SeedTTSOptions(options);
+        Assert.Equal(0.01, copy.MinReferenceDurationSec);
+        Assert.Equal("reference", copy.ReferenceText);
     }
 }

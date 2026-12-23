@@ -12,9 +12,9 @@ using AiDotNet.TextToSpeech.VoiceCloning;
 
 internal static class VallexAudit
 {
-    private sealed class AuditClone : VALLEXClone<double>
+    private sealed class AuditModel : VALLEX<double>
     {
-        internal AuditClone(VALLEXCloneOptions options) : base(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+        internal AuditModel(VALLEXOptions options) : base(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
             NeuralNetworkTaskType.Generative, inputSize: 1, outputSize: 1), options) { }
         internal int[,] GenerateCodes(int[] target, int[] enrolled, int[,] prompt, TtsVoice<double> voice, Random random) =>
             Generate(target, enrolled, prompt, voice, random);
@@ -46,9 +46,9 @@ internal static class VallexAudit
         var fixture = root.GetProperty("float64_derived_positions");
         static double[] Values(JsonElement value) => value.EnumerateArray().Select(x => x.GetDouble()).ToArray();
         static int[] Ids(JsonElement value) => value.EnumerateArray().Select(x => x.GetInt32()).ToArray();
-        var options = VALLEXCloneOptions.CommunityCheckpoint();
+        var options = VALLEXOptions.CommunityCheckpoint();
         options.SynthesisLanguage = VallEXLanguage.Mandarin;
-        using var model = new AuditClone(options);
+        using var model = new AuditModel(options);
         model.DisableAutoStreaming();
         model.LoadReferenceWeights(checkpoint);
         model.SetTrainingMode(false);

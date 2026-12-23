@@ -2060,13 +2060,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // PR #1789 run 29945592590: BiomedParse and DKM exceeded the 120-second MoreData gate;
         // EVACLIP exceeded the 120-second Training gate and then exhausted runner memory; VoxtLM
         // exceeded both 180/120-second training gates and exhausted runner memory. KaniTTS timed out
-        // in post-training comparison and exhausted runner memory. SeedTTSClone was
-        // the active generated model when Q-S fell from gigabytes available to ~116 MB and was killed.
+        // in post-training comparison and exhausted runner memory.
         // Apply FP32 to every affected generated fixture. That alone fixed BiomedParse, DKM and VoxtLM.
-        // EVACLIP and KaniTTS remained over budget in exact local measurements, while SeedTTSClone uses
-        // the same measured-insufficient codec stack as Kani; their generated factories therefore use
+        // EVACLIP and KaniTTS remained over budget in exact local measurements; their generated factories therefore use
         // public-options smoke scale below. Production paper defaults and customization remain unchanged.
-        "BiomedParse", "DKM", "EVACLIP", "SeedTTSClone", "VoxtLM",
+        "BiomedParse", "DKM", "EVACLIP", "VoxtLM",
         // The completed N-P shard added two resource-heavy failures. OWLv2's paper-scale ViT-L
         // memorization probe showed a first-step warm-up rise while repeatedly driving available
         // memory below 1 GB. NemotronSpeech's former 24-layer encoder + 32-layer LLM forward consumed
@@ -11276,12 +11274,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "CodebookSize = 64, Filters = 4, Ratios = [8, 5, 4, 4, 4], Dimension = 8, ResidualKernelSizes = [3, 1], " +
                     "TargetBandwidthKbps = 0.16875 } })";
             }
-            else if (model.ClassName == "VALLEXClone" && model.TypeParameterCount == 1
-                     && typeName.StartsWith("AiDotNet.TextToSpeech.VoiceCloning.", System.StringComparison.Ordinal))
-            {
-                // Use the same native AR/NAR and codec configuration as the facade paper tests.
-                constructorExpr = "AiDotNet.Tests.TextToSpeech.VallEXCloneFixture.Create<double>()";
-            }
             else if (model.ClassName == "VALLE2" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.TextToSpeech.CodecBased.", System.StringComparison.Ordinal))
             {
@@ -11321,24 +11313,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "SpeechTokenizer = new AiDotNet.Audio.Generation.SpeechTokenizerOptions { Filters = 4, Ratios = [8, 5, 4, 4, 4], " +
                     "Dimension = 8, SemanticDimension = 6, LstmLayers = 1, NumQuantizers = 3, CodebookSize = 16, " +
                     "TargetBandwidthKbps = 0.075 } })";
-            }
-            else if (model.ClassName == "CosyVoiceClone" && model.TypeParameterCount == 1)
-            {
-                // CosyVoiceClone is the task facade over the real CosyVoice stack. Keep every
-                // released component present while bounding its LM, flow, HiFT, S3, and CAM++
-                // dimensions for generated construction and warmup tests.
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
-                    "inputSize: 8, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceCloneOptions { TextEncoderDim = 32, " +
-                    "LLMDim = 32, NumEncoderLayers = 1, NumLLMLayers = 1, NumHeads = 2, LmFeedForwardDim = 64, " +
-                    "NumCodebooks = 1, CodebookSize = 16, SpeakerEmbeddingDim = 16, FlowDim = 32, FlowHeads = 2, " +
-                    "FlowFeedForwardDim = 64, FlowEncoderLayers = 1, DecoderChannels = new[] { 32 }, DecoderHeads = 2, " +
-                    "DecoderHeadDim = 16, DecoderBlocks = 1, DecoderMidBlocks = 1, HiftBaseChannels = 32, " +
-                    "SpeechTokenizerState = 32, SpeechTokenizerHeads = 2, SpeechTokenizerLayers = 1, " +
-                    "SpeakerEncoderChannels = 8, SpeakerEncoderGrowthRate = 4, MaxTextLength = 8, " +
-                    "MinReferenceDurationSec = 0.1, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "AdaSpeech2" && model.TypeParameterCount == 1)
             {
@@ -11443,23 +11417,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // the same tiny configuration in Kani 2's form with a language model trained to speak
                 // (tools/reference-data/kanitts2_speaking_fixture.py). Greedy, and one sample per step.
                 constructorExpr = "AiDotNet.Tests.TextToSpeech.KaniTTSFixture.Create2<double>()";
-            }
-            else if (model.ClassName == "SeedTTSClone" && model.TypeParameterCount == 1)
-            {
-                // Seed-TTS uses the same 1024-wide, 12-layer, 8x1024-output codec-LM helper as
-                // KaniTTS. The Q-S runner exhausted 12 GB while this class was active, and the
-                // structurally identical KaniTTS<float> path proved FP32 + iteration caps alone
-                // insufficient. Use the public options surface for the generated fixture only;
-                // production retains the paper-scale defaults and full user customization.
-                pinInitSeed = true;
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TextGeneration, " +
-                    "inputSize: 4, outputSize: 16), " +
-                    "new AiDotNet.TextToSpeech.VoiceCloning.SeedTTSCloneOptions { " +
-                    "LLMDim = 32, SpeakerEmbeddingDim = 32, NumEncoderLayers = 1, NumLLMLayers = 1, " +
-                    "NumHeads = 2, NumCodebooks = 1, CodebookSize = 16, MaxTextLength = 8, " +
-                    "MaxCodecFrames = 8, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "Vevo" && model.TypeParameterCount == 1)
             {
@@ -16976,7 +16933,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         ("ScaledInput_ShouldChangeOutput", false, "random"),
                     }, "((AiDotNet.TextToSpeech.TtsModelBase<double>)network).TextToTokens");
                 }
-                else if (model.ClassName is "Pheme" or "VALLE" or "VALLEX" or "VALLEXClone" or "VALLE2" or "SoundStorm" or "SPEARTTS" or "ChatTTS" or "ParlerTTS" or "CosyVoice" or "CosyVoice2" or "Chatterbox")
+                else if (model.ClassName is "Pheme" or "VALLE" or "VALLEX" or "VALLE2" or "SoundStorm" or "SPEARTTS" or "ChatTTS" or "ParlerTTS" or "CosyVoice" or "CosyVoice2" or "Chatterbox")
                 {
                     // Pheme, VALL-E and SPEAR-TTS read phoneme ids (SoundStorm text bytes, Parler-TTS T5 token ids) and train on codec tokens, one frame per target row (the TTS
                     // base synthesizes [16, codebooks] tokens from a [16, 1] target).
@@ -23235,8 +23192,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             or "UniAudio" or "XTTSv2" or "XTTSv2Clone"
             or "CosyVoice3"
             or "Chatterbox"
-            or "CosyVoiceClone"
-            or "SeedTTS" or "SeedTTSClone"
+            or "SeedTTS"
             // SparkTTS exposes the same discrete codec-token contract.
             or "SparkTTS";
     }
@@ -23252,11 +23208,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         return className switch
         {
             "SeedTTS" => 16,
-            "SeedTTSClone" => 16,
             "Bark" or "BarkModel" => 32,
             "CosyVoice3" => 16,
             "Chatterbox" => 16,
-            "CosyVoiceClone" => 16,
             // SparkTTS: the CI-smoke fixture pins NumCodebooks = 1, CodebookSize = 16, so its codec
             // head is 1 x 16 wide (production stays 1 x 4096).
             "SparkTTS" => 16,
@@ -23271,7 +23225,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     {
         int tickIdx = className.IndexOf('`');
         if (tickIdx > 0) className = className.Substring(0, tickIdx);
-        return className is "Bark" or "BarkModel" or "SeedTTS" or "SeedTTSClone"
+        return className is "Bark" or "BarkModel" or "SeedTTS"
                 ? 64 : 256;
     }
 

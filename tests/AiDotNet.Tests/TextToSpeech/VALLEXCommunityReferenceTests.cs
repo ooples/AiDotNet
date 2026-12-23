@@ -36,9 +36,9 @@ public sealed class VALLEXCommunityReferenceTests
     [Fact]
     public void CommunityCheckpointOptions_CopyPreservesAxesAndPaperDefaultsRemainDistinct()
     {
-        var paper = new VALLEXOptions(); var released = VALLEXCloneOptions.CommunityCheckpoint();
+        var paper = new VALLEXOptions(); var released = VALLEXOptions.CommunityCheckpoint();
         released.SynthesisLanguage = VallEXLanguage.Japanese;
-        var copy = new VALLEXCloneOptions(released);
+        var copy = new VALLEXOptions(released);
         Assert.Equal(2, paper.LanguageCount); Assert.False(paper.PrependBos);
         Assert.Equal(VallELanguagePlacement.AcousticTokens, paper.LanguagePlacement);
         Assert.False(paper.UseCommunityPhoneTokenizer);

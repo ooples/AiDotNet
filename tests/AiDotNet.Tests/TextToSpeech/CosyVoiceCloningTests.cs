@@ -3,53 +3,60 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.TextToSpeech.VoiceCloning;
+using AiDotNet.TextToSpeech.Interfaces;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
 
-/// <summary>Task-facade contracts that keep CosyVoice cloning on the one released CosyVoice implementation.</summary>
-public class CosyVoiceCloneFacadeTests
+/// <summary>Voice cloning by the CosyVoice models through <see cref="IVoiceCloner{T}"/>.</summary>
+public class CosyVoiceCloningTests
 {
     [Fact]
-    public void Options_InheritTheReleasedCosyVoice300MConfiguration()
+    public void Options_KeepTheReleased300MConfigurationAndCopyTheCloningSettings()
     {
-        var options = new CosyVoiceCloneOptions();
+        var options = new CosyVoiceOptions();
 
-        Assert.IsAssignableFrom<CosyVoiceOptions>(options);
         Assert.Equal(51866, options.VocabSize);
         Assert.Equal(4096, options.CodebookSize);
         Assert.Equal(14, options.NumLLMLayers);
         Assert.Equal(192, options.SpeakerEmbeddingDim);
         Assert.Equal(3.0, options.MinReferenceDurationSec);
 
-        var copy = new CosyVoiceCloneOptions(options);
+        var copy = new CosyVoiceOptions(options);
         options.HiftUpsampleRates[0] = 1;
         options.MinReferenceDurationSec = 9;
+        options.ReferenceText = "changed";
         Assert.Equal(8, copy.HiftUpsampleRates[0]);
         Assert.Equal(3.0, copy.MinReferenceDurationSec);
+        Assert.Equal(string.Empty, copy.ReferenceText);
+        Assert.Equal("changed", new CosyVoiceOptions(options).ReferenceText);
+        foreach (double invalid in new[] { -1, double.NaN, double.PositiveInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>(() => options.MinReferenceDurationSec = invalid);
     }
 
     [Fact]
-    public void NativeFacade_ContainsTheRealLanguageModelFlowTokenizerSpeakerEncoderAndVocoder()
+    public void ExtractSpeakerEmbedding_IsTheXVectorOfTheRecording()
     {
-        using var model = new CosyVoiceClone<double>(Architecture(), SmallOptions());
+        var options = SmallOptions();
+        options.MinReferenceDurationSec = 0.1;
+        using var model = new CosyVoice<double>(Architecture(), options);
+        IVoiceCloner<double> cloner = model;
+        var recording = new Tensor<double>(new[] { 4410 });
+        for (int i = 0; i < recording.Length; i++) recording[i] = 0.3 * Math.Sin(2 * Math.PI * 180 * i / 22050.0);
 
-        Assert.IsAssignableFrom<CosyVoice<double>>(model);
-        Assert.NotEmpty(model.LanguageModelLayers);
-        Assert.NotEmpty(model.FlowLayers);
-        Assert.NotEmpty(model.VocoderLayers);
-        Assert.NotNull(model.FlowModel);
-        Assert.NotNull(model.Vocoder);
-        Assert.Contains("CosyVoice-Clone", model.GetModelMetadata().Name, StringComparison.Ordinal);
+        var embedding = cloner.ExtractSpeakerEmbedding(recording);
+
+        Assert.Equal(cloner.SpeakerEmbeddingDim, embedding.Length);
+        Assert.Equal(0.1, cloner.MinReferenceDuration);
+        Assert.Equal(model.SpeakerEmbedding(recording, 22050).ToArray(), embedding.ToArray());
     }
 
     [Fact]
-    public void VoiceCloningFacade_UsesCrossLingualPromptAndRestoresThePreviousVoice()
+    public void SynthesizeWithVoice_UsesTheTranscriptItHasAndRestoresThePreviousVoice()
     {
         var options = SmallOptions();
         options.MinReferenceDurationSec = 0.001;
-        using var model = new ProbeClone(Architecture(), options);
+        using var model = new ProbeModel(Architecture(), options);
         var previous = new TtsVoice<double> { SpeakerEmbedding = new Tensor<double>(new[] { options.SpeakerEmbeddingDim }) };
         model.Voice = previous;
         var reference = new Tensor<double>(new[] { 32 });
@@ -61,14 +68,21 @@ public class CosyVoiceCloneFacadeTests
         Assert.Same(model.CreatedVoice, model.ObservedVoiceDuringSynthesis);
         Assert.Same(previous, model.Voice);
         Assert.Equal(new[] { 0.25, -0.25 }, audio.ToArray());
+
+        options.ReferenceText = "the recording's words";
+        model.SynthesizeWithVoice("hello", reference);
+        Assert.Equal("the recording's words", model.ObservedTranscript);
+        model.SynthesizeWithVoice("hello", "other words", reference);
+        Assert.Equal("other words", model.ObservedTranscript);
+        Assert.Same(previous, model.Voice);
     }
 
     [Fact]
-    public void VoiceCloningFacade_RejectsReferencesShorterThanItsDocumentedContract()
+    public void ExtractSpeakerEmbedding_RejectsAShortRecording()
     {
         var options = SmallOptions();
         options.MinReferenceDurationSec = 0.1;
-        using var model = new CosyVoiceClone<double>(Architecture(), options);
+        using var model = new CosyVoice<double>(Architecture(), options);
         var tooShort = new Tensor<double>(new[] { 2204 });
 
         var error = Assert.Throws<ArgumentException>(() => model.ExtractSpeakerEmbedding(tooShort));
@@ -81,7 +95,7 @@ public class CosyVoiceCloneFacadeTests
         inputSize: 1,
         outputSize: 1);
 
-    private static CosyVoiceCloneOptions SmallOptions() => new()
+    private static CosyVoiceOptions SmallOptions() => new()
     {
         TextEncoderDim = 16,
         LLMDim = 16,
@@ -113,9 +127,9 @@ public class CosyVoiceCloneFacadeTests
         WarmupSteps = 1,
     };
 
-    private sealed class ProbeClone : CosyVoiceClone<double>
+    private sealed class ProbeModel : CosyVoice<double>
     {
-        internal ProbeClone(NeuralNetworkArchitecture<double> architecture, CosyVoiceCloneOptions options)
+        internal ProbeModel(NeuralNetworkArchitecture<double> architecture, CosyVoiceOptions options)
             : base(architecture, options)
         {
         }

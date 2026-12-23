@@ -36,7 +36,7 @@ public enum CosyVoiceTrainingStage
 /// stages. Each model supplies its text tokenizer and language model.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
+public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>, IVoiceCloner<T>
 {
     // S3 and CAM++ read 16 kHz audio (load_wav(prompt_wav, 16000)).
     private const int PromptSampleRate = 16000;
@@ -394,6 +394,50 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
             throw new ArgumentException($"A speaker embedding has {Settings.SpeakerEmbeddingDim} values.", nameof(speakerEmbedding));
         return new TtsVoice<T> { SpeakerEmbedding = speakerEmbedding };
     }
+
+    /// <inheritdoc />
+    public double MinReferenceDuration => Settings.MinReferenceDurationSec;
+
+    /// <inheritdoc />
+    public int SpeakerEmbeddingDim => Settings.SpeakerEmbeddingDim;
+
+    /// <inheritdoc />
+    /// <remarks>The recording is at the model's sample rate. Its transcript is the option <c>ReferenceText</c>; without one the
+    /// voice is cross-lingual, as in <see cref="CreateVoice(Tensor{T}, int, string?)"/>.</remarks>
+    public Tensor<T> SynthesizeWithVoice(string text, Tensor<T> referenceAudio)
+        => SynthesizeWithVoice(text, Settings.ReferenceText, referenceAudio);
+
+    /// <summary>Synthesizes <paramref name="text"/> in the voice of a recording at the model's sample rate, and leaves
+    /// <see cref="TtsModelBase{T}.Voice"/> as it was.</summary>
+    /// <param name="text">The text to synthesize.</param>
+    /// <param name="referenceText">The recording's transcript, or an empty text to clone across languages.</param>
+    /// <param name="referenceAudio">The recording of the speaker.</param>
+    /// <returns>The waveform.</returns>
+    public Tensor<T> SynthesizeWithVoice(string text, string referenceText, Tensor<T> referenceAudio)
+    {
+        RequireReference(referenceAudio);
+        var previous = Voice;
+        try
+        {
+            Voice = CreateVoice(referenceAudio, Settings.SampleRate, string.IsNullOrWhiteSpace(referenceText) ? null : referenceText);
+            return Synthesize(text);
+        }
+        finally
+        {
+            Voice = previous;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The CAM++ x-vector of a recording at the model's sample rate.</remarks>
+    public Tensor<T> ExtractSpeakerEmbedding(Tensor<T> referenceAudio)
+    {
+        RequireReference(referenceAudio);
+        return SpeakerEmbedding(referenceAudio, Settings.SampleRate);
+    }
+
+    private void RequireReference(Tensor<T> recording)
+        => VoiceCloning.ReferenceRecording.RequireDuration(recording, MinReferenceDuration, Settings.SampleRate, "CosyVoice");
 
     /// <summary>Flattens <paramref name="audio"/> and resamples it from <paramref name="from"/> Hz to <paramref name="to"/> Hz (band-limited).</summary>
     protected Tensor<T> ResampleAudio(Tensor<T> audio, int from, int to)
