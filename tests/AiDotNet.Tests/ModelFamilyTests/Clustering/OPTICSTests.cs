@@ -9,10 +9,14 @@ namespace AiDotNet.Tests.ModelFamilyTests.Clustering;
 public class OPTICSTests : ClusteringModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
+        => CreateModelForScaledData(1);
+
+    // The centers are 10 apart in every column, with rows within about 1 of them.
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModelForScaledData(double scale)
         => new OPTICS<double>(new AiDotNet.Clustering.Options.OPTICSOptions<double>
         {
             MinSamples = 3,
-            ClusterEpsilon = 1.5, // After normalization, clusters ~3 sigma apart
+            ClusterEpsilon = 5 * scale,
             ExtractionMethod = AiDotNet.Clustering.Options.OPTICSExtractionMethod.DbscanStyle
         });
 

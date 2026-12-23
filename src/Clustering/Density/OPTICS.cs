@@ -37,6 +37,10 @@ namespace AiDotNet.Clustering.Density;
 /// - Can find clusters at multiple scales
 /// - Better for clusters with varying densities
 /// </para>
+/// <para>
+/// The results are those of scikit-learn's OPTICS. Distances are in the units of the data, so scale the columns first
+/// (<c>ConfigurePreprocessing</c>) if they have different units.
+/// </para>
 /// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
 /// with them. Do not share the file if the data is private.</para>
 /// </remarks>
@@ -58,28 +62,24 @@ namespace AiDotNet.Clustering.Density;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("OPTICS: Ordering Points To Identify the Clustering Structure", "https://doi.org/10.1145/304181.304187", Year = 1999, Authors = "Mihael Ankerst, Markus M. Breunig, Hans-Peter Kriegel, Jorg Sander")]
-public partial class OPTICS<T> : ClusteringBase<T>
+public partial class OPTICS<T> : ClusteringBase<T>, ITrainingNoticeSource
 {
     private readonly OPTICSOptions<T> _options;
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T>? _featureMeans;
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T>? _featureStds;
-    [AiDotNet.Attributes.FittedParameter]
-    private Matrix<T>? _normalizedClusterCenters;
-
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
     [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _reachabilityDistances = new Vector<T>(0);
+    private Vector<T>? _reachabilityDistances;
     [AiDotNet.Attributes.FittedParameter]
-    private Vector<T> _coreDistances = new Vector<T>(0);
+    private Vector<T>? _coreDistances;
     private int[] _ordering = Array.Empty<int>();
     private int[] _predecessor = Array.Empty<int>();
+    private int[] _hierarchyStarts = Array.Empty<int>();
+    private int[] _hierarchyEnds = Array.Empty<int>();
 
-    // The clustered training points (standardized), their core distances and clusters: a new point joins the cluster
-    // of the nearest of them whose core distance reaches it (issue #2825)
-    private Matrix<T>? _clusteredRows;
+    // The clustered training points, their core distances and clusters: a new point joins the cluster of the nearest of
+    // them whose core distance reaches it (issue #2825). A file without them is from a version that standardized the rows.
+    [AiDotNet.Attributes.RequiredState]
+    private Matrix<T>? _clusterPoints;
     private Vector<T>? _clusteredCoreDistances;
     private int[]? _clusteredLabels;
 
@@ -99,21 +99,35 @@ public partial class OPTICS<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the reachability distances in ordering.
+    /// Gets the reachability distance of each training row. It is infinite for a row that no core point reaches.
     /// </summary>
-    public Vector<T> ReachabilityDistances => _reachabilityDistances;
+    public Vector<T> ReachabilityDistances => _reachabilityDistances ?? new Vector<T>(0);
 
     /// <summary>
-    /// Gets the core distances for each point.
+    /// Gets the core distance of each training row. It is infinite for a row that is not a core point.
     /// </summary>
-    public Vector<T> CoreDistances => _coreDistances;
+    public Vector<T> CoreDistances => _coreDistances ?? new Vector<T>(0);
 
     /// <summary>
     /// Gets the cluster ordering.
     /// </summary>
     public int[] Ordering => _ordering;
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Gets the training row that each row was reached from, or -1.
+    /// </summary>
+    public int[] Predecessors => _predecessor;
+
+    /// <summary>
+    /// Gets all clusters of the ξ method, also those that contain others, as the first and last position in
+    /// <see cref="Ordering"/>. A smaller cluster comes before the one that contains it.
+    /// </summary>
+    public (int Start, int End)[] ClusterHierarchy => _hierarchyStarts.Zip(_hierarchyEnds, (start, end) => (start, end)).ToArray();
+
+    IReadOnlyList<string> ITrainingNoticeSource.TrainingNotices
+        => _reachabilityDistances is { Length: > 1 } && HostDoubles.Of(_reachabilityDistances).All(double.IsInfinity)
+            ? new[] { "OPTICS found no row within MaxEpsilon of a core point, so every row is noise. Increase MaxEpsilon or lower MinSamples." }
+            : Array.Empty<string>();
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -130,184 +144,134 @@ public partial class OPTICS<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         x = TrainingColumns(x);
-        int n = x.Rows;
-        int d = x.Columns;
+        int n = x.Rows, d = x.Columns;
         NumFeatures = d;
-
-        if (n < _options.MinSamples)
-        {
-            throw new ArgumentException($"Need at least {_options.MinSamples} samples.");
-        }
-
+        ValidateFit(n);
         RetainLabelledTrainingRows(x);
 
-        // Normalize features for scale-invariant density ordering
-        x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
-        _featureMeans = featureMeans;
-        _featureStds = featureStds;
-
-        // Initialize arrays
-        T infinity = NumOps.MaxValue;
-        _reachabilityDistances = Engine.Fill(n, infinity);
-        _ordering = new int[n];
-        _predecessor = new int[n];
-        var processed = new bool[n];
-
-        for (int i = 0; i < n; i++)
-        {
-            _predecessor[i] = -1;
-        }
-
-        // Build spatial index
         var index = RowIndex.Create(x, _options.DistanceMetric, _options.Algorithm, _options.LeafSize);
-        var rows = RowMetric.ToRowMajor(x);
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        var rows = HostDoubles.Of(x);
+        double[] core = FindCoreDistances(index, rows, n, d);
+        double[] reachability = Order(index, rows, core, n, d);
+        _coreDistances = HostDoubles.ToVector<T>(core);
+        _reachabilityDistances = HostDoubles.ToVector<T>(reachability);
 
-        // Compute core distances
-        var coreDistances = new List<T>(n);
-        for (int i = 0; i < n; i++)
-        {
-            var query = GetRow(x, i);
-            var neighbors = new List<int>();
-            index.WithinRadius(rows, i * d, _options.MaxEpsilon, neighbors);
-            coreDistances.Add(neighbors.Count >= _options.MinSamples
-                ? CoreDistance(x, query, neighbors, metric)
-                : infinity);
-        }
-
-        _coreDistances = Vector<T>.FromList(coreDistances);
-        var isCore = ClusteringTensorOps.LessThanFlags(_coreDistances, infinity);
-
-        // OPTICS ordering algorithm (seeds ordered by reachability, then index)
-        int orderIndex = 0;
-        var orderSeeds = new SortedSet<(T Reachability, int Index)>(
-            Comparer<(T, int)>.Create(CompareSeeds));
-
-        for (int i = 0; i < n; i++)
-        {
-            if (processed[i]) continue;
-
-            processed[i] = true;
-            _ordering[orderIndex++] = i;
-
-            if (isCore[i])
-            {
-                UpdateSeeds(x, i, orderSeeds, processed, index, rows);
-
-                while (orderSeeds.Count > 0)
-                {
-                    var (reachability, currentIdx) = orderSeeds.Min;
-                    orderSeeds.Remove(orderSeeds.Min);
-
-                    if (processed[currentIdx]) continue;
-
-                    processed[currentIdx] = true;
-                    _ordering[orderIndex++] = currentIdx;
-
-                    if (isCore[currentIdx])
-                    {
-                        UpdateSeeds(x, currentIdx, orderSeeds, processed, index, rows);
-                    }
-                }
-            }
-        }
-
-        // Extract clusters
-        ExtractClusters(n);
+        ExtractClusters(n, reachability, core);
         var fitted = ClusteringTensorOps.ToIntArray(Labels ?? new Vector<T>(n));
-        var clustered = Enumerable.Range(0, n).Where(i => fitted[i] >= 0 && isCore[i]).ToArray();
-        _clusteredRows = ClusteringTensorOps.SelectRows(x, clustered);
+        var clustered = Enumerable.Range(0, n).Where(i => fitted[i] >= 0 && !double.IsInfinity(core[i])).ToArray();
+        _clusterPoints = ClusteringTensorOps.SelectRows(x, clustered);
         _clusteredCoreDistances = ClusteringTensorOps.SelectElements(_coreDistances, clustered);
         _clusteredLabels = clustered.Select(i => fitted[i]).ToArray();
 
-        // Compute cluster centers (none when no cluster qualifies, so a refit never keeps the previous fit's centers)
-        _normalizedClusterCenters = null;
-        ComputeClusterCenters(x);
-
-        // Save normalized centers for Predict (where input is also normalized)
-        if (_featureMeans is not null && _featureStds is not null && ClusterCenters is not null)
-        {
-            _normalizedClusterCenters = ClusterCenters.Clone();
-
-            // De-normalize cluster centers back to original space for user consumption
-            ClusterCenters = ClusteringTensorOps.Destandardize(ClusterCenters, _featureMeans, _featureStds);
-        }
-
+        // Mean of each cluster's members, and none without clusters.
+        ClusterCenters = NumClusters > 0 && Labels is not null
+            ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
+            : null;
         IsTrained = true;
     }
 
-    /// <summary>Distance from the query to its MinSamples-th nearest neighbor (or the farthest one when there are fewer).</summary>
-    private T CoreDistance(Matrix<T> x, Vector<T> query, List<int> neighbors, IDistanceMetric<T> metric)
+    private void ValidateFit(int n)
     {
-        var rows = ClusteringTensorOps.SelectRows(x, neighbors.ToArray());
-        var sorted = Engine.TensorMsort(ClusteringTensorOps.DistancesToPoint(metric, rows, query).AsTensor()).ToVector();
-        return sorted[Math.Min(_options.MinSamples - 1, sorted.Length - 1)];
-    }
-
-    /// <summary>Seed order: reachability, then index.</summary>
-    private int CompareSeeds((T Reachability, int Index) a, (T Reachability, int Index) b)
-    {
-        int cmp = NumOps.Compare(a.Reachability, b.Reachability);
-        return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
-    }
-
-    private void UpdateSeeds(
-        Matrix<T> x,
-        int centerIdx,
-        SortedSet<(T, int)> seeds,
-        bool[] processed,
-        RowIndex index,
-        double[] rows)
-    {
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var centerPoint = GetRow(x, centerIdx);
-        var neighbors = new List<int>();
-        index.WithinRadius(rows, centerIdx * x.Columns, _options.MaxEpsilon, neighbors);
-        var candidates = neighbors
-            .Where(neighborIdx => !processed[neighborIdx])
-            .ToArray();
-        if (candidates.Length == 0)
+        if (_options.MinSamples < 2) throw new ArgumentException($"MinSamples must be at least 2, not {_options.MinSamples}.");
+        if (n < _options.MinSamples) throw new ArgumentException($"OPTICS needs at least MinSamples = {_options.MinSamples} rows, not {n}.");
+        if (!(_options.MaxEpsilon >= 0)) throw new ArgumentException($"MaxEpsilon must be zero or more, not {_options.MaxEpsilon}.");
+        if (!(_options.Xi >= 0 && _options.Xi < 1)) throw new ArgumentException($"Xi must be at least 0 and below 1, not {_options.Xi}.");
+        if (!(_options.MinClusterSizeFraction >= 0 && _options.MinClusterSizeFraction <= 1))
         {
-            return;
+            throw new ArgumentException($"MinClusterSizeFraction must be between 0 and 1, not {_options.MinClusterSizeFraction}.");
         }
 
-        // reach(o) = max(core(center), d(center, o)); keep the smaller of the old and new reachability
-        T coreDist = _coreDistances[centerIdx];
-        var distances = ClusteringTensorOps.DistancesToPoint(metric, ClusteringTensorOps.SelectRows(x, candidates), centerPoint);
-        var reach = Engine.TensorMax(distances.AsTensor(), coreDist);
-        var current = ClusteringTensorOps.SelectElements(_reachabilityDistances, candidates).AsTensor();
-        var improved = ClusteringTensorOps.ToBoolArray(Engine.TensorLessThan(reach, current).ToVector());
-
-        var oldKeys = current.ToArray();
-        var newKeys = reach.ToArray();
-        for (int j = 0; j < candidates.Length; j++)
+        if (_options.MinClusterSize is { } size)
         {
-            if (!improved[j]) continue;
-
-            // Re-key the seed
-            seeds.Remove((oldKeys[j], candidates[j]));
-            _predecessor[candidates[j]] = centerIdx;
-            seeds.Add((newKeys[j], candidates[j]));
+            if (size < 2 || size > n) throw new ArgumentException($"MinClusterSize must be between 2 and the number of rows ({n}), not {size}.");
+            if (_options.MinClusterSizeFraction > 0) throw new ArgumentException("Set MinClusterSize or MinClusterSizeFraction, not both.");
         }
 
-        _reachabilityDistances = Engine.Scatter(
-            _reachabilityDistances.AsTensor(),
-            Vector<int>.Wrap(candidates).AsTensor(),
-            Engine.TensorWhere(Engine.TensorLessThan(reach, current), reach, current),
-            0).ToVector();
+        if (_options.ClusterEpsilon is { } epsilon) ValidateEpsilon(epsilon);
     }
 
-    private void ExtractClusters(int n)
+    // The ordering knows nothing beyond MaxEpsilon.
+    private void ValidateEpsilon(double epsilon)
+    {
+        if (!(epsilon >= 0 && epsilon <= _options.MaxEpsilon))
+        {
+            throw new ArgumentException($"The epsilon for clusters must be between 0 and MaxEpsilon ({_options.MaxEpsilon}), not {epsilon}.");
+        }
+    }
+
+    // The distance of each row to its MinSamples-th nearest one, counting itself.
+    private double[] FindCoreDistances(RowIndex index, double[] rows, int n, int d)
+    {
+        var core = new double[n];
+        var threads = new ParallelOptions { MaxDegreeOfParallelism = index.Threads(_options.NumJobs) };
+        Parallel.For(0, n, threads, i =>
+        {
+            var nearest = index.NearestSorted(new ArraySegment<double>(rows, i * d, d).ToArray(), _options.MinSamples);
+            double distance = nearest[nearest.Length - 1].Distance;
+            core[i] = distance > _options.MaxEpsilon ? double.PositiveInfinity : Rounded(distance);
+        });
+        return core;
+    }
+
+    // Walks through the rows, next the one that is easiest to reach, and returns the reachabilities.
+    private double[] Order(RowIndex index, double[] rows, double[] core, int n, int d)
+    {
+        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        var reachability = Enumerable.Repeat(double.PositiveInfinity, n).ToArray();
+        _predecessor = Enumerable.Repeat(-1, n).ToArray();
+        _ordering = new int[n];
+        var left = Enumerable.Range(0, n).ToList();
+        var processed = new bool[n];
+        var near = new List<int>();
+        bool all = double.IsPositiveInfinity(_options.MaxEpsilon);
+        for (int position = 0; position < n; position++)
+        {
+            int next = 0;
+            for (int i = 1; i < left.Count; i++)
+            {
+                if (reachability[left[i]] < reachability[left[next]]) next = i;
+            }
+
+            int point = left[next];
+            left.RemoveAt(next);
+            processed[point] = true;
+            _ordering[position] = point;
+            if (double.IsInfinity(core[point])) continue;
+
+            near.Clear();
+            if (!all) index.WithinRadius(rows, point * d, _options.MaxEpsilon, near);
+            foreach (int row in all ? left : near)
+            {
+                if (processed[row]) continue;
+                double reach = Rounded(Math.Max(core[point], distance(rows, point * d, rows, row * d)));
+                if (!(reach < reachability[row])) continue;
+                reachability[row] = reach;
+                _predecessor[row] = point;
+            }
+        }
+
+        return reachability;
+    }
+
+    // To 15 decimals like scikit-learn, so that equal distances calculated in another order stay equal.
+    private static double Rounded(double distance)
+    {
+        double scaled = distance * 1e15;
+        return double.IsInfinity(scaled) ? distance : Math.Round(scaled, MidpointRounding.ToEven) / 1e15;
+    }
+
+    private void ExtractClusters(int n, double[] reachability, double[] core)
     {
         int[] labels;
         int numClusters;
         if (_options.ExtractionMethod == OPTICSExtractionMethod.DbscanStyle)
         {
-            labels = DbscanStyleLabels(NumOps.FromDouble(_options.ClusterEpsilon ?? _options.MaxEpsilon), out numClusters);
+            labels = DbscanStyleLabels(_options.ClusterEpsilon ?? _options.MaxEpsilon, reachability, core, out numClusters);
+            _hierarchyStarts = _hierarchyEnds = Array.Empty<int>();
         }
         else
         {
-            labels = XiLabels(n, out numClusters);
+            labels = XiLabels(n, reachability, out numClusters);
         }
 
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
@@ -318,59 +282,19 @@ public partial class OPTICS<T> : ClusteringBase<T>
     /// DBSCAN-style extraction along the ordering: a reachability jump above eps starts a cluster at a core point
     /// (core distance at most eps) and otherwise leaves noise; smaller reachabilities join the current cluster.
     /// </summary>
-    private int[] DbscanStyleLabels(T eps, out int numClusters)
+    private int[] DbscanStyleLabels(double eps, double[] reachability, double[] core, out int numClusters)
     {
-        int n = _ordering.Length;
-        var labels = new int[n];
-        for (int i = 0; i < n; i++)
+        var labels = Enumerable.Repeat(NoiseLabel, _ordering.Length).ToArray();
+        numClusters = 0;
+        foreach (int row in _ordering)
         {
-            labels[i] = NoiseLabel;
+            bool jump = reachability[row] > eps;
+            if (jump && core[row] <= eps) numClusters++;
+            else if (jump) continue;
+            labels[row] = numClusters - 1;
         }
 
-        if (n == 0)
-        {
-            numClusters = 0;
-            return labels;
-        }
-
-        var reach = ClusteringTensorOps.SelectElements(_reachabilityDistances, _ordering).AsTensor();
-        var core = ClusteringTensorOps.SelectElements(_coreDistances, _ordering).AsTensor();
-        var jumps = ClusteringTensorOps.ToBoolArray(Engine.TensorGreaterThan(reach, eps).ToVector());
-        var corePoints = ClusteringTensorOps.ToBoolArray(Engine.TensorMultiply(
-            Engine.TensorLessThan(core, NumOps.MaxValue),
-            Engine.ScalarMinusTensor(NumOps.One, Engine.TensorGreaterThan(core, eps))).ToVector());
-
-        int currentCluster = 0;
-        for (int i = 0; i < n; i++)
-        {
-            int pointIdx = _ordering[i];
-
-            if (jumps[i])
-            {
-                // Start new cluster or noise
-                if (corePoints[i])
-                {
-                    labels[pointIdx] = currentCluster;
-                    currentCluster++;
-                }
-            }
-            else if (currentCluster > 0)
-            {
-                // Assign to current cluster
-                labels[pointIdx] = currentCluster - 1;
-            }
-        }
-
-        numClusters = currentCluster;
         return labels;
-    }
-
-    /// <summary>Reachabilities in ordering order with undefined (infinite) values replaced by MaxEpsilon.</summary>
-    private Tensor<T> OrderedReachability()
-    {
-        var reach = ClusteringTensorOps.SelectElements(_reachabilityDistances, _ordering).AsTensor();
-        var defined = Engine.TensorLessThan(reach, NumOps.MaxValue);
-        return Engine.TensorWhere(defined, reach, Engine.TensorFullLike(reach, NumOps.FromDouble(_options.MaxEpsilon)));
     }
 
     /// <summary>
@@ -379,7 +303,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
     /// with every steep down area it can match (with the end-point adjustments and, when PredecessorCorrection is
     /// set, the predecessor correction), and clusters are labelled innermost first, a point keeping its first label.
     /// </summary>
-    private int[] XiLabels(int n, out int numClusters)
+    private int[] XiLabels(int n, double[] reachability, out int numClusters)
     {
         var labels = new int[n];
         for (int i = 0; i < n; i++)
@@ -397,19 +321,17 @@ public partial class OPTICS<T> : ClusteringBase<T>
         // scikit-learn's min_cluster_size: unset (a fraction of 0) falls back to min_samples, the paper's MinPts; a
         // fraction is max(2, int(fraction * n)), truncated as scikit-learn truncates it, and a run qualifies when it
         // is at least that long (issue #2884).
-        int minClusterSize = _options.MinClusterSizeFraction > 0
+        int minClusterSize = _options.MinClusterSize ?? (_options.MinClusterSizeFraction > 0
             ? Math.Max(2, (int)(n * _options.MinClusterSizeFraction))
-            : Math.Max(2, minSamples);
+            : minSamples);
         double xiComplement = 1 - _options.Xi;
 
         // Reachability plot with undefined reachability as infinity, and a closing infinity
-        double undefined = NumOps.ToDouble(NumOps.MaxValue);
-        var ordered = ClusteringTensorOps.SelectElements(_reachabilityDistances, _ordering).AsTensor().Contiguous().Cast<double>().ToArray();
         var plot = new double[n + 1];
         var predecessor = new int[n];
         for (int i = 0; i < n; i++)
         {
-            plot[i] = ordered[i] >= undefined ? double.PositiveInfinity : ordered[i];
+            plot[i] = reachability[_ordering[i]];
             predecessor[i] = _predecessor[_ordering[i]];
         }
 
@@ -477,6 +399,9 @@ public partial class OPTICS<T> : ClusteringBase<T>
             closed.Reverse();
             clusters.AddRange(closed);
         }
+
+        _hierarchyStarts = clusters.Select(cluster => cluster.Start).ToArray();
+        _hierarchyEnds = clusters.Select(cluster => cluster.End).ToArray();
 
         // Label clusters in order; a cluster overlapping an already labelled one is skipped
         var byPosition = new int[n];
@@ -567,18 +492,6 @@ public partial class OPTICS<T> : ClusteringBase<T>
         return false;
     }
 
-    private void ComputeClusterCenters(Matrix<T> x)
-    {
-        if (NumClusters <= 0 || Labels is null)
-        {
-            ClusterCenters = null;
-            return;
-        }
-
-        // Mean of each cluster's members (noise is ignored; empty clusters stay at zero)
-        ClusterCenters = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _);
-    }
-
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> x)
     {
@@ -593,35 +506,26 @@ public partial class OPTICS<T> : ClusteringBase<T>
     /// <summary>
     /// OPTICS's rule for a new point: it is directly density-reachable from a clustered point p when it lies within
     /// p's core distance (p's MinSamples-neighbourhood), and joins the cluster of the nearest such p; with none it is
-    /// noise. Distances are measured in the standardized space the ordering was computed in.
+    /// noise.
     /// </summary>
     private int[] AssignByCoreReach(Matrix<T> x)
     {
         var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
-        if (_clusteredRows is null || _clusteredCoreDistances is null || _clusteredLabels is null
-            || _clusteredRows.Rows == 0 || x.Rows == 0)
+        if (_clusterPoints is not { Rows: > 0 } || _clusteredCoreDistances is null || _clusteredLabels is not { } labels) return assigned;
+        int d = x.Columns;
+        double[] rows = HostDoubles.Of(x), points = HostDoubles.Of(_clusterPoints), core = HostDoubles.Of(_clusteredCoreDistances);
+        var distance = RowDistances.Between(_options.DistanceMetric, d);
+        Parallel.For(0, assigned.Length, i =>
         {
-            return assigned;
-        }
-
-        var rows = _featureMeans is not null && _featureStds is not null
-            ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
-            : x;
-        var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(rows, _clusteredRows));
-
-        // Distances beyond a point's core distance are pushed out of reach before taking the nearest
-        var core = Engine.TensorBroadcastTo(
-            Tensor<T>.FromVector(_clusteredCoreDistances, new[] { 1, _clusteredRows.Rows }), new[] { x.Rows, _clusteredRows.Rows });
-        var outOfReach = Engine.TensorGreaterThan(distances, core);
-        var reachable = Engine.TensorWhere(outOfReach, Engine.TensorFullLike(distances, NumOps.MaxValue), distances).ToMatrix();
-        var nearest = ClusteringTensorOps.ArgMinRows(reachable);
-        var reached = ClusteringTensorOps.LessThanFlags(ClusteringTensorOps.MinRows(reachable), NumOps.MaxValue);
-        for (int i = 0; i < assigned.Length; i++)
-        {
-            if (reached[i]) assigned[i] = _clusteredLabels[nearest[i]];
-        }
-
+            double nearest = double.PositiveInfinity;
+            for (int p = 0; p < core.Length; p++)
+            {
+                double between = Rounded(distance(rows, i * d, points, p * d));
+                if (!(between <= core[p] && between < nearest)) continue;
+                nearest = between;
+                assigned[i] = labels[p];
+            }
+        });
         return assigned;
     }
 
@@ -635,19 +539,12 @@ public partial class OPTICS<T> : ClusteringBase<T>
     /// <summary>
     /// Gets the reachability plot data.
     /// </summary>
-    /// <returns>Array of (ordering index, reachability distance) tuples.</returns>
+    /// <returns>The training rows in the order they were visited, each with its reachability distance.</returns>
     public (int Index, T Reachability)[] GetReachabilityPlot()
     {
         ValidateIsTrained();
 
-        if (_ordering.Length == 0)
-        {
-            return Array.Empty<(int, T)>();
-        }
-
-        // Undefined (infinite) reachabilities are plotted at MaxEpsilon
-        var reach = OrderedReachability().ToArray();
-        return _ordering.Zip(reach, (pointIdx, r) => (pointIdx, r)).ToArray();
+        return _ordering.Select(row => (row, _reachabilityDistances[row])).ToArray();
     }
 
     /// <summary>
@@ -659,6 +556,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         ValidateIsTrained();
 
-        return ClusteringTensorOps.FromIntArray<T>(DbscanStyleLabels(NumOps.FromDouble(epsilon), out _));
+        ValidateEpsilon(epsilon);
+        return ClusteringTensorOps.FromIntArray<T>(DbscanStyleLabels(
+            epsilon, HostDoubles.Of(ReachabilityDistances), HostDoubles.Of(CoreDistances), out _));
     }
 }
