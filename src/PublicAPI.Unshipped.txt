@@ -29267,6 +29267,7 @@ AiDotNet.Onnx.OnnxModelMetadata.ModelCard.init -> void
 override AiDotNet.TimeSeries.ARIMAXModel<T>.SerializeCore(System.IO.BinaryWriter! writer) -> void
 override AiDotNet.TimeSeries.ARIMAXModel<T>.DeserializeCore(System.IO.BinaryReader! reader) -> void
 override AiDotNet.Classification.TimeSeries.MiniRocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.TimeSeries.RocketClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.PhysicsInformed.NeuralOperators.GraphNeuralOperator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.AnoGANDetector<T>.AnoGANDetector(int latentDim = 64, int hiddenDim = 128, int epochs = 100, double learningRate = 0.0002, int inferenceSteps = 100, double contamination = 0.1, int randomSeed = 42, double discriminationWeight = 0.1) -> void
