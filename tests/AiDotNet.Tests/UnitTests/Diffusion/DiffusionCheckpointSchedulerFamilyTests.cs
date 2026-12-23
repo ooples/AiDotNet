@@ -289,18 +289,19 @@ public class DiffusionCheckpointSchedulerFamilyTests
 
     [Theory]
     [MemberData(nameof(ModelFamilies))]
-    public void Version2_RoundTripsTheSchedulerAndTheSamples(
+    public void Version3_RoundTripsTheSeedSchedulerAndSamples(
         string name, Func<DiffusionModelBase<float>> create, int[] latentShape)
     {
         using var saved = create();
         var expected = saved.Generate(latentShape, 2, 11).ToArray();
         byte[] payload = Save(saved);
-        Assert.Equal(2, BitConverter.ToInt32(payload, 0));
+        Assert.Equal(3, BitConverter.ToInt32(payload, 0));
 
         using var restored = create();
         var defaultScheduler = restored.Scheduler;
         Load(restored, payload);
 
+        Assert.Equal(saved.UsedSeed, restored.UsedSeed);
         Assert.Same(defaultScheduler, restored.Scheduler);
         Assert.Equal(Record(saved.Scheduler), Record(restored.Scheduler));
         Assert.Equal(saved.GetParameters().ToArray(), restored.GetParameters().ToArray());
