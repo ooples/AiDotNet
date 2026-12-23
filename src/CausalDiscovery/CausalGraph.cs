@@ -136,7 +136,7 @@ public class CausalGraph<T>
     /// Gets the kind of graph, inferred from the endpoint marks with this precedence:
     /// <see cref="CausalGraphKind.Pag"/> when some edge has a Circle mark; otherwise
     /// <see cref="CausalGraphKind.Admg"/> when some edge is bidirected (Arrow at both ends); otherwise
-    /// <see cref="CausalGraphKind.Cpdag"/> when some edge is undirected (Tail at both ends); otherwise
+    /// <see cref="CausalGraphKind.Cpdag"/> when some edge is undirected (Tail at both ends) or has a Conflict mark; otherwise
     /// <see cref="CausalGraphKind.Cyclic"/> when the directed edges contain a cycle (a 2-cycle included);
     /// otherwise <see cref="CausalGraphKind.Dag"/>.
     /// </summary>
@@ -159,6 +159,7 @@ public class CausalGraph<T>
                     if (atI == EdgeEndpoint.Circle || atJ == EdgeEndpoint.Circle) return CausalGraphKind.Pag;
                     if (atI == EdgeEndpoint.Arrow && atJ == EdgeEndpoint.Arrow) bidirected = true;
                     if (atI == EdgeEndpoint.Tail && atJ == EdgeEndpoint.Tail) undirected = true;
+                    if (atI == EdgeEndpoint.Conflict || atJ == EdgeEndpoint.Conflict) undirected = true;
                 }
             }
 
