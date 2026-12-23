@@ -330,8 +330,8 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
     {
         Vector<T> predictions = Predict(x);
         // A missing value leaves a residual that is not a number.
-        T[] residuals = ((Vector<T>)Engine.Subtract(y, predictions)).Where(residual => !NumOps.IsNaN(residual)).ToArray();
-        (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(new Vector<T>(residuals));
+        double[] residuals = Array.FindAll(ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(y, predictions)), residual => !double.IsNaN(residual));
+        (_residualMean, _residualStdDev) = AbsoluteResidualStatistics(ArimaEstimation.ToVector<T>(residuals));
         _anomalyThreshold = NumOps.Add(
             _residualMean, NumOps.Multiply(NumOps.FromDouble(_prophetOptions.AnomalyThresholdSigma), _residualStdDev));
     }
@@ -425,7 +425,7 @@ public partial class ProphetModel<T, TInput, TOutput> : TimeSeriesModelBase<T>
         writer.Write(CurrentStateFormat);
 
         writer.Write(_prophetOptions.Changepoints.Count);
-        foreach (T changepoint in _prophetOptions.Changepoints) writer.Write(NumOps.ToDouble(changepoint));
+        foreach (double changepoint in ArimaEstimation.ToDoubles(new Vector<T>(_prophetOptions.Changepoints.ToArray()))) writer.Write(changepoint);
         writer.Write(_prophetOptions.Seasonalities.Count);
         foreach (ProphetSeasonality seasonality in _prophetOptions.Seasonalities)
         {

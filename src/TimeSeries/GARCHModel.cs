@@ -1056,7 +1056,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
         // A mean with differencing does not know the level the series starts from: that is no shock to its variance.
         int startUp = _meanModel is TimeSeriesModelBase<T> mean ? Math.Min(mean.StartUpRows, _residuals.Length) : 0;
-        for (int t = 0; t < startUp; t++) _residuals[t] = NumOps.Zero;
+        _residuals.AsWritableSpan().Slice(0, startUp).Fill(NumOps.Zero);
 
         // Step 3: Initialize GARCH parameters
         InitializeParameters();

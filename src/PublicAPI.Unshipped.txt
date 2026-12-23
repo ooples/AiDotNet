@@ -30325,13 +30325,11 @@ AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearA
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.get -> bool
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ComputePredictionIntervals.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.get -> int
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ForecastHorizon.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.get -> int
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.FourierOrder.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<System.DateTime>!
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.get -> double
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialChangepointValue.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.InitialTrendValue.get -> double
@@ -30347,9 +30345,7 @@ AiDotNet.TimeSeries.SARIMAModel<T>.PredictWithIntervals(AiDotNet.Tensors.LinearA
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.get -> System.Func<T, T>!
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.TransformPrediction.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.set -> void
 *REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool
-*REMOVED*AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.set -> void
 *REMOVED*AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.IsOptimized.get -> bool
 *REMOVED*override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Growth.get -> AiDotNet.Enums.ProphetGrowth
@@ -30369,11 +30365,8 @@ AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointCount.set 
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.get -> double
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.ChangepointRange.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlySeasonality.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklySeasonality.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.get -> bool?
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.DailySeasonality.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.get -> int
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.YearlyFourierOrder.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.WeeklyFourierOrder.get -> int
@@ -30385,7 +30378,6 @@ AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.SeasonalityMode.set -
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetSeasonality!>!
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Seasonalities.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.get -> System.Collections.Generic.List<AiDotNet.Models.Options.ProphetHoliday!>!
-AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.Holidays.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.get -> string?
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.CountryHolidays.set -> void
 AiDotNet.Models.Options.ProphetOptions<T, TInput, TOutput>.HolidaysMode.get -> AiDotNet.Enums.ProphetComponentMode?
