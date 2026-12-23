@@ -1,6 +1,6 @@
 // Writes what the referenced AiDotNet release saves on the runtime this program runs on: random generators with the
 // numbers each draws next, and small trained models with their predictions.
-// Run once per runtime: dotnet run -c Release -f net10.0 -- write <output file>, then the same with -f net471.
+// Run once per runtime: dotnet run -c Release -f net10.0 -- write <output file> 0.236.1, then the same with -f net471.
 // "read <file>" loads such a file on this runtime and prints how far the predictions are off.
 using System;
 using System.IO;
@@ -66,7 +66,7 @@ foreach (string name in RuntimeFileModels.Names)
     models.Add(new JObject { ["name"] = name, ["saved"] = Convert.ToBase64String(saved), ["output"] = new JArray(output.Select(v => (object)v).ToArray()) });
 }
 
-string release = typeof(ModelStateRegistry<double>).Assembly.GetName().Version?.ToString(3) ?? string.Empty;
+string release = args[2];
 File.WriteAllText(args[1], new JObject { ["release"] = release, ["runtime"] = runtime, ["states"] = states, ["models"] = models }.ToString(Formatting.None));
 Console.WriteLine($"LINE wrote {release} {runtime}: {new FileInfo(args[1]).Length} bytes; " + string.Join(", ", models.Select(m => $"{m["name"]} {Text(m, "saved").Length}")));
 

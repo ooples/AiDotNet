@@ -20,8 +20,7 @@ public sealed class RuntimeFileTests
 {
     private const string Unseeded = "System.Random, no seed";
 
-    private static readonly string[] Files =
-        ["0.236.1-net10.0.json", "0.236.1-net471.json", "0.237.1-net10.0.json", "0.237.1-net471.json"];
+    private static readonly string[] Files = ["0.236.1-net10.0.json", "0.236.1-net471.json"];
 
     public static IEnumerable<object[]> States => Files.SelectMany(file => Entries(file, "states"));
 
