@@ -298,7 +298,14 @@ public class TextConditionerCheckpointTests
         void Differs(Action<TextConditionerOptions> edit) =>
             Assert.NotEqual(plain, Create(name, source, edit).EncodeText(reference.Ids).ToArray());
 
-        Differs(o => o.NumLayers = 1);
+        // Keep the published two-layer configuration but export only the first block. The override
+        // must consume that exact checkpoint. A two-block file with an unread block is rejected above.
+        var firstBlock = reference.Checkpoint(rename: key =>
+            key.StartsWith("text_model.encoder.layers.1.", StringComparison.Ordinal)
+            || key.StartsWith("encoder.layers.1.", StringComparison.Ordinal)
+            || key.StartsWith("encoder.block.1.", StringComparison.Ordinal) ? null : key);
+        using var shallow = Create(name, firstBlock, o => o.NumLayers = 1);
+        Assert.NotEqual(plain, shallow.EncodeText(reference.Ids).ToArray());
         Differs(o =>
         {
             if (o is CLIPTextConditionerOptions clip) clip.LayerNormEpsilon = 0.1;
