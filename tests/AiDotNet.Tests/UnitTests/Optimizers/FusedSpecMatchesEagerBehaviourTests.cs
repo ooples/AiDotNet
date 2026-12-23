@@ -155,21 +155,23 @@ public class FusedSpecMatchesEagerBehaviourTests
     }
 
     /// <summary>
-    /// Momentum adapting during training cannot be baked into a plan built once, so an adaptive
-    /// instance must decline.
+    /// An adaptive instance fuses with the momentum in force now; the running plan takes over each later value
+    /// (FacadeModelOwnStepTests compares the trained parameters with the eager and flat paths).
     /// </summary>
     [Fact]
-    public void Momentum_WithAdaptiveMomentum_DeclinesFusion()
+    public void Momentum_WithAdaptiveMomentum_FusesWithTheCurrentMomentum()
     {
         var options = new MomentumOptimizerOptions<double, Matrix<double>, Vector<double>>
         {
+            InitialMomentum = 0.8,
             UseAdaptiveMomentum = true,
             UseAdaptiveLearningRate = false,
         };
         var optimizer = new MomentumOptimizer<double, Matrix<double>, Vector<double>>(null, options);
 
-        Assert.False(TryGetConfig(optimizer, out _),
-            "MomentumOptimizer fused despite adapting its momentum, which the plan bakes in at build time.");
+        Assert.True(TryGetConfig(optimizer, out var config));
+        Assert.Equal(Tensors.Engines.Compilation.OptimizerType.SGDMomentum, config.Type);
+        Assert.Equal(0.8, config.Beta1, 6);
     }
 
     // ── CoordinateDescent → SGDMomentum ──────────────────────────────────────

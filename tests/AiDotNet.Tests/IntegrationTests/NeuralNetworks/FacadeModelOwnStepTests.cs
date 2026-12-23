@@ -211,7 +211,7 @@ public class FacadeModelOwnStepTests
         {
             options.MaxIterations = Epochs;
             options.UseEarlyStopping = false;
-            options.InitialLearningRate = name == "AdaDelta" ? 1.0 : 1e-2;
+            options.InitialLearningRate = name switch { "AdaDelta" => 1.0, "MiniBatchGradientDescent" => 5e-2, _ => 1e-2 };
             options.Seed = 20260927;   // the same batch order in every run (see TrainAsync)
             return options;
         }
