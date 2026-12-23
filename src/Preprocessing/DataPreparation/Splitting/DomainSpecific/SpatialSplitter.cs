@@ -47,7 +47,7 @@ public class SpatialSplitter<T> : DataSplitterBase<T>
     /// <param name="xColumn">Column index for X coordinate. Default is 0.</param>
     /// <param name="yColumn">Column index for Y coordinate. Default is 1.</param>
     /// <param name="shuffle">Whether to shuffle blocks before assigning. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public SpatialSplitter(
         double testSize = 0.2,
         int nBlocksX = 5,
@@ -55,7 +55,7 @@ public class SpatialSplitter<T> : DataSplitterBase<T>
         int xColumn = 0,
         int yColumn = 1,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)

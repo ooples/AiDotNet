@@ -229,11 +229,7 @@ internal static class LayerInitializationSeedScope
     {
         if (component is null) throw new ArgumentNullException(nameof(component));
         if (constructionSeed is not int seed) return null;
-        uint mixed = unchecked(((uint)seed * 0x9E3779B1u) ^ AiDotNet.Helpers.StableHash.Fnv1a(component));
-        mixed = unchecked((mixed ^ (mixed >> 16)) * 0x85EBCA6Bu);
-        mixed = unchecked((mixed ^ (mixed >> 13)) * 0xC2B2AE35u);
-        mixed ^= mixed >> 16;
-        return RandomHelper.CreateSeededRandom((int)(mixed & int.MaxValue));
+        return RandomHelper.CreateSeededRandom(AiDotNet.Helpers.FitSeed.Derive(seed, component));
     }
 
     /// <summary>

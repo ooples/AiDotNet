@@ -44,7 +44,7 @@ public class TrainValTestSplitter<T> : DataSplitterBase<T>
     /// <param name="trainSize">Proportion for training (default 0.7 = 70%).</param>
     /// <param name="validationSize">Proportion for validation (default 0.15 = 15%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <remarks>
     /// Test size is automatically computed as 1 - trainSize - validationSize.
     /// With defaults: train=70%, validation=15%, test=15%.
@@ -53,7 +53,7 @@ public class TrainValTestSplitter<T> : DataSplitterBase<T>
         double trainSize = 0.7,
         double validationSize = 0.15,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (trainSize <= 0 || trainSize >= 1)

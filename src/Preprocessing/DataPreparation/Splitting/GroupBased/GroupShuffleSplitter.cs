@@ -35,8 +35,8 @@ public class GroupShuffleSplitter<T> : DataSplitterBase<T>
     /// <param name="groups">Array indicating group membership for each sample.</param>
     /// <param name="nSplits">Number of random splits. Default is 10.</param>
     /// <param name="testSize">Proportion of groups for test. Default is 0.2 (20%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public GroupShuffleSplitter(int[] groups, int nSplits = 10, double testSize = 0.2, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public GroupShuffleSplitter(int[] groups, int nSplits = 10, double testSize = 0.2, int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (groups is null || groups.Length == 0)

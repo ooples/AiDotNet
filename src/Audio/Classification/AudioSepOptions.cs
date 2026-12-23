@@ -35,21 +35,27 @@ public class AudioSepOptions : ModelOptions
     #region Audio Preprocessing
 
     /// <summary>Gets or sets the audio sample rate in Hz.</summary>
+    [AiDotNet.Attributes.PaperDefault(32000, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
     public int SampleRate { get; set; } = 32000;
 
     /// <summary>Gets or sets the FFT window size.</summary>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the hop length between FFT frames.</summary>
+    [AiDotNet.Attributes.PaperDefault(320, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
     public int HopLength { get; set; } = 320;
 
-    /// <summary>Gets or sets the number of mel filterbank channels.</summary>
+    /// <summary>Gets or sets the number of mel filterbank channels, for a loaded graph or layers of your own.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a loaded graph and the caller's own layers read mel bands. AudioSepPaperTests.CallersOwnLayers_KeepClassifyingMelBands checks it.")]
     public int NumMels { get; set; } = 128;
 
     /// <summary>Gets or sets the minimum frequency for mel filterbank.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a loaded graph and the caller's own layers read mel bands. AudioSepPaperTests.CallersOwnLayers_KeepClassifyingMelBands checks it.")]
     public int FMin { get; set; } = 0;
 
     /// <summary>Gets or sets the maximum frequency for mel filterbank.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only a loaded graph and the caller's own layers read mel bands. AudioSepPaperTests.CallersOwnLayers_KeepClassifyingMelBands checks it.")]
     public int FMax { get; set; } = 16000;
 
     #endregion
@@ -64,19 +70,15 @@ public class AudioSepOptions : ModelOptions
     /// <para>CLAP produces 512-dimensional embeddings that encode the semantic meaning
     /// of both audio and text in the same space.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
     public int CLAPEmbeddingDim { get; set; } = 512;
 
-    /// <summary>Gets or sets the separation network hidden dimension.</summary>
-    public int SeparationDim { get; set; } = 256;
-
-    /// <summary>Gets or sets the number of separation network layers.</summary>
-    public int NumSeparationLayers { get; set; } = 6;
-
-    /// <summary>Gets or sets the number of attention heads in the separator.</summary>
-    public int NumHeads { get; set; } = 8;
-
     /// <summary>Gets or sets the U-Net encoder channels.</summary>
-    public int[] EncoderChannels { get; set; } = [32, 64, 128, 256];
+    /// <remarks>
+    /// <para>One number per level. Every level halves the frequencies, so <see cref="FftSize"/> must be a multiple of two to the power of
+    /// the levels plus one.</para>
+    /// </remarks>
+    public int[] EncoderChannels { get; set; } = [32, 64, 128, 256, 384, 384];
 
     #endregion
 
@@ -113,10 +115,13 @@ public class AudioSepOptions : ModelOptions
     #region Training
 
     /// <summary>Gets or sets the learning rate.</summary>
-    public double LearningRate { get; set; } = 1e-4;
+    [AiDotNet.Attributes.PaperDefault(1e-3, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
+    public double LearningRate { get; set; } = 1e-3;
 
-    /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.1;
+    /// <summary>Gets or sets the number of steps over which the learning rate rises to <see cref="LearningRate"/>.</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The probe takes too few steps to tell two warm-ups apart. AudioSepPaperTests.WarmupSteps_StartTheLearningRateLow checks it.")]
+    [AiDotNet.Attributes.PaperDefault(10000, Source = "AudioSep's released configuration (Audio-AGI/AudioSep), whose parameter count AudioSepPaperTests reproduces.")]
+    public int WarmupSteps { get; set; } = 10000;
 
     #endregion
 }
