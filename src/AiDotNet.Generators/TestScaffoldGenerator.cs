@@ -13756,6 +13756,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     ? $"new {typeName}<double>(new AiDotNet.Models.Options.DINOOptions<double> {{ InputSize = new[] {{ 64, 64 }}{backbone}, "
                       + "HiddenDimension = 64, NumHeads = 8, NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDimension = 128, "
                       + "NumQueries = 16, NumSamplingPoints = 4, DenoisingQueries = 8 })"
+                    // RT-DETR's smallest published model, trained at the fixture's size instead of squares of 480 to 800 pixels.
+                    : model.ClassName == "RTDETR"
+                    ? $"new {typeName}<double>(new AiDotNet.Models.Options.RTDETROptions<double> {{ InputSize = new[] {{ 64, 64 }}, "
+                      + "Size = AiDotNet.Models.Options.ModelSize.Nano, TrainingSizes = new int[0] })"
                     : pinInputSize
                     ? $"new {typeName}<double>(new {model.OptionsOnlyParamTypeName} {{ InputSize = new[] {{ 64, 64 }}{backbone} }})"
                     : pinDecodeLength

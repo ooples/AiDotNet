@@ -12,7 +12,7 @@ internal sealed class DetectorDefaults
     /// max_det 1000, imgsz 640, LetterBox with auto=True), which serve every YOLO here.
     /// </summary>
     internal static readonly DetectorDefaults Yolo =
-        new(0.25, 0.5, 1000, 640, 640, ImageResizeMode.LetterboxMinimumRectangle);
+        new(0.25, 0.5, 1000, 640, 640, ImageResizeMode.LetterboxMinimumRectangle, averagesWeights: true);
 
     /// <summary>
     /// torchvision 0.29's two-stage detectors (<c>FasterRCNN.__init__</c>: box_score_thresh 0.05, box_nms_thresh 0.5,
@@ -37,11 +37,19 @@ internal sealed class DetectorDefaults
     internal static readonly DetectorDefaults Detr = new(0.7, 1.0, int.MaxValue, 800, 1333, ImageResizeMode.ShortestEdge,
         TorchvisionRcnn.Mean, TorchvisionRcnn.Std, padsNormalizedImage: true, PixelInterpolation.PillowUnpadded);
 
+    /// <summary>
+    /// RT-DETR's authors (rtdetr_pytorch: configs/rtdetr/include/dataloader.yml, tools/infer.py): stretched to 640x640 by Pillow,
+    /// pixels only divided by 255, scores above 0.6, the 300 best pairs of query and class, no suppression.
+    /// </summary>
+    internal static readonly DetectorDefaults RtDetr = new(0.6, 1.0, 300, 640, 640, ImageResizeMode.Stretch,
+        interpolation: PixelInterpolation.Pillow, averagesWeights: true);
+
     internal DetectorDefaults(double confidence, double nms, int maxDetections, int inputHeight, int inputWidth, ImageResizeMode resize,
         double[]? mean = null, double[]? std = null, bool padsNormalizedImage = false,
-        PixelInterpolation interpolation = PixelInterpolation.Exact)
+        PixelInterpolation interpolation = PixelInterpolation.Exact, bool averagesWeights = false)
     {
         Interpolation = interpolation;
+        AveragesWeights = averagesWeights;
         Mean = mean;
         Std = std;
         PadsNormalizedImage = padsNormalizedImage;
@@ -65,8 +73,14 @@ internal sealed class DetectorDefaults
     /// <summary>Whether the padding is zeros around the normalized image instead of pixels of the original one.</summary>
     internal bool PadsNormalizedImage { get; }
 
-    /// <summary>How <see cref="ImageResizeMode.ShortestEdge"/> resizes the image.</summary>
+    /// <summary>
+    /// How <see cref="ImageResizeMode.ShortestEdge"/> and <see cref="ImageResizeMode.Stretch"/> resize the image; Stretch reads
+    /// <see cref="PixelInterpolation.Exact"/> as OpenCV's resize, as the letterboxes do.
+    /// </summary>
     internal PixelInterpolation Interpolation { get; }
+
+    /// <summary>Whether the published training keeps a moving average of the weights.</summary>
+    internal bool AveragesWeights { get; }
 }
 
 /// <summary>The bilinear resize of a reference implementation.</summary>
@@ -156,7 +170,8 @@ internal readonly struct DetectionImageTransform
         inputHeight = RoundUp(inputHeight);
         inputWidth = RoundUp(inputWidth);
         if (mode == ImageResizeMode.Stretch)
-            return new DetectionImageTransform(imageHeight, imageWidth, inputHeight, inputWidth, 0, 0, 0, 0);
+            return new DetectionImageTransform(imageHeight, imageWidth, inputHeight, inputWidth, 0, 0, 0, 0,
+                interpolation == PixelInterpolation.Exact ? PixelInterpolation.OpenCv : interpolation);
 
         double ratio = Math.Min((double)inputHeight / imageHeight, (double)inputWidth / imageWidth);
         // Math.Round rounds halves to even, as Python's round does.
@@ -202,6 +217,16 @@ internal readonly struct DetectionImageTransform
         double gainX = (double)ResizedWidth / _imageWidth, gainY = (double)ResizedHeight / _imageHeight;
         return (Clip((x1 - Left) / gainX, _imageWidth), Clip((y1 - Top) / gainY, _imageHeight),
             Clip((x2 - Left) / gainX, _imageWidth), Clip((y2 - Top) / gainY, _imageHeight));
+    }
+
+    /// <summary>Maps a box given by its center and size as fractions of the network input to the image, without clipping it.</summary>
+    internal (double X1, double Y1, double X2, double Y2) ToImageUnclipped(double centerX, double centerY, double width, double height)
+    {
+        double inputWidth = Left + ResizedWidth + Right, inputHeight = Top + ResizedHeight + Bottom;
+        double scaleX = (double)_imageWidth / ResizedWidth, scaleY = (double)_imageHeight / ResizedHeight;
+        double x = ((centerX * inputWidth) - Left) * scaleX, halfWidth = width * inputWidth * scaleX / 2;
+        double y = ((centerY * inputHeight) - Top) * scaleY, halfHeight = height * inputHeight * scaleY / 2;
+        return (x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight);
     }
 
     /// <summary>A box in the model's numeric type.</summary>

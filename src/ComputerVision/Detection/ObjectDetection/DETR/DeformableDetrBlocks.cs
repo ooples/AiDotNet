@@ -273,6 +273,9 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     private readonly DetrLinear<T> _linear2;
     private readonly LayerNorm<T> _norm3;
 
+    // After each of the three blocks, inside the feed-forward block, and on the attention weights.
+    private readonly List<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> _dropouts = new();
+
     /// <summary>Creates a deformable decoder layer: self-attention, multi-scale deformable cross-attention and a FFN.</summary>
     /// <param name="dModel">The model width.</param>
     /// <param name="feedForward">The FFN hidden width.</param>
@@ -284,17 +287,19 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
     /// including the FFN and the attention output. False for RT-DETR, which keeps the torch defaults:
     /// nn.Linear init for the FFN, and nn.MultiheadAttention's out_proj with zero bias.
     /// </param>
-    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true)
+    /// <param name="dropout">The dropout rate of every place the reference layer has one.</param>
+    public DeformableDecoderLayer(int dModel, int feedForward, int numLevels, int numHeads, int numPoints, bool transformerWideXavier = true,
+        double dropout = 0.0)
     {
         _dModel = dModel;
         _numHeads = numHeads;
-        // nn.MultiheadAttention: Xavier-uniform in-projections with zero bias, zero out-projection bias.
+        // nn.MultiheadAttention: the in-projections are one Xavier-uniform matrix with zero bias; zero out-projection bias.
         _query = new DetrLinear<T>(dModel, dModel);
         _key = new DetrLinear<T>(dModel, dModel);
         _value = new DetrLinear<T>(dModel, dModel);
-        _query.XavierUniformZeroBias();
-        _key.XavierUniformZeroBias();
-        _value.XavierUniformZeroBias();
+        _query.XavierUniformZeroBias(fanOut: 3 * dModel);
+        _key.XavierUniformZeroBias(fanOut: 3 * dModel);
+        _value.XavierUniformZeroBias(fanOut: 3 * dModel);
         _selfOutput = new DetrLinear<T>(dModel, dModel);
         if (transformerWideXavier) _selfOutput.XavierUniformZeroBias();
         else _selfOutput.Bias.Fill(MathHelper.GetNumericOperations<T>().Zero);
@@ -309,6 +314,24 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
             _linear2.XavierUniformWeight();
         }
         _norm3 = new LayerNorm<T>(dModel, 1e-5);
+        if (dropout > 0)
+            for (int i = 0; i < 5; i++) _dropouts.Add(new AiDotNet.NeuralNetworks.Layers.DropoutLayer<T>(dropout));
+    }
+
+    internal IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>> Dropouts() => _dropouts;
+
+    private Tensor<T> Drop(int index, Tensor<T> x) => _dropouts.Count == 0 ? x : _dropouts[index].Forward(x);
+
+    /// <summary>Loads the authors' layer. DINO calls the norm after the self-attention <c>norm2</c>, RT-DETR <c>norm1</c>.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix, string selfNorm, string crossNorm)
+    {
+        DetrAttention<T>.LoadTorchWeights(source, prefix + ".self_attn", _query, _key, _value, _selfOutput);
+        _crossAttention.LoadTorchWeights(source, prefix + ".cross_attn");
+        _linear1.LoadTorchWeights(source, prefix + ".linear1");
+        _linear2.LoadTorchWeights(source, prefix + ".linear2");
+        _norm2.LoadTorchWeights(source, $"{prefix}.{selfNorm}");
+        _norm1.LoadTorchWeights(source, $"{prefix}.{crossNorm}");
+        _norm3.LoadTorchWeights(source, prefix + ".norm3");
     }
 
     /// <summary>The deformable cross-attention (test access for controlled-weight fixtures).</summary>
@@ -330,19 +353,32 @@ internal sealed class DeformableDecoderLayer<T> : CvParameterModule<T>
         int batch = target.Shape[0], queries = target.Shape[1], headDim = _dModel / _numHeads;
 
         var withPosition = engine.TensorAdd(target, queryPosition);
-        Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
-        var context = engine.ScaledDotProductAttention(
-            Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
-            attendMask, 1.0 / Math.Sqrt(headDim), out _);
-        var merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
-        var x = _norm2.Forward(engine.TensorAdd(target, _selfOutput.Forward(merged)));
+        Tensor<T> merged;
+        if (_dropouts.Count == 0)
+        {
+            Tensor<T> Heads(Tensor<T> x) => engine.TensorPermute(engine.Reshape(x, new[] { batch, queries, _numHeads, headDim }), new[] { 0, 2, 1, 3 });
+            var context = engine.ScaledDotProductAttention(
+                Heads(_query.Forward(withPosition)), Heads(_key.Forward(withPosition)), Heads(_value.Forward(target)),
+                attendMask, 1.0 / Math.Sqrt(headDim), out _);
+            merged = engine.Reshape(engine.TensorPermute(context, new[] { 0, 2, 1, 3 }), new[] { batch, queries, _dModel });
+        }
+        else
+        {
+            merged = CvTensorOps<T>.MultiHeadAttention(_query.Forward(withPosition), _key.Forward(withPosition), _value.Forward(target),
+                _numHeads, 1.0 / Math.Sqrt(headDim), scoreBias: attendMask is null ? null : ScoreBias(attendMask), weightTransform: weights => Drop(4, weights));
+        }
+        var x = _norm2.Forward(engine.TensorAdd(target, Drop(0, _selfOutput.Forward(merged))));
 
         var crossed = _crossAttention.Forward(engine.TensorAdd(x, queryPosition), referenceBoxes, memory, spatialShapes, levelStarts);
-        x = _norm1.Forward(engine.TensorAdd(x, crossed));
+        x = _norm1.Forward(engine.TensorAdd(x, Drop(1, crossed)));
 
-        var ffn = _linear2.Forward(engine.ReLU(_linear1.Forward(x)));
-        return _norm3.Forward(engine.TensorAdd(x, ffn));
+        var ffn = _linear2.Forward(Drop(3, engine.ReLU(_linear1.Forward(x))));
+        return _norm3.Forward(engine.TensorAdd(x, Drop(2, ffn)));
     }
+
+    // Scores this low have no weight after the softmax.
+    private static Tensor<T> ScoreBias(Tensor<bool> attendMask)
+        => new Tensor<double>(Array.ConvertAll(attendMask.ToArray(), attend => attend ? 0.0 : -1e30), attendMask.Shape.ToArray()).Cast<T>();
 
     public void Write(BinaryWriter writer)
     {
@@ -470,37 +506,25 @@ internal static class DetrHeads<T>
 
     /// <summary>
     /// The reference NMS-free post-processing: every (query, class) pair is scored by its own sigmoid (a query
-    /// may yield several classes), then ranked, thresholded and decoded from pre-sigmoid (cx, cy, w, h) to
-    /// clipped pixel corners. Only the first image is decoded, as for every detector's Detect.
+    /// may yield several classes), and the best pairs above the threshold keep their query's box. As in the reference, boxes
+    /// are not clipped to the image.
     /// </summary>
-    public static List<Detection<T>> TopKSigmoid(Tensor<T> classLogits, Tensor<T> boxLogits, int imageWidth, int imageHeight,
-        double confidenceThreshold, IReadOnlyList<string> classNames)
+    public static List<Detection<T>> TopKSigmoid(Tensor<T> classLogits, Tensor<T> boxLogits, DetectionImageTransform transform,
+        double confidenceThreshold, int count, IReadOnlyList<string> classNames)
     {
-        static double Sigmoid(double x) => 1.0 / (1.0 + Math.Exp(-x));
-        int queries = classLogits.Shape[1], classes = classLogits.Shape[2];
-        var candidates = new List<(double Score, int Query, int Class)>();
-        for (int q = 0; q < queries; q++)
-            for (int c = 0; c < classes; c++)
+        if (classLogits.Shape[0] != 1)
+            throw new ArgumentException($"PostProcess expects one image, got {classLogits.Shape[0]}. Use DetectBatch for more.");
+        var engine = AiDotNetEngine.Current;
+        int classes = classLogits.Shape[2];
+        var scores = engine.Sigmoid(classLogits).Contiguous().Cast<double>().ToArray();
+        var boxes = engine.Sigmoid(boxLogits).Contiguous().Cast<double>().ToArray();
+        return Enumerable.Range(0, scores.Length).Where(pair => scores[pair] >= confidenceThreshold)
+            .OrderByDescending(pair => scores[pair]).Take(count).Select(pair =>
             {
-                double p = Sigmoid(NumOps.ToDouble(classLogits[0, q, c]));
-                if (p >= confidenceThreshold) candidates.Add((p, q, c));
-            }
-
-        var detections = new List<Detection<T>>();
-        foreach (var (score, q, c) in candidates.OrderByDescending(x => x.Score).ThenBy(x => x.Query).ThenBy(x => x.Class))
-        {
-            double cx = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 0])) * imageWidth;
-            double cy = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 1])) * imageHeight;
-            double w = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 2])) * imageWidth;
-            double h = Sigmoid(NumOps.ToDouble(boxLogits[0, q, 3])) * imageHeight;
-            var box = new BoundingBox<T>(
-                NumOps.FromDouble((float)Math.Max(0, cx - (w / 2))),
-                NumOps.FromDouble((float)Math.Max(0, cy - (h / 2))),
-                NumOps.FromDouble((float)Math.Min(imageWidth, cx + (w / 2))),
-                NumOps.FromDouble((float)Math.Min(imageHeight, cy + (h / 2))));
-            detections.Add(new Detection<T>(box, c, NumOps.FromDouble((float)score), c < classNames.Count ? classNames[c] : null));
-        }
-        return detections;
+                int box = pair / classes * 4, label = pair % classes;
+                var (x1, y1, x2, y2) = transform.ToImageUnclipped(boxes[box], boxes[box + 1], boxes[box + 2], boxes[box + 3]);
+                return DetectionImageTransform.CreateDetection<T>(x1, y1, x2, y2, label, scores[pair], label < classNames.Count ? classNames[label] : null);
+            }).ToList();
     }
 }
 

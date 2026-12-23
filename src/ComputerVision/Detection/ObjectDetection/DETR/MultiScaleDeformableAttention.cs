@@ -224,6 +224,20 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
         return Linear(output, _outputWeight, _outputBias);
     }
 
+    /// <summary>Loads the authors' module, whose four linear layers have the same names in Deformable DETR, DINO and RT-DETR.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        foreach (var (name, weight, bias) in new[]
+        {
+            ("sampling_offsets", _offsetWeight, _offsetBias), ("attention_weights", _attentionWeight, _attentionBias),
+            ("value_proj", _valueWeight, _valueBias), ("output_proj", _outputWeight, _outputBias),
+        })
+        {
+            source.CopyTransposedTo($"{prefix}.{name}.weight", weight.Shape[1], weight.Shape[0], weight);
+            source.CopyTo($"{prefix}.{name}.bias", new[] { bias.Length }, bias);
+        }
+    }
+
     /// <summary>Writes the configuration and parameters.</summary>
     public void WriteParameters(BinaryWriter writer)
     {

@@ -275,9 +275,10 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         if (shape != WeightFileShape)
             throw new InvalidDataException($"The weight file holds a DETR with {shape}, but this model has {WeightFileShape}.");
         bool published = reader.ReadBoolean();
+        RestartWeightAveraging();
         EnsureDeferredShapesResolved();
         EnsureBackbone.ReadParameters(reader);
-        _network.Read(reader);
+        _network.ReadState(reader);
         _publishedBackbone = published;
     }
 
@@ -291,6 +292,7 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         if (source.ShapeOf("class_embed.weight") is { Length: 2 } shape && shape[0] != Options.NumClasses + 1)
             throw new InvalidDataException($"The checkpoint predicts {shape[0] - 1} classes and this model {Options.NumClasses}; "
                 + $"build the model with NumClasses = {shape[0] - 1}.");
+        RestartWeightAveraging();
         EnsureDeferredShapesResolved();
         ((ResNet<T>)EnsureBackbone).LoadTorchWeights(source.WithPrefix("backbone.0.body."));
         _network.LoadTorchWeights(source);
@@ -309,7 +311,7 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         writer.Write(WeightFileShape);
         writer.Write(_publishedBackbone);
         EnsureBackbone.WriteParameters(writer);
-        _network.Write(writer);
+        _network.WriteState(writer);
     }
 
     /// <inheritdoc />

@@ -217,7 +217,8 @@ public class DETRSetLoss<T> : LossFunctionBase<T>
         var actualBoxes = new Tensor<T>(targetBoxes, new[] { matched, 4 });
         var l1Sum = Engine.ReduceSum(Engine.TensorAbs(Engine.TensorSubtract(matchedBoxes, actualBoxes)), null);
         var giouSum = Engine.ReduceSum(
-            Engine.TensorGIoULoss(ToCorners(matchedBoxes), ToCorners(actualBoxes)), null);
+            // Exact, as the reference implementations compute it; the engine's own loss adds 1e-7 to both areas.
+            Engine.ScalarMinusTensor(NumOps.One, BoxOverlap<T>.GIoU(ToCorners(matchedBoxes), ToCorners(actualBoxes))), null);
         var weightedL1 = Engine.TensorMultiplyScalar(l1Sum, NumOps.FromDouble(_options.L1LossWeight / targets.TargetCount));
         var weightedGIoU = Engine.TensorMultiplyScalar(giouSum, NumOps.FromDouble(_options.GIoULossWeight / targets.TargetCount));
         return Engine.TensorAdd(classification, Engine.TensorAdd(weightedL1, weightedGIoU));

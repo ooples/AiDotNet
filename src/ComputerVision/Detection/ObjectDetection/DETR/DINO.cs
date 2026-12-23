@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using AiDotNet.Augmentation.Image;
 using AiDotNet.ComputerVision.Detection.Backbones;
 using AiDotNet.ComputerVision.Detection.PostProcessing;
@@ -236,8 +236,8 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     {
         // The reference PostProcess: every (query, class) pair scored by its own sigmoid, no NMS (see
         // EffectiveNmsThreshold).
-        var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], imageWidth, imageHeight, confidenceThreshold, ClassNames);
-        var kept = ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold)); return kept.Count > MaxDetections ? kept.Take(MaxDetections).ToList() : kept;
+        var detections = DetrHeads<T>.TopKSigmoid(outputs[0], outputs[1], TransformFor(imageHeight, imageWidth), confidenceThreshold, MaxDetections, ClassNames);
+        return ApplyNms(detections, EffectiveNmsThreshold(nmsThreshold));
     }
 
     /// <inheritdoc/>
@@ -250,6 +250,7 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     /// <inheritdoc/>
     public override Task LoadWeightsAsync(string pathOrUrl, CancellationToken cancellationToken = default)
     {
+        RestartWeightAveraging();
         cancellationToken.ThrowIfCancellationRequested();
         // A fresh instance sizes its shape-deferred head/neck weights on the probe first, as Deserialize does,
         // so the values read below land in the layers the first prediction uses.

@@ -1,4 +1,3 @@
-using System.IO;
 using AiDotNet.ModelLoading;
 using AiDotNet.Models.Parameters;
 using AiDotNet.NeuralNetworks.Layers;
@@ -136,22 +135,6 @@ internal sealed class DetrNetwork<T> : CvParameterModule<T>
         source.CopyTo("query_embed.weight", _queries.Shape.ToArray(), _queries);
         if (_rows is not null) source.CopyTo("backbone.1.row_embed.weight", _rows.Shape.ToArray(), _rows);
         if (_columns is not null) source.CopyTo("backbone.1.col_embed.weight", _columns.Shape.ToArray(), _columns);
-    }
-
-    internal void Write(BinaryWriter writer)
-    {
-        var values = GetParameters();
-        writer.Write(values.Length);
-        foreach (double value in ConversionsHelper.ToDoubles<T>(values.AsSpan())) writer.Write(value);
-    }
-
-    internal void Read(BinaryReader reader)
-    {
-        int count = reader.ReadInt32();
-        if (count != ParameterCount) throw new InvalidDataException($"The weight file holds {count} transformer weights; the model has {ParameterCount}.");
-        var values = new double[count];
-        for (int i = 0; i < count; i++) values[i] = reader.ReadDouble();
-        SetParameters(new Vector<T>(new Tensor<double>(values, new[] { count }).Cast<T>().ToArray()));
     }
 
     /// <inheritdoc/>

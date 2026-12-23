@@ -10,7 +10,7 @@ internal static class DetectorCheckpoint
 {
     // Where a checkpoint keeps the network: ultralytics prefers the averaged copy ("ema") over "model"; others wrap the
     // state dict or save it bare.
-    private static readonly string[] Roots = { "ema.", "model.", "state_dict.", "model_state_dict.", "" };
+    private static readonly string[] Roots = { "ema.module.", "ema.", "model.", "state_dict.", "model_state_dict.", "" };
 
     /// <summary>The local file, or the cached download of an address.</summary>
     internal static async Task<string> ResolveFileAsync(WeightDownloader downloader, string pathOrUrl, CancellationToken cancellationToken)

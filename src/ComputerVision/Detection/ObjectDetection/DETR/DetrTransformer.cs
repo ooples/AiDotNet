@@ -36,11 +36,16 @@ internal sealed class DetrAttention<T> : CvParameterModule<T>
             _heads, 1.0 / Math.Sqrt(query.Shape[2] / _heads), weightTransform: _dropout is null ? null : _dropout.Forward));
 
     internal void LoadTorchWeights(TorchTensorSource source, string prefix)
+        => LoadTorchWeights(source, prefix, _query, _key, _value, _output);
+
+    /// <summary>Loads an <c>nn.MultiheadAttention</c>, whose three input projections share one matrix.</summary>
+    internal static void LoadTorchWeights(TorchTensorSource source, string prefix,
+        DetrLinear<T> query, DetrLinear<T> key, DetrLinear<T> value, DetrLinear<T> output)
     {
-        int width = _query.InFeatures;
+        int width = query.InFeatures;
         var weight = source.Read(prefix + ".in_proj_weight", new[] { 3 * width, width });
         var bias = source.Read(prefix + ".in_proj_bias", new[] { 3 * width });
-        var projections = new[] { _query, _key, _value };
+        var projections = new[] { query, key, value };
         for (int p = 0; p < projections.Length; p++)
         {
             var part = TorchTensorSource.From((name, shape) => shape.Length == 1
@@ -48,7 +53,7 @@ internal sealed class DetrAttention<T> : CvParameterModule<T>
                 : weight.Skip(p * width * width).Take(width * width).ToArray());
             projections[p].LoadTorchWeights(part, prefix);
         }
-        _output.LoadTorchWeights(source, prefix + ".out_proj");
+        output.LoadTorchWeights(source, prefix + ".out_proj");
     }
 
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren() => new[] { _query, _key, _value, _output };
