@@ -81,6 +81,9 @@ public class CausalDiscoveryFacadeTests
     {
         var (x, y) = Data();
         var options = new CausalDiscoveryOptions { Algorithm = type, FeatureNames = Names };
+
+        // Its default of up to 230,000 steps takes many minutes.
+        if (type == CausalDiscoveryAlgorithmType.DAGMANonlinear) options.MaxIterations = 500;
         var result = await Build(x, y, options);
         var built = result.CausalDiscoveryResult ?? throw new InvalidOperationException("The build has no causal result.");
         Assert.Equal(type, built.AlgorithmUsed);

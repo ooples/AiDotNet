@@ -5,35 +5,33 @@ using AiDotNet.Models.Options;
 namespace AiDotNet.CausalDiscovery.DeepLearning;
 
 /// <summary>
-/// CausalVAE — Causal Variational Autoencoder.
+/// CausalVAE — a variational autoencoder whose latent concepts cause each other through a learned graph.
 /// </summary>
 /// <remarks>
 /// <para>
-/// CausalVAE extends the VAE framework to learn a disentangled latent space where the
-/// latent variables are causally related according to a learned DAG. The encoder maps
-/// observed data to latent exogenous noise, the causal layer transforms independent noise
-/// into causally-structured latent variables via a learned adjacency matrix A, and the
-/// decoder reconstructs the observed data.
+/// CausalVAE was made for images with labelled concepts. Here the columns of the table are both the observations and the
+/// labels, so the graph between the concepts is the graph between the columns. An encoder gives each concept its own noise, a
+/// linear structural model turns the noise into the concepts, a small network per concept rebuilds it from its causes, and a
+/// decoder per concept rebuilds the row. The loss also predicts each label from the labels of its causes and penalizes cycles.
+/// The columns are standardized first.
 /// </para>
 /// <para>
-/// <b>Algorithm:</b>
-/// <list type="number">
-/// <item>Encoder: X → (mu_eps, logvar_eps) via MLP, sample epsilon ~ N(mu, sigma^2)</item>
-/// <item>Causal layer: Z = (I - A)^{-1} * epsilon, where A is learned adjacency</item>
-/// <item>Decoder: Z → X_hat via MLP</item>
-/// <item>Loss = reconstruction + KL(q(eps)||p(eps)) + sparsity(A) + acyclicity(A)</item>
-/// <item>A is parameterized via sigmoid of learnable logits with NOTEARS constraint</item>
-/// <item>Threshold final A to get DAG</item>
-/// </list>
+/// The graph matrix starts at zero, while the authors' program starts it from the known order of the concepts. The data alone
+/// then have to give the direction. They do when an effect has several causes that are not linked to each other. In a chain or a
+/// fork every direction fits equally well, so such links come back without a direction and with a notice. A method from the
+/// NOTEARS family is the better choice when only a graph is needed.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> CausalVAE learns a compressed version of your data where the
-/// compressed variables have causal relationships between them. This is useful for
-/// understanding underlying causal mechanisms even in high-dimensional data like images.
+/// An edge needs an entry of the graph matrix of at least the threshold. The authors give no threshold; the default, 0.3, is
+/// that of the other methods here. The entries only rank the edges, so the weight of an edge is the slope of a linear
+/// regression of the variable on its causes, in the units of the data. A link without a direction has one slope each way.
 /// </para>
 /// <para>
-/// Reference: Yang et al. (2021), "CausalVAE: Disentangled Representation Learning via
-/// Neural Structural Causal Models", CVPR.
+/// <b>For Beginners:</b> An autoencoder learns to squeeze data into a few hidden numbers and to rebuild the data from them.
+/// This one also learns which of the hidden numbers influence each other, and that is the causal graph.
+/// </para>
+/// <para>
+/// Reference: Yang et al. (2021), "CausalVAE: Disentangled Representation Learning via Neural Structural Causal Models", CVPR.
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -48,176 +46,84 @@ namespace AiDotNet.CausalDiscovery.DeepLearning;
 [ResearchPaper("CausalVAE: Disentangled Representation Learning via Neural Structural Causal Models", "https://openaccess.thecvf.com/content/CVPR2021/papers/Yang_CausalVAE_Disentangled_Representation_Learning_via_Neural_Structural_Causal_Models_CVPR_2021_paper.pdf", Year = 2021, Authors = "Mengyue Yang, Furui Liu, Zuozhu Liu, Xiaojian Ma, Zongqing Lu, Jun Zhu")]
 public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
 {
+    private const int BatchSize = 64;
+
+    private readonly int _seed;
+
     /// <inheritdoc/>
     public override string Name => "CausalVAE";
 
     /// <inheritdoc/>
     public override bool SupportsNonlinear => true;
 
-    public CausalVAEAlgorithm(CausalDiscoveryOptions? options = null) { ApplyDeepOptions(options); }
+    /// <summary>
+    /// Initializes CausalVAE with optional configuration.
+    /// </summary>
+    /// <param name="options">
+    /// Used: <see cref="CausalDiscoveryOptions.HiddenUnits"/> (default 64), the units of the two hidden layers of the encoder
+    /// and the decoders, <see cref="CausalDiscoveryOptions.MaxEpochs"/> or
+    /// <see cref="CausalDiscoveryOptions.MaxIterations"/> (101), <see cref="CausalDiscoveryOptions.LearningRate"/> (0.001),
+    /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/> (0.3) and <see cref="CausalDiscoveryOptions.Seed"/>.
+    /// </param>
+    public CausalVAEAlgorithm(CausalDiscoveryOptions? options = null)
+    {
+        MaxEpochs = 101;
+        EdgeThreshold = 0.3;
+        ApplyDeepOptions(options);
+        if (MaxEpochs < 1) throw new ArgumentException("MaxEpochs must be at least 1.", nameof(options));
+        _seed = options?.Seed ?? 42;
+    }
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
-        int n = data.Rows;
-        int d = data.Columns;
-        int h = HiddenUnits;
-        if (n < 3 || d < 2) return new Matrix<T>(d, d);
-
-        var rng = Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        T scale = NumOps.FromDouble(Math.Sqrt(2.0 / d));
-        var cov = ComputeCovarianceMatrix(data);
-        var x = Tensor<T>.FromMatrix(data);
-        var offDiagonal = OffDiagonalMask(d);
-
-        // Adjacency logits A_logits[i,j]: sigmoid(A_logits[i,j]) = soft edge weight
-        var ALogits = new Tensor<T>(new[] { d, d });
-
-        // Encoder: W_enc (d x h) and W_mu (h x d, per-variable mu of the exogenous noise);
-        // decoder: W_dec (d x h), W_out (h x d). Drawn in that order, each row-major.
-        int block = d * h;
-        var draws = Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Tensor<T>.CreateRandom(rng, 4 * block), NumOps.FromDouble(-0.5)), scale);
-        var Wenc = Engine.TensorSlice(draws, new[] { 0 }, new[] { block }).Reshape(new[] { d, h });
-        var Wmu = Engine.TensorSlice(draws, new[] { block }, new[] { block }).Reshape(new[] { h, d });
-        var Wdec = Engine.TensorSlice(draws, new[] { 2 * block }, new[] { block }).Reshape(new[] { d, h });
-        var Wout = Engine.TensorSlice(draws, new[] { 3 * block }, new[] { block }).Reshape(new[] { h, d });
-
-        var duals = new CausalVaeDuals(NumOps.Zero, NumOps.One, double.PositiveInfinity);
-
-        for (int epoch = 0; epoch < MaxEpochs; epoch++)
+        int n = data.Rows, d = data.Columns;
+        var table = Tensor<T>.FromMatrix(data);
+        var rows = CausalTensorHelpers.ToDoubles(table);
+        for (int j = 0; j < d; j++)
         {
-            T hVal;
-            (ALogits, Wenc, Wmu, Wdec, Wout, hVal) = CausalVaeStep(x, ALogits, Wenc, Wmu, Wdec, Wout, offDiagonal, duals, n, d);
-
-            // NOTEARS updates the dual variables between inner optimization rounds, not after
-            // every gradient step. The old per-epoch rho *= 10 reached 1e99 in 100 epochs and
-            // forced every adjacency logit to -infinity, so even strongly dependent variables
-            // always produced an empty graph. Treat each ten-epoch block as an inner round,
-            // increase rho only when the constraint failed to improve by the NOTEARS factor,
-            // and honor the user-configurable penalty cap.
-            if ((epoch + 1) % 10 == 0 || epoch == MaxEpochs - 1)
-                duals = UpdateCausalVaeDuals(duals, hVal);
+            double mean = 0, variance = 0;
+            for (int k = j; k < rows.Length; k += d) mean += rows[k] / n;
+            for (int k = j; k < rows.Length; k += d) variance += (rows[k] - mean) * (rows[k] - mean) / n;
+            double scale = variance > 0 ? Math.Sqrt(variance) : 1;
+            for (int k = j; k < rows.Length; k += d) rows[k] = (rows[k] - mean) / scale;
         }
 
-        // Final output: extract learned edge probabilities and build adjacency
-        var learnedP = Engine.TensorMultiply(offDiagonal, ClampedSigmoid(ALogits, 1.0));
-        return BuildFinalAdjacency(learnedP, cov, d);
-    }
+        var random = RandomHelper.CreateSeededRandom(_seed);
+        var model = new CausalVaeModel(d, HiddenUnits, random);
+        model.Train(rows, MaxEpochs, BatchSize, LearningRate, random);
 
-    /// <summary>Augmented Lagrangian multipliers and the constraint value of the previous round.</summary>
-    private readonly struct CausalVaeDuals
-    {
-        public CausalVaeDuals(T alpha, T rho, double previousConstraint)
+        var graph = model.Graph;
+        for (int k = 0; k < graph.Length; k++)
+            if (!(Math.Abs(graph[k]) >= EdgeThreshold)) graph[k] = 0;
+        var edges = ProjectToAcyclic(new Tensor<T>(ConversionsHelper.FromDoubles<T>(graph), new[] { d, d }).ToMatrix());
+
+        // A linear model with normal noise fits every direction of an edge equally well unless a collider settles it.
+        var dag = new bool[d, d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                dag[i, j] = !NumOps.Equals(edges[i, j], NumOps.Zero);
+        var settled = EquivalenceClassOf(dag);
+        var marks = new EdgeEndpoint[d, d];
+        int open = 0;
+        for (int i = 0; i < d; i++)
         {
-            Alpha = alpha;
-            Rho = rho;
-            PreviousConstraint = previousConstraint;
+            for (int j = 0; j < d; j++)
+            {
+                if (!settled[i, j]) continue;
+                marks[i, j] = settled[j, i] ? EdgeEndpoint.Tail : EdgeEndpoint.Arrow;
+                if (!settled[j, i]) marks[j, i] = EdgeEndpoint.Tail;
+                else if (i < j) open++;
+            }
         }
 
-        public T Alpha { get; }
-        public T Rho { get; }
-        public double PreviousConstraint { get; }
-    }
-
-    /// <summary>
-    /// alpha += rho*h; rho = min(MaxPenaltyValue, 10*rho) when max(0, h) &gt; 0.25 of the previous round's value.
-    /// </summary>
-    private CausalVaeDuals UpdateCausalVaeDuals(CausalVaeDuals duals, T hVal)
-    {
-        double constraint = Math.Max(0.0, NumOps.ToDouble(hVal));
-        T alpha = NumOps.Add(duals.Alpha, NumOps.Multiply(duals.Rho, hVal));
-        T rho = duals.Rho;
-        if (constraint > 0.25 * duals.PreviousConstraint)
+        if (open > 0)
         {
-            double nextRho = Math.Min(MaxPenaltyValue, NumOps.ToDouble(rho) * 10.0);
-            rho = NumOps.FromDouble(nextRho);
+            AddNotice($"{Name} left {open} of its links without a direction, because the data fit both directions equally well. "
+                + "Only a variable with several causes that are not linked to each other settles directions.");
         }
 
-        return new CausalVaeDuals(alpha, rho, constraint);
-    }
-
-    /// <summary>
-    /// One full-batch step of the causal VAE: encoder hEnc = sigmoid(x W_enc), exogenous noise
-    /// eps = hEnc W_mu, causal layer z = (I - A)^{-1} eps with the inverse taken as the Neumann series
-    /// I + A + ... + A^5, decoder xhat = sigmoid(z W_dec) W_out; reconstruction gradients flow back
-    /// through every layer, and the L1 and augmented-Lagrangian acyclicity gradients act on the
-    /// adjacency logits. Returns the updated parameters and h(A) = tr(exp(A∘A)) - d.
-    /// </summary>
-    private (Tensor<T> ALogits, Tensor<T> Wenc, Tensor<T> Wmu, Tensor<T> Wdec, Tensor<T> Wout, T H) CausalVaeStep(
-        Tensor<T> x, Tensor<T> ALogits, Tensor<T> Wenc, Tensor<T> Wmu, Tensor<T> Wdec, Tensor<T> Wout,
-        Tensor<T> offDiagonal, CausalVaeDuals duals, int n, int d)
-    {
-        // Compute soft adjacency
-        var A = Engine.TensorMultiply(offDiagonal, ClampedSigmoid(ALogits, 1.0));
-
-        // Compute (I - A)^{-1} via Neumann series: sum_{k=0}^{K} A^k
-        // For small A values this converges quickly
-        var inverse = Engine.TensorEye<T>(d);
-        var aPow = Engine.TensorEye<T>(d);
-        for (int p = 1; p <= 5; p++)
-        {
-            aPow = Engine.TensorMatMul(aPow, A);
-            inverse = Engine.TensorAdd(inverse, aPow);
-        }
-
-        T invN = NumOps.FromDouble(1.0 / n);
-
-        // Encoder forward, exogenous noise and causal layer z[s,j] = sum_i inverse[j,i] eps[s,i]
-        var hEnc = ClampedSigmoid(Engine.TensorMatMul(x, Wenc), 1.0);                 // [n,h]
-        var epsNoise = Engine.TensorMatMul(hEnc, Wmu);                                 // [n,d]
-        var z = Engine.TensorMatMul(epsNoise, Engine.TensorTranspose(inverse));        // [n,d]
-
-        // Decoder: hidden_dec = sigmoid(z * Wdec), xhat = hidden_dec * Wout
-        var hDec = ClampedSigmoid(Engine.TensorMatMul(z, Wdec), 1.0);                  // [n,h]
-        var xhat = Engine.TensorMatMul(hDec, Wout);                                    // [n,d]
-
-        // Reconstruction loss gradients
-        var residual = Engine.TensorMultiplyScalar(Engine.TensorSubtract(xhat, x), invN);
-        var gWout = Engine.TensorMatMul(Engine.TensorTranspose(hDec), residual);
-        var decSigD = Engine.TensorMultiply(hDec, Engine.ScalarMinusTensor(NumOps.One, hDec));
-        var dHidden = Engine.TensorMultiply(Engine.TensorMatMul(residual, Engine.TensorTranspose(Wout)), decSigD);
-        var gWdec = Engine.TensorMatMul(Engine.TensorTranspose(z), dHidden);
-
-        // Gradient w.r.t. z through decoder
-        var dZ = Engine.TensorMatMul(dHidden, Engine.TensorTranspose(Wdec));          // [n,d]
-
-        // Backprop dZ through causal layer: dEps = (I-A)^{-T} * dZ
-        var dEps = Engine.TensorMatMul(dZ, inverse);                                   // [n,d]
-
-        // Gradient w.r.t. A through causal layer: dz_m/dA[i,j] = IminusAinv[m,i] * IminusAinv[j,:] . eps,
-        // so dL/dA[i,j] = sum_s dEps[s,i] z[s,j], times the sigmoid derivative A(1-A).
-        var aSigD = Engine.TensorMultiply(A, Engine.ScalarMinusTensor(NumOps.One, A));
-        var dataFitGrad = Engine.TensorMatMul(Engine.TensorTranspose(dEps), z);
-
-        // Gradient w.r.t. encoder weights through z = (I-A)^{-1} * eps
-        // dL/dWmu[k,j] = dL/dEps[j] * d(eps[j])/dWmu[k,j] = dEps[j] * hEnc[k]
-        var gWmu = Engine.TensorMatMul(Engine.TensorTranspose(hEnc), dEps);
-        var encSigD = Engine.TensorMultiply(hEnc, Engine.ScalarMinusTensor(NumOps.One, hEnc));
-        var dHEnc = Engine.TensorMultiply(Engine.TensorMatMul(dEps, Engine.TensorTranspose(Wmu)), encSigD);
-        var gWenc = Engine.TensorMatMul(Engine.TensorTranspose(x), dHEnc);
-
-        // NOTEARS acyclicity: h(A) = tr(exp(A∘A)) - d
-        var expASq = Tensor<T>.FromMatrix(MatrixExponentialTaylor(Engine.TensorMultiply(A, A).ToMatrix(), d));
-        T hVal = NumOps.Subtract(Engine.TensorTrace(expASq), NumOps.FromDouble(d));
-
-        // Acyclicity and sparsity gradients on A logits:
-        // lambda1 * sign(A) + (alpha + rho*h) * [exp(A∘A)^T ∘ 2A][i,j]
-        var l1Grad = Engine.TensorMultiplyScalar(Engine.TensorSign(A), NumOps.FromDouble(0.1));
-        var acycGrad = Engine.TensorMultiplyScalar(
-            Engine.TensorMultiply(Engine.TensorTranspose(expASq), Engine.TensorMultiplyScalar(A, NumOps.FromDouble(2))),
-            NumOps.Add(duals.Alpha, NumOps.Multiply(duals.Rho, hVal)));
-        var gALogits = Engine.TensorMultiply(offDiagonal, Engine.TensorMultiply(
-            Engine.TensorAdd(dataFitGrad, Engine.TensorAdd(l1Grad, acycGrad)), aSigD));
-
-        // Apply gradients
-        T lr = NumOps.FromDouble(LearningRate);
-        return (
-            Engine.TensorWhere(offDiagonal, Engine.TensorSubtract(ALogits, Engine.TensorMultiplyScalar(gALogits, lr)), ALogits),
-            Engine.TensorSubtract(Wenc, Engine.TensorMultiplyScalar(gWenc, lr)),
-            Engine.TensorSubtract(Wmu, Engine.TensorMultiplyScalar(gWmu, lr)),
-            Engine.TensorSubtract(Wdec, Engine.TensorMultiplyScalar(gWdec, lr)),
-            Engine.TensorSubtract(Wout, Engine.TensorMultiplyScalar(gWout, lr)),
-            hVal);
+        DiscoveredEdgeMarks = marks;
+        return StructuralWeights(ComputeStatistics(data), marks);
     }
 }

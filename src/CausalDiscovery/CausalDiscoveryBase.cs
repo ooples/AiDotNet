@@ -716,6 +716,76 @@ public abstract class CausalDiscoveryBase<T> : ICausalDiscoveryAlgorithm<T>
     }
 
     /// <summary>
+    /// The CPDAG of a DAG's Markov equivalence class: an edge keeps its direction only when every DAG with the same
+    /// independences has it, and is set both ways otherwise. Colliders keep their arrows, and Meek's rules add the rest.
+    /// </summary>
+    private protected static bool[,] EquivalenceClassOf(bool[,] dag)
+    {
+        int d = dag.GetLength(0);
+        var cpdag = new bool[d, d];
+        for (int i = 0; i < d; i++)
+            for (int j = 0; j < d; j++)
+                if (dag[i, j]) { cpdag[i, j] = true; cpdag[j, i] = true; }
+
+        // v-structures a -> c <- b with a, b non-adjacent
+        for (int c = 0; c < d; c++)
+            for (int a = 0; a < d; a++)
+            {
+                if (!dag[a, c]) continue;
+                for (int b = a + 1; b < d; b++)
+                {
+                    if (!dag[b, c] || dag[a, b] || dag[b, a]) continue;
+                    cpdag[c, a] = false;
+                    cpdag[c, b] = false;
+                }
+            }
+
+        // Meek rules R1-R3 until nothing changes.
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (int i = 0; i < d; i++)
+                for (int j = 0; j < d; j++)
+                {
+                    if (i == j || !cpdag[i, j] || !cpdag[j, i]) continue;
+                    if (MeekOrients(cpdag, d, i, j))
+                    {
+                        cpdag[j, i] = false;
+                        changed = true;
+                    }
+                }
+        }
+        return cpdag;
+    }
+
+    /// <summary>Whether one of Meek's rules R1-R3 orients the undirected edge i — j as i -&gt; j.</summary>
+    private static bool MeekOrients(bool[,] g, int d, int i, int j)
+    {
+        for (int k = 0; k < d; k++)
+        {
+            if (k == i || k == j) continue;
+            bool kToI = g[k, i] && !g[i, k];
+            // R1: k -> i — j, k and j non-adjacent
+            if (kToI && !g[k, j] && !g[j, k]) return true;
+            // R2: i -> k -> j
+            if (g[i, k] && !g[k, i] && g[k, j] && !g[j, k]) return true;
+        }
+
+        // R3: i — k -> j and i — l -> j with k, l non-adjacent
+        for (int k = 0; k < d; k++)
+        {
+            if (k == i || k == j || !(g[i, k] && g[k, i]) || !(g[k, j] && !g[j, k])) continue;
+            for (int l = k + 1; l < d; l++)
+            {
+                if (l == i || l == j || !(g[i, l] && g[l, i]) || !(g[l, j] && !g[j, l])) continue;
+                if (!g[k, l] && !g[l, k]) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Gathers the given columns of an [n x d] tensor into an [n x k] tensor.
     /// </summary>
     private protected Tensor<T> SelectColumns(Tensor<T> source, int[] columns)

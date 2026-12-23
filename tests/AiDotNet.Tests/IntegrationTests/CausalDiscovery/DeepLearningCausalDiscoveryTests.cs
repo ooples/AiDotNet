@@ -446,11 +446,50 @@ public class DeepLearningCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
 
+    [Theory(Timeout = 240000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CausalVAE_LeavesLinksUndirected_WhenTheDataFitBothDirections(bool chain)
+    {
+        await Task.Yield();
+        var rng = new Random(0);
+        double Noise() => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+        var data = new Matrix<double>(1000, 3);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = Noise();
+            data[i, 1] = (1.5 * data[i, 0]) + Noise();
+            data[i, 2] = (1.5 * data[i, chain ? 1 : 0]) + Noise();
+        }
+
+        var algorithm = new CausalVAEAlgorithm<double>();
+        var graph = algorithm.DiscoverStructure(data, FeatureNames);
+        int middle = chain ? 1 : 0, first = chain ? 0 : 1;
+        Assert.Equal(4, graph.EdgeCount); // a link without a direction counts both ways
+        Assert.True(graph.IsUndirected(first, middle));
+        Assert.True(graph.IsUndirected(middle, 2));
+        Assert.Contains("2 of its links without a direction", Assert.Single(algorithm.Notices));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task CausalVAE_FindsCausalStructure()
     {
-        var algo = new CausalVAEAlgorithm<double>();
-        var graph = algo.DiscoverStructure(CreateSyntheticData(), FeatureNames);
+        // X0 -> X2 <- X1 with known slopes.
+        var rng = new Random(5);
+        double Noise() => Math.Sqrt(-2 * Math.Log(1 - rng.NextDouble())) * Math.Cos(2 * Math.PI * rng.NextDouble());
+        var data = new Matrix<double>(1000, 3);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = Noise();
+            data[i, 1] = 3 * Noise();
+            data[i, 2] = 10 + (1.2 * data[i, 0]) - (0.4 * data[i, 1]) + Noise();
+        }
+
+        var graph = new CausalVAEAlgorithm<double>().DiscoverStructure(data, FeatureNames);
+        Assert.Equal(2, graph.EdgeCount);
+        Assert.InRange(graph.AdjacencyMatrix[0, 2], 1.1, 1.3);
+        Assert.InRange(graph.AdjacencyMatrix[1, 2], -0.45, -0.35);
+        Assert.False(graph.IsUndirected(0, 2) || graph.IsUndirected(1, 2));
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
