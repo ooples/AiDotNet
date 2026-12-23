@@ -6,6 +6,7 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -84,7 +85,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             throw new ArgumentException("Model path cannot be null or empty.", nameof(modelPath));
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
-        _options = options ?? new PANNsOptions(); Options = _options; _useNativeMode = false;
+        _options = options ?? new PANNsOptions(); AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap); Options = _options; _useNativeMode = false;
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
         _logMelFrontEnd = new SlaneyLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize, _options.HopLength, _options.NumMels, _options.FMin, _options.FMax);
         _options.ModelPath = modelPath;
@@ -100,7 +101,7 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         ILossFunction<T>? lossFunction = null)
         : base(architecture, lossFunction ?? new BinaryCrossEntropyWithLogitsLoss<T>())
     {
-        _options = options ?? new PANNsOptions(); Options = _options; _useNativeMode = true;
+        _options = options ?? new PANNsOptions(); AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap); Options = _options; _useNativeMode = true;
         if (_options.LearningRate <= 0.0)
             throw new ArgumentOutOfRangeException(nameof(options), "PANNs learning rate must be positive.");
         _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
@@ -187,11 +188,43 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
         else
         {
-            // The head is as wide as the architecture asks (527 for AudioSet). The built-in label list is a
-            // 196-name subset of AudioSet's ontology, so sizing the head by it built a 196-way classifier that could
-            // not train against 527-wide AudioSet targets; the labels name the leading outputs.
+            // The head is as wide as the architecture asks (527 for AudioSet); the labels name the leading outputs.
             int classes = Architecture.OutputSize > 0 ? Architecture.OutputSize : ClassLabels.Count;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultPANNsLayers(numMels: _options.NumMels, baseChannels: _options.BaseChannels, numBlocks: _options.NumBlocks, embeddingDim: _options.EmbeddingDim, numClasses: classes, dropoutRate: _options.DropoutRate));
+            var layers = LayerHelper<T>.CreateDefaultPANNsLayers(numMels: _options.NumMels, baseChannels: _options.BaseChannels, numBlocks: _options.NumBlocks,
+                embeddingDim: _options.EmbeddingDim, numClasses: classes, dropoutRate: _options.DropoutRate).ToList();
+            // SpecAugment, right after the normalization of the mel bands (the first three layers).
+            if (_options.TimeMaskWidth > 0 || _options.FrequencyMaskWidth > 0)
+                layers.Insert(3, new SpectrogramStripeDropLayer<T>(Math.Max(1, _options.TimeMaskWidth), 2, Math.Max(1, _options.FrequencyMaskWidth), 2));
+            Layers.AddRange(layers);
+        }
+    }
+
+    /// <summary>Loads the weights of the authors' CNN14, <c>Cnn14_mAP=0.431.pth</c> and its variants with other mel or class counts.</summary>
+    /// <param name="read">Gives a tensor's values by its name and shape.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read)
+    {
+        if (!_useNativeMode || Architecture.Layers is { Count: > 0 }) throw new InvalidOperationException("Only the native CNN14 can load these weights.");
+        // The layers take their sizes from the first input; this is the shortest that survives the poolings.
+        Predict(new Tensor<T>(new[] { 1, 1 << (_options.NumBlocks - 1), _options.NumMels }));
+        var loader = new TorchStateDictLoader<T>(read, Engine);
+        int convolution = 0, norm = 0, dense = 0;
+        string Block(int index) => $"conv_block{(index / 2) + 1}.";
+        foreach (var layer in Layers)
+        {
+            switch (layer)
+            {
+                case ConvolutionalLayer<T> conv:
+                    loader.Conv2d(conv, $"{Block(convolution)}conv{(convolution % 2) + 1}");
+                    convolution++;
+                    break;
+                case BatchNormalizationLayer<T> batchNorm:
+                    loader.BatchNorm(batchNorm, norm == 0 ? "bn0" : $"{Block(norm - 1)}bn{((norm - 1) % 2) + 1}");
+                    norm++;
+                    break;
+                case DenseLayer<T> linear:
+                    loader.Linear(linear, dense++ == 0 ? "fc1" : "fc_audioset");
+                    break;
+            }
         }
     }
 

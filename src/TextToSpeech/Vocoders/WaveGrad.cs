@@ -94,8 +94,6 @@ public partial class WaveGrad<T> : DiffusionVocoderBase<T>
     protected override IReadOnlyList<LayerBase<T>> CreateNetwork()
     {
         var o = PaperOptions;
-        if (o.DropoutRate != 0.0)
-            throw new ArgumentException("WaveGrad's paper UBlock/DBlock/FiLM network has no dropout; DropoutRate must be zero.", nameof(o.DropoutRate));
         if (o.UpsampleFactors.Length == 0 || o.UpsampleFactors.Any(f => f < 1))
             throw new ArgumentException("WaveGrad needs positive UBlock factors.", nameof(o.UpsampleFactors));
         if (UpsampleFactor != o.HopSize)

@@ -115,6 +115,10 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
     }
 
     /// <inheritdoc />
+    // The flow-matching objective; a network built from given layers takes the standard step.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => HasPaperBackbone;
+
+    /// <inheritdoc />
     /// <remarks>The model needs nothing beyond characters and the recording's mel spectrogram.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
