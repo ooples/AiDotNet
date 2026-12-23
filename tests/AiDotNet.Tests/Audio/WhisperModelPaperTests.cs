@@ -307,12 +307,43 @@ public class WhisperModelPaperTests
         Assert.Equal(direct, restored.Predict(one).ToArray());
     }
 
+    [Fact]
+    public void DistributionTargets_KeepTheirProbabilityMass()
+    {
+        using var model = Small(new WhisperOptions { Language = "en", Seed = 4 });
+        var objective = (ITrainingObjectiveProvider<double>)model;
+        var wave = Wave(Audio().Take(16000).ToArray());
+        var target = new Tensor<double>(new[] { 1, 51865 });
+        target[0, 2425] = 1;
+        double hard = objective.EvaluateTrainingObjective(wave, Wave(new double[] { 2425 }));
+        Assert.Equal(hard, objective.EvaluateTrainingObjective(wave, target), 9);
+        target[0, 2425] = 0.75;
+        target[0, 1002] = 0.25;
+        Assert.NotEqual(hard, objective.EvaluateTrainingObjective(wave, target));
+    }
+
+    // After the three prompt tokens emit <|0.00|>, " Hello", <|0.50|>, end of text.
+    private sealed class GreetingHead : DenseLayer<double>
+    {
+        public GreetingHead() : base(51865) { }
+
+        protected override Tensor<double> ForwardTraced(Tensor<double> input)
+        {
+            int count = input.Length / input.Shape[^1];
+            var logits = new Tensor<double>(new[] { 1, count, 51865 });
+            for (int t = 0; t < count; t++)
+                logits[0, t, t switch { 2 => 50364, 3 => 2425, 4 => 50389, _ => 50257 }] = 100;
+            return logits;
+        }
+    }
+
     [Fact(Timeout = 600000)]
     public async Task SuppliedLayers_AreTranscribedToo()
     {
         await Task.Yield();
         var layers = AiDotNet.Helpers.LayerHelper<double>.CreateDefaultWhisperLayers(modelDim: 16, numEncoderLayers: 1, numDecoderLayers: 1, numHeads: 2,
             ffDim: 32, numMels: 80, maxFrames: 100, maxTokens: 16, vocabSize: 51865, dropoutRate: 0.0).ToList();
+        layers[^1] = new GreetingHead();
         using var model = new WhisperModel<double>(Architecture(layers), new WhisperOptions
         {
             ModelSize = WhisperModelSize.Tiny, MaxAudioLengthSeconds = 1, MaxTokens = 4, BeamSize = 2, Language = "en",
@@ -320,7 +351,9 @@ public class WhisperModelPaperTests
         var probabilities = model.DetectLanguageProbabilities(Wave(Audio()));
         Assert.Equal(99, probabilities.Count);
         Close(1.0, probabilities.Values.Sum(), 1e-9, "the probabilities' sum");
-        Assert.Equal("en", model.Transcribe(Wave(Audio().Take(16000).ToArray())).Language);
+        var result = model.Transcribe(Wave(Audio().Take(16000).ToArray()));
+        Assert.Equal("en", result.Language);
+        Assert.Equal("Hello", result.Text);
         Assert.Throws<ArgumentOutOfRangeException>(() => new WhisperModel<double>(Architecture(layers), new WhisperOptions { EncoderLayerCount = layers.Count }));
         // The split the default finds, given explicitly, is the same model; another split is not.
         int split = layers.FindIndex(l => l is EmbeddingLayer<double>);

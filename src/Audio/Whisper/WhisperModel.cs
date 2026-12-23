@@ -726,6 +726,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
         => _useNativeMode ? new[] { new Training.TrainingObjective<T>(TrainingData(input, target), TranscriptLoss) { Optimizer = _optimizer } } : null;
 
+    private protected override bool AccumulatesDeclaredObjective => _useNativeMode;
+
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
@@ -733,7 +735,6 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        var features = EnsureMelFeatures(input);
         return TranscriptLoss(TrainingData(input, target)).AsSpan()[0];
     }
 
@@ -745,8 +746,8 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         if (rows == 0) throw new ArgumentException("No audio.", nameof(input));
         return new[] { features }.Concat(Enumerable.Range(0, rows).SelectMany(r =>
         {
-            var tokens = Recognizer.TranscriptTokens(SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary));
-            var (read, said) = Recognizer.TeacherForcing(tokens, _language ?? "en");
+            var row = SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary);
+            var (read, said) = Recognizer.TeacherForcingTarget(row, _language ?? "en");
             return new[] { read, said };
         })).ToArray();
     }

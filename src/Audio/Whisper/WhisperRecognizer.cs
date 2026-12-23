@@ -108,6 +108,20 @@ internal sealed class WhisperRecognizer<T>
         return (new Tensor<int>(ids, new[] { ids.Length }).Cast<T>(), new Tensor<T>(labels, new[] { predicted, vocabulary }));
     }
 
+    /// <summary>Only decoder inputs use the most likely tokens. Keep the entire distribution for the loss.</summary>
+    public (Tensor<T> Input, Tensor<T> Labels) TeacherForcingTarget(Tensor<T> target, string language)
+    {
+        var tokens = TranscriptTokens(target);
+        if (target.Rank < 2 || target.Shape[^1] != Vocabulary)
+            return TeacherForcing(tokens, language);
+
+        var ids = Prompt(language).Concat(tokens).ToArray();
+        var labels = new T[target.Length + Vocabulary];
+        target.AsSpan().CopyTo(labels);
+        labels[target.Length + Transcriber.Eot] = NumOps.One;
+        return (new Tensor<int>(ids, new[] { ids.Length }).Cast<T>(), new Tensor<T>(labels, new[] { tokens.Length + 1, Vocabulary }));
+    }
+
     /// <summary>The loss of one window from <see cref="TeacherForcing"/>'s tensors, built from engine operations alone.</summary>
     public Tensor<T> TranscriptLoss(Tensor<T> window, Tensor<T> input, Tensor<T> labels, ILossFunction<T>? loss = null)
     {
