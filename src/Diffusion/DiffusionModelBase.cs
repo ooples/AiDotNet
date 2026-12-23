@@ -40,11 +40,20 @@ namespace AiDotNet.Diffusion;
 /// Specific diffusion models (like DDPM, Latent Diffusion) extend this base to implement
 /// their unique noise prediction architectures.</para>
 /// </remarks>
-public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// Records the construction and training stream. Inference uses its own per-call seed, then the configured
+    /// options seed, then zero. To replay an unseeded model rebuilt with this seed, pass zero to generation.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Exposes canonical registered state for device-side checkpoints.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
     {
@@ -91,6 +100,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -785,8 +795,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // Diffusion models are model roots but do not derive from NeuralNetworkBase. Establish the
         // same deterministic per-layer initialization scope before the derived constructor creates
         // any model-owned layers; an architecture seed is the most specific initialization choice.
-        LayerInitializationSeedScope.ResetForModelConstruction(
-            architecture?.RandomSeed ?? _options.Seed ?? constructionSeed);
+        // With no seed from anywhere, the model draws one and records it.
+        int layerSeed = AiDotNet.Helpers.FitSeed.Choose(architecture?.RandomSeed ?? _options.Seed ?? constructionSeed
+            ?? LayerInitializationSeedScope.AmbientFallbackSeed);
+        UsedSeed = _options.Seed ?? layerSeed;
+        LayerInitializationSeedScope.ResetForModelConstruction(layerSeed);
         _constructionSequence = LayerInitializationSeedScope.CurrentSequence;
 
         // Create scheduler from options if not provided
@@ -806,9 +819,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         LearningRate = NumOps.FromDouble(_options.LearningRate);
 
         // Set up random generator
-        RandomGenerator = _options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        RandomGenerator = RandomHelper.CreateSeededRandom(_options.Seed ?? layerSeed);
     }
 
     /// <summary>
@@ -2272,10 +2283,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     }
 
     /// <summary>
-    /// The <see cref="SaveState"/> payload version: 3 adds how the VAE scales its latents to the scheduler family and settings of
-    /// 2; 1 recorded six scheduler config values only. All are read.
+    /// The <see cref="SaveState"/> payload version: 4 adds how the VAE scales its latents, 3 the recorded seed after the weights,
+    /// and 2 the scheduler family and settings; 1 recorded six scheduler config values only. All are read.
     /// </summary>
-    private const int CheckpointPayloadVersion = 3;
+    private const int CheckpointPayloadVersion = 4;
 
     /// <inheritdoc />
     public virtual void SaveState(Stream stream)
@@ -2301,6 +2312,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         // A sentinel keeps old files readable: it is negative, and a legacy payload starts with a
         // vector LENGTH, which never is.
         AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.Write(writer, GetParameterChunks());
+        writer.Write(UsedSeed.HasValue);
+        if (UsedSeed is int seed) writer.Write(seed);
         writer.Flush();
         stream.Flush();
     }
@@ -2338,11 +2351,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 betaSchedule: (BetaSchedule)reader.ReadInt32(),
                 predictionType: (DiffusionPredictionType)reader.ReadInt32(),
                 clipSample: reader.ReadBoolean()),
-            2 or CheckpointPayloadVersion => DiffusionSchedulerCheckpoint<T>.ReadAndResolve(reader, _scheduler),
+            2 or 3 or CheckpointPayloadVersion => DiffusionSchedulerCheckpoint<T>.ReadAndResolve(reader, _scheduler),
             _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
         };
 
-        var restoreNormalization = ReadLatentNormalization(version >= 3 ? reader : null);
+        var restoreNormalization = ReadLatentNormalization(version >= 4 ? reader : null);
         // Matches the writer above, and still reads a file written before it: a legacy payload opens
         // with the vector length, so anything that is not the sentinel is handed to the flat reader
         // with that length already consumed.
@@ -2357,7 +2370,8 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         restoreNormalization();
 
-        // Swapped in only once the weights loaded, so a failed load leaves the model's sampling process as it was.
+        // Older direct checkpoints carry no seed. Never attribute loaded weights to the receiver's constructor.
+        UsedSeed = version >= 3 && reader.ReadBoolean() ? reader.ReadInt32() : null;
         _scheduler = scheduler;
     }
 

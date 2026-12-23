@@ -30,8 +30,16 @@ namespace AiDotNet.CrossValidators;
 /// - Supports generic input and output types for flexibility with different data formats.
 /// </para>
 /// </remarks>
-public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T, TInput, TOutput>
+public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed, ICrossValidator<T, TInput, TOutput>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>
     /// Provides operations for numeric calculations specific to type T.
     /// </summary>
@@ -67,7 +75,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : ICrossValidator<T
     {
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options;
-        Random = options.Seed.HasValue ? RandomHelper.CreateSeededRandom(options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        Random = AiDotNet.Helpers.FitSeed.Start(options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>

@@ -103,7 +103,7 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         if (_options.Epochs <= 0 || _options.BatchSize <= 0 || _options.LearningRate <= 0)
             throw new ArgumentException("Epochs, BatchSize and LearningRate must be positive.");
         _likelihood = _options.ResolveLikelihood();
-        int seed = _options.Seed ?? 42;
+        int seed = RunSeed;
         _random = RandomHelper.CreateSeededRandom(seed + 1);
         _network = new DeepARNetwork<T>(Engine, _layers, new DeepARConfiguration(
             Covariates, _options.HiddenSize, _options.NumLayers, _options.DropoutRate, _likelihood, _options.ScaleHandling));

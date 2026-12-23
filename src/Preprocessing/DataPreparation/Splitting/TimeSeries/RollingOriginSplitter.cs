@@ -53,8 +53,10 @@ public class RollingOriginSplitter<T> : DataSplitterBase<T>
     /// <param name="horizon">Forecast horizon (number of steps to predict).</param>
     /// <param name="step">How much to advance the origin each iteration. Default is 1.</param>
     public RollingOriginSplitter(int initialOrigin, int horizon, int step = 1)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (initialOrigin < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(initialOrigin), "Initial origin must be at least 1.");

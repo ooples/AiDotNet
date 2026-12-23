@@ -50,8 +50,10 @@ public class PurgedKFoldSplitter<T> : DataSplitterBase<T>
     /// <param name="purgeSize">Samples to remove before each test fold.</param>
     /// <param name="embargoSize">Samples to remove after each test fold.</param>
     public PurgedKFoldSplitter(int k = 5, int purgeSize = 0, int embargoSize = 0)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (k < 2)
         {
             throw new ArgumentOutOfRangeException(nameof(k), "Number of folds must be at least 2.");

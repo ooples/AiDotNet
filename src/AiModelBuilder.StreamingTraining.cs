@@ -65,7 +65,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var layers = neuralNet.CollectStochasticLayers();
         int worldSize = distBackend is null ? 1 : Math.Max(1, distBackend.WorldSize);
         int rank = worldSize > 1 ? distBackend!.Rank : 0;
-        bool needsSeed = layers.Any(layer => layer.RandomSeed is null);
+        bool needsSeed = layers.Any(layer => layer.RandomSeed is null || neuralNet.LayerSeedIsUnchosen(layer));
         int baseSeed = 0;
         if (worldSize > 1)
         {
@@ -87,15 +87,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         foreach (var layer in layers) layer.StochasticStream = rank;
-        if (needsSeed) ApplyStochasticBaseSeed(layers, baseSeed);
+        if (needsSeed) ApplyStochasticBaseSeed(neuralNet, layers, baseSeed);
     }
 
-    private void ApplyStochasticBaseSeed(IReadOnlyList<NeuralNetworks.Layers.LayerBase<T>> layers, int baseSeed)
+    private void ApplyStochasticBaseSeed(NeuralNetworks.NeuralNetworkBase<T> neuralNet, IReadOnlyList<NeuralNetworks.Layers.LayerBase<T>> layers, int baseSeed)
     {
         _stochasticBaseSeed = baseSeed;
         for (int i = 0; i < layers.Count; i++)
         {
-            layers[i].StochasticFallbackSeed = layers[i].RandomSeed is null
+            layers[i].StochasticFallbackSeed = layers[i].RandomSeed is null || neuralNet.LayerSeedIsUnchosen(layers[i])
                 ? unchecked(baseSeed * 31 + (i + 1) * (int)0x9E3779B1u)
                 : null;
         }
@@ -189,13 +189,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_model is not NeuralNetworks.NeuralNetworkBase<T> neuralNet) return;
         var layers = neuralNet.CollectStochasticLayers();
         foreach (var layer in layers) layer.StochasticStream = rank;
-        if (_stochasticBaseSeed is int configuredBaseSeed) ApplyStochasticBaseSeed(layers, configuredBaseSeed);
+        if (_stochasticBaseSeed is int configuredBaseSeed) ApplyStochasticBaseSeed(neuralNet, layers, configuredBaseSeed);
         if (string.IsNullOrEmpty(state)) return;
         int bar = state.IndexOf('|');
         string seedText = bar < 0 ? state : state.Substring(0, bar);
         string countersText = bar < 0 ? string.Empty : state.Substring(bar + 1);
         if (seedText.Length > 0)
-            ApplyStochasticBaseSeed(layers, int.Parse(seedText, CultureInfo.InvariantCulture));
+            ApplyStochasticBaseSeed(neuralNet, layers, int.Parse(seedText, CultureInfo.InvariantCulture));
         if (seedText.Length == 0 && countersText.Length == 0)
         {
             // A checkpoint written before draw counters were recorded: resume, with the masks restarting their sequence.
