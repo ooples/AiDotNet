@@ -13,7 +13,7 @@ namespace AiDotNet.NeuralNetworks;
 /// <param name="ZeroInitResidual">Zero-initializes each block's last BatchNorm scale (Goyal et al. 2017; off in the
 /// paper and in torchvision's default).</param>
 internal sealed record ResNetTrunkConfiguration(int[] BlockCounts, bool Bottleneck, int InputChannels = 3,
-    int[]? Widths = null, bool ZeroInitResidual = false)
+    int[]? Widths = null, bool ZeroInitResidual = false, bool FrozenBatchNorm = false)
 {
     public int[] StageWidths { get; } = Widths ?? new[] { 64, 64, 128, 256, 512 };
 
@@ -65,7 +65,10 @@ internal sealed class ResNetTrunk<T>
             inputs, outputs, kernel, stride, padding: kernel / 2,
             // InitializeLikeReference writes every weight; drawing a default initialization first is wasted work.
             initializationStrategy: new Initialization.ZeroInitializationStrategy<T>(), biasMode: Enums.BiasMode.Never));
-        BatchNormalizationLayer<T> Norm(int channels) => Own(new BatchNormalizationLayer<T>(channels, 1e-5, 0.9));
+        // detectron2's FrozenBatchNorm2d when configured: fixed affine and statistics, applied in eval form even in training.
+        LayerBase<T> Norm(int channels) => c.FrozenBatchNorm
+            ? Own(new FrozenBatchNormLayer<T>(channels, 1e-5))
+            : Own(new BatchNormalizationLayer<T>(channels, 1e-5, 0.9));
 
         StemConv = Conv(c.InputChannels, c.StageWidths[0], 7, 2);
         StemNorm = Norm(c.StageWidths[0]);
@@ -93,12 +96,12 @@ internal sealed class ResNetTrunk<T>
 
     /// <summary>A basic block (two 3×3 convolutions) or a bottleneck block (with <see cref="Conv3"/>), and its
     /// projection shortcut when it changes the shape.</summary>
-    internal sealed record Block(ConvolutionalLayer<T> Conv1, BatchNormalizationLayer<T> Norm1,
-        ConvolutionalLayer<T> Conv2, BatchNormalizationLayer<T> Norm2,
-        ConvolutionalLayer<T>? Conv3, BatchNormalizationLayer<T>? Norm3,
-        ConvolutionalLayer<T>? DownsampleConv, BatchNormalizationLayer<T>? DownsampleNorm)
+    internal sealed record Block(ConvolutionalLayer<T> Conv1, LayerBase<T> Norm1,
+        ConvolutionalLayer<T> Conv2, LayerBase<T> Norm2,
+        ConvolutionalLayer<T>? Conv3, LayerBase<T>? Norm3,
+        ConvolutionalLayer<T>? DownsampleConv, LayerBase<T>? DownsampleNorm)
     {
-        public BatchNormalizationLayer<T> LastNorm => Norm3 ?? Norm2;
+        public LayerBase<T> LastNorm => Norm3 ?? Norm2;
     }
 
     public ResNetTrunkConfiguration Configuration { get; }
@@ -108,7 +111,7 @@ internal sealed class ResNetTrunk<T>
     /// <summary>The layers this trunk added to its owner's list, in order.</summary>
     public IReadOnlyList<LayerBase<T>> OwnedLayers => _owned;
     public ConvolutionalLayer<T> StemConv { get; }
-    public BatchNormalizationLayer<T> StemNorm { get; }
+    public LayerBase<T> StemNorm { get; }
     public List<List<Block>> Stages { get; } = new();
 
     /// <summary>The stem: convolution, BatchNorm, ReLU and the padded max-pool, on <c>[B, C, H, W]</c>.</summary>
@@ -131,6 +134,30 @@ internal sealed class ResNetTrunk<T>
         return outputs;
     }
 
+    /// <summary>The outputs of the first <paramref name="stages"/> stages (C2 onwards) of an image batch, for networks
+    /// that use a truncated trunk (XMem's and DEVA's encoders stop after <c>layer3</c>).</summary>
+    public List<Tensor<T>> Forward(Tensor<T> image, int stages)
+    {
+        if (stages < 1 || stages > Stages.Count) throw new ArgumentOutOfRangeException(nameof(stages));
+        var x = Stem(image);
+        var outputs = new List<Tensor<T>>(stages);
+        for (int s = 0; s < stages; s++)
+        {
+            foreach (var block in Stages[s]) x = Run(block, x);
+            outputs.Add(x);
+        }
+        return outputs;
+    }
+
+    /// <summary>The layers of the stem and the first <paramref name="stages"/> stages, in <see cref="OwnedLayers"/> order.</summary>
+    public IEnumerable<LayerBase<T>> LayersThrough(int stages)
+    {
+        var excluded = new HashSet<LayerBase<T>>(Stages.Skip(stages).SelectMany(stage => stage).SelectMany(block =>
+            new LayerBase<T>?[] { block.Conv1, block.Norm1, block.Conv2, block.Norm2, block.Conv3, block.Norm3, block.DownsampleConv, block.DownsampleNorm })
+            .OfType<LayerBase<T>>());
+        return _owned.Where(layer => !excluded.Contains(layer));
+    }
+
     private Tensor<T> Run(Block block, Tensor<T> input)
     {
         var y = _engine.ReLU(block.Norm1.Forward(block.Conv1.Forward(input)));
@@ -143,7 +170,7 @@ internal sealed class ResNetTrunk<T>
         return _engine.ReLU(_engine.TensorAdd(y, identity));
     }
 
-    private IEnumerable<(string Name, ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> Named()
+    private IEnumerable<(string Name, ConvolutionalLayer<T> Conv, LayerBase<T> Norm)> Named()
     {
         yield return ("conv1", StemConv, StemNorm);
         for (int s = 0; s < Stages.Count; s++)
@@ -175,16 +202,33 @@ internal sealed class ResNetTrunk<T>
             int outputs = conv.OutputDepth, inputs = conv.InputDepth, k = conv.KernelSize;
             conv.SetParameters(TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(random, outputs * inputs * k * k,
                 Math.Sqrt(2.0 / ((double)outputs * k * k))));
-            TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, Fill(norm, 1.0), new double[outputs], new double[outputs], Fill(norm, 1.0));
+            SetNorm(norm, Fill(outputs, 1.0), new double[outputs], new double[outputs], Fill(outputs, 1.0));
         }
         if (Configuration.ZeroInitResidual)
             foreach (var block in Stages.SelectMany(s => s))
             {
-                int channels = block.LastNorm.GetGamma().Length;
-                TextToSpeech.CodecBased.TorchParameters.BatchNorm(block.LastNorm, new double[channels], new double[channels], new double[channels], Fill(block.LastNorm, 1.0));
+                int channels = Channels(block.LastNorm);
+                SetNorm(block.LastNorm, new double[channels], new double[channels], new double[channels], Fill(channels, 1.0));
             }
-        double[] Fill(BatchNormalizationLayer<T> norm, double value)
-            => Enumerable.Repeat(value, norm.GetGamma().Length).ToArray();
+        static double[] Fill(int count, double value) => Enumerable.Repeat(value, count).ToArray();
+    }
+
+    private static int Channels(LayerBase<T> norm)
+        => norm is FrozenBatchNormLayer<T> frozen ? frozen.Scale.Length : ((BatchNormalizationLayer<T>)norm).GetGamma().Length;
+
+    /// <summary>Writes a norm's affine and statistics (BatchNorm through its parameters, FrozenBatchNorm into its buffers).</summary>
+    private static void SetNorm(LayerBase<T> norm, double[] gamma, double[] beta, double[] mean, double[] variance)
+    {
+        if (norm is BatchNormalizationLayer<T> batchNorm)
+        {
+            TextToSpeech.CodecBased.TorchParameters.BatchNorm(batchNorm, gamma, beta, mean, variance);
+            return;
+        }
+        var frozen = (FrozenBatchNormLayer<T>)norm;
+        ConversionsHelper.FromDoubles<T>(gamma, frozen.Scale.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(beta, frozen.Shift.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(mean, frozen.RunningMean.AsWritableSpan());
+        ConversionsHelper.FromDoubles<T>(variance, frozen.RunningVariance.AsWritableSpan());
     }
 
     /// <summary>Loads a torchvision ResNet state dict (<c>conv1</c>, <c>bn1</c>, <c>layerN.i.convK</c>,
@@ -198,7 +242,10 @@ internal sealed class ResNetTrunk<T>
         {
             int outputs = conv.OutputDepth, inputs = conv.InputDepth, k = conv.KernelSize;
             TextToSpeech.CodecBased.TorchParameters.Conv2d(conv, source, $"{name}.weight", new[] { outputs, inputs, k, k }, null);
-            TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, source, NormName(name) + ".", outputs);
+            var shape = new[] { outputs };
+            string prefix = NormName(name) + ".";
+            SetNorm(norm, source.Read(prefix + "weight", shape), source.Read(prefix + "bias", shape),
+                source.Read(prefix + "running_mean", shape), source.Read(prefix + "running_var", shape));
         }
     }
 }
