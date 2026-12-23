@@ -136,7 +136,7 @@ def run(case, AutoInt):
     values = model.sess.run(order)
     values[0] = values[0] * 60
     model.sess.run(assign, dict(zip(places, values)))
-    before = values
+    before = list(values)
     output = model.sess.run(model.out, {**feed, model.train_phase: False})
     first = [np.zeros_like(v) for v in values]
     second = [np.zeros_like(v) for v in values]
