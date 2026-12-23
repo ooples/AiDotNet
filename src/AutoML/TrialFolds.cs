@@ -31,14 +31,15 @@ internal static class TrialFolds
     /// <param name="options">The configured cross-validation.</param>
     /// <param name="timeSeries">Whether the rows are a time series.</param>
     /// <param name="metric">The metric the search optimizes.</param>
-    public static void Check(CrossValidationOptions options, bool timeSeries, MetricType metric)
+    /// <param name="grouped">Whether the rows have query groups.</param>
+    public static void Check(CrossValidationOptions options, bool timeSeries, MetricType metric, bool grouped = false)
     {
         switch (options.ValidationType)
         {
-            case CrossValidationType.GroupKFold:
+            case CrossValidationType.GroupKFold when !grouped:
                 throw new NotSupportedException(
-                    "AutoML cannot use GroupKFold: it is not given the group of each row. Choose another ValidationType, or " +
-                    "cross-validate one model with ConfigureCrossValidation(new GroupKFoldCrossValidator(groups)).");
+                    "GroupKFold needs the group of each row. Give them as QueryGroups in the row data, or choose another " +
+                    "ValidationType.");
             case CrossValidationType.Nested:
                 throw new NotSupportedException(
                     "AutoML cannot use Nested cross-validation: it does not repeat the search inside each fold. Choose " +
@@ -47,6 +48,13 @@ internal static class TrialFolds
                 throw new NotSupportedException(
                     $"{metric} has no value on a single row, so a search cannot optimize it with LeaveOneOut. Choose another " +
                     "metric, such as RMSE or Accuracy, or another ValidationType.");
+        }
+
+        if (grouped && options.ValidationType != CrossValidationType.GroupKFold)
+        {
+            throw new NotSupportedException(
+                $"{options.ValidationType} can put rows of one query group in both training and evaluation. Use " +
+                "CrossValidationType.GroupKFold.");
         }
 
         if (timeSeries && options.ValidationType is not (CrossValidationType.KFold or CrossValidationType.Standard
@@ -71,8 +79,10 @@ internal static class TrialFolds
     /// <param name="timeSeries">Whether the rows are a time series: folds then never train on rows after the scored ones.</param>
     /// <param name="random">Shuffles the rows.</param>
     /// <param name="labelOf">The class label of a row; asked for stratified folds only.</param>
+    /// <param name="groups">The group of every row; needed for group folds only.</param>
     public static IReadOnlyList<(int[] Training, int[] HeldOut)> Create(
-        CrossValidationOptions options, int[] rows, bool timeSeries, Random random, Func<int, object?> labelOf)
+        CrossValidationOptions options, int[] rows, bool timeSeries, Random random, Func<int, object?> labelOf,
+        int[]? groups = null)
     {
         var type = timeSeries ? CrossValidationType.TimeSeries : options.ValidationType;
         int folds = type == CrossValidationType.LeaveOneOut ? rows.Length : options.NumberOfFolds;
@@ -87,6 +97,7 @@ internal static class TrialFolds
         }
 
         if (type == CrossValidationType.TimeSeries) return Expanding(rows, folds);
+        if (type == CrossValidationType.GroupKFold && groups is not null) return Grouped(options, rows, random, groups);
         if (type == CrossValidationType.StratifiedKFold) return Stratified(options, rows, random, labelOf);
 
         if (options.ShuffleData && type != CrossValidationType.LeaveOneOut)
@@ -130,6 +141,47 @@ internal static class TrialFolds
         return FoldPartition.Stratified(classes, rows.Length, options.NumberOfFolds)
             .Select(fold => (Array.ConvertAll(fold.trainIndices, position => rows[position]),
                 Array.ConvertAll(fold.testIndices, position => rows[position])))
+            .ToList();
+    }
+
+    // scikit-learn's GroupKFold: the largest group first, each to the fold with the fewest rows so far. Shuffled, the
+    // groups go to the folds in random order, about the same number of groups to each.
+    private static List<(int[], int[])> Grouped(CrossValidationOptions options, int[] rows, Random random, int[] groups)
+    {
+        var members = rows.GroupBy(row => groups[row]).Select(group => group.ToArray()).ToList();
+        int folds = options.NumberOfFolds;
+        if (members.Count < folds)
+        {
+            throw new ArgumentException(
+                $"GroupKFold with {folds} folds needs at least {folds} groups; there are {members.Count}.", nameof(options));
+        }
+
+        var foldOf = new Dictionary<int, int>();
+        if (options.ShuffleData)
+        {
+            int[] order = Enumerable.Range(0, members.Count).ToArray();
+            FoldPartition.Shuffle(order, random);
+            int fold = 0;
+            foreach (var (_, heldOut) in FoldPartition.Contiguous(order, folds))
+            {
+                foreach (int group in heldOut) foldOf[groups[members[group][0]]] = fold;
+                fold++;
+            }
+        }
+        else
+        {
+            var sizes = new int[folds];
+            foreach (var group in members.OrderByDescending(group => group.Length))
+            {
+                int smallest = Array.IndexOf(sizes, sizes.Min());
+                foldOf[groups[group[0]]] = smallest;
+                sizes[smallest] += group.Length;
+            }
+        }
+
+        return Enumerable.Range(0, folds)
+            .Select(fold => (rows.Where(row => foldOf[groups[row]] != fold).ToArray(),
+                rows.Where(row => foldOf[groups[row]] == fold).ToArray()))
             .ToList();
     }
 

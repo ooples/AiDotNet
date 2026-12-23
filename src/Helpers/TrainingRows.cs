@@ -152,6 +152,30 @@ internal static class TrainingRows
         }
     }
 
+    /// <summary>
+    /// The settings a model chosen by a search has to use itself, or null when there are none. The search scores with the
+    /// validation set, so a model that cannot train with one gets the rest; the same goes for groups that decide the folds.
+    /// </summary>
+    public static TrainingRowData<T, TInput, TOutput>? ForSearchedModel<T, TInput, TOutput>(
+        object model, TrainingRowData<T, TInput, TOutput>? data, bool groupsDecideTheFolds)
+    {
+        if (data is null) return null;
+        if (!UsesRowData<T, TInput, TOutput>(model))
+        {
+            data = Copy(data);
+            if (data.ValidationRowData is null) (data.ValidationFeatures, data.ValidationLabels) = (default, default);
+            if (groupsDecideTheFolds) data.QueryGroups = null;
+        }
+
+        return IsEmpty(data) ? null : data;
+    }
+
+    /// <summary>Whether a model can use more than sample weights. An ensemble can when one of its members can.</summary>
+    private static bool UsesRowData<T, TInput, TOutput>(object model)
+        => model is AutoML.AutoMLEnsembleModel<T> ensemble
+            ? ensemble.Members.Any(UsesRowData<T, Matrix<T>, Vector<T>>)
+            : model is IRowDataModel<T, TInput, TOutput>;
+
     /// <summary>Trains a model that fits in its own Train, with the row data if there is any.</summary>
     public static void Train<T, TInput, TOutput>(
         IFullModel<T, TInput, TOutput> model, TInput x, TOutput y, TrainingRowData<T, TInput, TOutput>? data)

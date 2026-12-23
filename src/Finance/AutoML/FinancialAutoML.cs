@@ -297,6 +297,13 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         _optimizationMetricExplicitlySet = false;
     }
 
+    /// <inheritdoc/>
+    private protected override void PrepareDefaults(Tensor<T> inputs, Tensor<T> targets)
+    {
+        EnsureDefaultOptimizationMetric();
+        EnsureDefaultCandidateModels();
+    }
+
     /// <summary>
     /// Ensures a default candidate model list is available.
     /// </summary>

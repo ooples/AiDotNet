@@ -1131,6 +1131,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="result">The prediction model result to update.</param>
     /// <param name="deepEnsembleTemplate">A template model used to create additional ensemble members.</param>
     /// <param name="optimizationInputData">Optimization/training data for the ensemble members.</param>
+    /// <param name="rowData">The training rows' weights and other per-row data, or null.</param>
     /// <param name="templateOptimizer">The optimizer used for the main model, used as a template for ensemble member optimizers.</param>
     /// <param name="options">Uncertainty quantification configuration.</param>
     /// <remarks>
@@ -1142,10 +1143,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// - Optional parameter perturbation (small Gaussian noise)
     /// </para>
     /// </remarks>
-    private static void TryComputeAndAttachDeepEnsembleModels(
+    private void TryComputeAndAttachDeepEnsembleModels(
         AiModelResult<T, TInput, TOutput> result,
         IFullModel<T, TInput, TOutput>? deepEnsembleTemplate,
         OptimizationInputData<T, TInput, TOutput> optimizationInputData,
+        TrainingRowData<T, TInput, TOutput>? rowData,
         IOptimizer<T, TInput, TOutput> templateOptimizer,
         UncertaintyQuantificationOptions? options)
     {
@@ -1175,13 +1177,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             PerturbInitialParametersIfSupported(memberModel, baseSeed, memberIndex, options.DeepEnsembleInitialNoiseStdDev);
 
+            var (memberInputData, memberRowData) =
+                CreateDeepEnsembleMemberOptimizationInputData(optimizationInputData, rowData, baseSeed, memberIndex);
+            if (memberRowData is not null)
+            {
+                TrainMemberWithRowData(memberModel, memberInputData, memberRowData, templateOptimizer);
+                members.Add(memberModel);
+                continue;
+            }
+
             var memberOptimizer = CreateOptimizerForEnsembleMember(memberModel, templateOptimizer);
             memberOptimizer.Reset();
 
             // Ensure the optimizer has a model set before calling Optimize/InitializeRandomSolution
             memberOptimizer.SetModel(memberModel);
 
-            var memberInputData = CreateDeepEnsembleMemberOptimizationInputData(optimizationInputData, baseSeed, memberIndex);
             OptimizationResult<T, TInput, TOutput> memberResult;
             // Zero-alloc training scope (#1804): reuse Engine-op scratch across this member's steps.
             using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
@@ -1201,138 +1211,108 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// Trains a member the way the main model was trained: on one query group at a time, or in its own Train.
+    /// </summary>
+    private void TrainMemberWithRowData(
+        IFullModel<T, TInput, TOutput> member, OptimizationInputData<T, TInput, TOutput> data,
+        TrainingRowData<T, TInput, TOutput> rowData, IOptimizer<T, TInput, TOutput> templateOptimizer)
+    {
+        if (rowData.QueryGroups is { } groups && TrainsInGroups(member)
+            && member is NeuralNetworkBase<T> network && data.XTrain is Tensor<T> x && data.YTrain is Tensor<T> y)
+        {
+            var optimizer = CreateOptimizerForEnsembleMember(member, templateOptimizer);
+            optimizer.Reset();
+            TrainInGroups(
+                network, x, y, groups, optimizer, optimizer.GetOptions()?.MaxIterations ?? 100, memberOptimizer: optimizer);
+            return;
+        }
+
+        TrainingRows.Train(member, data.XTrain, data.YTrain, rowData);
+    }
+
+    /// <summary>
     /// Creates per-member optimization input data for deep ensembles.
     /// </summary>
     /// <param name="baseInputData">The baseline input data.</param>
+    /// <param name="rowData">The training rows' weights and other per-row data, or null.</param>
     /// <param name="baseSeed">Seed used to deterministically vary members.</param>
     /// <param name="memberIndex">The ensemble member index.</param>
-    /// <returns>Optimization input data for the ensemble member.</returns>
+    /// <returns>The member's data, and the row data of the rows it was dealt.</returns>
     /// <remarks>
     /// <para>
     /// This optionally bootstraps training data to encourage diversity across members while keeping validation/test stable.
     /// </para>
     /// </remarks>
-    private static OptimizationInputData<T, TInput, TOutput> CreateDeepEnsembleMemberOptimizationInputData(
-        OptimizationInputData<T, TInput, TOutput> baseInputData,
-        int baseSeed,
-        int memberIndex)
+    private static (OptimizationInputData<T, TInput, TOutput> Data, TrainingRowData<T, TInput, TOutput>? RowData)
+        CreateDeepEnsembleMemberOptimizationInputData(
+            OptimizationInputData<T, TInput, TOutput> baseInputData,
+            TrainingRowData<T, TInput, TOutput>? rowData,
+            int baseSeed,
+            int memberIndex)
     {
         var rng = RandomHelper.CreateSeededRandom(unchecked(baseSeed + (memberIndex + 1) * 10007));
-
-        if (TryBootstrapTrainingData(baseInputData.XTrain, baseInputData.YTrain, rng, out var bootstrappedXTrain, out var bootstrappedYTrain))
+        var (rows, groups) = BootstrapRows(baseInputData.XTrain, baseInputData.YTrain, rowData, rng);
+        var data = new OptimizationInputData<T, TInput, TOutput>
         {
-            return new OptimizationInputData<T, TInput, TOutput>
-            {
-                XTrain = bootstrappedXTrain,
-                YTrain = bootstrappedYTrain,
-                XValidation = baseInputData.XValidation,
-                YValidation = baseInputData.YValidation,
-                XTest = baseInputData.XTest,
-                YTest = baseInputData.YTest
-            };
-        }
-
-        return new OptimizationInputData<T, TInput, TOutput>
-        {
-            XTrain = baseInputData.XTrain,
-            YTrain = baseInputData.YTrain,
+            XTrain = rows is null ? baseInputData.XTrain : SelectRows(baseInputData.XTrain, rows),
+            YTrain = rows is null ? baseInputData.YTrain : SelectRows(baseInputData.YTrain, rows),
             XValidation = baseInputData.XValidation,
             YValidation = baseInputData.YValidation,
             XTest = baseInputData.XTest,
             YTest = baseInputData.YTest
         };
+        if (rows is null) return (data, rowData);
+
+        var selected = TrainingRows.Select(rowData, rows);
+        if (selected is not null && groups is not null) selected.QueryGroups = groups;
+        return (data, selected);
     }
 
     /// <summary>
-    /// Attempts to bootstrap the training data (sample with replacement) for deep-ensemble diversity.
+    /// Draws training rows with replacement for deep-ensemble diversity. Query groups are drawn whole, and a group that
+    /// is drawn twice becomes two groups.
     /// </summary>
-    /// <param name="xTrain">Training inputs.</param>
-    /// <param name="yTrain">Training targets.</param>
-    /// <param name="rng">Random number generator.</param>
-    /// <param name="bootstrappedXTrain">Bootstrapped inputs if supported.</param>
-    /// <param name="bootstrappedYTrain">Bootstrapped targets if supported.</param>
-    /// <returns>True if bootstrapping was applied; otherwise false.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method is best-effort and only supports common vector/matrix/tensor training data representations.
-    /// </para>
-    /// </remarks>
-    private static bool TryBootstrapTrainingData(
-        TInput xTrain,
-        TOutput yTrain,
-        Random rng,
-        out TInput bootstrappedXTrain,
-        out TOutput bootstrappedYTrain)
+    /// <returns>
+    /// The drawn rows and, with query groups, their new groups; null when the data is not a matrix or batched tensor with
+    /// one target per row.
+    /// </returns>
+    private static (int[]? Rows, int[]? Groups) BootstrapRows(
+        TInput x, TOutput y, TrainingRowData<T, TInput, TOutput>? rowData, Random rng)
     {
-        if (xTrain is Matrix<T> xTrainMatrix)
+        int count = x switch
         {
-            var sampleCount = xTrainMatrix.Rows;
-            if (sampleCount <= 0)
-            {
-                bootstrappedXTrain = xTrain;
-                bootstrappedYTrain = yTrain;
-                return false;
-            }
+            Matrix<T> matrix => matrix.Rows,
+            Tensor<T> { Rank: >= 2 } tensor => tensor.Shape[0],
+            _ => 0,
+        };
+        int targets = y switch
+        {
+            Vector<T> vector => vector.Length,
+            Matrix<T> matrix => matrix.Rows,
+            Tensor<T> { Rank: >= 1 } tensor => tensor.Shape[0],
+            _ => 0,
+        };
+        if (count <= 0 || targets != count) return (null, null);
 
-            var indices = new int[sampleCount];
-            for (int i = 0; i < sampleCount; i++)
-            {
-                indices[i] = rng.Next(sampleCount);
-            }
-
-            var xBoot = xTrainMatrix.GetRows(indices);
-
-            if (yTrain is Vector<T> yTrainVector && yTrainVector.Length == sampleCount)
-            {
-                var yBoot = yTrainVector.GetElements(indices);
-                bootstrappedXTrain = (TInput)(object)xBoot;
-                bootstrappedYTrain = (TOutput)(object)yBoot;
-                return true;
-            }
-
-            if (yTrain is Matrix<T> yTrainMatrix && yTrainMatrix.Rows == sampleCount)
-            {
-                var yBoot = yTrainMatrix.GetRows(indices);
-                bootstrappedXTrain = (TInput)(object)xBoot;
-                bootstrappedYTrain = (TOutput)(object)yBoot;
-                return true;
-            }
+        if (rowData?.QueryGroups is { } queryGroups)
+        {
+            int[][] groups = TrainingRows.RowsByGroup(queryGroups);
+            var drawn = Enumerable.Range(0, groups.Length).Select(_ => groups[rng.Next(groups.Length)]).ToArray();
+            return (drawn.SelectMany(group => group).ToArray(),
+                drawn.SelectMany((group, index) => Enumerable.Repeat(index, group.Length)).ToArray());
         }
 
-        if (xTrain is Tensor<T> xTrainTensor && xTrainTensor.Rank >= 2)
+        // Rows that all weigh nothing cannot be trained on, so such a draw is repeated.
+        var ops = MathHelper.GetNumericOperations<T>();
+        var weights = rowData?.SampleWeights;
+        var rows = new int[count];
+        do
         {
-            var sampleCount = xTrainTensor.Shape[0];
-            if (sampleCount <= 0)
-            {
-                bootstrappedXTrain = xTrain;
-                bootstrappedYTrain = yTrain;
-                return false;
-            }
-
-            var indices = new int[sampleCount];
-            for (int i = 0; i < sampleCount; i++)
-            {
-                indices[i] = rng.Next(sampleCount);
-            }
-
-            var xSlices = indices.Select(i => xTrainTensor.GetSlice(i)).ToArray();
-            var xBoot = Tensor<T>.Stack(xSlices, axis: 0);
-
-            if (yTrain is Tensor<T> yTrainTensor &&
-                yTrainTensor.Rank >= 2 &&
-                yTrainTensor.Shape[0] == sampleCount)
-            {
-                var ySlices = indices.Select(i => yTrainTensor.GetSlice(i)).ToArray();
-                var yBoot = Tensor<T>.Stack(ySlices, axis: 0);
-                bootstrappedXTrain = (TInput)(object)xBoot;
-                bootstrappedYTrain = (TOutput)(object)yBoot;
-                return true;
-            }
+            for (int i = 0; i < count; i++) rows[i] = rng.Next(count);
         }
+        while (weights is not null && rows.All(row => ops.Equals(weights[row], ops.Zero)));
 
-        bootstrappedXTrain = xTrain;
-        bootstrappedYTrain = yTrain;
-        return false;
+        return (rows, null);
     }
 
     /// <summary>

@@ -160,6 +160,28 @@ namespace AiDotNet.AutoML
             TimeSpan timeLimit,
             CancellationToken cancellationToken = default);
 
+        /// <inheritdoc/>
+        /// <remarks>This base class cannot pass row data on to a trial, so it throws unless the data is empty.</remarks>
+        public virtual Task<IFullModel<T, TInput, TOutput>> SearchWithRowDataAsync(
+            TInput inputs,
+            TOutput targets,
+            TInput validationInputs,
+            TOutput validationTargets,
+            AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+            TimeSpan timeLimit,
+            CancellationToken cancellationToken = default)
+        {
+            if (rowData is null) throw new ArgumentNullException(nameof(rowData));
+            if (!TrainingRows.IsEmpty(rowData))
+            {
+                throw new NotSupportedException(
+                    $"{TrainingWeights.NameOf(this)} cannot use row data such as sample weights. Remove the row data, or " +
+                    "use a search over supervised models, such as random search.");
+            }
+
+            return SearchAsync(inputs, targets, validationInputs, validationTargets, timeLimit, cancellationToken);
+        }
+
         /// <summary>
         /// Sets the search space for hyperparameters
         /// </summary>
@@ -1212,6 +1234,26 @@ namespace AiDotNet.AutoML
                     _trialsSinceImprovement++;
                 }
             })).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Records a candidate that no trial will use. It does not count toward early stopping.
+        /// </summary>
+        private protected void ReportSkippedCandidate(Type modelType, string reason)
+        {
+            lock (_lock)
+            {
+                _trialHistory.Add(new TrialResult
+                {
+                    TrialId = _trialHistory.Count + 1,
+                    CandidateModelType = modelType,
+                    Parameters = new Dictionary<string, object> { [ModelTypeKey] = modelType },
+                    Score = _maximize ? double.NegativeInfinity : double.PositiveInfinity,
+                    Timestamp = DateTime.UtcNow,
+                    Success = false,
+                    ErrorMessage = reason
+                });
+            }
         }
 
         #region IAutoMLModel Additional Interface Members
