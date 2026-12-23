@@ -114,6 +114,11 @@ public static class ValidationHelper<T>
     /// 
     /// This method checks that all three datasets are properly formatted and compatible with each other.
     /// It can handle both matrix/vector pairs and tensor pairs.
+    ///
+    /// The training set must hold at least one sample. The validation and test sets may hold none: a dataset too small
+    /// for every partition (fewer than seven rows at 70/15/15) leaves them empty by design of the data splitter, which
+    /// gives training priority, and the optimizer then scores on the training data instead. Their non-sample
+    /// dimensions must still match the training set's.
     /// </remarks>
     public static void ValidateInputData<TInput, TOutput>(OptimizationInputData<T, TInput, TOutput> inputData)
     {
@@ -121,8 +126,8 @@ public static class ValidationHelper<T>
             throw new ArgumentNullException(nameof(inputData), "Optimization input data cannot be null.");
 
         ValidateDataPair(inputData.XTrain, inputData.YTrain, "Training");
-        ValidateDataPair(inputData.XValidation, inputData.YValidation, "Validation");
-        ValidateDataPair(inputData.XTest, inputData.YTest, "Test");
+        ValidateDataPair(inputData.XValidation, inputData.YValidation, "Validation", allowNoSamples: true);
+        ValidateDataPair(inputData.XTest, inputData.YTest, "Test", allowNoSamples: true);
 
         // Ensure all inputs have the same shape
         EnsureConsistentInputShape<TInput, TOutput>(inputData.XTrain, inputData.XValidation, inputData.XTest);
@@ -196,15 +201,15 @@ public static class ValidationHelper<T>
         return hits.Shape[0] > 0 ? hits.GetFlat(0) : -1;
     }
 
-    private static void ValidateDataPair<TInput, TOutput>(TInput x, TOutput y, string datasetName)
+    private static void ValidateDataPair<TInput, TOutput>(TInput x, TOutput y, string datasetName, bool allowNoSamples = false)
     {
         if (x is Matrix<T> xMatrix && y is Vector<T> yVector)
         {
-            ValidateMatrixVectorPair(xMatrix, yVector, datasetName);
+            ValidateMatrixVectorPair(xMatrix, yVector, datasetName, allowNoSamples);
         }
         else if (x is Tensor<T> xTensor && y is Tensor<T> yTensor)
         {
-            ValidateTensorPair(xTensor, yTensor, datasetName);
+            ValidateTensorPair(xTensor, yTensor, datasetName, allowNoSamples);
         }
         else
         {
@@ -212,7 +217,7 @@ public static class ValidationHelper<T>
         }
     }
 
-    private static void ValidateMatrixVectorPair(Matrix<T> x, Vector<T> y, string datasetName)
+    private static void ValidateMatrixVectorPair(Matrix<T> x, Vector<T> y, string datasetName, bool allowNoSamples)
     {
         if (x == null)
             throw new ArgumentNullException(nameof(x), $"{datasetName} matrix cannot be null.");
@@ -223,11 +228,11 @@ public static class ValidationHelper<T>
         if (x.Rows != y.Length)
             throw new ArgumentException($"Number of rows in {datasetName.ToLower()} matrix must match the length of the {datasetName.ToLower()} target vector.");
 
-        if (x.Rows == 0 || x.Columns == 0)
+        if ((x.Rows == 0 && !allowNoSamples) || x.Columns == 0)
             throw new ArgumentException($"{datasetName} matrix cannot be empty.");
     }
 
-    private static void ValidateTensorPair(Tensor<T> x, Tensor<T> y, string datasetName)
+    private static void ValidateTensorPair(Tensor<T> x, Tensor<T> y, string datasetName, bool allowNoSamples)
     {
         if (x == null)
             throw new ArgumentNullException(nameof(x), $"{datasetName} input tensor cannot be null.");
@@ -238,7 +243,9 @@ public static class ValidationHelper<T>
         if (x.Shape[0] != y.Shape[0])
             throw new ArgumentException($"First dimension of {datasetName.ToLower()} input tensor must match the first dimension of the {datasetName.ToLower()} target tensor.");
 
-        if (x._shape.Any(dim => dim == 0) || y._shape.Any(dim => dim == 0))
+        // Axis 0 counts the samples; an empty validation or test partition has none but keeps every other dimension.
+        int firstChecked = allowNoSamples ? 1 : 0;
+        if (x._shape.Skip(firstChecked).Any(dim => dim == 0) || y._shape.Skip(firstChecked).Any(dim => dim == 0))
             throw new ArgumentException($"{datasetName} tensors cannot have zero-sized dimensions.");
     }
 
