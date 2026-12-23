@@ -556,31 +556,37 @@ internal sealed class LlamaNetwork<T>
         var axes = axisPositions is null ? null
             : (c.RotarySections ?? Array.Empty<int>()).SelectMany((size, section) => Enumerable.Repeat(section % 3, size)).ToArray();
         double attentionScale = LongRopeScale();
-        var cos = new Tensor<T>(new[] { b, 1, l, rd });
-        var sin = new Tensor<T>(new[] { b, 1, l, rd });
+        // Filled as doubles and converted once.
+        var cosines = new double[b * l * rd];
+        var sines = new double[b * l * rd];
         for (int i = 0; i < b; i++)
             for (int j = 0; j < l; j++)
                 for (int k = 0; k < half; k++)
                 {
                     int position = axisPositions is not null && axes is not null ? axisPositions[axes[k], i, j] : positionIds[i, j];
                     double angle = position * frequencies[k];
-                    cos[i, 0, j, k] = cos[i, 0, j, k + half] = NumOps.FromDouble(attentionScale * Math.Cos(angle));
-                    sin[i, 0, j, k] = sin[i, 0, j, k + half] = NumOps.FromDouble(attentionScale * Math.Sin(angle));
+                    int at = (i * l + j) * rd + k;
+                    cosines[at] = cosines[at + half] = attentionScale * Math.Cos(angle);
+                    sines[at] = sines[at + half] = attentionScale * Math.Sin(angle);
                 }
+        var cos = new Tensor<double>(cosines, new[] { b, 1, l, rd }).Cast<T>();
+        var sin = new Tensor<double>(sines, new[] { b, 1, l, rd }).Cast<T>();
 
         // Causal mask plus key padding, as torch.finfo(dtype).min added to the scores; with ALiBi, per head.
         var slopes = c.SqrtAlibi ? AlibiSlopes(c.Heads) : null;
         int biasHeads = slopes?.Length ?? 1;
-        var bias = new Tensor<T>(new[] { b, biasHeads, l, total });
-        var blocked = NumOps.FromDouble(typeof(T) == typeof(float) ? float.MinValue : double.MinValue);
+        var added = new double[b * biasHeads * l * total];
+        double blocked = typeof(T) == typeof(float) ? float.MinValue : double.MinValue;
         for (int i = 0; i < b; i++)
             for (int h = 0; h < biasHeads; h++)
                 for (int q = 0; q < l; q++)
                     for (int k = 0; k < total; k++)
                     {
-                        if (k > past + q || (attentionMask is not null && !attentionMask[i, k])) bias[i, h, q, k] = blocked;
-                        else if (slopes is not null) bias[i, h, q, k] = NumOps.FromDouble(-slopes[h] * Math.Sqrt(past + q - k));
+                        int at = ((i * biasHeads + h) * l + q) * total + k;
+                        if (k > past + q || (attentionMask is not null && !attentionMask[i, k])) added[at] = blocked;
+                        else if (slopes is not null) added[at] = -slopes[h] * Math.Sqrt(past + q - k);
                     }
+        var bias = new Tensor<double>(added, new[] { b, biasHeads, l, total }).Cast<T>();
 
         if (cache is not null)
             while (cache.Layers.Count < Layers.Count) cache.Layers.Add(null);

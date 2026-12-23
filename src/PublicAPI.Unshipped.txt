@@ -31535,8 +31535,20 @@ AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateText(string! p
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.GenerateTextAlternatives(string! prompt, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions! options) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.AsChatClient() -> AiDotNet.Agentic.Models.IChatClient<T>!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.Answer(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> string!
 AiDotNet.VisionLanguage.VisualChatModelBase<T>.AnswerAlternatives(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! images, string! question, int count, AiDotNet.NeuralNetworks.Generation.TextGenerationOptions? options = null) -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.Generation.GeneratedText!>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!
+AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
 virtual AiDotNet.VisionLanguage.VisualChatModelBase<T>.ModelId.get -> string!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32433,18 +32445,6 @@ AiDotNet.VisionLanguage.VisualChatModelBase<T>.EvaluateTrainingObjective(AiDotNe
 AiDotNet.Models.Options.AdamWOptimizerOptions<T, TInput, TOutput>.ExcludeBiasFromWeightDecay.get -> bool
 AiDotNet.Models.Options.AdamWOptimizerOptions<T, TInput, TOutput>.ExcludeBiasFromWeightDecay.set -> void
 AiDotNet.VisionLanguage.EncoderDecoderChatModelBase<T>.EncoderDecoderChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, double maxGradNorm = 1) -> void
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.VisualChatModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, double maxGradNorm = 1) -> void
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Agentic.Models.ChatResponse!>!
-AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetStreamingResponseAsync(System.Collections.Generic.IReadOnlyList<AiDotNet.Agentic.Models.ChatMessage!>! messages, AiDotNet.Agentic.Models.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<AiDotNet.Agentic.Models.ChatResponseUpdate!>!
-override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.VisionLanguage.ThreeD.LEOVL<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
-override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
-override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
-override AiDotNet.VisionLanguage.ThreeD.SceneLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
-override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
 override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.ComputerVision.Segmentation.Referring.LISA<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.ComputerVision.Segmentation.Referring.VideoLISA<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
@@ -32461,3 +32461,16 @@ override AiDotNet.VisionLanguage.ThreeD.ThreeDGraphLLM<T>.CopyGeneratedLayerAlia
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.VisionLanguage.ThreeD.ThreeDLLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null) -> void
+override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ThrowIfCannotTrain() -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+*REMOVED*AiDotNet.VisionLanguage.Document.GOTOCR2<T>.GOTOCR2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, string! modelPath, AiDotNet.VisionLanguage.Document.GOTOCR2Options? options = null, AiDotNet.Tokenization.Interfaces.ITokenizer? tokenizer = null) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.ThrowIfCannotTrain() -> void
+*REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.ThrowIfCannotTrain() -> void
