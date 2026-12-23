@@ -81,6 +81,50 @@ public class DiffusionCheckpointSchedulerFamilyTests
         model.LoadState(stream);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EarlierVersionTwoRecords_UseHistoricalDefaultsForRebuildAndReuse(bool flow)
+    {
+        var config = NonDefaultConfig(DiffusionPredictionType.VPrediction);
+        INoiseScheduler<float> original = flow
+            ? new FlowMatchingScheduler<float>(config)
+            : new EulerDiscreteScheduler<float>(config);
+        var current = Record(original);
+        using var reader = new BinaryReader(new MemoryStream(current));
+        reader.ReadString(); // family
+        reader.BaseStream.Position += 5 * sizeof(int) + 3 * sizeof(double) + 3 * sizeof(bool);
+        int header = (int)reader.BaseStream.Position;
+        int count = reader.ReadInt32();
+        using var legacy = new MemoryStream();
+        using var writer = new BinaryWriter(legacy, System.Text.Encoding.UTF8, leaveOpen: true);
+        writer.Write(current, 0, header);
+        writer.Write(flow ? count - 1 : 0);
+        for (int i = 0; i < count; i++)
+        {
+            int start = (int)reader.BaseStream.Position;
+            string key = reader.ReadString();
+            byte tag = reader.ReadByte();
+            reader.BaseStream.Position += tag switch
+            {
+                0 => 0, 1 => sizeof(int), 2 => sizeof(double), 3 => sizeof(bool),
+                _ => throw new InvalidDataException()
+            };
+            if (flow && key != "invert_sigmas")
+                writer.Write(current, start, (int)reader.BaseStream.Position - start);
+        }
+        writer.Flush();
+        legacy.Position = 0;
+        using var input = new BinaryReader(legacy);
+        Assert.Equal(current, Record(DiffusionSchedulerCheckpoint<float>.ReadScheduler(input)!));
+        legacy.Position = 0;
+        NoiseSchedulerBase<float> changed = flow
+            ? new FlowMatchingScheduler<float>(config) { InvertSigmas = true }
+            : new EulerDiscreteScheduler<float>(config, true);
+        changed.CreatedByDiffusionModel = true;
+        Assert.Equal(current, Record(DiffusionSchedulerCheckpoint<float>.ReadAndResolve(input, changed)));
+    }
+
     private static byte[] Record(INoiseScheduler<float> scheduler)
     {
         using var stream = new MemoryStream();

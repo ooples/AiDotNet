@@ -86,7 +86,7 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
     /// diffusers' <c>timestep_type="continuous"</c>: with v-prediction the denoiser embeds <c>0.25 ln(sigma)</c> (EDM's
     /// c_noise, as Stable Video Diffusion's UNet does) instead of the discrete timestep of the noise level.
     /// </param>
-    /// <exception cref="ArgumentOutOfRangeException">A noise level is not positive and finite, or sigma_min is not below sigma_max.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A noise level is not positive and finite, or sigma_min exceeds sigma_max.</exception>
     public EulerDiscreteScheduler(
         SchedulerConfig<T> config, bool useKarrasSigmas, double? sigmaMin = null, double? sigmaMax = null,
         bool continuousTimesteps = false)
@@ -96,8 +96,8 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
             throw new ArgumentOutOfRangeException(nameof(sigmaMin), min, "sigma_min must be a positive finite number.");
         if (sigmaMax is double max && (!(max > 0) || double.IsInfinity(max)))
             throw new ArgumentOutOfRangeException(nameof(sigmaMax), max, "sigma_max must be a positive finite number.");
-        if (sigmaMin is double lo && sigmaMax is double hi && !(lo < hi))
-            throw new ArgumentOutOfRangeException(nameof(sigmaMin), lo, "sigma_min must be below sigma_max.");
+        if (sigmaMin is double lo && sigmaMax is double hi && lo > hi)
+            throw new ArgumentOutOfRangeException(nameof(sigmaMin), lo, "sigma_min must not exceed sigma_max.");
         _useKarrasSigmas = useKarrasSigmas;
         _sigmaMin = sigmaMin;
         _sigmaMax = sigmaMax;
@@ -147,6 +147,8 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
         var spaced = ComputeTimestepSigmas();
         double sigmaMax = _sigmaMax ?? NumOps.ToDouble(spaced[0]);
         double sigmaMin = _sigmaMin ?? NumOps.ToDouble(spaced[n - 1]);
+        if (sigmaMin > sigmaMax || (n > 1 && sigmaMin == sigmaMax))
+            throw new ArgumentException("Resolved sigma_min must be below sigma_max for multi-step Karras sampling.");
         double maxInv = Math.Pow(sigmaMax, 1.0 / KarrasRho);
         double minInv = Math.Pow(sigmaMin, 1.0 / KarrasRho);
         var levels = new double[n + 1];
@@ -159,7 +161,8 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
             levels[i] = sigma;
             int t = (int)Math.Round(DiscreteTimestep(sigma), MidpointRounding.ToEven);
             if (i > 0) t = Math.Min(t, timesteps[i - 1] - 1);
-            timesteps[i] = Math.Max(0, Math.Min(last, t));
+            // A rounded label is only a lookup key. Leave a distinct lower key for each remaining step.
+            timesteps[i] = Math.Max(n - i - 1, Math.Min(last, t));
         }
 
         SetTimestepArray(timesteps);
@@ -209,6 +212,23 @@ public sealed class EulerDiscreteScheduler<T> : NoiseSchedulerBase<T>, INoiseSch
 
     /// <inheritdoc />
     bool IContinuousModelTimesteps.HasContinuousModelTimesteps => _useKarrasSigmas || ContinuousType;
+
+    double IContinuousModelTimesteps.TrainingModelTimestep(int timestep)
+        => ContinuousType ? 0.25 * TableLogSigma(timestep) : timestep;
+
+    internal T TrainingAlpha(int timestep) => base.GetAlphaCumulativeProduct(timestep);
+
+    internal override Vector<T> AddNoiseOnSchedule(Vector<T> originalSample, Vector<T> noise, int timestep)
+    {
+        if (!_useKarrasSigmas) return base.AddNoiseOnSchedule(originalSample, noise, timestep);
+        if (originalSample is null) throw new ArgumentNullException(nameof(originalSample));
+        if (noise is null) throw new ArgumentNullException(nameof(noise));
+        if (originalSample.Length != noise.Length)
+            throw new ArgumentException("Original sample and noise must have the same length.", nameof(noise));
+        if (timestep < 0 || timestep >= TrainTimesteps)
+            throw new ArgumentOutOfRangeException(nameof(timestep));
+        return Engine.Add(originalSample, Engine.Multiply(noise, NumOps.FromDouble(SigmaOf(timestep))));
+    }
 
     /// <inheritdoc />
     /// <remarks>

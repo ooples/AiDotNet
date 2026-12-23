@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -49,16 +51,47 @@ internal static class OpticalFlowReferenceFixture
         var (f0, f1) = Frames(height, width);
         _ = model.EstimateFlow(f0, f1);
         for (int k = 0; k < model.Layers.Count; k++)
+            SetLayerWeights(model.Layers[k], k);
+    }
+
+    internal static void SetLayerWeights(ILayer<double> layer, int k)
+    {
+        var p = new double[layer.ParameterCount];
+        // BatchNorm's flat vector also carries its running mean and variance after gamma and beta; those keep
+        // their fresh values (0 and 1), as in the reference's freshly built eval-mode BatchNorm.
+        int filled = layer is BatchNormalizationLayer<double> ? p.Length / 2 : p.Length;
+        for (int i = 0; i < filled; i++) p[i] = 0.1 * Math.Sin(0.37 * i + 1.3 * k + 0.2);
+        for (int i = filled + (p.Length - filled) / 2; i < p.Length; i++) p[i] = 1.0;
+        layer.SetParameters(new Vector<double>(p));
+    }
+
+    // Keep the PyTorch decoder regression inputs fixed while testing the published image encoders
+    // independently. The original fixture builds each of the two maps with five fixed filters.
+    internal static Tensor<double> ReferenceDecoderFlow(OpticalFlowBase<double> model, int encoderLayers,
+        Func<Tensor<double>, Tensor<double>, Tensor<double>> decode)
+    {
+        model.SetTrainingMode(false);
+        var (f0, f1) = Frames(128, 128);
+        var features = FixedMap(new Tensor<double>([2, 3, 128, 128],
+            new Vector<double>(f0.ToArray().Concat(f1.ToArray()).ToArray())), 0);
+        var context = FixedMap(new Tensor<double>([1, 3, 128, 128], f0.ToVector()), 5);
+        _ = decode(features, context);
+        for (int k = encoderLayers; k < model.Layers.Count; k++)
+            SetLayerWeights(model.Layers[k], k - encoderLayers + 10);
+        return new Tensor<double>([2, 128, 128], decode(features, context).ToVector());
+    }
+
+    private static Tensor<double> FixedMap(Tensor<double> x, int index)
+    {
+        foreach (var (width, kernel, stride) in new[] { (64, 7, 2), (64, 3, 1), (96, 3, 2), (128, 3, 2), (16, 1, 1) })
         {
-            var layer = model.Layers[k];
-            var p = new double[layer.ParameterCount];
-            // BatchNorm's flat vector also carries its running mean and variance after gamma and beta; those keep
-            // their fresh values (0 and 1), as in the reference's freshly built eval-mode BatchNorm.
-            int filled = layer is BatchNormalizationLayer<double> ? p.Length / 2 : p.Length;
-            for (int i = 0; i < filled; i++) p[i] = 0.1 * Math.Sin(0.37 * i + 1.3 * k + 0.2);
-            for (int i = filled + (p.Length - filled) / 2; i < p.Length; i++) p[i] = 1.0;
-            layer.SetParameters(new Vector<double>(p));
+            IActivationFunction<double> activation = kernel == 1 ? new IdentityActivation<double>() : new ReLUActivation<double>();
+            var filter = new ConvolutionalLayer<double>(width, kernel, stride, kernel / 2, activation);
+            _ = filter.Forward(x);
+            SetLayerWeights(filter, index++);
+            x = filter.Forward(x);
         }
+        return x;
     }
 
     internal static void AssertFlow(Tensor<double> flow, int height, int width, double sum, double sumSq,

@@ -15,4 +15,12 @@ internal interface IContinuousModelTimesteps
 
     /// <summary>The continuous timestep the denoiser embeds at integer timestep <paramref name="timestep"/>.</summary>
     double ModelTimestep(int timestep);
+
+    /// <summary>The denoiser coordinate for training-table noise, independent of any inference grid.</summary>
+    double TrainingModelTimestep(int timestep);
+}
+
+/// <summary>Schedulers that recover a clean sample from EDM's preconditioned network output.</summary>
+internal interface IEdmOutputPreconditioning
+{
 }

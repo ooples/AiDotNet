@@ -33,8 +33,8 @@ namespace AiDotNet.Video.Motion;
 /// correlation encoder for both directions, depthwise kernels 1 and 15, updater kernels 1 and 7) refines the
 /// forward and backward flows together for <c>NumIterations</c> steps, each convex-upsampled with its own mask.
 /// A frame pair runs as the triplet (frame 0, frame 0, frame 1), as the reference toolkits do for two frames, and
-/// the forward flow (center to next) is returned. The feature and context encoders are plain convolution stacks
-/// rather than the published Twins / residual encoders, so the published checkpoints do not load into it.
+/// the forward flow (center to next) is returned. The FlyingThings BOFNet configuration uses independent
+/// Twins-SVT-Large feature and context branches. Importing upstream checkpoints requires weight conversion.
 /// </para>
 /// </remarks>
 /// <example>
@@ -73,8 +73,8 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
 
     private readonly int _numFeatures;
     private readonly int _frameChannels;
-    private readonly List<ConvolutionalLayer<T>> _featureEncoder;
-    private readonly List<ConvolutionalLayer<T>> _contextEncoder;
+    private readonly FlowImageEncoder<T> _featureEncoder;
+    private readonly FlowImageEncoder<T> _contextEncoder;
     private readonly ConvolutionalLayer<T> _attentionQueryKey;
     private readonly SuperKernelBlock<T> _corr1, _corr2, _flow2, _motion, _updater, _flowHead;
     private readonly ConvolutionalLayer<T> _flow1;
@@ -119,8 +119,8 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
-        _featureEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
-        _contextEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
+        _featureEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
+        _contextEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
         int corrPlanes = CorrelationLevels * (2 * CorrelationRadius + 1) * (2 * CorrelationRadius + 1);
         _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, biasMode: BiasMode.Never);
         _corr1 = new SuperKernelBlock<T>(corrPlanes, 128, SuperKernels);
@@ -148,8 +148,8 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     protected override void InitializeLayers()
     {
         ClearLayers();
-        foreach (var layer in _featureEncoder) Layers.Add(layer);
-        foreach (var layer in _contextEncoder) Layers.Add(layer);
+        foreach (var layer in _featureEncoder.Layers) Layers.Add(layer);
+        foreach (var layer in _contextEncoder.Layers) Layers.Add(layer);
         Layers.Add(_attentionQueryKey);
         foreach (var layer in _corr1.Layers) Layers.Add(layer);
         foreach (var layer in _corr2.Layers) Layers.Add(layer);
@@ -176,9 +176,6 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
         finally { NumIterations = saved; }
-
-        // GMA initializes the aggregation gate to zero, so training starts from the local motion features.
-        _aggregateGamma.SetParameters(new Vector<T>(1));
     }
 
     /// <inheritdoc/>
@@ -206,15 +203,22 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     /// </summary>
     private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
-        int batch = frame0.Shape[0];
+        var features = _featureEncoder.Forward(Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var context = _contextEncoder.Forward(frame0);
+        return EstimateEncodedFlow(features, context);
+    }
+
+    internal int EncoderLayerCount => _featureEncoder.Layers.Count + _contextEncoder.Layers.Count;
+
+    internal Tensor<T> EstimateEncodedFlow(Tensor<T> features, Tensor<T> context)
+    {
+        int batch = context.Shape[0];
         // The previous and center frames are the same image, so their features are computed once.
-        var features = FlowMatching<T>.Run(_featureEncoder, Engine.TensorConcatenate([frame0, frame1], axis: 0));
         var center = Engine.TensorNarrow(features, 0, 0, batch);
         var next = Engine.TensorNarrow(features, 0, batch, batch);
         var pyramidNext = FlowMatching<T>.CorrelationPyramid(center, next, CorrelationLevels);
         var pyramidPrev = FlowMatching<T>.CorrelationPyramid(center, center, CorrelationLevels);
 
-        var context = FlowMatching<T>.Run(_contextEncoder, frame0);
         var net = Engine.Tanh(Engine.TensorNarrow(context, 1, 0, _numFeatures));
         var inp = Engine.ReLU(Engine.TensorNarrow(context, 1, _numFeatures, _numFeatures));
         var attention = FlowMatching<T>.ContextAttention(_attentionQueryKey, inp, _numFeatures);

@@ -552,6 +552,20 @@ internal static class DiffusionSchedulerCheckpoint<T>
                 }
             }
 
+            // Earlier version-2 records predate these options. Normalize before checking whether
+            // the current scheduler can be reused and before reconstructing a different scheduler.
+            if (familyId == "euler-discrete")
+            {
+                if (!settings.ContainsKey("use_karras_sigmas")) settings.Add("use_karras_sigmas", false);
+                if (!settings.ContainsKey("sigma_min")) settings.Add("sigma_min", null);
+                if (!settings.ContainsKey("sigma_max")) settings.Add("sigma_max", null);
+                if (!settings.ContainsKey("continuous_timesteps")) settings.Add("continuous_timesteps", false);
+            }
+            else if (familyId == "flow-matching" && !settings.ContainsKey("invert_sigmas"))
+            {
+                settings.Add("invert_sigmas", false);
+            }
+
             return new SchedulerRecord(familyId, trainTimesteps, betaStart, betaEnd, betaSchedule, predictionType,
                 clipSample, rescale, spacing, setAlphaToOne, stepsOffset, snrShiftScale, settings);
         }

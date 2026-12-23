@@ -226,6 +226,11 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
         if (frame0 is null) throw new ArgumentNullException(nameof(frame0));
         if (frame1 is null) throw new ArgumentNullException(nameof(frame1));
         if (estimate is null) throw new ArgumentNullException(nameof(estimate));
+        if (frame0.Rank != frame1.Rank)
+            throw new ArgumentException("Frames must have the same rank.", nameof(frame1));
+        for (int axis = 0; axis < frame0.Rank; axis++)
+            if (frame0.Shape[axis] != frame1.Shape[axis])
+                throw new ArgumentException("Frames must have identical shapes, including batch size.", nameof(frame1));
         bool unbatched = frame0.Rank == 3;
         if (unbatched)
         {

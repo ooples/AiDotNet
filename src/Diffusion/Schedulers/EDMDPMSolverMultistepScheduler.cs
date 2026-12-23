@@ -34,7 +34,7 @@ namespace AiDotNet.Diffusion.Schedulers;
 [ComponentType(ComponentType.Scheduler)]
 [PipelineStage(PipelineStage.Training)]
 public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, INoiseSchedulerInputScaling<T>,
-    IContinuousModelTimesteps
+    IContinuousModelTimesteps, IEdmOutputPreconditioning
 {
     private readonly double _sigmaMin;
     private readonly double _sigmaMax;
@@ -158,6 +158,9 @@ public sealed class EDMDPMSolverMultistepScheduler<T> : NoiseSchedulerBase<T>, I
 
     /// <inheritdoc />
     bool IContinuousModelTimesteps.HasContinuousModelTimesteps => true;
+
+    double IContinuousModelTimesteps.TrainingModelTimestep(int timestep)
+        => ((IContinuousModelTimesteps)this).ModelTimestep(timestep);
 
     /// <inheritdoc />
     /// <remarks>1 / (1 + sigma^2): the variance-preserving view of the sigma-space sample.</remarks>

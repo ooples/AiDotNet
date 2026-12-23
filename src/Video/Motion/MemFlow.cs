@@ -34,8 +34,8 @@ namespace AiDotNet.Video.Motion;
 /// the super-kernel updater (kernels 1 and 7), flow head and convex upsampling, for <c>NumIterations</c>
 /// refinements. Each call is one pair at the start of a sequence, so the memory holds only the current frame's
 /// key and value (the reference's <c>match_memory</c> with an empty working memory); earlier frames are not
-/// remembered between calls. The feature and context encoders are plain convolution stacks rather than the
-/// published residual encoders, so the published checkpoints do not load into it.
+/// remembered between calls. The BasicEncoder feature and context paths use instance and batch normalization,
+/// respectively. Importing upstream checkpoints requires weight conversion.
 /// </para>
 /// </remarks>
 /// <example>
@@ -76,8 +76,8 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
 
     private readonly int _numFeatures;
     private readonly int _frameChannels;
-    private readonly List<ConvolutionalLayer<T>> _featureEncoder;
-    private readonly List<ConvolutionalLayer<T>> _contextEncoder;
+    private readonly FlowImageEncoder<T> _featureEncoder;
+    private readonly FlowImageEncoder<T> _contextEncoder;
     private readonly ConvolutionalLayer<T> _attentionQueryKey;
     private readonly SuperKernelBlock<T> _corr1, _corr2, _flow2, _motion, _updater, _flowHead;
     private readonly ConvolutionalLayer<T> _flow1;
@@ -122,8 +122,8 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
         _frameChannels = depth % 2 == 0 ? depth / 2 : depth;
 
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
-        _featureEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
-        _contextEncoder = FlowMatching<T>.ConvEncoder(2 * _numFeatures);
+        _featureEncoder = new MemFlowImageEncoder<T>(2 * _numFeatures, context: false);
+        _contextEncoder = new MemFlowImageEncoder<T>(2 * _numFeatures, context: true);
         int corrPlanes = CorrelationLevels * (2 * CorrelationRadius + 1) * (2 * CorrelationRadius + 1);
         _attentionQueryKey = new ConvolutionalLayer<T>(2 * _numFeatures, 1, 1, 0, linear, biasMode: BiasMode.Never);
         _corr1 = new SuperKernelBlock<T>(corrPlanes, 256, SuperKernels);
@@ -151,8 +151,8 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
     protected override void InitializeLayers()
     {
         ClearLayers();
-        foreach (var layer in _featureEncoder) Layers.Add(layer);
-        foreach (var layer in _contextEncoder) Layers.Add(layer);
+        foreach (var layer in _featureEncoder.Layers) Layers.Add(layer);
+        foreach (var layer in _contextEncoder.Layers) Layers.Add(layer);
         Layers.Add(_attentionQueryKey);
         foreach (var layer in _corr1.Layers) Layers.Add(layer);
         foreach (var layer in _corr2.Layers) Layers.Add(layer);
@@ -174,14 +174,17 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
         _shapesProbed = true;
         int saved = NumIterations;
         NumIterations = 1;
+        // A shape probe must not train the context encoder's running statistics on zeros.
+        foreach (var layer in Layers) layer.SetTrainingMode(false);
         try
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
-        finally { NumIterations = saved; }
-
-        // GMA initializes the aggregation gate to zero, so training starts from the local motion features.
-        _aggregateGamma.SetParameters(new Vector<T>(1));
+        finally
+        {
+            NumIterations = saved;
+            foreach (var layer in Layers) layer.SetTrainingMode(IsTrainingMode);
+        }
     }
 
     /// <inheritdoc/>
@@ -209,13 +212,20 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
     /// </summary>
     private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
-        int batch = frame0.Shape[0];
-        var features = FlowMatching<T>.Run(_featureEncoder, Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var features = _featureEncoder.Forward(Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var context = _contextEncoder.Forward(frame0);
+        return EstimateEncodedFlow(features, context);
+    }
+
+    internal int EncoderLayerCount => _featureEncoder.Layers.Count + _contextEncoder.Layers.Count;
+
+    internal Tensor<T> EstimateEncodedFlow(Tensor<T> features, Tensor<T> context)
+    {
+        int batch = context.Shape[0];
         var fmap1 = Engine.TensorNarrow(features, 0, 0, batch);
         var fmap2 = Engine.TensorNarrow(features, 0, batch, batch);
         var pyramid = FlowMatching<T>.CorrelationPyramid(fmap1, fmap2, CorrelationLevels);
 
-        var context = FlowMatching<T>.Run(_contextEncoder, frame0);
         var net = Engine.Tanh(Engine.TensorNarrow(context, 1, 0, _numFeatures));
         var inp = Engine.ReLU(Engine.TensorNarrow(context, 1, _numFeatures, _numFeatures));
         int h = fmap1.Shape[2], w = fmap1.Shape[3];

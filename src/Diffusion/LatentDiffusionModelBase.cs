@@ -41,11 +41,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// A scheduler whose model timesteps are continuous (<see cref="Schedulers.IContinuousModelTimesteps"/>, EDM) maps
     /// each integer timestep to the value the denoiser embeds; any other scheduler removes a map a previous one left.
     /// </remarks>
-    private protected override void OnSchedulerTimestepsSet()
+    private protected override void OnSchedulerTimestepsSet(bool training = false)
     {
         if (NoisePredictor is NoisePredictors.NoisePredictorBase<T> predictor)
             predictor.SetContinuousTimestepMap(Scheduler is Schedulers.IContinuousModelTimesteps { HasContinuousModelTimesteps: true } continuous
-                ? continuous.ModelTimestep
+                ? (training ? continuous.TrainingModelTimestep : continuous.ModelTimestep)
                 : null);
     }
 
@@ -54,7 +54,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     private protected override double TrainingModelTimestep(int timestep) =>
         NoisePredictor is NoisePredictors.NoisePredictorBase<T>
         && Scheduler is Schedulers.IContinuousModelTimesteps { HasContinuousModelTimesteps: true } continuous
-            ? continuous.ModelTimestep(timestep)
+            ? continuous.TrainingModelTimestep(timestep)
             : timestep;
 
     /// <summary>

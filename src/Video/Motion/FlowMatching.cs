@@ -245,27 +245,6 @@ internal static class FlowMatching<T>
     }
 
     /// <summary>
-    /// The 1/8-resolution convolution encoder the RAFT-family flow models here use in place of the published
-    /// normalized residual encoders: 7x7/2 (64), 3x3 (64), 3x3/2 (96), 3x3/2 (128), all ReLU, then a linear 1x1 to
-    /// <paramref name="outputs"/> channels.
-    /// </summary>
-    internal static List<ConvolutionalLayer<T>> ConvEncoder(int outputs, IInitializationStrategy<T>? init = null) =>
-    [
-        new ConvolutionalLayer<T>(64, 7, 2, 3, (IActivationFunction<T>)new ReLUActivation<T>(), init),
-        new ConvolutionalLayer<T>(64, 3, 1, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
-        new ConvolutionalLayer<T>(96, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
-        new ConvolutionalLayer<T>(128, 3, 2, 1, (IActivationFunction<T>)new ReLUActivation<T>(), init),
-        new ConvolutionalLayer<T>(outputs, 1, 1, 0, (IActivationFunction<T>)new IdentityActivation<T>(), init),
-    ];
-
-    /// <summary>Runs <paramref name="encoder"/> in order.</summary>
-    internal static Tensor<T> Run(IEnumerable<ConvolutionalLayer<T>> encoder, Tensor<T> x)
-    {
-        foreach (var conv in encoder) x = conv.Forward(x);
-        return x;
-    }
-
-    /// <summary>
     /// GMA's content-only <c>Attention</c> (one head): <c>to_qk</c> splits into q and k of
     /// <paramref name="headDim"/> channels each and the result is <c>softmax(extraScale q k^T / sqrt(headDim))</c>, [B, N, N].
     /// </summary>
@@ -296,7 +275,13 @@ internal static class FlowMatching<T>
 
     /// <summary>A 1x1 bias-free dense layer holding one learned scalar.</summary>
     internal static DenseLayer<T> ScalarHolder()
-        => new(1, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: BiasMode.Never);
+    {
+        // Materialize GMA's zero gate before any forward. Inspecting parameters must never reset it.
+        var holder = new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>(), biasMode: BiasMode.Never);
+        _ = holder.Forward(Tensor<T>.CreateDefault([1, 1], NumOps.One));
+        holder.SetParameters(new Vector<T>(1));
+        return holder;
+    }
 
     /// <summary>Linear projection without bias, as GMFlow's attention projections are declared.</summary>
     internal static DenseLayer<T> Linear(int outputs, bool bias = false, IInitializationStrategy<T>? init = null)

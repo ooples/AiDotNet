@@ -37,9 +37,9 @@ namespace AiDotNet.Video.Motion;
 /// context features in their queries and keys; the cost memory is added back to its input. The decoder queries the
 /// memory for every pixel from its local 9x9 cost window and position (8-head cross-attention), feeds that with
 /// the window to RAFT's motion encoder, GMA's global aggregation and a separable ConvGRU, and convex-upsamples
-/// the flow, for <c>NumIterations</c> refinements (12). The twins feature and context encoders are replaced by
-/// plain convolution stacks, the input is padded to a multiple of 8 rather than tiled, and the masked cost-volume
-/// pretraining heads are not part of the flow network, so the published checkpoints do not load into it.
+/// the flow, for <c>NumIterations</c> refinements (12). Independent Twins-SVT-Large backbones supply
+/// feature and context maps at stride 8. Inputs are padded to a multiple of 8. The inference network omits
+/// tiling and masked cost-volume pretraining heads. Importing upstream checkpoints requires weight conversion.
 /// </para>
 /// </remarks>
 /// <example>
@@ -87,8 +87,8 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
     private readonly int _encoderDepth;
     private readonly int _frameChannels;
 
-    private readonly List<ConvolutionalLayer<T>> _featureEncoder;
-    private readonly List<ConvolutionalLayer<T>> _contextEncoder;
+    private readonly FlowImageEncoder<T> _featureEncoder;
+    private readonly FlowImageEncoder<T> _contextEncoder;
     private readonly ConvolutionalLayer<T> _patch1, _patch2, _patch3, _patchFfn1, _patchFfn2;
     private readonly LayerNormalizationLayer<T> _patchNorm;
     private readonly DenseLayer<T> _latentTokens;
@@ -145,8 +145,8 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
         var init = new TorchDefaultInitializationStrategy<T>();
         var linear = (IActivationFunction<T>)new IdentityActivation<T>();
         var relu = (IActivationFunction<T>)new ReLUActivation<T>();
-        _featureEncoder = FlowMatching<T>.ConvEncoder(_contextDim, init);
-        _contextEncoder = FlowMatching<T>.ConvEncoder(_contextDim, init);
+        _featureEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
+        _contextEncoder = new TwinsFlowImageEncoder<T>(_numFeatures);
 
         // PatchEmbed('single', patch 8): three 6x6 stride-2 convolutions, then the coordinate FFN and LayerNorm.
         _patch1 = new ConvolutionalLayer<T>(PatchDim / 4, 6, 2, 2, relu, init);
@@ -205,8 +205,8 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
     protected override void InitializeLayers()
     {
         ClearLayers();
-        foreach (var layer in _featureEncoder) Layers.Add(layer);
-        foreach (var layer in _contextEncoder) Layers.Add(layer);
+        foreach (var layer in _featureEncoder.Layers) Layers.Add(layer);
+        foreach (var layer in _contextEncoder.Layers) Layers.Add(layer);
         Layers.Add(_patch1);
         Layers.Add(_patch2);
         Layers.Add(_patch3);
@@ -252,9 +252,6 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
         finally { NumIterations = saved; }
-
-        // GMA initializes the aggregation gate to zero, so training starts from the local motion features.
-        _aggregateGamma.SetParameters(new Vector<T>(1));
     }
 
     /// <inheritdoc/>
@@ -278,9 +275,16 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
 
     private Tensor<T> EstimateDivisibleFlow(Tensor<T> frame0, Tensor<T> frame1)
     {
-        int batch = frame0.Shape[0];
-        var context = FlowMatching<T>.Run(_contextEncoder, frame0);
-        var features = FlowMatching<T>.Run(_featureEncoder, Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var features = _featureEncoder.Forward(Engine.TensorConcatenate([frame0, frame1], axis: 0));
+        var context = _contextEncoder.Forward(frame0);
+        return EstimateEncodedFlow(features, context);
+    }
+
+    internal int EncoderLayerCount => _featureEncoder.Layers.Count + _contextEncoder.Layers.Count;
+
+    internal Tensor<T> EstimateEncodedFlow(Tensor<T> features, Tensor<T> context)
+    {
+        int batch = context.Shape[0];
         var source = Engine.TensorNarrow(features, 0, 0, batch);
         var target = Engine.TensorNarrow(features, 0, batch, batch);
         int c = source.Shape[1], h = source.Shape[2], w = source.Shape[3], n = h * w;

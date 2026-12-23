@@ -35,6 +35,35 @@ public class SweepSchedulerReferenceTests
         return result;
     }
 
+    [Fact]
+    public void EulerKarras_ValidatesBothInferredBoundsAndSingleStep()
+    {
+        var config = SchedulerConfig<double>.CreateStableDiffusion();
+        Assert.Throws<ArgumentException>(() => new EulerDiscreteScheduler<double>(config, true, sigmaMin: 20).SetTimesteps(25));
+        Assert.Throws<ArgumentException>(() => new EulerDiscreteScheduler<double>(config, true, sigmaMax: 0.001).SetTimesteps(25));
+        var single = new EulerDiscreteScheduler<double>(config, true, 1.0, 1.0);
+        single.SetTimesteps(1);
+        Assert.Single(single.Timesteps);
+        Assert.Throws<ArgumentException>(() => single.SetTimesteps(2));
+    }
+
+    [Fact]
+    public void EulerKarras_NoiseAndEveryTransitionUseTheSameLevels()
+    {
+        var config = SchedulerConfig<double>.CreateStableDiffusion();
+        var scheduler = new EulerDiscreteScheduler<double>(config, true, 0.002, 700.0);
+        scheduler.SetTimesteps(25);
+        Assert.Equal(25, scheduler.Timesteps.Distinct().Count());
+        var sample = scheduler.AddNoiseOnSchedule(Vec(3), Vec(1), scheduler.Timesteps[0]);
+        Assert.Equal(703.0, sample[0], 9);
+        foreach (int label in scheduler.Timesteps)
+        {
+            Assert.Equal(scheduler.AddNoiseOnSchedule(Vec(3), Vec(1), label)[0], sample[0], 9);
+            sample = scheduler.Step(Vec(1), label, sample, 0.0);
+        }
+        Assert.Equal(3.0, sample[0], 9);
+    }
+
     #region SchedulerTensorOps
 
     [Fact]

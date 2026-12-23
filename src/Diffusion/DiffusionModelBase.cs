@@ -1138,7 +1138,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// Runs after <see cref="SetSchedulerTimesteps"/> installs a schedule; a latent model hands the denoiser the
     /// scheduler's continuous model timesteps (EDM's c_noise) here.
     /// </summary>
-    private protected virtual void OnSchedulerTimestepsSet()
+    private protected virtual void OnSchedulerTimestepsSet(bool training = false)
     {
     }
 
@@ -1545,7 +1545,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 return cleanSample;
 
             case DiffusionPredictionType.VPrediction:
-                T alphaCumprod = _scheduler.GetAlphaCumulativeProduct(timestep);
+                // Euler's inference labels can coincide with training indices at a different sigma.
+                T alphaCumprod = _scheduler is EulerDiscreteScheduler<T> euler
+                    ? euler.TrainingAlpha(timestep)
+                    : _scheduler.GetAlphaCumulativeProduct(timestep);
                 return Engine.Subtract(
                     Engine.Multiply(noise, NumOps.Sqrt(alphaCumprod)),
                     Engine.Multiply(cleanSample, NumOps.Sqrt(NumOps.Subtract(NumOps.One, alphaCumprod))));
@@ -1562,7 +1565,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private void PrepareTrainingTimestepEmbedding()
     {
         if (_scheduler is IContinuousModelTimesteps { HasContinuousModelTimesteps: true })
-            OnSchedulerTimestepsSet();
+            OnSchedulerTimestepsSet(training: true);
     }
 
     /// <summary>
@@ -1582,7 +1585,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     private protected (Tensor<T> Input, Vector<T> Target)? PrepareEdmTrainingPair(
         Vector<T> clean, Vector<T> noise, int[] shape, int[] timesteps)
     {
-        if (_scheduler is not IContinuousModelTimesteps { HasContinuousModelTimesteps: true }
+        if (_scheduler is not IEdmOutputPreconditioning
             || _scheduler is not INoiseSchedulerInputScaling<T> inputScaling)
             return null;
 
