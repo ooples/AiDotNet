@@ -256,93 +256,53 @@ public class StringKernel<T>
     /// </remarks>
     private double CalculateSubsequenceKernel(string s1, string s2)
     {
-        int n = s1.Length;
-        int m = s2.Length;
-        int k = _substringLength;
+        double self = Math.Sqrt(CountSubsequences(s1, s1)) * Math.Sqrt(CountSubsequences(s2, s2));
 
-        if (n == 0 || m == 0)
-        {
-            return 0.0;
-        }
-
-        // Use dynamic programming
-        // K[i,j,l] = sum over all common subsequences of length l ending at s1[i] and s2[j]
-        // Simplified: compute for fixed k
-
-        // K'[i,j] = partial computation
-        var Kp = new double[n + 1, m + 1];
-        var K = new double[n + 1, m + 1];
-
-        // Initialize
-        for (int i = 0; i <= n; i++)
-        {
-            for (int j = 0; j <= m; j++)
-            {
-                Kp[i, j] = 1.0; // Empty subsequence
-            }
-        }
-
-        // Dynamic programming for each length
-        for (int l = 1; l <= k; l++)
-        {
-            var newK = new double[n + 1, m + 1];
-
-            for (int i = l; i <= n; i++)
-            {
-                double Kpp = 0;
-                for (int j = l; j <= m; j++)
-                {
-                    Kpp = _lambda * (Kpp + _lambda * (s1[i - 1] == s2[j - 1] ? 1 : 0) * Kp[i - 1, j - 1]);
-                    newK[i, j] = newK[i - 1, j] * _lambda + Kpp;
-                }
-            }
-
-            // Update Kp for next iteration
-            for (int i = 0; i <= n; i++)
-            {
-                for (int j = 0; j <= m; j++)
-                {
-                    Kp[i, j] = newK[i, j];
-                }
-            }
-            K = newK;
-        }
-
-        double result = K[n, m];
-
-        // Normalize
-        double k11 = CalculateSubsequenceKernelSelf(s1);
-        double k22 = CalculateSubsequenceKernelSelf(s2);
-
-        if (k11 < 1e-10 || k22 < 1e-10)
-        {
-            return 0.0;
-        }
-
-        return result / Math.Sqrt(k11 * k22);
+        // As in the spectrum kernel, a string shorter than the substring length resembles only itself.
+        return self > 0.0 ? CountSubsequences(s1, s2) / self : s1 == s2 ? 1.0 : 0.0;
     }
 
     /// <summary>
-    /// Calculates subsequence kernel of a string with itself (for normalization).
+    /// The kernel of Lodhi et al. (2002): the sum over all common subsequences of length k of lambda to the power of the letters
+    /// they span in both strings. The factor lambda^(2k) that all terms share is left out, because the normalisation removes it.
     /// </summary>
-    private double CalculateSubsequenceKernelSelf(string s)
+    private double CountSubsequences(string s1, string s2)
     {
-        int n = s.Length;
-        int k = _substringLength;
+        int n = s1.Length, m = s2.Length;
 
-        if (n < k)
+        // open[i, j]: the same sum for length l - 1 over the first i and j letters, with the span counted to the end of both.
+        var open = new double[n + 1, m + 1];
+        for (int i = 0; i <= n; i++)
         {
-            return 0.0;
+            for (int j = 0; j <= m; j++) open[i, j] = 1.0;
         }
 
-        // Simplified: count k-length contiguous subsequences
-        double result = 0;
-        for (int i = 0; i <= n - k; i++)
+        for (int l = 1; l < _substringLength; l++)
         {
-            result += Math.Pow(_lambda, 2 * k);
+            var longer = new double[n + 1, m + 1];
+            for (int i = l; i <= n; i++)
+            {
+                double row = 0.0;
+                for (int j = l; j <= m; j++)
+                {
+                    row = _lambda * row + (s1[i - 1] == s2[j - 1] ? open[i - 1, j - 1] : 0.0);
+                    longer[i, j] = _lambda * longer[i - 1, j] + row;
+                }
+            }
+
+            open = longer;
         }
 
-        return Math.Max(result, 1e-10);
+        double sum = 0.0;
+        for (int i = 1; i <= n; i++)
+        {
+            for (int j = 1; j <= m; j++)
+            {
+                if (s1[i - 1] == s2[j - 1]) sum += open[i - 1, j - 1];
+            }
+        }
+
+        return sum;
     }
 
     /// <summary>

@@ -90,7 +90,7 @@ public class CircularKernel<T> : IKernelFunction<T>
     /// 2. Normalizing this distance by dividing by sigma
     /// 3. If the normalized distance is greater than 1 (meaning the points are outside the "neighborhood radius"),
     ///    the similarity is 0
-    /// 4. Otherwise, the similarity is calculated using a formula based on the arc cosine of the normalized distance
+    /// 4. Otherwise, the similarity is calculated using a formula 2/pi * (acos(r) - r * sqrt(1 - r^2)) with the normalized distance r
     /// </para>
     /// <para>
     /// The result is a number between 0 and 1, where:
@@ -115,6 +115,8 @@ public class CircularKernel<T> : IKernelFunction<T>
         }
 
         var theta = MathHelper.ArcCos(normalizedDistance);
-        return _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(2.0), theta), MathHelper.Pi<T>());
+        // The share that two discs of diameter sigma at this distance have in common.
+        var chord = _numOps.Multiply(normalizedDistance, _numOps.Sqrt(_numOps.Subtract(_numOps.One, _numOps.Square(normalizedDistance))));
+        return _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(2.0), _numOps.Subtract(theta, chord)), MathHelper.Pi<T>());
     }
 }

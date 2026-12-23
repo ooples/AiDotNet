@@ -33,6 +33,7 @@ internal static class KernelVectorOps<T>
                 {
                     double va = Unsafe.Add(ref a, i);
                     double vb = Unsafe.Add(ref b, i);
+                    if (va < 0.0 || vb < 0.0) throw Negative();
                     double denom = va + vb;
                     if (denom != 0.0)
                     {
@@ -53,6 +54,7 @@ internal static class KernelVectorOps<T>
                 {
                     float va = Unsafe.Add(ref a, i);
                     float vb = Unsafe.Add(ref b, i);
+                    if (va < 0.0f || vb < 0.0f) throw Negative();
                     float denom = va + vb;
                     if (denom != 0.0f)
                     {
@@ -65,6 +67,7 @@ internal static class KernelVectorOps<T>
             }
         }
 
+        if (x1.Length > 0 && NumOps.LessThan(engine.TensorMinValue(engine.Min(x1, x2).AsTensor()), NumOps.Zero)) throw Negative();
         var diff = engine.Subtract(x1, x2).AsTensor();
         var numerator = engine.TensorMultiply(diff, diff);
         var denominator = engine.Add(x1, x2).AsTensor();
@@ -75,6 +78,9 @@ internal static class KernelVectorOps<T>
         var terms = engine.TensorWhere(isZero, zeros, engine.TensorDivide(numerator, safeDenominator));
         return engine.TensorSum(terms);
     }
+
+    private static ArgumentException Negative()
+        => new("The chi-squared kernels compare counts or shares, so no value may be negative.");
 
     /// <summary>
     /// The symmetric Gram matrix K[i, j] = k(points[i], points[j]); each pair is evaluated once.

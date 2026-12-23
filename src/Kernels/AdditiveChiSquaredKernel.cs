@@ -11,7 +11,8 @@ namespace AiDotNet.Kernels;
 /// and other applications where data is represented as frequency distributions.
 /// </para>
 /// <para>
-/// The kernel is defined as K(x,y) = -log(1 + S[(x_i - y_i)²/(x_i + y_i)]) for all dimensions i.
+/// The kernel is defined as K(x,y) = -sum((x_i - y_i)²/(x_i + y_i)) over all dimensions i, as
+/// <c>additive_chi2_kernel</c> in scikit-learn. It is only defined for vectors without negative values.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> A kernel function is a way to measure how similar two data points are to each other.
@@ -52,7 +53,8 @@ public class AdditiveChiSquaredKernel<T> : IKernelFunction<T>
     /// </summary>
     /// <param name="x1">The first vector.</param>
     /// <param name="x2">The second vector.</param>
-    /// <returns>The kernel value representing the similarity between the two vectors.</returns>
+    /// <returns>The kernel value representing the similarity between the two vectors. The highest is 0.</returns>
+    /// <exception cref="ArgumentException">A value is negative.</exception>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This method takes two data points (represented as vectors) and calculates
@@ -64,7 +66,7 @@ public class AdditiveChiSquaredKernel<T> : IKernelFunction<T>
     /// 2. Squaring those differences
     /// 3. Dividing by the sum of the corresponding elements
     /// 4. Adding up all these values
-    /// 5. Applying a logarithmic transformation to the result
+    /// 5. Changing the sign, so that similar vectors have the higher value
     /// </para>
     /// <para>
     /// Higher output values indicate greater similarity between the vectors. This is useful in
@@ -80,6 +82,6 @@ public class AdditiveChiSquaredKernel<T> : IKernelFunction<T>
     {
         T sum = KernelVectorOps<T>.SafeChiSquaredSum(x1, x2);
 
-        return _numOps.Negate(_numOps.Log(_numOps.Add(_numOps.One, sum)));
+        return _numOps.Negate(sum);
     }
 }

@@ -97,7 +97,7 @@ public class GeneralizedTStudentKernel<T> : IKernelFunction<T>
     /// <para>
     /// The calculation works by:
     /// 1. Finding the difference between the two vectors
-    /// 2. Computing the squared Euclidean distance between them (the dot product of the difference with itself)
+    /// 2. Computing the Euclidean distance between them
     /// 3. Applying the formula: 1 / (1 + distance^degree)
     /// </para>
     /// <para>
@@ -115,8 +115,8 @@ public class GeneralizedTStudentKernel<T> : IKernelFunction<T>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
         var diff = x1.Subtract(x2);
-        var squaredDistance = diff.DotProduct(diff);
+        var distance = _numOps.Sqrt(diff.DotProduct(diff));
 
-        return _numOps.Divide(_numOps.One, _numOps.Add(_numOps.One, _numOps.Power(squaredDistance, _degree)));
+        return _numOps.Divide(_numOps.One, _numOps.Add(_numOps.One, _numOps.Power(distance, _degree)));
     }
 }

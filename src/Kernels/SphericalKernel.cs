@@ -23,7 +23,7 @@ namespace AiDotNet.Kernels;
 /// </para>
 /// <para>
 /// The formula for the Spherical kernel is:
-/// k(x, y) = 1.5 * (1 - ||x - y||/s) if ||x - y|| = s
+/// k(x, y) = 1 - 1.5 * r + 0.5 * r^3 with r = ||x - y||/s, if r is at most 1
 /// k(x, y) = 0 if ||x - y|| > s
 /// where:
 /// - x and y are the two data points being compared
@@ -111,11 +111,11 @@ public class SphericalKernel<T> : IKernelFunction<T>
     /// 2. Calculating the Euclidean distance between them (the straight-line distance)
     /// 3. Normalizing this distance by dividing by sigma
     /// 4. If the normalized distance is greater than 1 (outside the bubble), returning 0
-    /// 5. Otherwise, calculating 1.5 * (1 - normalized distance)
+    /// 5. Otherwise, calculating 1 - 1.5 * r + 0.5 * r^3 with the normalized distance r
     /// </para>
     /// <para>
     /// The result is a similarity measure where:
-    /// - Values closer to 1.5 mean the points are very similar (close together)
+    /// - Values closer to 1 mean the points are very similar (close together)
     /// - Values closer to 0 mean the points are less similar (farther apart)
     /// - Exactly 0 means the points are too far apart to be considered similar at all
     /// </para>
@@ -136,7 +136,9 @@ public class SphericalKernel<T> : IKernelFunction<T>
             return _numOps.Zero;
         }
 
-        var oneMinusR = _numOps.Subtract(_numOps.One, normalizedDistance);
-        return _numOps.Multiply(_numOps.FromDouble(1.5), oneMinusR);
+        // The share that two balls of diameter sigma at this distance have in common.
+        var linear = _numOps.Multiply(_numOps.FromDouble(1.5), normalizedDistance);
+        var cubic = _numOps.Multiply(_numOps.FromDouble(0.5), _numOps.Multiply(normalizedDistance, _numOps.Square(normalizedDistance)));
+        return _numOps.Add(_numOps.Subtract(_numOps.One, linear), cubic);
     }
 }

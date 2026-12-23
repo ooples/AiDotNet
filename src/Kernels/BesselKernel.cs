@@ -86,7 +86,7 @@ public class BesselKernel<T> : IKernelFunction<T>
     /// The calculation works by:
     /// 1. Finding the distance between the two points
     /// 2. Scaling this distance using the sigma parameter
-    /// 3. Applying the Bessel function to this scaled distance
+    /// 3. Applying the Bessel function of the first kind to this scaled distance
     /// 4. Dividing by the scaled distance raised to the power of the order
     /// </para>
     /// <para>
@@ -95,145 +95,88 @@ public class BesselKernel<T> : IKernelFunction<T>
     /// </remarks>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
-        T norm = x1.EuclideanDistance(x2);
-        T scaledNorm = _numOps.Divide(norm, _sigma);
-
-        return _numOps.Divide(BesselFunction(_order, scaledNorm), _numOps.Power(scaledNorm, _order));
+        double distance = _numOps.ToDouble(_numOps.Divide(x1.EuclideanDistance(x2), _sigma));
+        return _numOps.FromDouble(BesselOverPower(_numOps.ToDouble(_order), distance));
     }
 
     /// <summary>
-    /// Calculates the value of the Bessel function of the first kind.
+    /// J_v(x) / x^v for v of at least 0. At x = 0 this is its limit, 1 / (2^v Gamma(v + 1)).
     /// </summary>
-    /// <param name="order">The order of the Bessel function.</param>
-    /// <param name="x">The input value.</param>
-    /// <returns>The value of the Bessel function J_order(x).</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method calculates a special mathematical function called the "Bessel function"
-    /// which is used in the kernel calculation. Bessel functions are solutions to a specific type of
-    /// differential equation that appears in many physics problems involving waves and vibrations.
-    /// </para>
-    /// <para>
-    /// The method chooses the most efficient calculation approach based on the input values:
-    /// - For negative x, it throws an exception (Bessel functions are defined for non-negative inputs)
-    /// - For negative orders, it uses a mathematical relationship to convert to positive orders
-    /// - For x = 0, it returns 1 if order = 0, otherwise 0
-    /// - For small x values, it uses a series expansion
-    /// - For large x values, it uses an asymptotic expansion
-    /// </para>
-    /// </remarks>
-    private T BesselFunction(T order, T x)
+    internal static double BesselOverPower(double order, double x)
     {
-        // Convert order and x to double for easier comparisons
-        double orderDouble = Convert.ToDouble(order);
-        double xDouble = Convert.ToDouble(x);
+        if (!(order >= 0.0)) throw new ArgumentException("The order of the Bessel kernel must be at least 0.");
+        if (double.IsNaN(x)) return double.NaN;
+        if (double.IsInfinity(x)) return 0.0;
 
-        if (xDouble < 0)
+        double quarter = x * x / 4.0;
+        if (quarter <= order + 1.0)
         {
-            throw new ArgumentException("x must be non-negative for Bessel function");
-        }
+            // The power series. Up to here it has no zero and its terms fall, so no digits are lost.
+            double term = 1.0, sum = 1.0;
+            for (int k = 1; Math.Abs(term) > 1e-17; k++)
+            {
+                term *= -quarter / (k * (order + k));
+                sum += term;
+            }
 
-        if (orderDouble < 0)
-        {
-            // Use the relation J_(-n)(x) = (-1)^n * J_n(x)
-            T result = BesselFunction(_numOps.Abs(order), x);
-            return orderDouble % 2 == 0 ? result : _numOps.Negate(result);
-        }
-
-        if (xDouble == 0)
-        {
-            return orderDouble == 0 ? _numOps.One : _numOps.Zero;
+            return sum * Math.Exp(-order * Math.Log(2.0) - StatisticalSpecialFunctions.LogGamma(order + 1.0));
         }
 
-        if (xDouble <= 12 || xDouble < Math.Abs(orderDouble))
-        {
-            // Use series expansion for small x or when x < |order|
-            return BesselFunctionSeries(order, x);
-        }
-        else
-        {
-            // Use asymptotic expansion for large x
-            return BesselFunctionAsymptotic(order, x);
-        }
+        return (x > Math.Max(50.0, order * order) ? LargeArgument(order, x) : DownwardRecurrence(order, x)) * Math.Exp(-order * Math.Log(x));
     }
 
     /// <summary>
-    /// Calculates the Bessel function using a series expansion approach.
+    /// Miller's method: the recurrence J_(v-1) = (2 v / x) J_v - J_(v+1) from a start far above, where any two values will do,
+    /// scaled by (x / 2)^a = sum over k of (a + 2 k) Gamma(a + k) / k! J_(a + 2 k) with the fractional part a of the order.
     /// </summary>
-    /// <param name="order">The order of the Bessel function.</param>
-    /// <param name="x">The input value.</param>
-    /// <returns>The value of the Bessel function calculated using series expansion.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method calculates the Bessel function using a mathematical technique called
-    /// "series expansion," which is like breaking down a complex calculation into a sum of simpler terms.
-    /// </para>
-    /// <para>
-    /// The series expansion is particularly accurate for smaller input values. The method sums a
-    /// fixed-length series of floor(|x|) + 31 terms (at most 99 after the first): once k exceeds x
-    /// each term is at least 4 times smaller than the one before, so the remaining terms are negligible.
-    /// </para>
-    /// <para>
-    /// This approach is similar to how you might approximate p by adding more and more decimal places.
-    /// </para>
-    /// </remarks>
-    private T BesselFunctionSeries(T order, T x)
+    private static double DownwardRecurrence(double order, double x)
     {
-        // J_v(x) = (x/2)^v * sum_k (-x^2/4)^k / (k! * Gamma(k + v + 1)).
-        // Term k is term(k-1) * r_k with r_k = -(x^2/4) / (k * (v + k)), and term 0 = 1 / Gamma(v + 1),
-        // so all terms are one cumulative product of the ratios.
-        const int maxIterations = 100;
-        var engine = AiDotNetEngine.Current;
-        T xSquaredOver4 = _numOps.Divide(_numOps.Square(x), _numOps.FromDouble(4));
+        int whole = (int)Math.Floor(order);
+        double fraction = order - whole, largest = Math.Max(order, x);
+        int start = 2 * (int)((largest + 12.0 * Math.Pow(largest, 1.0 / 3.0) + 30.0) / 2.0);
 
-        int termCount = Math.Min(maxIterations - 1, _numOps.ToInt32(_numOps.Floor(_numOps.Abs(x))) + 31);
-        var k = engine.TensorLinspace(_numOps.One, _numOps.FromDouble(termCount), termCount);
-        var denominators = engine.TensorMultiply(k, engine.TensorAddScalar(k, order));
-        var ratios = engine.TensorDivide(
-            Tensor<T>.CreateDefault(new[] { termCount }, _numOps.Negate(xSquaredOver4)), denominators);
-        T relativeSum = _numOps.Add(_numOps.One, engine.TensorSum(engine.TensorCumProd(ratios, 0)));
+        // Gamma(a + k) / k! at k = start / 2; for a = 0 the term k = 0 is J_0 itself.
+        int half = start / 2;
+        double weight = Math.Exp(StatisticalSpecialFunctions.LogGamma(fraction + half) - StatisticalSpecialFunctions.LogGamma(half + 1.0));
+        double above = 0.0, value = 1e-280, scale = 0.0, wanted = 0.0;
+        for (int n = start; ; n--)
+        {
+            if (n == whole) wanted = value;
+            if (n % 2 == 0)
+            {
+                int k = n / 2;
+                scale += k == 0 ? Math.Exp(StatisticalSpecialFunctions.LogGamma(fraction + 1.0)) * value : (fraction + n) * weight * value;
+                if (k > 1) weight *= k / (fraction + k - 1.0);
+            }
 
-        T logGamma = engine.TensorLgamma(Tensor<T>.FromScalar(_numOps.Add(order, _numOps.One))).GetFlatIndexValue(0);
-        T sum = _numOps.Multiply(relativeSum, _numOps.Exp(_numOps.Negate(logGamma)));
+            if (n == 0) break;
+            (above, value) = (value, 2.0 * (fraction + n) / x * value - above);
+            if (Math.Abs(value) > 1e200)
+            {
+                above *= 1e-200;
+                value *= 1e-200;
+                scale *= 1e-200;
+                wanted *= 1e-200;
+            }
+        }
 
-        return _numOps.Multiply(sum, _numOps.Power(_numOps.Divide(x, _numOps.FromDouble(2)), order));
+        return wanted / scale * Math.Pow(x / 2.0, fraction);
     }
 
-    /// <summary>
-    /// Calculates the Bessel function using an asymptotic expansion approach.
-    /// </summary>
-    /// <param name="order">The order of the Bessel function.</param>
-    /// <param name="x">The input value.</param>
-    /// <returns>The value of the Bessel function calculated using asymptotic expansion.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method calculates the Bessel function using a mathematical technique called
-    /// "asymptotic expansion," which is a special approximation that works well for large input values.
-    /// </para>
-    /// <para>
-    /// Think of it like using a shortcut formula that becomes more accurate as the input gets larger.
-    /// For large values, this approach is both faster and more numerically stable than the series expansion.
-    /// </para>
-    /// <para>
-    /// The asymptotic expansion approximates the Bessel function as a combination of sine and cosine waves
-    /// with specific amplitudes, which matches the oscillatory behavior of Bessel functions for large inputs.
-    /// </para>
-    /// </remarks>
-    private T BesselFunctionAsymptotic(T order, T x)
+    /// <summary>Hankel's expansion for arguments far above the order.</summary>
+    private static double LargeArgument(double order, double x)
     {
-        T mu = _numOps.Subtract(_numOps.Multiply(order, order), _numOps.FromDouble(0.25));
-        T theta = _numOps.Subtract(x, _numOps.Multiply(_numOps.FromDouble(0.25 * Math.PI), _numOps.Add(_numOps.Multiply(_numOps.FromDouble(2), order), _numOps.One)));
+        double even = 1.0, odd = 0.0, term = 1.0;
+        for (int k = 1; k < 60 && Math.Abs(term) > 1e-17; k++)
+        {
+            double twice = 2.0 * k - 1.0;
+            term *= (4.0 * order * order - twice * twice) / (8.0 * k * x);
+            double signed = k % 4 < 2 ? term : -term;
+            if (k % 2 == 0) even += signed;
+            else odd += signed;
+        }
 
-        T p = _numOps.One;
-        T q = _numOps.Divide(mu, _numOps.Multiply(_numOps.FromDouble(8), x));
-
-        T cosTheta = MathHelper.Cos(theta);
-        T sinTheta = MathHelper.Sin(theta);
-
-        T sqrtX = _numOps.Sqrt(x);
-        T sqrtPi = _numOps.Sqrt(_numOps.FromDouble(Math.PI));
-        T factor = _numOps.Divide(_numOps.Sqrt(_numOps.FromDouble(2)), _numOps.Multiply(sqrtPi, sqrtX));
-
-        return _numOps.Multiply(factor, _numOps.Add(_numOps.Multiply(p, cosTheta), _numOps.Multiply(q, sinTheta)));
+        double angle = x - (order / 2.0 + 0.25) * Math.PI;
+        return Math.Sqrt(2.0 / (Math.PI * x)) * (even * Math.Cos(angle) - odd * Math.Sin(angle));
     }
 }

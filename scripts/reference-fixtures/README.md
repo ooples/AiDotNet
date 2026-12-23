@@ -165,6 +165,9 @@ reference or exemption, and when a stored case is checked by no test.
 
 `mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.
 
+`kernels.py` writes `tests/AiDotNet.Tests/IntegrationTests/Kernels/ReferenceData/kernels.json` for `KernelReferenceTests`, with
+GPyTorch, scikit-learn and SciPy at the versions in its `PINNED`.
+
 ## Scalers saved by a published release
 
 `released_scalers/` writes

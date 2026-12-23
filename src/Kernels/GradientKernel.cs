@@ -28,7 +28,8 @@ namespace AiDotNet.Kernels;
 /// </para>
 /// <para>
 /// Usage: Create with a base kernel (RBF, Matern, etc.) that supports gradients.
-/// The resulting kernel operates on extended vectors: [x; gradient_dim_flag; is_gradient_obs].
+/// The resulting kernel operates on extended vectors: [x; d]. The last entry d is -1 for a value of the function, or the
+/// number of the feature for a derivative with respect to it.
 /// </para>
 /// </remarks>
 public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
@@ -47,6 +48,11 @@ public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// The length scale parameter (needed for gradient computation).
     /// </summary>
     private readonly double _lengthScale;
+
+    /// <summary>
+    /// The variance of the function values.
+    /// </summary>
+    private readonly double _outputScale;
 
     /// <summary>
     /// The kernel type for gradient computation.
@@ -112,16 +118,16 @@ public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
         _inputDim = inputDim;
         _kernelType = kernelType;
         _lengthScale = lengthScale;
+        _outputScale = outputScale;
         _numOps = MathHelper.GetNumericOperations<T>();
 
         // Create the appropriate base kernel
         // Note: GaussianKernel uses sigma (length scale), MaternKernel uses (nu, lengthScale, variance)
         _baseKernel = kernelType switch
         {
-            GradientKernelType.RBF => new GaussianKernel<T>(lengthScale),
             GradientKernelType.Matern52 => new MaternKernel<T>(2.5, lengthScale, outputScale),
             GradientKernelType.Matern32 => new MaternKernel<T>(1.5, lengthScale, outputScale),
-            _ => new GaussianKernel<T>(lengthScale)
+            _ => outputScale == 1.0 ? new GaussianKernel<T>(lengthScale) : new ScaleKernel<T>(new GaussianKernel<T>(lengthScale), outputScale)
         };
     }
 
@@ -249,21 +255,11 @@ public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// </remarks>
     private double ComputeFirstDerivative(Vector<T> x1, Vector<T> x2, int dim, bool wrtFirst)
     {
-        double k = _numOps.ToDouble(_baseKernel.Calculate(x1, x2));
         double xi = _numOps.ToDouble(x1[dim]);
         double xi_prime = _numOps.ToDouble(x2[dim]);
         double diff = xi - xi_prime;
-        double l2 = _lengthScale * _lengthScale;
-
-        double result = _kernelType switch
-        {
-            GradientKernelType.RBF => ComputeRBFFirstDerivative(k, diff, l2, wrtFirst),
-            GradientKernelType.Matern52 => ComputeMatern52FirstDerivative(x1, x2, dim, wrtFirst),
-            GradientKernelType.Matern32 => ComputeMatern32FirstDerivative(x1, x2, dim, wrtFirst),
-            _ => ComputeRBFFirstDerivative(k, diff, l2, wrtFirst)
-        };
-
-        return result;
+        double derivative = RadialDerivatives(ComputeDistance(x1, x2)).First * diff;
+        return wrtFirst ? derivative : -derivative;
     }
 
     /// <summary>
@@ -283,163 +279,41 @@ public class GradientKernel<T> : IKernelFunction<T>, IColumnKernel<T>
     /// </remarks>
     private double ComputeSecondDerivative(Vector<T> x1, Vector<T> x2, int dim1, int dim2)
     {
-        double k = _numOps.ToDouble(_baseKernel.Calculate(x1, x2));
+        double diff_i = _numOps.ToDouble(x1[dim1]) - _numOps.ToDouble(x2[dim1]);
+        double diff_j = _numOps.ToDouble(x1[dim2]) - _numOps.ToDouble(x2[dim2]);
+
+        (double first, double second) = RadialDerivatives(ComputeDistance(x1, x2));
+        return -((dim1 == dim2 ? first : 0.0) + second * diff_i * diff_j);
+    }
+
+    /// <summary>
+    /// For a kernel k(r): k'(r) / r and (k'(r) / r)' / r. With d = x - x', the derivative with respect to x_i is First * d_i, and
+    /// the one with respect to x_i and x'_j is -(First * (i == j) + Second * d_i * d_j).
+    /// </summary>
+    private (double First, double Second) RadialDerivatives(double r)
+    {
         double l2 = _lengthScale * _lengthScale;
-        double l4 = l2 * l2;
-
-        double diff_i = _numOps.ToDouble(x1[dim1]) - _numOps.ToDouble(x2[dim1]);
-        double diff_j = _numOps.ToDouble(x1[dim2]) - _numOps.ToDouble(x2[dim2]);
-
-        double result = _kernelType switch
+        switch (_kernelType)
         {
-            GradientKernelType.RBF => ComputeRBFSecondDerivative(k, diff_i, diff_j, dim1, dim2, l2, l4),
-            GradientKernelType.Matern52 => ComputeMatern52SecondDerivative(x1, x2, dim1, dim2),
-            GradientKernelType.Matern32 => ComputeMatern32SecondDerivative(x1, x2, dim1, dim2),
-            _ => ComputeRBFSecondDerivative(k, diff_i, diff_j, dim1, dim2, l2, l4)
-        };
+            case GradientKernelType.Matern52:
+            {
+                double z = Math.Sqrt(5.0) * r / _lengthScale, scale = _outputScale * 5.0 / (3.0 * l2) * Math.Exp(-z);
+                return (-scale * (1.0 + z), 5.0 * scale / l2);
+            }
 
-        return result;
-    }
+            case GradientKernelType.Matern32:
+            {
+                // Second grows without limit towards r = 0, but slower than the d_i d_j it is multiplied with.
+                double z = Math.Sqrt(3.0) * r / _lengthScale, scale = _outputScale * 3.0 / l2 * Math.Exp(-z);
+                return (-scale, r > 0.0 ? scale * Math.Sqrt(3.0) / (_lengthScale * r) : 0.0);
+            }
 
-    /// <summary>
-    /// RBF first derivative: ∂k/∂x_i = -(x_i - x'_i)/l² × k(x, x')
-    /// </summary>
-    private static double ComputeRBFFirstDerivative(double k, double diff, double l2, bool wrtFirst)
-    {
-        // Note: Sign depends on which input we differentiate w.r.t.
-        // ∂k/∂x_i = -diff/l² × k (for x_i)
-        // ∂k/∂x'_i = +diff/l² × k (for x'_i)
-        return wrtFirst ? -diff / l2 * k : diff / l2 * k;
-    }
-
-    /// <summary>
-    /// RBF second derivative: ∂²k/∂x_i∂x'_j = (δ_ij/l² - diff_i × diff_j/l⁴) × k(x, x')
-    /// </summary>
-    private static double ComputeRBFSecondDerivative(
-        double k, double diff_i, double diff_j, int dim1, int dim2, double l2, double l4)
-    {
-        double delta = (dim1 == dim2) ? 1.0 : 0.0;
-        return (delta / l2 - diff_i * diff_j / l4) * k;
-    }
-
-    /// <summary>
-    /// Matern 5/2 first derivative.
-    /// </summary>
-    private double ComputeMatern52FirstDerivative(Vector<T> x1, Vector<T> x2, int dim, bool wrtFirst)
-    {
-        double r = ComputeDistance(x1, x2);
-        double sqrt5 = Math.Sqrt(5);
-        double l = _lengthScale;
-        double l2 = l * l;
-        double diff = _numOps.ToDouble(x1[dim]) - _numOps.ToDouble(x2[dim]);
-
-        if (r < 1e-10)
-        {
-            return 0;
+            default:
+            {
+                double value = _outputScale * Math.Exp(-r * r / (2.0 * l2));
+                return (-value / l2, value / (l2 * l2));
+            }
         }
-
-        // For Matern 5/2: k = (1 + √5r/l + 5r²/(3l²)) × exp(-√5r/l)
-        double z = sqrt5 * r / l;
-        double expTerm = Math.Exp(-z);
-        double polyTerm = 1 + z + z * z / 3;
-
-        // dk/dr = -5r/(3l²) × (1 + √5r/l) × exp(-√5r/l)
-        // ∂k/∂x_i = dk/dr × ∂r/∂x_i = dk/dr × (x_i - x'_i)/r
-        double dkdr = -5 * r / (3 * l2) * (1 + z) * expTerm;
-        double drdi = diff / r;
-
-        return wrtFirst ? dkdr * drdi : -dkdr * drdi;
-    }
-
-    /// <summary>
-    /// Matern 3/2 first derivative.
-    /// </summary>
-    private double ComputeMatern32FirstDerivative(Vector<T> x1, Vector<T> x2, int dim, bool wrtFirst)
-    {
-        double r = ComputeDistance(x1, x2);
-        double sqrt3 = Math.Sqrt(3);
-        double l = _lengthScale;
-        double l2 = l * l;
-        double diff = _numOps.ToDouble(x1[dim]) - _numOps.ToDouble(x2[dim]);
-
-        if (r < 1e-10)
-        {
-            return 0;
-        }
-
-        // For Matern 3/2: k = (1 + √3r/l) × exp(-√3r/l)
-        double z = sqrt3 * r / l;
-        double expTerm = Math.Exp(-z);
-
-        // dk/dr = -3r/l² × exp(-√3r/l)
-        double dkdr = -3 * r / l2 * expTerm;
-        double drdi = diff / r;
-
-        return wrtFirst ? dkdr * drdi : -dkdr * drdi;
-    }
-
-    /// <summary>
-    /// Matern 5/2 second derivative.
-    /// </summary>
-    private double ComputeMatern52SecondDerivative(Vector<T> x1, Vector<T> x2, int dim1, int dim2)
-    {
-        double r = ComputeDistance(x1, x2);
-        double sqrt5 = Math.Sqrt(5);
-        double l = _lengthScale;
-        double l2 = l * l;
-        double l4 = l2 * l2;
-
-        double diff_i = _numOps.ToDouble(x1[dim1]) - _numOps.ToDouble(x2[dim1]);
-        double diff_j = _numOps.ToDouble(x1[dim2]) - _numOps.ToDouble(x2[dim2]);
-
-        if (r < 1e-10)
-        {
-            return (dim1 == dim2) ? 5.0 / (3 * l2) : 0;
-        }
-
-        double z = sqrt5 * r / l;
-        double expTerm = Math.Exp(-z);
-        double r2 = r * r;
-
-        // Complex formula for ∂²k/∂x_i∂x'_j
-        double delta = (dim1 == dim2) ? 1.0 : 0.0;
-        double term1 = -5 / (3 * l2) * (1 + z) * expTerm * delta;
-        double term2 = -5 / (3 * l2) * expTerm * sqrt5 / l * diff_i * diff_j / r;
-        double term3 = 5 / (3 * l4) * (1 + z) * expTerm * diff_i * diff_j;
-        double term4 = 5 / (3 * l2) * (1 + z) * expTerm * diff_i * diff_j / r2;
-
-        return -(term1 + term2 + term3 - term4);
-    }
-
-    /// <summary>
-    /// Matern 3/2 second derivative.
-    /// </summary>
-    private double ComputeMatern32SecondDerivative(Vector<T> x1, Vector<T> x2, int dim1, int dim2)
-    {
-        double r = ComputeDistance(x1, x2);
-        double sqrt3 = Math.Sqrt(3);
-        double l = _lengthScale;
-        double l2 = l * l;
-        double l3 = l2 * l;
-
-        double diff_i = _numOps.ToDouble(x1[dim1]) - _numOps.ToDouble(x2[dim1]);
-        double diff_j = _numOps.ToDouble(x1[dim2]) - _numOps.ToDouble(x2[dim2]);
-
-        if (r < 1e-10)
-        {
-            return (dim1 == dim2) ? 3.0 / l2 : 0;
-        }
-
-        double z = sqrt3 * r / l;
-        double expTerm = Math.Exp(-z);
-        double r2 = r * r;
-
-        double delta = (dim1 == dim2) ? 1.0 : 0.0;
-        double term1 = -3 / l2 * expTerm * delta;
-        double term2 = 3 * sqrt3 / l3 * expTerm * diff_i * diff_j / r;
-        double term3 = 3 / l2 * expTerm * diff_i * diff_j / r2;
-
-        return -(term1 + term2 - term3);
     }
 
     /// <summary>

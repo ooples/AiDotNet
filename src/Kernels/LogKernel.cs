@@ -8,7 +8,7 @@ namespace AiDotNet.Kernels;
 /// <para>
 /// The Log kernel is a kernel function that uses the negative logarithm of the distance between points
 /// to measure similarity. It can be useful for certain types of data where similarity decreases
-/// logarithmically with distance.
+/// logarithmically with distance: k(x, y) = -log(||x - y||^degree + 1).
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> A kernel function is a mathematical tool that measures how similar two data points are.
@@ -33,7 +33,7 @@ namespace AiDotNet.Kernels;
 public class LogKernel<T> : IKernelFunction<T>
 {
     /// <summary>
-    /// Controls the power to which the logarithm of the distance is raised.
+    /// Controls the power to which the distance is raised.
     /// </summary>
     /// <remarks>
     /// <b>For Beginners:</b> The '_degree' parameter controls how strongly the logarithm affects the similarity calculation.
@@ -41,7 +41,7 @@ public class LogKernel<T> : IKernelFunction<T>
     /// A higher degree value makes the kernel more sensitive to differences in distance.
     /// A lower degree value makes the kernel less sensitive to differences in distance.
     /// 
-    /// The default value is 1.0, which applies the logarithm directly without raising it to any power.
+    /// The default value is 1.0, which takes the distance as it is.
     /// </remarks>
     private readonly T _degree;
 
@@ -53,14 +53,14 @@ public class LogKernel<T> : IKernelFunction<T>
     /// <summary>
     /// Initializes a new instance of the Log kernel with an optional degree parameter.
     /// </summary>
-    /// <param name="degree">The power to which the logarithm of the distance is raised. Default is 1.0.</param>
+    /// <param name="degree">The power to which the distance is raised. Default is 1.0.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This constructor sets up the Log kernel for use. You can optionally
     /// provide a value for the degree parameter that controls how the kernel behaves.
     /// </para>
     /// <para>
-    /// If you don't specify a value, the default is 1.0, which means the logarithm is used directly.
+    /// If you don't specify a value, the default is 1.0, which means the distance is used as it is.
     /// </para>
     /// <para>
     /// When might you want to change this parameter?
@@ -93,8 +93,8 @@ public class LogKernel<T> : IKernelFunction<T>
     /// The calculation works by:
     /// 1. Finding the difference between the two vectors
     /// 2. Calculating the Euclidean distance (straight-line distance) between them
-    /// 3. Taking the logarithm of this distance
-    /// 4. Raising the logarithm to the power specified by the degree parameter
+    /// 3. Raising the distance to the power specified by the degree parameter
+    /// 4. Adding 1 and taking the logarithm
     /// 5. Making the result negative (so closer points have higher similarity)
     /// </para>
     /// <para>
@@ -103,9 +103,7 @@ public class LogKernel<T> : IKernelFunction<T>
     /// - A lower (more negative) value means the points are less similar
     /// </para>
     /// <para>
-    /// One important note: This kernel will produce an error if the distance between points is exactly zero
-    /// (because the logarithm of zero is undefined). In practice, this usually only happens when comparing
-    /// a point to itself, and you might need to add a small value to the distance in such cases.
+    /// The highest value is 0, for a point compared with itself.
     /// </para>
     /// <para>
     /// The Log kernel is particularly useful for data where you want to be very sensitive to small
@@ -118,6 +116,6 @@ public class LogKernel<T> : IKernelFunction<T>
         var diff = x1.Subtract(x2);
         var distance = _numOps.Sqrt(diff.DotProduct(diff));
 
-        return _numOps.Negate(_numOps.Power(_numOps.Log(distance), _degree));
+        return _numOps.Negate(_numOps.Log(_numOps.Add(_numOps.Power(distance, _degree), _numOps.One)));
     }
 }
