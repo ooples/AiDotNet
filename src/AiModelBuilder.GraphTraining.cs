@@ -118,7 +118,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             },
             sampleIsModelInput: true).ConfigureAwait(false);
         long? maxSteps = ApplyTrainingLength(
-            optimizer.GetOptions(), data.StepsPerEpoch(GraphBatchSize), lengthSetElsewhere: SearchesTrainingLength);
+            optimizer.GetOptions(), data.StepsPerEpoch(GraphBatchSize), lengthSetElsewhere: SearchesTrainingLength(optimizer.GetOptions()));
         var neighborsPerHop = GraphNeighborSampler<T>.PerHop(
             options.NeighborSampleSizes ?? network.DefaultNeighborSampleSizes ?? [-1], GraphModelGraph<T>.GraphLayerCount(network.GetNetworkLayers()));
         // A layer without a seed of its own gets one here, so that its dropout can be repeated too.
@@ -616,7 +616,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // These treat the data as independent rows, which the nodes of a graph are not.
         Refuse(_dataPreparationPipeline is { Count: > 0 }, nameof(ConfigureDataPreparation));
-        Refuse(_trainingGroups is not null, nameof(ConfigureTrainingGroups));
         Refuse(_federatedLearningOptions is not null, nameof(ConfigureFederatedLearning));
         Refuse(_continualLearningEnabled, nameof(ConfigureContinualLearning));
         Refuse(_configuredActiveLearningStrategy is not null, nameof(ConfigureActiveLearning));

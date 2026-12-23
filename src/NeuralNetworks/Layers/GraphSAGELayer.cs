@@ -503,7 +503,7 @@ public partial class GraphSAGELayer<T> : LayerBase<T>, IGraphConvolutionLayer<T>
     }
 
     // Per step t, the t-th neighbour of every row (row 0 where there is none) and 1 where there is one.
-    private static (int[][] Sources, T[][] Active, int Steps) NeighborSequences(Tensor<T> adjacency, int batchSize, int numNodes)
+    private (int[][] Sources, T[][] Active, int Steps) NeighborSequences(Tensor<T> adjacency, int batchSize, int numNodes)
     {
         // One graph for the whole batch, or one for each item.
         var graphs = Enumerable.Range(0, batchSize)

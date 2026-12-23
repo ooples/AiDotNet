@@ -13,12 +13,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     // The name under which Hyperband and ASHA pass how long a trial may train.
     private const string TrialLengthName = "resource";
 
-    private IEnumerable<string> SearchedOptions
-        => _hyperparameterOptimizer is null || _hyperparameterSearchSpace is not { } space
-            ? []
-            : space.Parameters.Keys.Select(MapHyperparameterToProperty);
-
-    private bool SearchesTrainingLength => SearchedOptions.Contains(nameof(OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxIterations));
+    private bool SearchesTrainingLength(object optimizerOptions)
+        => _hyperparameterOptimizer is not null && _hyperparameterSearchSpace is { } space
+            && space.Parameters.Keys.Any(name => HyperparameterAssignment.OptimizerOption(name, optimizerOptions)?.Name
+                == nameof(OptimizationAlgorithmOptions<T, TInput, TOutput>.MaxIterations));
 
     /// <summary>
     /// Trains the model once for each trial, always from the same weights and with the same split and batches, and leaves
@@ -48,7 +46,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             foreach (var value in values)
             {
                 if (properties.TryGetValue(value.Key, out var property))
-                    property.SetValue(options, ConvertHyperparameterValue(value.Value, property.PropertyType));
+                    property.SetValue(options, HyperparameterAssignment.ConvertValue(value.Key, value.Value, property.PropertyType, property.Name));
             }
         }
 
@@ -126,17 +124,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private System.Reflection.PropertyInfo SearchedProperty(GraphTraining training, string name)
     {
         var options = training.Optimizer.GetOptions();
-        string propertyName = MapHyperparameterToProperty(name);
-        var property = options.GetType().GetProperties()
-            .FirstOrDefault(candidate => string.Equals(candidate.Name, propertyName, StringComparison.OrdinalIgnoreCase) && candidate.CanWrite);
+        var property = HyperparameterAssignment.OptimizerOption(name, options);
         if (property is null)
         {
             throw new NotSupportedException(
-                $"The search space has '{name}', but {options.GetType().Name.Split('`')[0]} has no setting {propertyName}. On graphs "
+                $"The search space has '{name}', but {options.GetType().Name.Split('`')[0]} has no such setting. On graphs "
                 + "a search changes the optimizer's settings; the network is already built when it starts.");
         }
 
-        if (propertyName == nameof(options.InitialLearningRate)
+        if (property.Name == nameof(options.InitialLearningRate)
             && _optimizer is GradientBasedOptimizerBase<T, TInput, TOutput> { LearningRateScheduler: not null })
         {
             throw new NotSupportedException(
@@ -144,7 +140,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 + "Remove the scheduler or the name.");
         }
 
-        if (propertyName == "BatchSize" && !training.Data.BatchesGraphs)
+        if (property.Name == "BatchSize" && !training.Data.BatchesGraphs)
         {
             throw new NotSupportedException(
                 $"The search space has '{name}', but the batch size counts whole graphs, and this build trains on one graph or on "

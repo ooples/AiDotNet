@@ -193,6 +193,10 @@ internal sealed class HyperparameterAssignment
         holder.SetValue(options, rebased);
     }
 
+    /// <summary>The optimizer's option that a name of a search space sets, or null when it sets none.</summary>
+    internal static PropertyInfo? OptimizerOption(string name, object optimizerOptions)
+        => Match(name, modelOptions: null, optimizerOptions) is { } target ? FindProperty(optimizerOptions, target.Property) : null;
+
     private static Target? Match(string name, object? modelOptions, object? optimizerOptions)
     {
         if (name.StartsWith(ModelPrefix, StringComparison.OrdinalIgnoreCase))
