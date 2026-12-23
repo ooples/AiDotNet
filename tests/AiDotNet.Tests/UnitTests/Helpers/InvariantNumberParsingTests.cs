@@ -24,7 +24,7 @@ public class InvariantNumberParsingTests
             File.WriteAllText(path, "king 0.25 1.5\nqueen 0.5 0.75\n");
             CultureInfo.CurrentCulture = new CultureInfo("de-DE");
 
-            var model = StaticWordEmbeddingModel<double>.LoadFromTextFile(path);
+            var model = new StaticWordEmbeddingModel<double>(path);
             var king = model.Embed("king");
 
             // The ratio survives any normalization the embedder applies. A de-DE parse read 25 and 15, a ratio of

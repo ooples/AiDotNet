@@ -16,10 +16,9 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Embeddings;
 /// <para><b>For Beginners:</b> ColBERT scores a query against a document by comparing them token-by-token,
 /// so it needs a vector <i>per word</i>. Most embedding models return a single vector for a whole string.
 /// This adapter bridges the two: it splits the text into words and asks the real model to embed each word,
-/// giving you genuine per-token embeddings with no fake/placeholder data.</para>
-/// <para>Contextual (transformer) token embeddings are strictly stronger than embedding words in isolation;
-/// supply a contextual token model directly if you have one. This adapter makes any word/sentence embedder
-/// usable, which is the correct real fallback — not a synthetic hash.</para>
+/// giving you genuine per-token embeddings.</para>
+/// <para>Each word is embedded on its own, so its vector does not depend on the sentence around it. ColBERT's vectors
+/// do; for them use <see cref="AiDotNet.NeuralNetworks.ColBERT{T}"/>.</para>
 /// </remarks>
 /// <typeparam name="T">The numeric data type used for embedding vectors.</typeparam>
 public sealed class EmbeddingModelTokenAdapter<T> : ITokenEmbeddingModel<T>

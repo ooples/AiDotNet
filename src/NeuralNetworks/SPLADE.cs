@@ -155,7 +155,9 @@ public partial class SPLADE<T> : TransformerEmbeddingNetwork<T>
     /// <inheritdoc/>
     private protected override void LoadHeads(TorchTensorSource source, TransformerEmbeddingOptions options)
     {
-        if (!source.Contains("cls.predictions.transform.dense.weight")) return;
+        if (!source.Contains("cls.predictions.transform.dense.weight"))
+            throw new InvalidOperationException(
+                "The checkpoint has no masked-language-model head (cls.predictions.*), which SPLADE scores words with.");
         int width = options.EmbeddingDimension;
         TextToSpeech.CodecBased.TorchParameters.Linear(Engine, (DenseLayer<T>)Head(0), width, width, source,
             "cls.predictions.transform.dense.weight", "cls.predictions.transform.dense.bias");

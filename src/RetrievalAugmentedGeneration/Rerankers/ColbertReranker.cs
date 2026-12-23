@@ -28,9 +28,8 @@ namespace AiDotNet.RetrievalAugmentedGeneration.Rerankers;
 /// document appearing more than once (by id) is embedded only once.
 /// </para>
 /// <para>
-/// By default a deterministic offline <see cref="HashingTokenEmbeddingModel{T}"/> is used, which
-/// makes the reranker fully testable without downloading any model. Supply a real contextual token
-/// embedder via the constructor for production semantics.
+/// Give it a <see cref="AiDotNet.NeuralNetworks.ColBERT{T}"/> model, whose token vectors know their context and whose
+/// queries are encoded as queries. Any other embedding model embeds each word on its own.
 /// </para>
 /// <para><b>For Beginners:</b> This is a careful, word-by-word second pass over search results. For
 /// every word in your query it finds the single best-matching word in each candidate document and
@@ -76,7 +75,9 @@ public class ColbertReranker<T> : RerankerBase<T>
     /// <param name="embeddingModel">A real embedding model used to embed each token.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="embeddingModel"/> is null.</exception>
     public ColbertReranker(IEmbeddingModel<T> embeddingModel)
-        : this(new EmbeddingModelTokenAdapter<T>(embeddingModel))
+        : this(embeddingModel is AiDotNet.NeuralNetworks.ColBERT<T> colbert
+            ? new ColBertTokens(colbert)
+            : new EmbeddingModelTokenAdapter<T>(embeddingModel))
     {
     }
 
@@ -88,7 +89,7 @@ public class ColbertReranker<T> : RerankerBase<T>
     /// <returns>The documents ordered by descending MaxSim score, with updated relevance scores.</returns>
     protected override IEnumerable<Document<T>> RerankCore(string query, IList<Document<T>> documents)
     {
-        var queryTokens = NormalizeTokens(_tokenEmbeddingModel.EmbedTokens(query));
+        var queryTokens = NormalizeTokens(_tokenEmbeddingModel is ColBertTokens colbert ? colbert.EmbedQuery(query) : _tokenEmbeddingModel.EmbedTokens(query));
 
         // Per-call cache of document token embeddings keyed by document identity.
         var docTokenCache = new Dictionary<string, Vector<T>[]>();
@@ -170,4 +171,19 @@ public class ColbertReranker<T> : RerankerBase<T>
         return tokens;
     }
 
+    /// <summary>The token vectors of a ColBERT model, which encodes queries and documents differently.</summary>
+    private sealed class ColBertTokens : ITokenEmbeddingModel<T>
+    {
+        private readonly AiDotNet.NeuralNetworks.ColBERT<T> _model;
+
+        public ColBertTokens(AiDotNet.NeuralNetworks.ColBERT<T> model) => _model = model;
+
+        public int EmbeddingDimension => _model.EmbeddingDimension;
+
+        public Vector<T>[] EmbedTokens(string text) => Rows(_model.EmbedLateInteraction(text));
+
+        public Vector<T>[] EmbedQuery(string query) => Rows(_model.EmbedQueryLateInteraction(query));
+
+        private static Vector<T>[] Rows(Matrix<T> vectors) => Enumerable.Range(0, vectors.Rows).Select(vectors.GetRow).ToArray();
+    }
 }

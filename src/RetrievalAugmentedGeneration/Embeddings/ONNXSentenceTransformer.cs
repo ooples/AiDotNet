@@ -16,6 +16,16 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
     /// Production-ready sentence transformer for generating semantic embeddings using ONNX Runtime.
     /// </summary>
     /// <typeparam name="T">The numeric type for vector operations.</typeparam>
+    /// <remarks>
+    /// <para>
+    /// The token vectors are pooled as the model's own <c>1_Pooling/config.json</c> says, next to the ONNX file or one folder
+    /// up; a model without that file is mean-pooled. Embeddings are normalized to length 1.
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b> Point this at a downloaded sentence-transformers model with its tokenizer files, and it turns
+    /// sentences into vectors on your own computer.
+    /// </para>
+    /// </remarks>
     [ModelDomain(ModelDomain.Language)]
     [ModelCategory(ModelCategory.NeuralNetwork)]
     [ModelTask(ModelTask.FeatureExtraction)]
@@ -26,6 +36,8 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         private readonly string _modelPath;
         private readonly int _dimension;
         private readonly int _maxTokens;
+        private readonly EmbeddingPoolingStrategy? _requestedPooling;
+        private EmbeddingPoolingStrategy _pooling;
         private volatile InferenceSession? _session;
         private volatile ITokenizer? _tokenizer;
         private readonly object _initLock = new();
@@ -36,8 +48,17 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         /// <inheritdoc />
         public override int MaxTokens => _maxTokens;
 
-        public ONNXSentenceTransformer(string modelPath, int dimension = 384, int maxTokens = 512)
+        /// <summary>
+        /// Creates the model; its files are read at the first use.
+        /// </summary>
+        /// <param name="modelPath">The ONNX file. The tokenizer's files lie next to it or one folder up.</param>
+        /// <param name="dimension">The width of the model's embeddings; a model of another width is refused.</param>
+        /// <param name="maxTokens">The most tokens of a text that are read.</param>
+        /// <param name="pooling">How token vectors become one; null reads the model's own setting.</param>
+        public ONNXSentenceTransformer(string modelPath, int dimension = 384, int maxTokens = 512, EmbeddingPoolingStrategy? pooling = null)
         {
+            if (pooling is { } chosen && !Enum.IsDefined(typeof(EmbeddingPoolingStrategy), chosen))
+                throw new ArgumentOutOfRangeException(nameof(pooling), pooling, "Not a pooling strategy.");
             if (string.IsNullOrWhiteSpace(modelPath))
                 throw new ArgumentException("Model path cannot be empty", nameof(modelPath));
             if (dimension <= 0)
@@ -48,6 +69,7 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             _modelPath = modelPath;
             _dimension = dimension;
             _maxTokens = maxTokens;
+            _requestedPooling = pooling;
         }
 
         /// <summary>
@@ -73,9 +95,10 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
                     return false;
                 }
 
+                var modelDir = Path.GetDirectoryName(Path.GetFullPath(_modelPath)) ?? ".";
+                _pooling = _requestedPooling ?? ReadPooling(modelDir);
+                var tokenizer = AutoTokenizer.FromPretrained(TokenizerFolder(modelDir));
                 var session = new InferenceSession(_modelPath);
-                var modelDir = Path.GetDirectoryName(_modelPath) ?? ".";
-                var tokenizer = AutoTokenizer.FromPretrained(modelDir);
 
                 // Assign both atomically so concurrent readers never see a partial state
                 _tokenizer = tokenizer;
@@ -147,17 +170,64 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             // 3. Run inference
             using var results = Session.Run(inputs);
 
-            // 4. Process output (last_hidden_state is typical for sentence-transformers)
-            var lastHiddenState = results.First(r => r.Name == "last_hidden_state").AsTensor<float>();
+            // 4. Pool the token vectors, unless the model already did
+            var tokens = results.FirstOrDefault(r => r.Name is "last_hidden_state" or "token_embeddings");
+            float[] embedding;
+            if (tokens is not null)
+            {
+                embedding = Pool(tokens.AsTensor<float>(), attentionMask, _pooling);
+            }
+            else
+            {
+                var sentence = results.FirstOrDefault(r => r.Name == "sentence_embedding")
+                    ?? throw new InvalidOperationException(
+                        $"The model has no output last_hidden_state, token_embeddings or sentence_embedding; it has {string.Join(", ", results.Select(r => r.Name))}.");
+                embedding = sentence.AsTensor<float>().ToArray();
+            }
 
-            // 5. Mean Pooling
-            var embedding = ApplyMeanPooling(lastHiddenState, attentionMask);
+            if (embedding.Length != _dimension)
+                throw new InvalidOperationException(
+                    $"The model's embeddings have {embedding.Length} values, not {_dimension}; pass dimension: {embedding.Length}.");
+            return new Tensor<float>(embedding, [embedding.Length]).Cast<T>().ToVector().Normalize();
+        }
 
-            // 6. Convert to generic type T and normalize
-            // The ONNX runtime returns float; convert in one pass (zero-padding a shorter output to _dimension).
-            var values = new float[_dimension];
-            Array.Copy(embedding, values, Math.Min(_dimension, embedding.Length));
-            return new Tensor<float>(values, [values.Length]).Cast<T>().ToVector().Normalize();
+        /// <summary>The folder with the tokenizer: that of the ONNX file, or the one above when only that has one.</summary>
+        private static string TokenizerFolder(string modelDir)
+        {
+            string? parent = Path.GetDirectoryName(modelDir);
+            return !HasTokenizer(modelDir) && parent is not null && HasTokenizer(parent) ? parent : modelDir;
+        }
+
+        private static bool HasTokenizer(string folder)
+            => new[] { "tokenizer.json", "tokenizer_config.json", "vocab.txt", "vocab.json" }.Any(name => File.Exists(Path.Combine(folder, name)));
+
+        /// <summary>The pooling a sentence-transformers model names in its <c>1_Pooling/config.json</c>; mean when it has none.</summary>
+        internal static EmbeddingPoolingStrategy ReadPooling(string modelDir)
+        {
+            string? path = new[] { modelDir, Path.GetDirectoryName(modelDir) }
+                .Where(folder => folder is not null)
+                .Select(folder => Path.Combine(folder ?? string.Empty, "1_Pooling", "config.json"))
+                .FirstOrDefault(File.Exists);
+            if (path is null) return EmbeddingPoolingStrategy.Mean;
+
+            var chosen = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(path)).Properties()
+                .Where(property => property.Name.StartsWith("pooling_mode_", StringComparison.Ordinal)
+                    && property.Value.Type == Newtonsoft.Json.Linq.JTokenType.Boolean && (bool)property.Value)
+                .Select(property => property.Name).ToList();
+            if (chosen.Count == 1)
+            {
+                switch (chosen[0])
+                {
+                    case "pooling_mode_cls_token": return EmbeddingPoolingStrategy.ClsToken;
+                    case "pooling_mode_mean_tokens": return EmbeddingPoolingStrategy.Mean;
+                    case "pooling_mode_max_tokens": return EmbeddingPoolingStrategy.Max;
+                    case "pooling_mode_weightedmean_tokens": return EmbeddingPoolingStrategy.WeightedMean;
+                    case "pooling_mode_lasttoken": return EmbeddingPoolingStrategy.LastToken;
+                }
+            }
+
+            throw new NotSupportedException(
+                $"{path} asks for the pooling {(chosen.Count == 0 ? "(none)" : string.Join(" + ", chosen))}, which is not supported.");
         }
 
         /// <summary>
@@ -205,33 +275,46 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
             return inputs;
         }
 
-        private float[] ApplyMeanPooling(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float> lastHiddenState, long[] attentionMask)
+        /// <summary>One vector from the token vectors <c>[1, tokens, width]</c> the mask keeps.</summary>
+        internal static float[] Pool(Microsoft.ML.OnnxRuntime.Tensors.Tensor<float> tokens, long[] mask, EmbeddingPoolingStrategy pooling)
         {
-            int seqLength = lastHiddenState.Dimensions[1];
-            int hiddenDim = lastHiddenState.Dimensions[2];
-            var pooled = new float[hiddenDim];
-            float sumMask = 0;
-
-            for (int i = 0; i < seqLength; i++)
+            int length = tokens.Dimensions[1], width = tokens.Dimensions[2];
+            var states = tokens.ToArray();
+            var kept = Enumerable.Range(0, length).Where(i => mask[i] != 0).ToList();
+            if (kept.Count == 0) throw new InvalidOperationException("The tokenizer returned no tokens for the text.");
+            var pooled = new float[width];
+            switch (pooling)
             {
-                if (attentionMask[i] == 0) continue;
+                case EmbeddingPoolingStrategy.ClsToken:
+                    Array.Copy(states, kept[0] * width, pooled, 0, width);
+                    return pooled;
+                case EmbeddingPoolingStrategy.LastToken:
+                    Array.Copy(states, kept[kept.Count - 1] * width, pooled, 0, width);
+                    return pooled;
+                case EmbeddingPoolingStrategy.Max:
+                    Array.Copy(states, kept[0] * width, pooled, 0, width);
+                    foreach (int i in kept.Skip(1))
+                    {
+                        for (int d = 0; d < width; d++) pooled[d] = Math.Max(pooled[d], states[i * width + d]);
+                    }
 
-                sumMask += 1;
-                for (int d = 0; d < hiddenDim; d++)
-                {
-                    pooled[d] += lastHiddenState[0, i, d];
-                }
+                    return pooled;
+                case EmbeddingPoolingStrategy.Mean:
+                case EmbeddingPoolingStrategy.WeightedMean:
+                    double total = 0;
+                    var sum = new double[width];
+                    foreach (int i in kept)
+                    {
+                        double weight = pooling == EmbeddingPoolingStrategy.Mean ? 1 : i + 1;
+                        total += weight;
+                        for (int d = 0; d < width; d++) sum[d] += weight * states[i * width + d];
+                    }
+
+                    for (int d = 0; d < width; d++) pooled[d] = (float)(sum[d] / total);
+                    return pooled;
+                default:
+                    throw new NotSupportedException($"{pooling} is not a pooling strategy.");
             }
-
-            if (sumMask > 0)
-            {
-                for (int d = 0; d < hiddenDim; d++)
-                {
-                    pooled[d] /= sumMask;
-                }
-            }
-
-            return pooled;
         }
 
         private Vector<T> CreateZeroVector()
@@ -265,6 +348,3 @@ namespace AiDotNet.RetrievalAugmentedGeneration.EmbeddingModels
         }
     }
 }
-
-
-

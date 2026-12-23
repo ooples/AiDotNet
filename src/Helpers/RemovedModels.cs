@@ -12,6 +12,10 @@ internal static class RemovedModels
         ["ClaudeVision"] = "AnthropicChatClient<T>",
         ["GeminiVision"] = "GeminiChatClient<T>",
         ["GrokVision"] = "OpenAIChatClient<T> with xAI's endpoint",
+        ["LocalTransformerEmbedding"] = "ONNXSentenceTransformer<T>",
+        ["MultiModalEmbeddingModel"] = "ONNXSentenceTransformer<T> for text or ClipNeuralNetwork<T> for images",
+        ["SentenceTransformersFineTuner"] = "TransformerEmbeddingNetwork<T>",
+        ["SiameseNeuralNetwork"] = "TransformerEmbeddingNetwork<T>",
         ["Gpt4VisionNeuralNetwork"] = "OpenAIChatClient<T>",
     };
 
