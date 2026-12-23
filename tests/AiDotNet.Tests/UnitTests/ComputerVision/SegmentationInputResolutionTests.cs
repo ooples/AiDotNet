@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.Efficient;
+﻿using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
@@ -67,7 +67,9 @@ public class SegmentationInputResolutionTests
     public async Task SegFormer_EvaluatedObjective_UsesTheInputResolutionOutput()
     {
         await Task.Yield();
-        using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4 });
+        // The paper's head drops whole channels before its classifier in training mode, a fresh draw per forward; with
+        // that off, the two training-mode forwards compared here are the same function.
+        using var model = new SegFormer<double>(Arch(), options: new SegFormerOptions { NumClasses = 4, DropRate = 0.0 });
         var image = Image();
         var target = new Tensor<double>(new[] { 1, 4, 64, 64 });
         for (int y = 0; y < 64; y++)
