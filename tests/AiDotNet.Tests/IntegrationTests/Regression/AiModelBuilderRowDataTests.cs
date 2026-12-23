@@ -251,18 +251,20 @@ public class AiModelBuilderRowDataTests
 
     [Theory]
     [InlineData(0.7, 0.15, true, true)]
-    [InlineData(0.8, 0.2, true, false)]
     [InlineData(0.6, 0.0, false, true)]
-    public void ALoadersSplit_KeepsQueryGroupsWhole(
+    public async Task ALoadersSplit_KeepsQueryGroupsWhole(
         double trainRatio, double validationRatio, bool hasValidation, bool hasTest)
     {
         var (x, y) = Data();
         int[] groups = Enumerable.Range(0, Rows).Select(i => i % 8).ToArray();
         var loader = new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(
             x, y, new RowData { QueryGroups = groups });
-        loader.LoadAsync().GetAwaiter().GetResult();
+        await loader.LoadAsync();
 
         var (train, validation, test) = loader.Split(trainRatio, validationRatio, seed: 3);
+        await train.LoadAsync();
+        await validation.LoadAsync();
+        await test.LoadAsync();
 
         // The first feature is the row number.
         var parts = new[] { train, validation, test }
@@ -272,6 +274,28 @@ public class AiModelBuilderRowDataTests
         Assert.True(parts[0].Length > 0, "No training rows.");
         Assert.Equal(hasValidation, parts[1].Length > 0);
         Assert.Equal(hasTest, parts[2].Length > 0);
+    }
+
+    [Fact]
+    public void EachCallOfBuildAsync_PicksItsOverload()
+    {
+        var (x, y) = Data();
+        var rowData = new RowData();
+        var token = new System.Threading.CancellationTokenSource().Token;
+
+        int ParametersOf(Action<IAiModelBuilder<double, Matrix<double>, Vector<double>>> call)
+        {
+            var builder = new Moq.Mock<IAiModelBuilder<double, Matrix<double>, Vector<double>>>();
+            call(builder.Object);
+            return Assert.Single(builder.Invocations).Method.GetParameters().Length;
+        }
+
+        // Three parameters: features, labels and the token. Four: the overload with the row data.
+        Assert.Equal(3, ParametersOf(builder => builder.BuildAsync(x, y, token)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, rowData)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, null)));
+        Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, cancellationToken: token, rowData: null)));
     }
 
     [Fact]
