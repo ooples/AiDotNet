@@ -68,10 +68,12 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the length of the vector that stands for a category.</summary>
     /// <value>The width, 32 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(32, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public int EmbeddingDimension { get; set; } = 32;
 
     /// <summary>Gets or sets the number of attention heads.</summary>
     /// <value>The heads, 8 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public int NumHeads { get; set; } = 8;
 
     /// <summary>Gets or sets the width of each head.</summary>
@@ -80,10 +82,12 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the number of transformer blocks.</summary>
     /// <value>The blocks, 6 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(6, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public int NumLayers { get; set; } = 6;
 
     /// <summary>Gets or sets the width of the feed-forward part as a multiple of <see cref="EmbeddingDimension"/>.</summary>
     /// <value>The multiple, 4 by default.</value>
+    [AiDotNet.Attributes.PaperDefault(4.0, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public double FeedForwardMultiplier { get; set; } = 4.0;
 
     /// <summary>Gets the width of the feed-forward part after its activation.</summary>
@@ -119,6 +123,7 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets how a category's vector shows which column it belongs to.</summary>
     /// <value><see cref="TabularColumnEmbedding.Concatenate"/> by default, as in the paper.</value>
+    [AiDotNet.Attributes.PaperDefault(TabularColumnEmbedding.Concatenate, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public TabularColumnEmbedding ColumnEmbedding { get; set; } = TabularColumnEmbedding.Concatenate;
 
     /// <summary>
@@ -126,6 +131,7 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
     /// <see cref="TabularColumnEmbedding.Concatenate"/>.
     /// </summary>
     /// <value>8 by default: one eighth.</value>
+    [AiDotNet.Attributes.PaperDefault(8, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public int ColumnEmbeddingDivisor { get; set; } = 8;
 
     /// <summary>Gets or sets the standard deviation of the initial category vectors.</summary>
@@ -156,10 +162,12 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
 
     /// <summary>Gets or sets the activation of the head's hidden layers.</summary>
     /// <value>SELU by default, which the paper gives for its MLPs.</value>
+    [AiDotNet.Attributes.PaperDefault(ActivationFunction.SELU, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public ActivationFunction HeadActivation { get; set; } = ActivationFunction.SELU;
 
     /// <summary>Gets or sets whether a batch norm follows each hidden layer of the head.</summary>
     /// <value>True by default, which the paper gives for its MLPs.</value>
+    [AiDotNet.Attributes.PaperDefault(true, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public bool UseHeadBatchNorm { get; set; } = true;
 
     /// <summary>Gets or sets the learning rate.</summary>
@@ -173,11 +181,13 @@ public class TabTransformerOptions<T> : TabularNetworkOptions
     /// <summary>Gets or sets what the network learns when it is pre-trained on rows without answers.</summary>
     /// <value><see cref="TabularPretrainingMethod.ReplacedTokenDetection"/> by default, which the paper uses in its own comparisons.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(TabularPretrainingMethod.ReplacedTokenDetection, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public TabularPretrainingMethod PretrainingMethod { get; set; } = TabularPretrainingMethod.ReplacedTokenDetection;
 
     /// <summary>Gets or sets the share of a row's categorical cells that pre-training replaces or masks.</summary>
     /// <value>0.3 by default, as in the paper. At least one cell of each row is chosen.</value>
     [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains with answers; this setting belongs to TabTransformerNetwork.Pretrain, which TabTransformerNetworkPaperTests covers.")]
+    [AiDotNet.Attributes.PaperDefault(0.3, Source = "Huang et al. 2020, Secs. 2 and 3 and appendix B")]
     public double PretrainingReplacementRate { get; set; } = 0.3;
 
     /// <summary>Gets or sets how often pre-training goes through the rows.</summary>
