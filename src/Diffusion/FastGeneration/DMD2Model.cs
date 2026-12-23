@@ -72,6 +72,10 @@ public partial class DMD2Model<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // A one-step generator.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

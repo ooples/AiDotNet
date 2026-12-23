@@ -303,13 +303,17 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // The prior's steps on the published model card; stage B has its own ten.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 20;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt,
         string? negativePrompt = null,
         int width = DefaultWidth,
         int height = DefaultHeight,
-        int numInferenceSteps = 30,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -381,7 +385,7 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.75,
-        int numInferenceSteps = 30,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

@@ -73,12 +73,16 @@ public partial class TSDSRModel<T> : LatentDiffusionModelBase<T>
     private const int LATENT_CHANNELS = 4;
     private const int TSDSR_CONTEXT_DIM = 1024;
     private const double DEFAULT_GUIDANCE = 4.0;
-    private const int OPTIMAL_STEPS = 4;
+    private const int OPTIMAL_STEPS = 1;
     private const int SCALE_FACTOR = 4;
 
     private UNetNoisePredictor<T> _predictor;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
+
+    // One-step diffusion (arXiv:2411.18263).
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => OPTIMAL_STEPS;
 
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;

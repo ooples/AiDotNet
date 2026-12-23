@@ -371,6 +371,10 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' PixArtAlphaPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 20;
+
     /// <summary>
     /// Generates an image with PixArt-α's efficient DiT architecture.
     /// </summary>
@@ -391,7 +395,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         string? negativePrompt = null,
         int width = 1024,
         int height = 1024,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -530,7 +534,7 @@ public partial class PixArtModel<T> : LatentDiffusionModelBase<T>
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 20,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {

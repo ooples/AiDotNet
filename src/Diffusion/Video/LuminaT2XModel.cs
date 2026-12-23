@@ -175,11 +175,15 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // diffusers' LuminaPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 30;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(
         string prompt, string? negativePrompt = null,
         int width = DefaultWidth, int height = DefaultHeight,
-        int numInferenceSteps = 30, double? guidanceScale = null, int? seed = null)
+        int? numInferenceSteps = null, double? guidanceScale = null, int? seed = null)
     {
         return base.GenerateFromText(prompt, negativePrompt, width, height,
             numInferenceSteps, guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed);

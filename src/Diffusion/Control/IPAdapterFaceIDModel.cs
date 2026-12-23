@@ -185,9 +185,13 @@ public partial class IPAdapterFaceIDModel<T> : LatentDiffusionModelBase<T>
 
     #region Generation Methods
 
+    // num_inference_steps of the published model card.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 30;
+
     /// <inheritdoc />
     public override Tensor<T> GenerateFromText(string prompt, string? negativePrompt = null,
-        int width = DefaultWidth, int height = DefaultHeight, int numInferenceSteps = 30,
+        int width = DefaultWidth, int height = DefaultHeight, int? numInferenceSteps = null,
         double? guidanceScale = null, int? seed = null)
         => base.GenerateFromText(prompt, negativePrompt, width, height, numInferenceSteps,
             guidanceScale ?? DEFAULT_GUIDANCE_SCALE, seed);

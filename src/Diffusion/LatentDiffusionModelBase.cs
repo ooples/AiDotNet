@@ -377,6 +377,19 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     #region ILatentDiffusionModel<T> Implementation
 
+    /// <summary>The number of denoising steps the published model samples with.</summary>
+    /// <remarks>Generation uses it when neither the call nor
+    /// <see cref="DiffusionModelOptions{T}.DefaultInferenceSteps"/> sets a number.</remarks>
+    protected virtual int PublishedInferenceSteps => 50;
+
+    /// <summary>The steps of a generation: the call's own number, else the options', else the published one.</summary>
+    internal int InferenceSteps(int? requested) =>
+        requested ?? (DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : PublishedInferenceSteps);
+
+    // Ten steps keep Predict quick; a model made for fewer takes its own number.
+    private protected override int PredictionSteps =>
+        DiffusionOptions.DefaultInferenceSteps != 0 ? DiffusionOptions.DefaultInferenceSteps : Math.Min(10, PublishedInferenceSteps);
+
     /// <inheritdoc />
     public virtual Tensor<T> EncodeToLatent(Tensor<T> image, bool sampleMode = true)
     {
@@ -484,10 +497,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string? negativePrompt = null,
         int width = 512,
         int height = 512,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (Conditioner == null)
             throw new InvalidOperationException("Text-to-image generation requires a conditioning module.");
 
@@ -522,7 +536,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(steps, latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -548,7 +562,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -562,10 +576,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         string prompt,
         string? negativePrompt = null,
         double strength = 0.8,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
+        int steps = InferenceSteps(numInferenceSteps);
         if (Conditioner == null)
             throw new InvalidOperationException("Image-to-image generation requires a conditioning module.");
 
@@ -603,11 +618,11 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         }
 
         // Calculate starting timestep based on strength
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
-        var startStep = (int)(numInferenceSteps * (1.0 - strength));
+        SetSchedulerTimesteps(steps, latents._shape);
+        var startStep = (int)(steps * (1.0 - strength));
 
-        // If startStep equals numInferenceSteps, there's nothing to denoise
-        if (startStep >= numInferenceSteps)
+        // If startStep equals the number of steps, there's nothing to denoise
+        if (startStep >= steps)
         {
             return DecodeFromLatent(latents);
         }
@@ -644,7 +659,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
         }
 
@@ -657,7 +672,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         Tensor<T> mask,
         string prompt,
         string? negativePrompt = null,
-        int numInferenceSteps = 50,
+        int? numInferenceSteps = null,
         double? guidanceScale = null,
         int? seed = null)
     {
@@ -697,7 +712,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var latents = SampleNoiseTensor(latentShape, rng);
 
         // Set up scheduler; sigma-space schedulers start from noise of standard deviation sigma_max
-        SetSchedulerTimesteps(numInferenceSteps, latents._shape);
+        SetSchedulerTimesteps(InferenceSteps(numInferenceSteps), latents._shape);
         latents = ScaleInitialNoise(latents);
 
         // Denoising loop
@@ -720,7 +735,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             // Scheduler step
             var latentVector = latents.ToVector();
             var noiseVector = noisePrediction.ToVector();
-            latentVector = Scheduler.Step(noiseVector, timestep, latentVector, NumOps.Zero);
+            latentVector = TakeSchedulerStep(noiseVector, timestep, latentVector, () => SampleNoiseTensor(latentShape, rng).ToVector());
             latents = new Tensor<T>(latentShape, latentVector);
 
             // Blend with original latents in unmasked regions

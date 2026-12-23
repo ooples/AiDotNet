@@ -71,6 +71,10 @@ public partial class OSDSModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The paper's one step; the network can also take more.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 1;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />

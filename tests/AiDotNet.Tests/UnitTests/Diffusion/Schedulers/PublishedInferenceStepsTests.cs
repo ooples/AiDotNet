@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AiDotNet.Diffusion;
+using AiDotNet.Diffusion.Control;
+using AiDotNet.Diffusion.FastGeneration;
+using AiDotNet.Diffusion.ImageEditing;
+using AiDotNet.Diffusion.NoisePredictors;
+using AiDotNet.Diffusion.Schedulers;
+using AiDotNet.Diffusion.SuperResolution;
+using AiDotNet.Diffusion.TextToImage;
+using AiDotNet.Diffusion.VAE;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.Diffusion.Schedulers;
+
+/// <summary>How many steps a generation takes, and the noise a latent consistency sampler gets in each of them.</summary>
+public class PublishedInferenceStepsTests
+{
+    public static IEnumerable<object[]> Published()
+    {
+        yield return Model("TSD-SR", () => new TSDSRModel<float>(), 1);
+        yield return Model("SiD-DiT", () => new SiDDiTModel<float>(), 4);
+        yield return Model("Shortcut", () => new OSDSModel<float>(), 1);
+        yield return Model("Flow maps", () => new FlowMapModel<float>(), 1);
+        yield return Model("PhotoMaker", () => new PhotoMakerModel<float>(), 50);
+        yield return Model("T2I-Adapter", () => new T2IAdapterModel<float>(), 30);
+        yield return Model("ControlNet Union", () => new ControlNetUnionModel<float>(), 30);
+        yield return Model("MagicBrush", () => new MagicBrushModel<float>(), 100);
+        yield return Model("Meissonic", () => new MeissonicModel<float>(), 64);
+        yield return Model("InstructPix2Pix", () => new InstructPix2PixModel<float>(), 100);
+        yield return Model("Step1X-Edit", () => new Step1XEditModel<float>(), 28);
+        yield return Model("SD-Turbo", () => new SDTurboModel<float>(), 1);
+        yield return Model("SDXL-Lightning", () => new SDXLLightningModel<float>(), 4);
+        yield return Model("PeRFlow", () => new PeRFlowModel<float>(), 4);
+        yield return Model("PCM", () => new PCMModel<float>(), 4);
+        yield return Model("SwiftBrush", () => new SwiftBrushModel<float>(), 1);
+        yield return Model("SANA-Sprint", () => new SANASprintModel<float>(), 2);
+        yield return Model("LCM", () => new LatentConsistencyModel<float>(), 4);
+        yield return Model("SD 3", () => new StableDiffusion3Model<float>(), 28);
+        yield return Model("SD 3.5 Medium", () => new StableDiffusion35Model<float>(variant: MMDiTXVariant.Medium), 40);
+        yield return Model("SD 3.5 Large", () => new StableDiffusion35Model<float>(variant: MMDiTXVariant.Large), 28);
+        yield return Model("SD 3.5 Large Turbo", () => new StableDiffusion35Model<float>(variant: MMDiTXVariant.LargeTurbo), 4);
+        yield return Model("FLUX.1 [dev]", () => new Flux1Model<float>(variant: FluxVariant.Dev), 50);
+        yield return Model("FLUX.1 [schnell]", () => new Flux1Model<float>(variant: FluxVariant.Schnell), 4);
+        yield return Model("HiDream-I1 Full", () => new HiDreamModel<float>(variant: HiDreamVariant.Full), 50);
+        yield return Model("HiDream-I1 Dev", () => new HiDreamModel<float>(variant: HiDreamVariant.Dev), 28);
+        yield return Model("HiDream-I1 Fast", () => new HiDreamModel<float>(variant: HiDreamVariant.Fast), 16);
+        static object[] Model(string name, Func<LatentDiffusionModelBase<float>> create, int steps) => [name, create, steps];
+    }
+
+    [Theory]
+    [MemberData(nameof(Published))]
+    public void WithoutANumber_AModelTakesItsPublishedSteps(string name, Func<LatentDiffusionModelBase<float>> create, int steps)
+    {
+        var model = create();
+        Assert.True(steps == model.InferenceSteps(null), $"{name} takes {model.InferenceSteps(null)} steps, not {steps}.");
+        Assert.Equal(7, model.InferenceSteps(7));
+    }
+
+    [Fact]
+    public void OptionsWithoutANumber_KeepThePublishedSteps()
+    {
+        Assert.Equal(4, new SD3TurboModel<float>(options: new DiffusionModelOptions<float>()).InferenceSteps(null));
+        Assert.Equal(6, new SD3TurboModel<float>(options: new DiffusionModelOptions<float> { DefaultInferenceSteps = 6 }).InferenceSteps(null));
+    }
+
+    [Theory]
+    [InlineData(null, 0, 3)]
+    [InlineData(null, 5, 5)]
+    [InlineData(2, 5, 2)]
+    public void Generation_TakesTheCallsStepsThenTheOptionsThenThePublished(int? requested, int inOptions, int expected)
+    {
+        var options = new DiffusionModelOptions<double> { DefaultInferenceSteps = inOptions };
+        var model = new ThreeStepModel(options, new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        model.GenerateFromText("prompt", width: 4, height: 4, numInferenceSteps: requested, guidanceScale: 1.0);
+        Assert.Equal(expected, model.Predictor.Timesteps.Distinct().Count());
+        Assert.Single(model.Draws);
+    }
+
+    [Fact]
+    public void AStepCountBelowOne_IsRefused()
+    {
+        var model = new ThreeStepModel(new DiffusionModelOptions<double>(), new DDIMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion()));
+        Assert.ThrowsAny<ArgumentException>(() => model.GenerateFromText("prompt", width: 4, height: 4, numInferenceSteps: 0));
+    }
+
+    /// <summary>
+    /// diffusers' LCMScheduler: denoised = c_out * x_0 + c_skip * x, then sqrt(a) * denoised + sqrt(1 - a) * fresh noise, and no
+    /// noise after the last step.
+    /// </summary>
+    [Fact]
+    public void LatentConsistencySampling_DrawsFreshNoiseForEveryStepButTheLast()
+    {
+        var scheduler = new LCMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion(), originalInferenceSteps: 1000);
+        var model = new ThreeStepModel(new DiffusionModelOptions<double>(), scheduler);
+        var drawn = model.GenerateFromText("prompt", width: 4, height: 4, guidanceScale: 1.0, seed: 3).ToArray();
+
+        Assert.Equal(3, model.Draws.Count);
+        Assert.NotEqual(model.Draws[0], model.Draws[1]);
+        Assert.NotEqual(model.Draws[1], model.Draws[2]);
+
+        var alphas = new double[1000];
+        double product = 1.0;
+        for (int t = 0; t < alphas.Length; t++)
+        {
+            double root = Math.Sqrt(0.00085) + ((Math.Sqrt(0.012) - Math.Sqrt(0.00085)) * t / 999.0);
+            alphas[t] = product *= 1.0 - (root * root);
+        }
+
+        int[] timesteps = model.Predictor.Timesteps.Distinct().ToArray();
+        Assert.Equal(3, timesteps.Length);
+        var x = model.Draws[0];
+        for (int step = 0; step < timesteps.Length; step++)
+        {
+            double a = alphas[timesteps[step]], scaled = timesteps[step] * 10.0;
+            double skip = 0.25 / ((scaled * scaled) + 0.25), keep = scaled / Math.Sqrt((scaled * scaled) + 0.25);
+            x = x.Select(v => (keep * (v - (Math.Sqrt(1 - a) * Formula.Noise(v))) / Math.Sqrt(a)) + (skip * v)).ToArray();
+            if (step == timesteps.Length - 1) break;
+            double next = alphas[timesteps[step + 1]];
+            x = x.Zip(model.Draws[step + 1], (v, z) => (Math.Sqrt(next) * v) + (Math.Sqrt(1 - next) * z)).ToArray();
+        }
+
+        double error = drawn.Zip(x, (g, e) => Math.Abs(g - e)).Max();
+        Assert.True(error < 1e-9, $"The largest difference is {error:R}.");
+    }
+
+    [Fact]
+    public void LatentConsistencySampling_WithoutText_DrawsFreshNoiseToo()
+    {
+        double[] Draw(INoiseScheduler<double> scheduler) =>
+            new ThreeStepModel(new DiffusionModelOptions<double>(), scheduler).Generate(new[] { 1, 4, 4, 4 }, 3, seed: 3).ToArray();
+        var consistency = new LCMScheduler<double>(SchedulerConfig<double>.CreateStableDiffusion(), originalInferenceSteps: 1000);
+        var first = Draw(consistency);
+        Assert.Equal(first, Draw(consistency));
+
+        // Without fresh noise, every value would depend on its own start value only.
+        var model = new ThreeStepModel(new DiffusionModelOptions<double>(), consistency) { ConstantStart = true };
+        Assert.True(model.Generate(new[] { 1, 4, 4, 4 }, 3, seed: 3).ToArray().Distinct().Count() > 1);
+    }
+
+    private static class Formula
+    {
+        public static double Noise(double value) => 0.3 * Math.Sin(value);
+    }
+
+    private sealed class ThreeStepModel : LatentDiffusionModelBase<double>
+    {
+        private readonly PlainVae _vae = new();
+        private readonly OneText _text = new();
+
+        public ThreeStepModel(DiffusionModelOptions<double> options, INoiseScheduler<double> scheduler) : base(options, scheduler)
+        {
+        }
+
+        public FormulaPredictor Predictor { get; } = new();
+        public List<double[]> Draws { get; } = new();
+        public bool ConstantStart { get; set; }
+        public override IVAEModel<double> VAE => _vae;
+        public override INoisePredictor<double> NoisePredictor => Predictor;
+        public override IConditioningModule<double> Conditioner => _text;
+        public override int LatentChannels => 4;
+        protected override int PublishedInferenceSteps => 3;
+
+        protected override Tensor<double> SampleNoiseTensor(int[] shape, Random rng)
+        {
+            var noise = base.SampleNoiseTensor(shape, rng);
+            Draws.Add(noise.ToArray());
+            return noise;
+        }
+
+        protected override Tensor<double> Generate(int[] shape, int numInferenceSteps, int? seed, Vector<double>? initialSample) =>
+            base.Generate(shape, numInferenceSteps, seed, ConstantStart ? new Vector<double>(Enumerable.Repeat(0.5, 64).ToArray()) : initialSample);
+    }
+
+    private sealed class FormulaPredictor : NoisePredictorBase<double>
+    {
+        public List<int> Timesteps { get; } = new();
+        public override int InputChannels => 4;
+        public override int OutputChannels => 4;
+        public override int BaseChannels => 4;
+        public override int TimeEmbeddingDim => 4;
+        public override bool SupportsCFG => true;
+        public override bool SupportsCrossAttention => true;
+        public override int ContextDimension => 1;
+
+        public override Tensor<double> PredictNoise(Tensor<double> noisySample, int timestep, Tensor<double>? conditioning = null)
+        {
+            Timesteps.Add(timestep);
+            return new Tensor<double>(noisySample.Shape.ToArray(), new Vector<double>(noisySample.ToArray().Select(Formula.Noise).ToArray()));
+        }
+
+        public override Tensor<double> PredictNoiseWithEmbedding(Tensor<double> noisySample, Tensor<double> timeEmbedding, Tensor<double>? conditioning = null) =>
+            PredictNoise(noisySample, 0, conditioning);
+
+        protected override Vector<double> GetParameterGradients() => new(0);
+    }
+
+    private sealed class PlainVae : VAEModelBase<double>
+    {
+        public override int InputChannels => 4;
+        public override int LatentChannels => 4;
+        public override int DownsampleFactor => 1;
+        public override double LatentScaleFactor => 1.0;
+        public override Tensor<double> Encode(Tensor<double> image, bool sampleMode = true) => image;
+        public override (Tensor<double> Mean, Tensor<double> LogVariance) EncodeWithDistribution(Tensor<double> image) =>
+            (image, new Tensor<double>(image.Shape.ToArray()));
+        public override Tensor<double> Decode(Tensor<double> latent) => latent;
+        protected override Vector<double> GetParameterGradients() => new(0);
+    }
+
+    private sealed class OneText : IConditioningModule<double>
+    {
+        public int EmbeddingDimension => 1;
+        public ConditioningType ConditioningType => ConditioningType.Text;
+        public bool ProducesPooledOutput => false;
+        public int MaxSequenceLength => 1;
+        public Tensor<double> Encode(Tensor<double> input) => EncodeText(input);
+        public Tensor<double> EncodeText(Tensor<double> tokenIds, Tensor<double>? attentionMask = null) => new(new[] { 1, 1, 1 });
+        public Tensor<double> GetPooledEmbedding(Tensor<double> sequenceEmbeddings) => new(new[] { 1, 1 });
+        public Tensor<double> GetUnconditionalEmbedding(int batchSize) => new(new[] { batchSize, 1, 1 });
+        public Tensor<double> Tokenize(string text) => new(new[] { 1, 1 });
+        public Tensor<double> TokenizeBatch(string[] texts) => throw new NotSupportedException();
+    }
+}

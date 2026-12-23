@@ -70,22 +70,21 @@ public partial class Step1XEditModel<T> : LatentDiffusionModelBase<T>
     }
 
     // Step1X-Edit (StepFun 2025) §3 architecture summary: 16-channel latent
-    // SDXL-class VAE, MM-DiT backbone trained with rectified-flow distillation
-    // for *single-step* inference at deployment time. Defaults below match
-    // the paper's deployment-time inference configuration:
+    // SDXL-class VAE, MM-DiT backbone. Defaults below:
     //   - LATENT_CHANNELS=16 matches the SDXL/Flux-style VAE (paper §3.2).
-    //   - DEFAULT_STEPS=1 matches the paper's 1-step distilled editor; the
-    //     diffusion-base default of 50 inference steps would waste 49 forward
-    //     passes through a model that was trained to denoise in one shot.
-    //   - DEFAULT_GUIDANCE=1.0 matches the paper's guidance-free single-step
-    //     inference (CFG only used at training time).
+    //   - DEFAULT_STEPS=28 is the default of the official inference.py.
+    //   - DEFAULT_GUIDANCE=1.0 is guidance-free; not checked against the official code.
     private const int LATENT_CHANNELS = 16;
     private const double DEFAULT_GUIDANCE = 1.0;
-    private const int DEFAULT_STEPS = 1;
+    private const int DEFAULT_STEPS = 28;
 
     private SiTPredictor<T> _predictor;
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
+
+    // The default of the official inference.py.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => DEFAULT_STEPS;
 
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;

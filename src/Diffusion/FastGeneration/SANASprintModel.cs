@@ -70,6 +70,10 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The official docs/sana_sprint.md and diffusers' SanaSprintPipeline default.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 2;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
@@ -99,7 +103,7 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.02,
                 BetaSchedule = BetaSchedule.Linear,
                 // SANA-Sprint paper (Xie et al. 2025) generates in a single step.
-                DefaultInferenceSteps = 1
+                DefaultInferenceSteps = 2
             },
             scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow()),
             architecture)
@@ -142,7 +146,7 @@ public partial class SANASprintModel<T> : LatentDiffusionModelBase<T>
         m.SetProperty("base_model", "SANA");
         m.SetProperty("text_encoder", "Gemma-2B");
         m.SetProperty("distillation_method", "hybrid-consistency-adversarial");
-        m.SetProperty("optimal_steps", 1);
+        m.SetProperty("optimal_steps", 2);
         m.SetProperty("max_recommended_steps", 4);
         m.SetProperty("guidance_scale", DEFAULT_GUIDANCE);
         m.SetProperty("latent_channels", LATENT_CHANNELS);

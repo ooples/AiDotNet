@@ -70,6 +70,10 @@ public partial class SCottModel<T> : LatentDiffusionModelBase<T>
     private StandardVAE<T> _vae;
     private readonly IConditioningModule<T>? _conditioner;
 
+    // The paper's two steps.
+    /// <inheritdoc />
+    protected override int PublishedInferenceSteps => 2;
+
     /// <inheritdoc />
     public override INoisePredictor<T> NoisePredictor => _predictor;
     /// <inheritdoc />
