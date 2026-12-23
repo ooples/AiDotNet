@@ -31737,3 +31737,4 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ThrowIfCannotTrain() -> 
 *REMOVED*override AiDotNet.VisionLanguage.Document.GOTOCR2<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<T>.ThrowIfCannotTrain() -> void
 *REMOVED*override AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<T>.ThrowIfCannotTrain() -> void
+override AiDotNet.NeuralNetworks.FlamingoNeuralNetwork<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
