@@ -101,17 +101,17 @@ public partial class FreGrad<T> : DiffusionVocoderBase<T>
             throw new ArgumentException("FreGrad's two energy priors require mel-spectrogram conditioning.", nameof(o.Conditioner));
         if (o.NumClasses != 0)
             throw new ArgumentException("FreGrad has no discrete-label conditioner.", nameof(o.NumClasses));
-        if (o.DropoutRate != 0.0)
-            throw new ArgumentException("FreGrad's published residual network has no dropout; DropoutRate must be zero.", nameof(o.DropoutRate));
         if (o.UpsampleStrides.Length < 1 || o.UpsampleStrides.Any(s => s < 2 || s % 2 != 0))
             throw new ArgumentException("FreGrad's transposed-convolution strides must be positive and even.", nameof(o.UpsampleStrides));
         if (UpsampleFactor != o.HopSize)
             throw new ArgumentException($"The upsampler's strides ({string.Join("x", o.UpsampleStrides)}) must multiply to half the hop ({o.HopSize}).");
         if (o.MelChannels < 2)
             throw new ArgumentException("The two priors need at least two mel bands.");
-        _network = new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
-            o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides,
-            audioChannels: 2, frequencyAware: true);
+        // Weights without the reference's Kaiming draw (biases, the step encoder, the upsampler) follow the same seeds.
+        _network = VocoderOps.Seeded(AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 13), () =>
+            new DiffWaveNetwork<T>(Engine, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(InitializationSeed + 7),
+                o.MelChannels, o.ResChannels, o.NumResLayers, o.DilationCycle, o.NoiseSchedule.Length, o.UpsampleStrides,
+                audioChannels: 2, frequencyAware: true));
         _features = new DifferentiableMel<T>(Engine, o.SampleRate, o.FftSize, o.HopSize, o.WindowSize, o.MelChannels,
             o.MelMinFrequency, o.MelMaxFrequency);
         _stftLoss = new MultiResolutionStftLoss<T>(Engine, o.StftFftSizes, o.StftHopSizes, o.StftWindowSizes);
@@ -130,6 +130,11 @@ public partial class FreGrad<T> : DiffusionVocoderBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>The recording is scaled to a peak of 0.95 and cropped before its mel spectrogram is computed.</remarks>
+    protected override (Tensor<T> Condition, Tensor<T> Audio) RecordingPair(TtsTrainingSample<T> sample, Tensor<T> audio, Random random)
+        => NormalizedCrop(audio, SegmentSize, random);
+
+    /// <inheritdoc />
     /// <remarks>The low and high Haar sub-bands as two channels <c>[1, 2, samples / 2]</c>.</remarks>
     protected override Tensor<T> ToDiffusionSpace(Tensor<T> waveform)
     {
@@ -141,20 +146,28 @@ public partial class FreGrad<T> : DiffusionVocoderBase<T>
     protected override Tensor<T> FromDiffusionSpace(Tensor<T> sample)
     {
         int n = sample.Shape[2];
+        if (PaperOptions.FilterSubBands)
+        {
+            var values = ConversionsHelper.ToDoubles<T>(sample.ToArray());
+            for (int band = 0; band < 2; band++) BandPass.Apply(values, band * n, n, 5);
+            sample = new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), new[] { 1, 2, n });
+        }
         return HaarWavelet.Inverse(Engine, Engine.TensorSlice(sample, new[] { 0, 0, 0 }, new[] { 1, 1, n }),
             Engine.TensorSlice(sample, new[] { 0, 1, 0 }, new[] { 1, 1, n }));
     }
 
     /// <summary>The priors' standard deviations <c>[1, 2, frames · hop / 2]</c> for a mel spectrogram
     /// <c>[1, mel, frames]</c>: the low band's from the lower half of the mel bands, the high band's from the upper half,
-    /// each normalized as PriorGrad's and repeated over the frame's half-hop.</summary>
+    /// each normalized as PriorGrad's, filtered along the frames when <see cref="FreGradOptions.FilterPrior"/> is set, and repeated over the frame's half-hop.</summary>
     public Tensor<T> PriorStd(Tensor<T> mel)
     {
         var o = PaperOptions;
         mel = MelInput(mel);
         int half = o.MelChannels / 2, repeat = UpsampleFactor / 2;
-        var low = EnergyPrior.Std<T>(EnergyPrior.FrameEnergies(mel, 0, half), o, repeat);
-        var high = EnergyPrior.Std<T>(EnergyPrior.FrameEnergies(mel, half, o.MelChannels), o, repeat);
+        Action<double[]>? filter = o.FilterPrior ? levels => BandPass.Apply(levels, 0, levels.Length, 15) : null;
+        var low = EnergyPrior.Std<T>(EnergyPrior.FrameEnergies(mel, 0, half), o, repeat, filter: filter);
+        // The reference clips only the low band's energies at the maximum.
+        var high = EnergyPrior.Std<T>(EnergyPrior.FrameEnergies(mel, half, o.MelChannels), o, repeat, clipToMaximum: false, filter: filter);
         return Engine.TensorConcatenate(new[] { low, high }, 1);
     }
 
@@ -163,7 +176,7 @@ public partial class FreGrad<T> : DiffusionVocoderBase<T>
     public void FitEnergyStatistics(IEnumerable<Tensor<T>> recordings, bool useDataMaximum = false)
     {
         if (recordings is null) throw new ArgumentNullException(nameof(recordings));
-        EnergyPrior.Fit(recordings.Select(ComputeMel), PaperOptions, useDataMaximum);
+        EnergyPrior.Fit(recordings.Select(audio => ComputeMel(NormalizeRecording(audio))), PaperOptions, useDataMaximum);
     }
 
     /// <inheritdoc />
@@ -221,5 +234,38 @@ public partial class FreGrad<T> : DiffusionVocoderBase<T>
         m.AdditionalInfo["Architecture"] = "FreGrad";
         m.AdditionalInfo["SampleRate"] = o.SampleRate.ToString();
         return m;
+    }
+}
+
+/// <summary>The second-order high-pass and low-pass pair of FreGrad's reference (<c>remove_cutoff_frequency</c>,
+/// <c>remove_cutoff_alias</c>): torchaudio's <c>highpass_biquad</c> and <c>lowpass_biquad</c> with Q = 0.707, each clamping
+/// its output to [−1, 1].</summary>
+/// <remarks>The reference fixes the sampling rate of both filters at 11,025 Hz whatever it filters, so the cutoffs are
+/// fractions of the sequence's own rate.</remarks>
+internal static class BandPass
+{
+    private const double Rate = 11025, LowPassCutoff = 5500, Q = 0.707;
+
+    /// <summary>Filters <paramref name="length"/> values from <paramref name="start"/> on in place.</summary>
+    public static void Apply(double[] values, int start, int length, double highPassCutoff)
+    {
+        Biquad(values, start, length, highPassCutoff, highPass: true);
+        Biquad(values, start, length, LowPassCutoff, highPass: false);
+    }
+
+    private static void Biquad(double[] x, int start, int length, double cutoff, bool highPass)
+    {
+        double w = 2 * Math.PI * cutoff / Rate, cos = Math.Cos(w), alpha = Math.Sin(w) / 2 / Q, a0 = 1 + alpha;
+        double b1 = (highPass ? -1 - cos : 1 - cos) / a0, b0 = Math.Abs(b1) / 2, a1 = -2 * cos / a0, a2 = (1 - alpha) / a0;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (int i = start; i < start + length; i++)
+        {
+            double y = b0 * x[i] + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x[i];
+            y2 = y1;
+            y1 = y;
+            x[i] = Math.Min(1, Math.Max(-1, y));
+        }
     }
 }
