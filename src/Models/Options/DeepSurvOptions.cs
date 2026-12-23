@@ -114,6 +114,12 @@ public class DeepSurvOptions<T> : ModelOptions
     /// on them, as in pycox and in the code of Katzman et al. (2018), where the caller supplies those rows.
     /// </para>
     /// <para>
+    /// <b>Why the default is 0:</b> holding rows out didn't help on average in our measurement on nine data sets (3 folds
+    /// and 3 seeds each). The mean concordance index fell from 0.707 without held-out rows to 0.697 with 0.1 and 0.695
+    /// with 0.2. The integrated Brier score, where lower is better, improved by 3% on average with either share, mostly
+    /// through two of the sets, so it can be worth trying if the probabilities matter more to you than the ranking.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> A network can learn its training rows by heart. Rows it never trains on show when that starts.
     /// The price is that it learns from fewer rows, which can cost more than it gains on small data sets.
     /// </para>

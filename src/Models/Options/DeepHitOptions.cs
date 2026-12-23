@@ -167,6 +167,12 @@ public class DeepHitOptions<T> : ModelOptions
     /// on those rows every 1000 steps, and stops after six comparisons in a row without a better one.
     /// </para>
     /// <para>
+    /// <b>Why the default is 0:</b> holding rows out didn't help on average in our measurement on nine data sets (3 folds
+    /// and 3 seeds each). The mean concordance index fell from 0.680 without held-out rows to 0.673 with 0.1 and 0.672
+    /// with 0.2, and the integrated Brier score, where lower is better, rose by 6% and 8%. The concordance index did rise
+    /// on 5 and 4 of the nine sets, so it can be worth trying on your data.
+    /// </para>
+    /// <para>
     /// <b>For Beginners:</b> A network can learn its training rows by heart. Rows it never trains on show when that starts.
     /// The price is that it learns from fewer rows, which can cost more than it gains on small data sets.
     /// </para>
