@@ -141,6 +141,7 @@ internal static class WordVectorNetwork
         if (callback is null)
             return null;
         var numOps = MathHelper.GetNumericOperations<T>();
-        return (epoch, loss) => callback(new TrainingProgress<T>(epoch, epochs, numOps.FromDouble(loss)));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        return (epoch, loss) => callback(new TrainingProgress<T>(epoch, epochs, numOps.FromDouble(loss), metrics: null, watch.Elapsed));
     }
 }
