@@ -38,6 +38,9 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly IReadOnlyList<TextNormalizerStep> _normalizers = Array.Empty<TextNormalizerStep>();
         private readonly bool _byteFallback;
 
+        // The tokenizer.json decoder stages; empty keeps the SentencePiece decoding below.
+        private readonly IReadOnlyList<TokenDecoderStep> _decoders = Array.Empty<TokenDecoderStep>();
+
         // Raw matches are removed before normalization, then normalized matches are removed before segmentation.
         private sealed class AddedTokens
         {
@@ -92,6 +95,7 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <param name="byteFallback">Whether text no piece covers becomes byte pieces.</param>
         /// <param name="addedTokens">The added tokens, and whether each takes the whitespace to its left and right with it.</param>
         /// <param name="metaspacePrefixFirstOnly">Whether only the beginning of the text gets the prefix (prepend_scheme first).</param>
+        /// <param name="decoders">The decoder stages; empty for the usual SentencePiece decoding.</param>
         internal UnigramTokenizer(
             IVocabulary vocabulary,
             Dictionary<string, double> tokenScores,
@@ -105,7 +109,8 @@ namespace AiDotNet.Tokenization.Algorithms
             IReadOnlyList<TextNormalizerStep> normalizers,
             bool byteFallback,
             IReadOnlyList<(string Content, bool StripLeft, bool StripRight, bool Normalized, bool SingleWord)> addedTokens,
-            bool metaspacePrefixFirstOnly)
+            bool metaspacePrefixFirstOnly,
+            IReadOnlyList<TokenDecoderStep> decoders)
             : this(vocabulary, tokenScores, specialTokens, maxTokenLength)
         {
             Guard.NotNull(postProcessorPrefix);
@@ -128,6 +133,8 @@ namespace AiDotNet.Tokenization.Algorithms
             _raw.Build();
             _normalized.Build();
             _metaspacePrefixFirstOnly = metaspacePrefixFirstOnly;
+            Guard.NotNull(decoders);
+            _decoders = decoders;
         }
 
         // What a saved model records to build the same tokenizer; one with a pipeline is recorded by its files instead.
@@ -360,6 +367,9 @@ namespace AiDotNet.Tokenization.Algorithms
         /// <inheritdoc />
         protected override string CleanupTokens(List<string> tokens)
         {
+            if (_decoders.Count > 0)
+                return string.Concat(_decoders.Aggregate(new List<string>(tokens), (current, step) => step.Apply(current)));
+
             if (_byteFallback)
             {
                 var decoded = new System.Text.StringBuilder();

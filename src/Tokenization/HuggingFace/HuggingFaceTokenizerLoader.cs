@@ -875,7 +875,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             }
 
             throw new NotSupportedException(
-                $"The tokenizer.json decoder '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported on the BPE path.");
+                $"The tokenizer.json decoder '{node["type"]?.Value<string>() ?? "(no type)"}' is not supported.");
         }
 
         private static TokenizerConfig ParseTokenizerConfig(
@@ -1363,6 +1363,9 @@ namespace AiDotNet.Tokenization.HuggingFace
             var normalizerNodes = new List<JObject>();
             CollectStageNodes(root["normalizer"], "normalizers", normalizerNodes);
 
+            var decoderNodes = new List<JObject>();
+            CollectStageNodes(root["decoder"], "decoders", decoderNodes);
+
             // An added token may lie outside the model's pieces and then has the id the file gives it.
             var addedTokens = new List<(string Content, bool StripLeft, bool StripRight, bool Normalized, bool SingleWord)>();
             foreach (var added in (root["added_tokens"] as JArray)?.OfType<JObject>() ?? Enumerable.Empty<JObject>())
@@ -1380,7 +1383,7 @@ namespace AiDotNet.Tokenization.HuggingFace
             return new UnigramTokenizer(
                 vocabulary, tokenScores, specialTokens, maxPieceLength, replacement, prependPrefix, split, prefix, suffix,
                 normalizerNodes.Select(CreateNormalizer).ToArray(), ReadBool(model, "byte_fallback", false),
-                addedTokens, firstOnly);
+                addedTokens, firstOnly, decoderNodes.Select(CreateDecoder).ToArray());
         }
 
         /// <summary>

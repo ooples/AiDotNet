@@ -156,6 +156,19 @@ public sealed class TokenizerStateTests : IDisposable
         Assert.Equal("\u00e9", tokenizer.Decode(tokenizer.Encode("\u00e9", options).TokenIds));
     }
 
+    [Theory]
+    [InlineData("""{"type":"Metaspace","replacement":"\u2581","prepend_scheme":"always"}""", "a b")]
+    [InlineData("""{"type":"Metaspace","replacement":"\u2581","prepend_scheme":"never"}""", " a b")]
+    [InlineData("""{"type":"Sequence","decoders":[{"type":"Replace","pattern":{"String":"\u2581"},"content":"_"},{"type":"Fuse"},{"type":"Strip","content":"_","start":1,"stop":0}]}""", "a_b")]
+    public void Unigram_DecodesWithTheStagesOfItsFile(string decoder, string expected)
+    {
+        string json = """{"decoder":DECODER,"model":{"type":"Unigram","unk_id":0,"vocab":[["<unk>",0],["\u2581a",-1],["\u2581b",-1]]}}"""
+            .Replace("DECODER", decoder);
+        var tokenizer = HuggingFaceTokenizerLoader.LoadFromDirectory(Folder(("tokenizer.json", json)));
+        Assert.Equal(expected, tokenizer.Decode(new List<int> { 1, 2 }));
+        Assert.Equal(expected, Stored(tokenizer).Decode(new List<int> { 1, 2 }));
+    }
+
     [Fact]
     public void CaseInsensitivePhonemeRulesSurviveAndCustomVocabulariesAreRejected()
     {
