@@ -900,6 +900,10 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         if (_transformer is null) return output;
 
+        // A batch keeps its rows; the blocks below lay out a single one.
+        if (output.Rank == 2)
+            return SyntheticTensorOps<T>.ApplyOutputActivationsBatched(output, _transformer, _columns.Count, null, 1.0);
+
         var flat = output.Rank == 1 ? output : Engine.Reshape(output, new[] { output.Length });
         var blocks = new List<Tensor<T>>();
         int idx = 0;
@@ -1063,12 +1067,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         return head.ToVector();
     }
 
-    private Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b)
-    {
-        var a1 = a.Rank == 1 ? a : Engine.Reshape(a, new[] { a.Length });
-        var b1 = b.Rank == 1 ? b : Engine.Reshape(b, new[] { b.Length });
-        return Engine.TensorConcatenate(new[] { a1, b1 }, axis: 0);
-    }
+    private static Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b) => SyntheticTensorOps<T>.ConcatFeatures(a, b);
 
     private static Tensor<T> CloneTensor(Tensor<T> source)
     {

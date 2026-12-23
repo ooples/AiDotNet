@@ -141,6 +141,18 @@ internal static class SyntheticTensorOps<T>
     }
 
     /// <summary>
+    /// The features of <paramref name="a"/> followed by those of <paramref name="b"/>. A batch of rows stays a batch, each
+    /// row joined with its own; tensors without matching rows are joined end to end as one row.
+    /// </summary>
+    public static Tensor<T> ConcatFeatures(Tensor<T> a, Tensor<T> b)
+    {
+        if (a.Rank < 2 || a.Rank != b.Rank) return Concat1D(a, b);
+        for (int axis = 0; axis < a.Rank - 1; axis++)
+            if (a.Shape[axis] != b.Shape[axis]) return Concat1D(a, b);
+        return Engine.TensorConcatenate(new[] { a, b }, a.Rank - 1);
+    }
+
+    /// <summary>
     /// The elements of <paramref name="a"/> followed by those of <paramref name="b"/>, as a rank-1 tensor.
     /// </summary>
     public static Tensor<T> Concat1D(Tensor<T> a, Tensor<T> b)
