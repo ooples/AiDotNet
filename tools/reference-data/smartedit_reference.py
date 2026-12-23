@@ -46,7 +46,19 @@ def compute(repo):
     from model.two_way_transformer import PositionEmbeddingRandom, TwoWayTransformer
 
     torch.set_default_dtype(torch.float64)
-    # CLIP and LLaMA use "sdpa": the same attention, but their "eager" code rounds the softmax to float32.
+    # The same formulas without Hugging Face's casts to float32: "sdpa" attention for CLIP and LLaMA (the "eager" code
+    # rounds the softmax), LLaMA's normalization and its rotary angles.
+    from transformers.models.llama import modeling_llama as llama_code
+    llama_code.LlamaRMSNorm.forward = lambda self, x: self.weight * x * torch.rsqrt(
+        x.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
+
+    def rotary(self, x, position_ids):
+        width = HIDDEN // 2
+        angles = position_ids[:, :, None].double() / 10000.0 ** (torch.arange(0, width, 2).double() / width)
+        angles = torch.cat((angles, angles), dim=-1)
+        return angles.cos(), angles.sin()
+
+    llama_code.LlamaRotaryEmbedding.forward = rotary
     torch.manual_seed(3)
     clip = CLIPVisionModel(CLIPVisionConfig(hidden_size=VISION, intermediate_size=32, num_hidden_layers=2, num_attention_heads=2,
                                             image_size=28, patch_size=14, attn_implementation="sdpa"))
