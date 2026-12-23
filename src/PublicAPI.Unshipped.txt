@@ -30280,3 +30280,19 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.Enums.CensoringWeightTies
+AiDotNet.Enums.CensoringWeightTies.AtCensoring = 1 -> AiDotNet.Enums.CensoringWeightTies
+AiDotNet.Enums.CensoringWeightTies.BeforeCensoring = 0 -> AiDotNet.Enums.CensoringWeightTies
+AiDotNet.Models.Options.SurvivalModelOptions
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions() -> void
+AiDotNet.Models.Options.SurvivalModelOptions.SurvivalModelOptions(AiDotNet.Models.Options.SurvivalModelOptions! other) -> void
+AiDotNet.Models.Options.SurvivalModelOptions.CensoringWeightTies.get -> AiDotNet.Enums.CensoringWeightTies
+AiDotNet.Models.Options.SurvivalModelOptions.CensoringWeightTies.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTimes.get -> double[]?
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTimes.set -> void
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTruncationTime.get -> double?
+AiDotNet.Models.Options.SurvivalModelOptions.ScoringTruncationTime.set -> void
+virtual AiDotNet.Models.Options.SurvivalModelOptions.Validate() -> void
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateIntegratedBrierScore(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, AiDotNet.Tensors.LinearAlgebra.Vector<T>? evaluationTimes = null) -> T
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateTimeDependentAUC(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, AiDotNet.Tensors.LinearAlgebra.Vector<T>? evaluationTimes = null) -> T
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.CalculateUnoConcordanceIndex(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events, double? truncationTime = null) -> T

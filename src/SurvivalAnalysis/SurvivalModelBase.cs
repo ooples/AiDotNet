@@ -405,6 +405,7 @@ public abstract partial class SurvivalModelBase<T> : ISurvivalModel<T>, IModelSh
         NumFeatures = x.Columns;
 
         FitSurvivalCore(x, times, events);
+        StoreCensoringDistribution(times, events);
 
         IsFitted = true;
     }
