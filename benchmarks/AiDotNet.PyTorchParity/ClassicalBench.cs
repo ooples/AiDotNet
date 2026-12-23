@@ -51,11 +51,9 @@ internal static class ClassicalBench
                 }))),
             // Default threading (every processor), as scikit-learn's HistGradientBoostingClassifier.
             ("hist_gradient_boosting", () => Classifier("hist_gradient_boosting", train, test, repeats,
-                () => new HistGradientBoostingClassifier<double>(maxBins: 256, maxDepth: 6, nEstimators: 100,
-                    learningRate: 0.1, minSamplesLeaf: 20, seed: seed))),
+                () => HistGradientBoosting(seed, jobs: -1))),
             ("hist_gradient_boosting_1job", () => Classifier("hist_gradient_boosting_1job", train, test, repeats,
-                () => new HistGradientBoostingClassifier<double>(maxBins: 256, maxDepth: 6, nEstimators: 100,
-                    learningRate: 0.1, minSamplesLeaf: 20, seed: seed) { NJobs = 1 })),
+                () => HistGradientBoosting(seed, jobs: 1))),
             ("logistic_regression", () => Regressor("logistic_regression", train, test, repeats, classify: true,
                 () => new LogisticRegression<double>(new LogisticRegressionOptions<double>()))),
             ("ridge", () => Regressor("ridge", train, test, repeats, classify: false,
@@ -79,6 +77,14 @@ internal static class ClassicalBench
     }
 
     private sealed record Split(Matrix<double> X, Vector<double> Class, Vector<double> Target);
+
+    // The settings of pytorch/classical.py: trees grown to depth 6 with no leaf limit, and no early stopping.
+    private static HistGradientBoostingClassifier<double> HistGradientBoosting(int seed, int jobs)
+        => new(new HistGradientBoostingClassifierOptions<double>
+        {
+            NumberOfIterations = 100, LearningRate = 0.1, MaxDepth = 6, MaxLeafNodes = null, MinSamplesLeaf = 20,
+            MaxBins = 255, UseEarlyStopping = false, Seed = seed, NJobs = jobs
+        });
 
     /// <summary>
     /// Gaussian features; a class label from a nonlinear rule (an interaction, a sine and a square, so trees beat a
