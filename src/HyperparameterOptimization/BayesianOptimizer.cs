@@ -58,7 +58,8 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         double explorationWeight = 2.0,
         int? seed = null) : base(maximize)
     {
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _acquisitionFunction = acquisitionFunction;
         _nInitialPoints = Math.Max(2, nInitialPoints);
         _explorationWeight = explorationWeight;

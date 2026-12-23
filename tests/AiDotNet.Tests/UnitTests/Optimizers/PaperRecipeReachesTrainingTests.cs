@@ -205,4 +205,28 @@ public class PaperRecipeReachesTrainingTests
         // declared rate. A decaying schedule would hide this bug; this one cannot.
         Assert.True(after > before, $"rate did not rise: before={before:E6}, after={after:E6}");
     }
+
+    /// <summary>
+    /// A reduce-on-plateau recipe follows the error of an epoch: batches alone leave the rate as it is, and epochs without
+    /// improvement lower it.
+    /// </summary>
+    [Fact]
+    public void APlateauScheduleWaitsForAnEpochsError()
+    {
+        var model = new PyAnnote<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 8));
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            EffectiveTrainingOptimizer(model));
+        var options = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        var plateau = Assert.IsType<ReduceOnPlateauScheduler>(options.LearningRateScheduler);
+        double start = optimizer.GetCurrentLearningRate();
+
+        // Stepped per batch without an error, these cut the rate to a thousandth.
+        for (int i = 0; i < 10 * (plateau.Patience + 1); i++) optimizer.OnBatchEnd();
+        Assert.Equal(start, optimizer.GetCurrentLearningRate());
+
+        // The first epoch sets the best error; the ones after it do not improve.
+        for (int i = 0; i < plateau.Patience + 2; i++) optimizer.OnEpochEnd(1.0);
+        Assert.Equal(start * plateau.Factor, optimizer.GetCurrentLearningRate(), 12);
+    }
 }

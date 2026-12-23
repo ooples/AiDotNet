@@ -98,9 +98,8 @@ public class ThompsonSamplingSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
             return;
         }
 
-        var rand = _randomState.HasValue
-            ? RandomHelper.CreateSeededRandom(_randomState.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = AiDotNet.Helpers.FitSeed.Start(_randomState, out int usedSeed);
+        UsedSeed = usedSeed;
 
         var X = new double[n, p];
         var y = new double[n];
@@ -279,9 +278,8 @@ public class ThompsonSamplingSelector<T> : TransformerBase<T, Matrix<T>, Matrix<
 
     private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
     {
-        var rand = _randomState.HasValue
-            ? RandomHelper.CreateSeededRandom(_randomState.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = AiDotNet.Helpers.FitSeed.Start(_randomState, out int usedSeed);
+        UsedSeed = usedSeed;
 
         double[] baseCorr = ArrayPool<double>.Shared.Rent(p);
         try
