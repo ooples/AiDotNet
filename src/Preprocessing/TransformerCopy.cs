@@ -30,6 +30,10 @@ internal static class TransformerCopy
         return copy;
     }
 
+    /// <summary>Whether a value is an audio enhancer, which holds the noise profile it learned.</summary>
+    public static bool IsAudioEnhancer(Type type) => type.GetInterfaces().Any(implemented =>
+        implemented.IsGenericType && implemented.GetGenericTypeDefinition() == typeof(Interfaces.IAudioEnhancer<>));
+
     public static bool IsTransformer(Type type) => type.GetInterfaces().Any(implemented =>
         implemented.IsGenericType && implemented.GetGenericTypeDefinition() == typeof(Interfaces.IDataTransformer<,,>));
 }

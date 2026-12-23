@@ -236,6 +236,37 @@ public class ClusteringEvaluationReferenceTests
         return result;
     }
 
+    /// <summary>
+    /// A bootstrap sample of these rows can hold one distinct value only, so one cluster, for which no score is defined.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Bootstrap_LeavesOutSamplesWithoutAScore()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 0 }, { 0 }, { 10 }, { 10 } });
+        var result = new BootstrapValidation<double>(numBootstraps: 200, randomState: 5).Evaluate(data, 2);
+        foreach (var interval in new[] { result.Silhouette, result.DaviesBouldin })
+        {
+            Assert.InRange(interval.NumSamples, 1, 199);
+            Assert.False(double.IsNaN(interval.Mean) || double.IsNaN(interval.StdDev) || double.IsNaN(interval.Median));
+            Assert.InRange(interval.Mean, interval.Lower, interval.Upper);
+        }
+
+        // One cluster has no silhouette in any sample.
+        var single = new BootstrapValidation<double>(numBootstraps: 10, randomState: 5).Evaluate(data, 1);
+        Assert.Equal(0, single.Silhouette.NumSamples);
+        Assert.True(double.IsNaN(single.Silhouette.Mean));
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task DunnIndex_DoesNotOverflow_WhenTheRatioOfSquaresWould()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 0 }, { 1e-100 }, { 1e100 }, { 1e100 } });
+        double score = new DunnIndex<double>().Compute(data, new Vector<double>(new double[] { 0, 0, 1, 1 }));
+        Assert.Equal(1.0, score / 1e200, 10);
+    }
+
     // Three groups of 30 rows, row i in group i % 3.
     internal static Matrix<double> Groups()
     {

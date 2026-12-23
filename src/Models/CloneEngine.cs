@@ -810,6 +810,13 @@ public static partial class CloneEngine
             }
         }
 
+        // An enhancer that is not a model has no copy of its own. Shared, a fit of the copy would change the source's.
+        if (AiDotNet.Preprocessing.TransformerCopy.IsAudioEnhancer(type))
+        {
+            copy = AiDotNet.Preprocessing.TransformerCopy.Of(value);
+            return true;
+        }
+
         return false;
     }
 

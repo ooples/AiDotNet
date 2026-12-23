@@ -235,12 +235,20 @@ public class BootstrapValidation<T>
 
     private ConfidenceInterval ComputeConfidenceInterval(List<double> values, double confidenceLevel)
     {
-        if (values.Count == 0)
+        // A sample can miss a cluster, which leaves the metrics without a value. It says nothing about the interval.
+        var sorted = values.Where(x => !double.IsNaN(x) && !double.IsInfinity(x)).OrderBy(x => x).ToList();
+        if (sorted.Count == 0)
         {
-            return new ConfidenceInterval();
+            return new ConfidenceInterval
+            {
+                Mean = double.NaN,
+                StdDev = double.NaN,
+                Lower = double.NaN,
+                Upper = double.NaN,
+                Median = double.NaN,
+            };
         }
 
-        var sorted = values.OrderBy(x => x).ToList();
         double mean = sorted.Average();
         double stdDev = sorted.Count > 1
             ? Math.Sqrt(sorted.Sum(x => Math.Pow(x - mean, 2)) / (sorted.Count - 1))
@@ -305,7 +313,7 @@ public class ConfidenceInterval
     public double Median { get; set; }
 
     /// <summary>
-    /// Number of valid samples.
+    /// Number of bootstrap samples that the metric has a value for. With none, the other values are NaN.
     /// </summary>
     public int NumSamples { get; set; }
 

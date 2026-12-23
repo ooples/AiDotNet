@@ -214,6 +214,14 @@ public class PCAScikitLearnTests
         Assert.Throws<ArgumentException>(() => pca.InverseTransform(new Matrix<double>(2, 3)));
     }
 
+    [Theory]
+    [InlineData(PCASolver.CovarianceEigen)]
+    [InlineData(PCASolver.Full)]
+    [InlineData(PCASolver.Randomized)]
+    public void AnElementTypeWithoutFractions_IsRefused(PCASolver solver)
+        => Assert.Throws<NotSupportedException>(() => new PCA<int>(nComponents: 1, solver: solver)
+            .Fit(new Matrix<int>(new[,] { { -1, -1 }, { 0, 0 }, { 1, 1 } })));
+
     private static V Require<V>(V? value) where V : class
         => value ?? throw new InvalidOperationException("The model has not been fitted.");
 
