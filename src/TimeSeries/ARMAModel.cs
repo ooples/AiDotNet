@@ -152,13 +152,13 @@ public partial class ARMAModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The time series values used during training. Stored for producing in-sample predictions.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainedSeries;
 
     /// <summary>
     /// The residuals (prediction errors) from training. Stored for the MA component during prediction.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainedResiduals;
 
     /// <summary>
