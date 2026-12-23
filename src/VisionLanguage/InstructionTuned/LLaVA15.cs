@@ -81,7 +81,6 @@ public partial class LLaVA15<T> : VisionLanguageModelBase<T>, IInstructionTunedV
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
-    private int _encoderLayerEnd;
 
     public LLaVA15(
         NeuralNetworkArchitecture<T> architecture,
@@ -146,7 +145,7 @@ public partial class LLaVA15<T> : VisionLanguageModelBase<T>, IInstructionTunedV
         if (IsOnnxMode && OnnxModel is not null)
             return L2Normalize(OnnxModel.Run(p));
         var c = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
+        for (int i = 0; i < EncoderLayerEnd; i++)
             c = Layers[i].Forward(c);
         return L2Normalize(c);
     }
@@ -194,7 +193,6 @@ public partial class LLaVA15<T> : VisionLanguageModelBase<T>, IInstructionTunedV
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
         {
             Layers.AddRange(Architecture.Layers);
-            _encoderLayerEnd = Layers.Count / 2;
         }
         else
         {
@@ -209,20 +207,11 @@ public partial class LLaVA15<T> : VisionLanguageModelBase<T>, IInstructionTunedV
                     _options.DropoutRate
                 )
             );
-            ComputeEncoderDecoderBoundary();
         }
     }
 
     /// <inheritdoc />
-    private protected override (int Layer, InstructionTunedVLMOptions Options)? Connector =>
-        Architecture.Layers is { Count: > 0 } ? null : (_encoderLayerEnd - 3, _options);
-
-    private void ComputeEncoderDecoderBoundary()
-    {
-        int lpb = _options.DropoutRate > 0 ? 6 : 5;
-        // PatchEmbedding + LayerNorm, the vision blocks, then the connector (Dense, Dense, LayerNorm).
-        _encoderLayerEnd = 2 + _options.NumVisionLayers * lpb + 3;
-    }
+    private protected override InstructionTunedVLMOptions ConnectorOptions => _options;
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

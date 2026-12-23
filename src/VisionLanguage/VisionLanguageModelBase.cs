@@ -275,10 +275,29 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         + "The ONNX constructor runs an exported model.");
 
     /// <summary>
-    /// The first layer of the model's MLP connector and the options whose <c>ProjectionDim</c> sets its width; null when the
-    /// model has no such layer.
+    /// The options of a model with a two-layer MLP connector, whose <c>ProjectionDim</c> sets that connector's hidden width;
+    /// null for every other model.
     /// </summary>
-    private protected virtual (int Layer, InstructionTuned.InstructionTunedVLMOptions Options)? Connector => null;
+    private protected virtual InstructionTuned.InstructionTunedVLMOptions? ConnectorOptions => null;
+
+    // The connector's first layer: after the patch embedding, its normalization and the vision blocks. Null when the caller
+    // supplied the layers, also when the model was loaded from a file that holds such layers.
+    private int? ConnectorLayer
+    {
+        get
+        {
+            if (Architecture.Layers is { Count: > 0 } || ConnectorOptions is not { } options) return null;
+            int perBlock = options.DropoutRate > 0 ? 6 : 5, first = 2 + options.NumVisionLayers * perBlock;
+            return Layers.Count == first + 3 + options.NumDecoderLayers * perBlock
+                && Layers[first] is DenseLayer<T> && Layers[first + 1] is DenseLayer<T> ? first : null;
+        }
+    }
+
+    /// <summary>
+    /// The number of layers up to and including the MLP connector, or half of the layers the caller supplied. Computed, not
+    /// saved: files up to version 0.236.1 hold a value that is one layer too small.
+    /// </summary>
+    private protected int EncoderLayerEnd => ConnectorLayer + 3 ?? Layers.Count / 2;
 
     // The ProjectionDim the caller created this model with, while a file is loaded: the file's options replace the model's
     // before the layers are read. Null for a model the loader created itself, whose options are only the type's defaults.
@@ -286,10 +305,11 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
 
     /// <inheritdoc/>
     /// <exception cref="InvalidDataException">The saved connector's hidden width is not the <c>ProjectionDim</c> this model was
-    /// created with.</exception>
+    /// created with, or the saved connector's own layers disagree on it.</exception>
     public override void Deserialize(Stream source)
     {
-        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive ? null : Connector?.Options.ProjectionDim;
+        _callerConnectorWidth = IsOnnxMode || SerializedArchitectureAdoption.IsActive || ConnectorLayer is null
+            ? null : ConnectorOptions?.ProjectionDim;
         try
         {
             base.Deserialize(source);
@@ -304,14 +324,27 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected override void DeserializeNetworkSpecificData(BinaryReader reader)
     {
         base.DeserializeNetworkSpecificData(reader);
-        if (IsOnnxMode || Connector is not { } connector || connector.Layer >= Layers.Count) return;
-        int saved = Layers[connector.Layer].GetOutputShape()[^1], wanted = _callerConnectorWidth ?? connector.Options.ProjectionDim;
-        if (saved != wanted)
+        if (IsOnnxMode || ConnectorLayer is not { } first || ConnectorOptions is not { } options) return;
+
+        // The width sizes these two layers and no other. An input below 1 means the layer has no weights yet.
+        int saved = Layers[first].GetOutputShape()[^1], read = Layers[first + 1].GetInputShape()[^1];
+        if (read > 0 && read != saved)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a damaged connector: layer {first} ({Layers[first].GetType().Name}) writes {saved} "
+                + $"values, but layer {first + 1} ({Layers[first + 1].GetType().Name}) reads {read}.");
+
+        if (_callerConnectorWidth is { } wanted && saved != wanted)
             throw new InvalidDataException(
                 $"The saved {GetType().Name} has a connector {saved} wide, but ProjectionDim is {wanted}. Create the model with "
                 + $"ProjectionDim = {saved} and load the file into it. Models saved before that option set the width have 4 x VisionDim.");
-        // A file from before the option was honored states another width than its connector has.
-        connector.Options.ProjectionDim = saved;
+
+        int stated = options.ProjectionDim;
+        if (saved == stated) return;
+        // A file from before the option was honored states another width than its connector has; the weights decide.
+        options.ProjectionDim = saved;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] The saved {GetType().Name} states ProjectionDim = {stated}, but its connector is {saved} wide. "
+            + $"ProjectionDim is now {saved}.");
     }
 
     /// <inheritdoc/>

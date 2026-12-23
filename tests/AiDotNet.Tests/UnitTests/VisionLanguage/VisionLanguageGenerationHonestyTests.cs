@@ -146,16 +146,21 @@ public class VisionLanguageGenerationHonestyTests
 
         Assert.Equal(oldWidth, ((InstructionTunedVLMOptions)matching.GetOptions()).ProjectionDim);
 
-        // Saved again, the file is consistent: a model of another width still refuses it, and the loader, which creates the
-        // model itself, takes the file's width.
+        // Saved again, the file is consistent, and a model of another width still refuses it.
         byte[] savedAgain = matching.Serialize();
         var other = (NeuralNetworkBase<double>)Create(typeName, option);
         using var _3 = other;
         Assert.Contains($"ProjectionDim is {option}", Assert.Throws<InvalidDataException>(() => other.Deserialize(savedAgain)).Message);
-        var skeleton = (NeuralNetworkBase<double>)Create(typeName, option);
-        using var _4 = skeleton;
-        using (SerializedArchitectureAdoption.Begin())
-            skeleton.Deserialize(savedAgain);
-        Assert.Equal(expected, skeleton.Predict(image).ToArray());
+
+        // The loader creates the model itself, so nobody chose a width: the weights decide, also for the old file.
+        foreach (var contents in new[] { file, savedAgain })
+        {
+            var skeleton = (NeuralNetworkBase<double>)Create(typeName, option);
+            using var _4 = skeleton;
+            using (SerializedArchitectureAdoption.Begin())
+                skeleton.Deserialize(contents);
+            Assert.Equal(oldWidth, ((InstructionTunedVLMOptions)skeleton.GetOptions()).ProjectionDim);
+            Assert.Equal(expected, skeleton.Predict(image).ToArray());
+        }
     }
 }
