@@ -616,7 +616,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         // These treat the data as independent rows, which the nodes of a graph are not.
         Refuse(_dataPreparationPipeline is { Count: > 0 }, nameof(ConfigureDataPreparation));
-        Refuse(_trainingGroups is not null, nameof(ConfigureTrainingGroups));
         Refuse(_federatedLearningOptions is not null, nameof(ConfigureFederatedLearning));
         Refuse(_continualLearningEnabled, nameof(ConfigureContinualLearning));
         Refuse(_configuredActiveLearningStrategy is not null, nameof(ConfigureActiveLearning));
