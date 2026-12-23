@@ -11,6 +11,8 @@ import sys
 
 import numpy as np
 import sklearn
+from sklearn.datasets import load_iris
+from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import BernoulliNB, CategoricalNB, ComplementNB, GaussianNB, MultinomialNB
 from sklearn.semi_supervised import SelfTrainingClassifier
 
@@ -88,14 +90,25 @@ numbers, numbers_query = DATA["numbers"]
 self_training = SelfTrainingClassifier(GaussianNB(), threshold=0.75, max_iter=10).fit(
     numbers, np.where(np.arange(80) < 25, labels[group], -1))
 
+# The whole of Iris with default settings: normalizing the complement weights loses nearly all of the accuracy.
+iris_x, iris_y = load_iris(return_X_y=True)
+train_x, test_x, train_y, test_y = train_test_split(iris_x, iris_y, test_size=0.25, random_state=42, stratify=iris_y)
+iris = {"x": train_x.tolist(), "y": train_y.tolist(), "query": test_x.tolist(), "queryY": test_y.tolist()}
+for name, model in (("plain", ComplementNB()), ("normalized", ComplementNB(norm=True))):
+    model.fit(train_x, train_y)
+    iris[name] = {"classes": model.predict(test_x).astype(float).tolist(), "accuracy": model.score(test_x, test_y),
+                  "logProbabilities": model.predict_log_proba(test_x).tolist()}
+
 OUT.write_text(json.dumps({
     "source": f"scikit-learn {PINNED}, numpy {np.__version__}; written by scripts/reference-fixtures/naive_bayes.py",
     "y": labels[group].tolist(), "weights": weights.tolist(),
     "datasets": {name: {"x": x.tolist(), "query": query.tolist()} for name, (x, query) in DATA.items()}, "cases": cases,
+    "iris": iris,
     "selfTraining": {
         "labeled": 25, "added": int((self_training.labeled_iter_ > 0).sum()),
         "logProbabilities": self_training.predict_log_proba(numbers_query).tolist(),
         "classes": self_training.predict(numbers_query).tolist(),
     },
 }) + "\n")
+print({name: iris[name]["accuracy"] for name in ("plain", "normalized")})
 print(len(cases), "cases,", OUT.stat().st_size, "bytes")

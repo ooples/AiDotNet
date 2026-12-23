@@ -83,9 +83,15 @@ public partial class ComplementNaiveBayes<T> : NaiveBayesBase<T>
     /// </summary>
     /// <param name="options">The options, or null for scikit-learn's defaults.</param>
     /// <param name="normalize">
-    /// Whether to divide the weights of each class by their sum, the second normalization of Rennie et al. (2003). The
-    /// default is false, as in scikit-learn.
+    /// Whether to divide the weights of each class by their sum, equation 8 of Rennie et al. (2003). The default is false, as
+    /// in scikit-learn; the paper's complete method (WCNB) does divide.
     /// </param>
+    /// <remarks>
+    /// The paper divides because words that always occur together, such as "San Francisco", count double and favour their
+    /// class: it helps when the features of some classes depend on each other much more than those of others, as in text
+    /// with a large vocabulary. With a few measurements per row it can do harm: on the Iris data set a third of the rows is
+    /// classified correctly instead of two thirds, in scikit-learn too. Compare both settings on held-out rows.
+    /// </remarks>
     public ComplementNaiveBayes(NaiveBayesOptions<T>? options = null, bool normalize = false)
         : base(options)
     {

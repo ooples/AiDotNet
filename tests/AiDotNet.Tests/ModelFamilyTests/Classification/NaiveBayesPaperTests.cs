@@ -33,6 +33,8 @@ public abstract class NaiveBayesPaperTestBase
     /// <summary>Training rows this classifier refuses, or null.</summary>
     protected virtual Matrix<double>? Refused => new(new[,] { { 1.0, 0.0 }, { 0.0, -1.0 } });
 
+    protected static JsonElement Section(string name) => Reference.Value.GetProperty(name);
+
     private static JsonElement Load(string file)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(RegressionReferenceFixtures.ResolvePath(
@@ -286,6 +288,26 @@ public class ComplementNaiveBayesPaperTests : NaiveBayesPaperTestBase
 
     protected override NaiveBayesBase<double> Create(NaiveBayesOptions<double> options, bool normalize = false, double threshold = 0.0)
         => new ComplementNaiveBayes<double>(options, normalize);
+
+    [Fact]
+    public void TheDefault_LeavesTheWeightsAsTheyAre_LikeScikitLearn()
+    {
+        var iris = Section("iris");
+        var x = NeighborReference.Rows(iris.GetProperty("x"));
+        var y = new Vector<double>(NeighborReference.Numbers(iris.GetProperty("y")));
+        var query = NeighborReference.Rows(iris.GetProperty("query"));
+        foreach (var (name, model) in new[]
+                 {
+                     ("plain", new ComplementNaiveBayes<double>()), ("normalized", new ComplementNaiveBayes<double>(normalize: true)),
+                 })
+        {
+            model.Train(x, y);
+            var expected = iris.GetProperty(name);
+            Assert.Equal(NeighborReference.Numbers(expected.GetProperty("classes")), model.Predict(query).ToArray());
+            NeighborReference.Close(NeighborReference.Flat(NeighborReference.Rows(expected.GetProperty("logProbabilities"))),
+                NeighborReference.Flat(model.PredictLogProbabilities(query)), 1e-10);
+        }
+    }
 
     [Fact]
     public void GivenPriors_EnterTheDecisionRuleOfThePaper()
