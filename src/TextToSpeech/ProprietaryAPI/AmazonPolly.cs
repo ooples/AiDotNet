@@ -47,6 +47,21 @@ public class AmazonPolly<T> : CloudTtsClientBase<T>
     }
 
     /// <inheritdoc />
+    private protected override IEnumerable<string?> Secrets => [Options.ApiKey, Options.AccessKeyId, Options.SecretAccessKey, Options.SessionToken];
+
+    /// <summary>Polly takes 6,000 characters in total, of which 3,000 are billed; SSML tags are not billed.</summary>
+    private protected override void ValidateText(string text)
+    {
+        if (Options.UseSsml)
+        {
+            if (text.Length > 6000)
+                throw new ArgumentException($"Amazon Polly accepts at most 6000 characters per request, tags included; got {text.Length}.", nameof(text));
+            text = System.Text.RegularExpressions.Regex.Replace(text, "<[^>]*>", string.Empty, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(5));
+        }
+        base.ValidateText(text);
+    }
+
+    /// <inheritdoc />
     protected override HttpRequestMessage CreateRequest(string text)
     {
         var o = Options;

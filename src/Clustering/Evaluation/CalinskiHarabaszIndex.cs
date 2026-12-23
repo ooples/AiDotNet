@@ -56,6 +56,9 @@ public class CalinskiHarabaszIndex<T> : IClusterMetric<T>
     /// <inheritdoc />
     public string Name => "Calinski-Harabasz Index";
 
+    /// <summary>Gets a value indicating whether a higher value means better clusters.</summary>
+    public bool HigherIsBetter => true;
+
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
@@ -77,11 +80,10 @@ public class CalinskiHarabaszIndex<T> : IClusterMetric<T>
         int k = uniqueLabels.Count;
         if (k < 2)
         {
-            return 0; // Need at least 2 clusters
+            return double.NaN; // not defined for fewer than two clusters
         }
 
         int validPoints = labelsIds.Count(label => label >= 0);
-        if (validPoints == 0) return 0;
 
         // Cluster sums/counts over one slot per cluster present (sized by k, not by the largest label id)
         var engine = AiDotNetEngine.Current;
@@ -99,10 +101,7 @@ public class CalinskiHarabaszIndex<T> : IClusterMetric<T>
         // Within-Group Sum of Squares (WGS)
         double wgs = _numOps.ToDouble(ClusteringTensorOps.Inertia(data, labels, centroids));
         // Compute Calinski-Harabasz index
-        if (wgs == 0 || validPoints <= k)
-        {
-            return 0;
-        }
+        if (wgs == 0) return 1; // as in scikit-learn
 
         return (bgs / (k - 1)) / (wgs / (validPoints - k));
     }

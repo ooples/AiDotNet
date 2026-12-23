@@ -653,7 +653,7 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>, IAuxil
         // The shape was available the whole time -- the base already knows how to walk the chain
         // from Architecture without allocating weights or consuming RNG -- and this method simply
         // never asked.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
 
         // A layer whose shape is genuinely input-dependent still exists after the walk (the walk
         // stops rather than guess past a layer it cannot follow). That is a fact about the model,

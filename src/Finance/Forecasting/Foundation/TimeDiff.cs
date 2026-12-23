@@ -382,8 +382,9 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         {
             // Every series of the batch gets the same share of the step's rows, each with its own draws.
             int batch = TrainingSeriesCount(input, expectedOutput);
-            var conditioned = ConditioningSeries(input, batch);
-            var targets = TargetRows(expectedOutput, batch);
+            // The target gets its window's statistics, so the denoiser learns the normalized future the sampler produces.
+            var conditioned = ConditioningSeries(input, batch, out var mean, out var std);
+            var targets = TargetRows(expectedOutput, batch, mean, std);
             int rows = Math.Max(batch, _trainingBatchSize);
             var timesteps = new int[rows];
             var series = new int[rows];
@@ -451,7 +452,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         Tensor<T> packed;
         using (new NoGradScope<T>())
         {
-            var conditioned = ConditioningSeries(input, _numFeatures > 1 ? input.Length / (_contextLength * _numFeatures) : 1);
+            var conditioned = ConditioningSeries(input, _numFeatures > 1 ? input.Length / (_contextLength * _numFeatures) : 1, out _, out _);
             int rows = conditioned.Shape[0];
             packed = BuildDenoiserInput(
                 NoiseRows(rand, rows), MappedPast(conditioned), BuildAutoregressiveInit(conditioned),
@@ -542,7 +543,9 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
         int outputLen = OutputWidth;
-        var conditioned = ConditioningSeries(input, 1);
+        // The chain denoises the normalized future of the normalized window; the result is mapped back with the window's
+        // mean and standard deviation, so Predict(a x + b) = a Predict(x) + b (#3099).
+        var conditioned = ConditioningSeries(input, 1, out var seriesMean, out var seriesStd);
 
         // Restart the noise stream at the configured seed so Predict called twice on the same
         // input returns the same answer. With Seed null the draw is secure and not reproducible.
@@ -604,6 +607,7 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
             }
         }
 
+        xk = DenormalizePerInstanceFeature(xk, seriesMean, seriesStd);
         if (_numFeatures > 1) return Engine.Reshape(xk, new[] { 1, _forecastHorizon, _numFeatures });
         return input.Rank == 1 ? Engine.Reshape(xk, new[] { outputLen }) : xk;
     }
@@ -659,13 +663,15 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
     /// <summary>
     /// The normalized context as [series, steps, features]. A univariate input is <paramref name="batch"/> series of
-    /// whatever length it has.
+    /// whatever length it has. <paramref name="mean"/> and <paramref name="std"/> are each series' own, [series, 1, features].
     /// </summary>
-    private Tensor<T> ConditioningSeries(Tensor<T> input, int batch)
+    private Tensor<T> ConditioningSeries(Tensor<T> input, int batch, out Tensor<T> mean, out Tensor<T> std)
     {
-        if (_numFeatures > 1) return ApplyInstanceNormalization(AsSeriesBatch(input, _contextLength, _numFeatures));
-        var normalized = ApplyInstanceNormalization(input);
-        return Engine.Reshape(normalized.Contiguous(), new[] { batch, normalized.Length / batch, 1 });
+        var series = _numFeatures > 1
+            ? AsSeriesBatch(input, _contextLength, _numFeatures)
+            : Engine.Reshape(input.Contiguous(), new[] { batch, input.Length / batch, 1 });
+        var normalized = NormalizePerInstanceFeatureOnTape(series, _numFeatures, DefaultRevInEpsilon, out mean, out std);
+        return Engine.Reshape(normalized.Contiguous(), (int[])series._shape.Clone());
     }
 
     /// <summary>
@@ -687,13 +693,20 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
         return input.Rank > 1 && target.Length == input.Shape[0] * OutputWidth ? input.Shape[0] : 1;
     }
 
-    /// <summary>The target as [batch, horizon * features]; one series' target is cut or zero-filled to that width.</summary>
-    private Tensor<T> TargetRows(Tensor<T> target, int batch)
+    /// <summary>
+    /// The target as [batch, horizon * features], normalized with its window's statistics; one series' target is cut or
+    /// zero-filled to that width.
+    /// </summary>
+    private Tensor<T> TargetRows(Tensor<T> target, int batch, Tensor<T> mean, Tensor<T> std)
     {
         var rows = new Tensor<T>(new[] { batch, OutputWidth });
         int count = Math.Min(rows.Length, target.Length);
         target.Contiguous().AsSpan().Slice(0, count).CopyTo(rows.Data.Span);
-        return rows;
+        var series = Engine.Reshape(rows, new[] { batch, _forecastHorizon, _numFeatures });
+        var normalized = Engine.Reshape(
+            Engine.TensorDivide(Engine.TensorSubtract(series, mean), std), new[] { batch, OutputWidth }).Contiguous();
+        if (count < rows.Length) normalized.Data.Span.Slice(count).Clear();
+        return normalized;
     }
 
     private Tensor<T> SelectRows(Tensor<T> source, int[] rows)
@@ -812,15 +825,22 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
         using var noGrad = new NoGradScope<T>();
         // The quadrature is scored on the first series of a batch.
-        var conditioned = ConditioningSeries(input, TrainingSeriesCount(input, target));
-        if (conditioned.Shape[0] > 1) conditioned = Engine.TensorNarrow(conditioned, 0, 0, 1).Contiguous();
+        int batch = TrainingSeriesCount(input, target);
+        var conditioned = ConditioningSeries(input, batch, out var mean, out var std);
+        var clean = TargetRows(target, batch, mean, std);
+        if (batch > 1)
+        {
+            conditioned = Engine.TensorNarrow(conditioned, 0, 0, 1).Contiguous();
+            clean = Engine.TensorNarrow(clean, 0, 0, 1).Contiguous();
+        }
+
         var (noised, _, timesteps) = BuildDeterministicDenoisingBatch(
-            target, OutputWidth, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
+            clean, OutputWidth, _diffusionSteps, _sqrtAlphasCumprod, _sqrtOneMinusAlphasCumprod);
 
         var first = new int[timesteps.Length];
         var predicted = DenoiseRows(BuildDenoiserInput(
             noised, SelectRows(MappedPast(conditioned), first), SelectRows(BuildAutoregressiveInit(conditioned), first), timesteps));
-        return _lossFunction.ComputeLoss(predicted, SelectRows(TargetRows(target, 1), first));
+        return _lossFunction.ComputeLoss(predicted, SelectRows(clean, first));
     }
 
     #endregion

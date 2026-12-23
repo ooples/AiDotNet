@@ -45,7 +45,7 @@ public class RepeatedKFoldSplitter<T> : DataSplitterBase<T>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="nRepeats">Number of times to repeat K-Fold. Default is 10.</param>
     /// <param name="randomSeed">Base random seed. Each repeat uses a different derived seed.</param>
-    public RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42)
+    public RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (k < 2)

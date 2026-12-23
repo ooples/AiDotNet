@@ -1708,6 +1708,33 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Trains at a constant rate, without a schedule, until the returned action puts the rate and the schedule back.
+    /// </summary>
+    internal Action UseConstantLearningRate(double learningRate)
+    {
+        var scheduler = _learningRateScheduler;
+        var optionsScheduler = GradientOptions.LearningRateScheduler;
+        bool stepsOnFitness = _adaptiveSchedulerStepsOnFitness;
+        double initial = GradientOptions.InitialLearningRate;
+        double current = _currentLearningRate;
+
+        _learningRateScheduler = null;
+        _adaptiveSchedulerStepsOnFitness = false;
+        GradientOptions.LearningRateScheduler = null;
+        GradientOptions.InitialLearningRate = learningRate;
+        SetLearningRate(learningRate);
+
+        return () =>
+        {
+            _learningRateScheduler = scheduler;
+            _adaptiveSchedulerStepsOnFitness = stepsOnFitness;
+            GradientOptions.LearningRateScheduler = optionsScheduler;
+            GradientOptions.InitialLearningRate = initial;
+            SetLearningRate(current);
+        };
+    }
+
+    /// <summary>
     /// Restores the learning rate to the schedule's current rate (the initial rate when no scheduler is set), in both
     /// learning-rate fields, for an optimizer's <see cref="OptimizerBase{T, TInput, TOutput}.InitializeAdaptiveParameters"/>.
     /// </summary>
@@ -1792,7 +1819,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed,
+            seed: GradientOptions.Seed ?? UsedSeed,
             sampler: GradientOptions.DataSampler,
             epoch: epoch);
         // The training set the batches come from, for a model whose objective spreads a per-dataset term over it. A new
@@ -1844,7 +1871,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
-            seed: GradientOptions.Seed,
+            seed: GradientOptions.Seed ?? UsedSeed,
             sampler: sampler,
             epoch: epoch);
     }
@@ -2029,10 +2056,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         RequireObjectiveIsTrained(solution, X, y);
         using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
-        // A neural network trains with only the regularization its caller chose, on every path: its own step, the
-        // fused step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
-        bool applyRegularization = RegularizationExplicitlyConfigured
-            || solution is not NeuralNetworks.NeuralNetworkBase<T>;
+        bool applyRegularization = AppliesRegularizationTo(solution);
         // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
         // optimizers sharing a cache (copied options) must not hand an unregularized gradient to one that regularizes,
         // nor one regularized at another strength.
@@ -2211,19 +2235,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         // Tensor<T>) — that exception was the root cause of #1380's
         // "BuildAsync produces uniform output" symptom (model never
         // got past its first batch step).
-        Vector<T> Regularize(Vector<T> g)
-        {
-            if (!applyRegularization) return g;
-            if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
-                return regBase.Regularize(g, parameters);
-            // External IRegularization implementations: route through the
-            // shared Vector↔TOutput bridge so the wrap/unwrap logic stays
-            // in one place. RegularizationBase's Vector-direct fallback
-            // uses the same bridge — adding a new TOutput shape only
-            // requires updating RegularizationVectorBridge.
-            return RegularizationNs.RegularizationVectorBridge<T, TInput, TOutput>
-                .Invoke(Regularization, g, parameters);
-        }
+        Vector<T> Regularize(Vector<T> g) => applyRegularization ? AddRegularizationGradient(g, parameters) : g;
 
         // Clip if enabled, on the configured side of the regularization (GradientBasedOptimizerOptions.RegularizationOrder).
         if (!RegularizesAfterClip) gradient = Regularize(gradient);
@@ -2237,6 +2249,65 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _lastComputedGradients = gradient;
 
         return gradient;
+    }
+
+    /// <summary>Whether this optimizer's gradient of <paramref name="solution"/> includes the regularizer's.</summary>
+    /// <remarks>
+    /// A neural network trains with only the regularization its caller chose, on every path: its own step, the fused
+    /// step and the streaming loop never apply the options' implicit L2 default, so this path does not either.
+    /// </remarks>
+    private bool AppliesRegularizationTo(IFullModel<T, TInput, TOutput> solution) =>
+        RegularizationExplicitlyConfigured || solution is not NeuralNetworks.NeuralNetworkBase<T>;
+
+    /// <summary>Adds the regularizer's gradient at <paramref name="parameters"/> to <paramref name="gradient"/>.</summary>
+    private Vector<T> AddRegularizationGradient(Vector<T> gradient, Vector<T> parameters)
+    {
+        if (Regularization is RegularizationNs.RegularizationBase<T, TInput, TOutput> regBase)
+            return regBase.Regularize(gradient, parameters);
+        // External IRegularization implementations: route through the
+        // shared Vector↔TOutput bridge so the wrap/unwrap logic stays
+        // in one place. RegularizationBase's Vector-direct fallback
+        // uses the same bridge — adding a new TOutput shape only
+        // requires updating RegularizationVectorBridge.
+        return RegularizationNs.RegularizationVectorBridge<T, TInput, TOutput>
+            .Invoke(Regularization, gradient, parameters);
+    }
+
+    /// <summary>
+    /// Adds the regularizer's curvature at <paramref name="parameters"/> to the loss's <paramref name="hessian"/>, so a
+    /// second-order step uses the curvature of the objective whose gradient it follows. Without it, a direction in which
+    /// the loss is flatter than the penalty overshoots by their ratio and the iteration diverges.
+    /// </summary>
+    private Matrix<T> AddRegularizationCurvature(
+        IFullModel<T, TInput, TOutput> model, Matrix<T> hessian, Vector<T> parameters)
+    {
+        if (!AppliesRegularizationTo(model) || Regularization is null
+            || Regularization is RegularizationNs.NoRegularization<T, TInput, TOutput>)
+        {
+            return hessian;
+        }
+
+        // Each parameter's two points lie away from zero on its own side, so the kink of an L1 penalty (whose curvature
+        // is zero on both sides) is never between them.
+        int n = parameters.Length;
+        var none = new Vector<T>(n);
+        var side = (Vector<T>)Engine.Sign((Vector<T>)Engine.Add(
+            (Vector<T>)Engine.Sign(parameters), Engine.Fill(n, NumOps.FromDouble(0.5))));
+        var steps = Matrix<T>.CreateDiagonal((Vector<T>)Engine.Multiply(side, NumOps.FromDouble(1e-3)));
+        var curvature = new Matrix<T>(n, n);
+        for (int i = 0; i < n; i++)
+        {
+            var step = steps.GetRow(i);
+            var near = (Vector<T>)Engine.Add(parameters, step);
+            var far = (Vector<T>)Engine.Add(near, step);
+            var change = (Vector<T>)Engine.Subtract(
+                AddRegularizationGradient(none, far), AddRegularizationGradient(none, near));
+            change.AsSpan().CopyTo(curvature.GetRowSpan(i));
+        }
+
+        // Row i was measured over step i; dividing by the signed step also undoes its direction.
+        var perStep = Matrix<T>.CreateDiagonal((Vector<T>)Engine.Multiply(side, NumOps.FromDouble(1e3)));
+        return Engine.MatrixAdd(hessian, Engine.MatrixTranspose(Engine.MatrixMultiply(perStep, curvature)));
     }
 
     /// <summary>
@@ -2329,7 +2400,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
-    /// Computes the Hessian matrix (second derivatives) more efficiently when the model supports explicit gradient computation.
+    /// Computes the Hessian matrix (second derivatives) of the objective <see cref="CalculateGradient(IFullModel{T, TInput, TOutput}, TInput, TOutput)"/>
+    /// differentiates, the regularizer included, more efficiently when the model supports explicit gradient computation.
     /// </summary>
     /// <param name="model">The model to compute Hessian for.</param>
     /// <param name="inputData">The input data for optimization.</param>
@@ -2382,7 +2454,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 if (perturbedModel is not IGradientComputable<T, TInput, TOutput> perturbedGradientModel)
                 {
                     // Fallback to finite differences when perturbed model loses IGradientComputable
-                    return ComputeHessianFiniteDifferences(model, inputData);
+                    return AddRegularizationCurvature(model, ComputeHessianFiniteDifferences(model, inputData), parameters);
                 }
 
                 var perturbedGradient = perturbedGradientModel.ComputeGradients(
@@ -2403,7 +2475,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             hessian = ComputeHessianFiniteDifferences(model, inputData);
         }
 
-        return hessian;
+        return AddRegularizationCurvature(model, hessian, parameters);
     }
 
     /// <summary>
@@ -2794,7 +2866,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (UnwrapNetwork(solution) is not { } network) return;
 
         string setting = GetType().Name + (LastModelStepDeclineReason is { } reason ? ": " + reason : " does not take the model's own step");
-        bool chosenLoss = GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction);
+        bool chosenLoss = CallerChoseModelLoss
+            || (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction));
         if (chosenLoss && _reportedChosenLoss) return;
         if (network.DescribeIgnoredObjective(input, target, setting) is not { } refusal) return;
         if (!chosenLoss) throw new NotSupportedException(refusal);
@@ -2802,8 +2875,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _reportedChosenLoss = true;
         System.Diagnostics.Trace.TraceWarning(
             $"{network.GetType().Name} has a training objective of its own. It is trained on {LossFunction.GetType().Name} "
-            + "instead, the loss chosen in the optimizer's options. Leave LossFunction unset to train the model's own objective.");
+            + "instead, the loss you chose. Choose none to train the model's own objective.");
     }
+
+    /// <summary>
+    /// Set by the builder when its caller configured a loss. The model and this optimizer then both hold that loss, so
+    /// comparing the two does not show that it was chosen over a network's own objective.
+    /// </summary>
+    internal bool CallerChoseModelLoss { get; set; }
 
     private bool _reportedChosenLoss;
 
@@ -2851,6 +2930,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (_mixedPrecisionContext is not null) return Decline("mixed-precision loss scaling");
         if (FlatGradientsConsumed) return Decline("a wrapper synchronizes LastComputedGradients, which only the flat path produces");
         if (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction)) return Decline("explicit loss differs from the network's");
+        if (ownObjective && CallerChoseModelLoss) return Decline("the configured loss replaces the network's own objective");
         double optimizerClip = !GradientOptions.EnableGradientClipping ? 0.0
             : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm ? GradientOptions.MaxGradientNorm
             : double.NaN;
@@ -3298,6 +3378,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         base.Reset();
         GradientCache.ClearCache();
         ClearSerializedTapeState();
+        _loopVelocities.Clear();
         // The moments and the step count of their bias correction start over together.
         foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
         DisposeCachedGpuGradBuffers();

@@ -102,14 +102,19 @@ internal sealed class NeuralProcessHead<T>
     private readonly int _latentEncoder = -1;
     private readonly int _latentOut = -1;
 
-    /// <summary>Builds the head for embedding width <paramref name="inputWidth"/> and target width <paramref name="outputWidth"/>.</summary>
-    internal NeuralProcessHead(int inputWidth, int outputWidth, NeuralProcessSpec spec)
+    /// <summary>
+    /// Builds the head for embedding width <paramref name="inputWidth"/> and target width <paramref name="outputWidth"/>.
+    /// With a <paramref name="classLoss"/> the targets are one-hot labels of <paramref name="outputWidth"/> classes and
+    /// the decoder emits one logit per class (Garnelo et al. 2018a, classification), trained with that loss.
+    /// </summary>
+    internal NeuralProcessHead(int inputWidth, int outputWidth, NeuralProcessSpec spec, ILossFunction<T>? classLoss = null)
     {
         if (inputWidth <= 0) throw new ArgumentOutOfRangeException(nameof(inputWidth), "The embedding width must be positive.");
         if (outputWidth <= 0) throw new ArgumentOutOfRangeException(nameof(outputWidth), "The target width must be positive.");
         InputWidth = inputWidth;
         OutputWidth = outputWidth;
         Spec = spec;
+        ClassLoss = classLoss;
         int r = spec.Representation;
         HeadOps<T>.AddMlp(_encoderLayout, inputWidth + outputWidth, r, r, hiddenLayers: 1);
         if (spec.AttentionHeads > 0)
@@ -127,8 +132,14 @@ internal sealed class NeuralProcessHead<T>
             _latentOut = _encoderLayout.Linear(r, 2 * spec.Latent);
         }
 
-        HeadOps<T>.AddMlp(_decoderLayout, inputWidth + r + spec.Latent, r, 2 * outputWidth, hiddenLayers: 1);
+        HeadOps<T>.AddMlp(_decoderLayout, inputWidth + r + spec.Latent, r, classLoss is null ? 2 * outputWidth : outputWidth, hiddenLayers: 1);
     }
+
+    /// <summary>The loss of the class logits, or null for a regression head (a Gaussian per target).</summary>
+    internal ILossFunction<T>? ClassLoss { get; }
+
+    /// <summary>The number of classes, or 0 for a regression head.</summary>
+    internal int Classes => ClassLoss is null ? 0 : OutputWidth;
 
     /// <summary>The embedding width.</summary>
     internal int InputWidth { get; }
@@ -178,7 +189,7 @@ internal sealed class NeuralProcessHead<T>
         if (Spec.Latent == 0)
         {
             var (mean, std) = Decode(dp, targetZ, perTarget, null);
-            loss = NegativeLogLikelihood(mean, std, targetY);
+            loss = TargetLoss(mean, std, targetY);
         }
         else
         {
@@ -193,7 +204,7 @@ internal sealed class NeuralProcessHead<T>
                 var noise = engine.TensorSlice(eps, new[] { k, 0 }, new[] { 1, Spec.Latent });
                 var z = engine.TensorAdd(postMean, engine.TensorMultiply(postStd, noise));
                 var (mean, std) = Decode(dp, targetZ, perTarget, z);
-                var nll = NegativeLogLikelihood(mean, std, targetY);
+                var nll = TargetLoss(mean, std, targetY);
                 total = total is null ? nll : engine.TensorAdd(total, nll);
             }
 
@@ -223,7 +234,11 @@ internal sealed class NeuralProcessHead<T>
         var dp = _decoderLayout.Split(decoder);
         var encoded = Encode(e, contextZ, contextY, positions);
         var perTarget = TargetRepresentation(e, contextZ, encoded, targetZ);
-        if (Spec.Latent == 0) return Decode(dp, targetZ, perTarget, null);
+        if (Spec.Latent == 0)
+        {
+            var (logitsOrMean, std) = Decode(dp, targetZ, perTarget, null);
+            return (logitsOrMean, std ?? NeuralProcessClasses<T>.NoSpread(logitsOrMean));
+        }
 
         var eps = epsilons ?? throw new ArgumentNullException(nameof(epsilons), "A latent neural process needs prior noise.");
         var (priorMean, priorStd) = Latent(e, contextZ, contextY);
@@ -235,10 +250,11 @@ internal sealed class NeuralProcessHead<T>
             var noise = engine.TensorSlice(eps, new[] { k, 0 }, new[] { 1, Spec.Latent });
             var (mean, std) = Decode(dp, targetZ, perTarget, engine.TensorAdd(priorMean, engine.TensorMultiply(priorStd, noise)));
             means[k] = mean;
-            variances[k] = engine.TensorMultiply(std, std);
+            variances[k] = std is null ? NeuralProcessClasses<T>.NoSpread(mean) : engine.TensorMultiply(std, std);
         }
 
         if (samples == 0) throw new ArgumentException("At least one prior draw is needed.", nameof(epsilons));
+        if (ClassLoss is not null) return NeuralProcessClasses<T>.Mixture(means);
         var scale = Ops.FromDouble(1.0 / samples);
         var predictiveMean = engine.TensorMultiplyScalar(Sum(means), scale);
         var spread = new Tensor<T>[samples];
@@ -317,7 +333,7 @@ internal sealed class NeuralProcessHead<T>
     /// The decoder: <c>[mean, rho] = MLP([z_t, r_t, latent])</c> with one ReLU hidden layer, so the context changes how
     /// predictions vary across targets and not only their offset; <c>sigma = 0.1 + 0.9 softplus(rho)</c>.
     /// </summary>
-    private (Tensor<T> Mean, Tensor<T> Std) Decode(Tensor<T>[] dp, Tensor<T> targetZ, Tensor<T> perTarget, Tensor<T>? latent)
+    private (Tensor<T> Mean, Tensor<T>? Std) Decode(Tensor<T>[] dp, Tensor<T> targetZ, Tensor<T> perTarget, Tensor<T>? latent)
     {
         var engine = Engine;
         int m = targetZ.Shape[0];
@@ -326,11 +342,25 @@ internal sealed class NeuralProcessHead<T>
             ? engine.TensorConcatenate(new[] { targetZ, perTarget }, 1)
             : engine.TensorConcatenate(new[] { targetZ, perTarget, engine.TensorBroadcastTo(latent, new[] { m, latent.Shape[1] }) }, 1);
         var output = HeadOps<T>.Mlp(input, dp, 0, hiddenLayers: 1);
+
+        // A classification head's output is the class logits; it has no spread.
+        if (ClassLoss is not null) return (output, null);
         var mean = engine.TensorSlice(output, new[] { 0, 0 }, new[] { m, dy });
         var raw = engine.TensorClamp(engine.TensorSlice(output, new[] { 0, dy }, new[] { m, dy }), Ops.FromDouble(-20), Ops.FromDouble(20));
         var softplus = engine.TensorLog(engine.TensorAddScalar(engine.TensorExp(raw), Ops.One));
         var std = engine.TensorAddScalar(engine.TensorMultiplyScalar(softplus, Ops.FromDouble(0.9)), Ops.FromDouble(0.1));
         return (mean, std);
+    }
+
+    /// <summary>
+    /// The loss of one decoder output: the class loss of the logits for a classification head, otherwise the Gaussian
+    /// negative log-likelihood.
+    /// </summary>
+    private Tensor<T> TargetLoss(Tensor<T> mean, Tensor<T>? std, Tensor<T> targetY)
+    {
+        if (ClassLoss is not null) return NeuralProcessClasses<T>.Loss(ClassLoss, mean, targetY);
+        return NegativeLogLikelihood(
+            mean, std ?? throw new InvalidOperationException("A regression head decodes a standard deviation."), targetY);
     }
 
     /// <summary><c>sum(log sigma + (y - mu)^2 / (2 sigma^2) + log(2 pi) / 2) / m</c>, a one-element tensor.</summary>
@@ -538,5 +568,143 @@ internal sealed class NeuralProcessHead<T>
         }
 
         throw new NotSupportedException($"Neural process predictions cannot be returned as '{typeof(TOutput).Name}'.");
+    }
+}
+
+/// <summary>
+/// Classification with a neural process (Garnelo et al. 2018a, section 4.2): the support labels, one-hot, are the
+/// context targets; the decoder emits one logit per class for each query, trained with softmax cross-entropy. Shared by
+/// every learner on <see cref="NeuralProcessBase{T, TInput, TOutput}"/>, so the detection and label encoding are one
+/// implementation.
+/// </summary>
+internal static class NeuralProcessClasses<T>
+{
+    private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+
+    /// <summary>
+    /// The number of classes of a task, or 0 for regression: a task with <paramref name="numWays"/> of at least 2
+    /// whose support labels (and query labels, when the task has any) are all one-hot rows of that width, or all whole
+    /// class indices in <c>[0, numWays)</c>, is classification. Anything else keeps the Gaussian (regression) output.
+    /// </summary>
+    internal static int Detect(object? supportOutput, object? queryOutput, int numWays)
+    {
+        if (numWays < 2 || supportOutput is null) return 0;
+        var support = NeuralProcessHead<T>.Rows(supportOutput);
+        if (support.Shape[0] == 0 || !IsLabels(support, numWays)) return 0;
+        if (queryOutput is null) return numWays;
+        var query = NeuralProcessHead<T>.Rows(queryOutput);
+        return query.Shape[0] == 0 || IsLabels(query, numWays) ? numWays : 0;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Checks a few labels once per episode; each is compared to 0 and 1 or to a whole class index.")]
+    private static bool IsLabels(Tensor<T> rows, int classes)
+    {
+        int n = rows.Shape[0];
+        int width = rows.Shape[1];
+        var values = rows.ToVector();
+        if (width == classes)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int ones = 0;
+                for (int c = 0; c < classes; c++)
+                {
+                    double v = Ops.ToDouble(values[i * classes + c]);
+                    if (v == 1.0) ones++;
+                    else if (v != 0.0) return false;
+                }
+
+                if (ones != 1) return false;
+            }
+
+            return true;
+        }
+
+        if (width != 1) return false;
+        for (int i = 0; i < n; i++)
+        {
+            double v = Ops.ToDouble(values[i]);
+            if (!(v >= 0 && v < classes) || v != Math.Floor(v)) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The targets as rows: for regression (<paramref name="classes"/> 0) as <see cref="NeuralProcessHead{T}.Rows"/>
+    /// gives them; for classification one-hot <c>[n, classes]</c>, from one-hot rows or a column of class indices.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Writes one 1 per label row into a one-hot tensor, once per episode.")]
+    internal static Tensor<T> Targets(object? output, int classes)
+    {
+        var rows = NeuralProcessHead<T>.Rows(output);
+        if (classes == 0 || rows.Shape[1] == classes) return rows;
+        int n = rows.Shape[0];
+        var oneHot = new Tensor<T>(new[] { n, classes });
+        for (int i = 0; i < n; i++)
+        {
+            oneHot[i, (int)Ops.ToDouble(rows[i, 0])] = Ops.One;
+        }
+
+        return oneHot;
+    }
+
+    /// <summary>
+    /// The shape of the predictions for targets shaped like <paramref name="output"/>: the targets' own shape for
+    /// regression, <c>[rows, classes]</c> logits for classification.
+    /// </summary>
+    internal static int[] PredictionShape(object? output, int classes)
+        => classes == 0 ? NeuralProcessHead<T>.TargetShape(output) : new[] { NeuralProcessHead<T>.Rows(output).Shape[0], classes };
+
+    /// <summary>The class loss of <c>[m, classes]</c> logits against one-hot targets, a one-element tensor.</summary>
+    internal static Tensor<T> Loss(ILossFunction<T> loss, Tensor<T> logits, Tensor<T> oneHot)
+        => AiDotNetEngine.Current.Reshape(loss.ComputeTapeLoss(logits, oneHot), new[] { 1 });
+
+    /// <summary>A zero spread shaped like <paramref name="logits"/>: class logits have no Gaussian spread.</summary>
+    internal static Tensor<T> NoSpread(Tensor<T> logits) => new Tensor<T>(logits.Shape.ToArray());
+
+    /// <summary>
+    /// The predictive of a latent process over its draws: the logarithm of the draws' averaged class probabilities, so
+    /// the softmax of the result is the mixture distribution, and the standard deviation of each class probability
+    /// across the draws.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A per-row softmax and average over a handful of draws of a few class logits at prediction time.")]
+    internal static (Tensor<T> Logits, Tensor<T> Spread) Mixture(Tensor<T>[] draws)
+    {
+        if (draws.Length == 0) throw new ArgumentException("At least one draw is needed.", nameof(draws));
+        int m = draws[0].Shape[0];
+        int classes = draws[0].Shape[1];
+        var mean = new double[m * classes];
+        var square = new double[m * classes];
+        foreach (var draw in draws)
+        {
+            for (int i = 0; i < m; i++)
+            {
+                double max = double.NegativeInfinity;
+                for (int c = 0; c < classes; c++) max = Math.Max(max, Ops.ToDouble(draw[i, c]));
+                double total = 0.0;
+                for (int c = 0; c < classes; c++) total += Math.Exp(Ops.ToDouble(draw[i, c]) - max);
+                for (int c = 0; c < classes; c++)
+                {
+                    double p = Math.Exp(Ops.ToDouble(draw[i, c]) - max) / total;
+                    mean[i * classes + c] += p / draws.Length;
+                    square[i * classes + c] += p * p / draws.Length;
+                }
+            }
+        }
+
+        var logits = new Tensor<T>(new[] { m, classes });
+        var spread = new Tensor<T>(new[] { m, classes });
+        for (int i = 0; i < m; i++)
+        {
+            for (int c = 0; c < classes; c++)
+            {
+                double p = mean[i * classes + c];
+                logits[i, c] = Ops.FromDouble(Math.Log(Math.Max(p, 1e-300)));
+                spread[i, c] = Ops.FromDouble(Math.Sqrt(Math.Max(square[i * classes + c] - p * p, 0.0)));
+            }
+        }
+
+        return (logits, spread);
     }
 }

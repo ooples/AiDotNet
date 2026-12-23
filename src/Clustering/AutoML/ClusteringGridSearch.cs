@@ -74,41 +74,19 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
     {
         var allCombinations = GenerateCombinations(parameterGrid);
         var results = new List<GridSearchTrialResult<T>>();
-
-        foreach (var parameters in allCombinations)
+        var warnings = Run(allCombinations, parameters =>
         {
-            try
+            var labels = clusteringFactory(parameters).FitPredict(data);
+            var evaluation = Evaluate(data, labels, out double score);
+            TryUpdateBestScore(score);
+            results.Add(new GridSearchTrialResult<T>
             {
-                var algorithm = clusteringFactory(parameters);
-                var labels = algorithm.FitPredict(data);
-
-                int numClusters = CountClusters(labels);
-                if (numClusters < 2)
-                {
-                    continue; // Skip trivial clusterings
-                }
-
-                var evaluation = _evaluator.EvaluateAll(data, labels);
-
-                double primaryScore = 0;
-                if (evaluation.InternalMetrics.TryGetValue(PrimaryMetric, out double score))
-                {
-                    primaryScore = score;
-                }
-
-                results.Add(new GridSearchTrialResult<T>
-                {
-                    Parameters = new Dictionary<string, object>(parameters),
-                    Labels = labels,
-                    Evaluation = evaluation,
-                    PrimaryScore = primaryScore
-                });
-            }
-            catch
-            {
-                // Skip failed trials
-            }
-        }
+                Parameters = new Dictionary<string, object>(parameters),
+                Labels = labels,
+                Evaluation = evaluation,
+                PrimaryScore = score
+            });
+        });
 
         // Sort by primary metric
         var sortedResults = HigherIsBetter
@@ -119,6 +97,7 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
         {
             BestResult = sortedResults.FirstOrDefault(),
             AllTrials = sortedResults,
+            Warnings = warnings,
             TotalCombinations = allCombinations.Count,
             SuccessfulTrials = results.Count,
             PrimaryMetric = PrimaryMetric,
@@ -140,64 +119,38 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
         Dictionary<string, object[]> parameterGrid,
         int numFolds = 5)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = data.Rows;
+        if (numFolds < 2 || numFolds > n)
+        {
+            throw new ArgumentOutOfRangeException(nameof(numFolds), $"The number of folds must be between 2 and the number of rows ({n}), not {numFolds}.");
+        }
+
         var allCombinations = GenerateCombinations(parameterGrid);
         var results = new List<GridSearchCVTrialResult<T>>();
-
-        // Create fold indices
-        int n = data.Rows;
         var foldIndices = CreateFoldIndices(n, numFolds);
-
-        foreach (var parameters in allCombinations)
+        var warnings = Run(allCombinations, parameters =>
         {
+            // As in scikit-learn, each fold is scored with a model that was trained on the other folds.
             var foldScores = new List<double>();
-
             for (int fold = 0; fold < numFolds; fold++)
             {
-                try
-                {
-                    // Get train indices (all except current fold)
-                    var trainIndices = foldIndices
-                        .Where((_, i) => i != fold)
-                        .SelectMany(x => x)
-                        .ToList();
-
-                    // Create training subset
-                    var trainData = CreateSubset(data, trainIndices, numOps);
-
-                    var algorithm = clusteringFactory(parameters);
-                    var labels = algorithm.FitPredict(trainData);
-
-                    int numClusters = CountClusters(labels);
-                    if (numClusters < 2)
-                    {
-                        continue;
-                    }
-
-                    var evaluation = _evaluator.EvaluateAll(trainData, labels);
-
-                    if (evaluation.InternalMetrics.TryGetValue(PrimaryMetric, out double score))
-                    {
-                        foldScores.Add(score);
-                    }
-                }
-                catch
-                {
-                    // Skip failed folds
-                }
+                var trainIndices = foldIndices.Where((_, i) => i != fold).SelectMany(rows => rows).ToArray();
+                var algorithm = clusteringFactory(parameters);
+                algorithm.FitPredict(ClusteringTensorOps.SelectRows(data, trainIndices));
+                var heldOut = ClusteringTensorOps.SelectRows(data, foldIndices[fold].ToArray());
+                Evaluate(heldOut, algorithm.Predict(heldOut), out double score);
+                foldScores.Add(score);
             }
 
-            if (foldScores.Count > 0)
+            TryUpdateBestScore(foldScores.Average());
+            results.Add(new GridSearchCVTrialResult<T>
             {
-                results.Add(new GridSearchCVTrialResult<T>
-                {
-                    Parameters = new Dictionary<string, object>(parameters),
-                    FoldScores = foldScores.ToArray(),
-                    MeanScore = foldScores.Average(),
-                    StdScore = ComputeStd(foldScores)
-                });
-            }
-        }
+                Parameters = new Dictionary<string, object>(parameters),
+                FoldScores = foldScores.ToArray(),
+                MeanScore = foldScores.Average(),
+                StdScore = ComputeStd(foldScores)
+            });
+        });
 
         // Sort by mean score
         var sortedResults = HigherIsBetter
@@ -208,12 +161,55 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
         {
             BestResult = sortedResults.FirstOrDefault(),
             AllTrials = sortedResults,
+            Warnings = warnings,
             TotalCombinations = allCombinations.Count,
             SuccessfulTrials = results.Count,
             NumFolds = numFolds,
             PrimaryMetric = PrimaryMetric,
             HigherIsBetter = HigherIsBetter
         };
+    }
+
+    // Tries the combinations until a limit is reached, and returns why some of them have no result.
+    private List<string> Run(List<Dictionary<string, object>> combinations, Action<Dictionary<string, object>> trial)
+    {
+        var warnings = new List<string>();
+        BestScore = double.NaN;
+        TrialsEvaluated = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var parameters in combinations)
+        {
+            if (TrialsEvaluated >= MaxTrials || watch.Elapsed >= TimeLimit)
+            {
+                string limit = TrialsEvaluated >= MaxTrials ? $"{nameof(MaxTrials)} ({MaxTrials})" : $"{nameof(TimeLimit)} ({TimeLimit})";
+                warnings.Add($"{limit} ended the search after {TrialsEvaluated} of {combinations.Count} combinations.");
+                break;
+            }
+
+            TrialsEvaluated++;
+            try
+            {
+                trial(parameters);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                warnings.Add($"{string.Join(", ", parameters.Select(parameter => $"{parameter.Key}={parameter.Value}"))}: {error.Message}");
+            }
+        }
+
+        return warnings;
+    }
+
+    private ClusteringEvaluationResult Evaluate(Matrix<T> data, Vector<T> labels, out double score)
+    {
+        var evaluation = _evaluator.EvaluateAll(data, labels);
+        if (evaluation.NumClusters < 2) throw new InvalidOperationException($"{evaluation.NumClusters} clusters, so there is nothing to compare.");
+        if (!evaluation.InternalMetrics.TryGetValue(PrimaryMetric, out score) || double.IsNaN(score))
+        {
+            throw new InvalidOperationException($"{PrimaryMetric} has no value for these clusters.");
+        }
+
+        return evaluation;
     }
 
     private List<Dictionary<string, object>> GenerateCombinations(Dictionary<string, object[]> grid)
@@ -247,21 +243,6 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
         }
     }
 
-    private int CountClusters(Vector<T> labels)
-    {
-        var unique = new HashSet<int>();
-        var labelsIds = ClusteringTensorOps.ToIntArray(labels);
-        for (int i = 0; i < labels.Length; i++)
-        {
-            int label = labelsIds[i];
-            if (label >= 0)
-            {
-                unique.Add(label);
-            }
-        }
-        return unique.Count;
-    }
-
     private List<List<int>> CreateFoldIndices(int n, int numFolds)
     {
         var folds = new List<List<int>>();
@@ -276,11 +257,6 @@ public class ClusteringGridSearch<T> : UnsupervisedAutoMLBase<T>
         }
 
         return folds;
-    }
-
-    private Matrix<T> CreateSubset(Matrix<T> data, List<int> indices, INumericOperations<T> numOps)
-    {
-        return ClusteringTensorOps.SelectRows(data, indices.ToArray());
     }
 
     private double ComputeStd(List<double> values)
@@ -335,6 +311,11 @@ public class GridSearchResult<T>
     /// All successful trials, ranked by score.
     /// </summary>
     public List<GridSearchTrialResult<T>> AllTrials { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets why combinations have no result: their errors, fewer than two clusters, or a limit that ended the search.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
 
     /// <summary>
     /// Total number of parameter combinations tried.
@@ -399,6 +380,11 @@ public class GridSearchCVResult<T>
     /// All successful trials, ranked by mean score.
     /// </summary>
     public List<GridSearchCVTrialResult<T>> AllTrials { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets why combinations have no result: their errors, fewer than two clusters, or a limit that ended the search.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
 
     /// <summary>
     /// Total number of parameter combinations tried.

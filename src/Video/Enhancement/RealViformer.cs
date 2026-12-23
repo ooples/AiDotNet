@@ -213,7 +213,7 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
         // pass. Predict defers the base class's resolution to the real forward (#1622), and the forward never runs the
         // discriminator, so on a fresh instance its lazy layers stayed unmaterialized until the first training step.
         // Every native forward resolves here first; once resolved it returns at once.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         bool batched = frames.Rank == 5;
         var clips = batched ? frames : Engine.Reshape(frames, new[] { 1 }.Concat(frames._shape).ToArray());
         var output = Backbone.Run(Engine, Layers, clips);
@@ -423,7 +423,7 @@ public partial class RealViformer<T> : VideoSuperResolutionBase<T>, ITrainingObj
 
     /// <inheritdoc />
     // Prediction uses the average of the trained weights.
-    private protected override bool StepHooksChangeTraining => true;
+    private protected override bool StepHooksChangeTraining => !_usingCustomLayers && _average is not null;
 
     /// <inheritdoc />
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()

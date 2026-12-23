@@ -178,14 +178,14 @@ public class DataPreparationPipeline<T>
     /// </summary>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <returns>This pipeline for method chaining.</returns>
     /// <remarks>
     /// <para>
     /// <b>Industry Standard:</b> 80/20 split is the most common default.
     /// </para>
     /// </remarks>
-    public DataPreparationPipeline<T> WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42)
+    public DataPreparationPipeline<T> WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null)
     {
         _splitter = new TrainTestSplitter<T>(testSize, shuffle, randomSeed);
         _isFitted = false;
@@ -198,7 +198,7 @@ public class DataPreparationPipeline<T>
     /// <param name="trainSize">Proportion for training. Default is 0.7 (70%).</param>
     /// <param name="validationSize">Proportion for validation. Default is 0.15 (15%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <returns>This pipeline for method chaining.</returns>
     /// <remarks>
     /// <para>
@@ -209,7 +209,7 @@ public class DataPreparationPipeline<T>
         double trainSize = 0.7,
         double validationSize = 0.15,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
     {
         _splitter = new TrainValTestSplitter<T>(trainSize, validationSize, shuffle, randomSeed);
         _isFitted = false;
@@ -221,14 +221,14 @@ public class DataPreparationPipeline<T>
     /// </summary>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <returns>This pipeline for method chaining.</returns>
     /// <remarks>
     /// <para>
     /// <b>Industry Standard:</b> k=5 for large datasets, k=10 for smaller datasets.
     /// </para>
     /// </remarks>
-    public DataPreparationPipeline<T> WithKFold(int k = 5, bool shuffle = true, int randomSeed = 42)
+    public DataPreparationPipeline<T> WithKFold(int k = 5, bool shuffle = true, int? randomSeed = null)
     {
         _splitter = new KFoldSplitter<T>(k, shuffle, randomSeed);
         _isFitted = false;
@@ -240,14 +240,14 @@ public class DataPreparationPipeline<T>
     /// </summary>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <returns>This pipeline for method chaining.</returns>
     /// <remarks>
     /// <para>
     /// <b>Industry Standard:</b> For classification tasks, ALWAYS prefer stratified splits.
     /// </para>
     /// </remarks>
-    public DataPreparationPipeline<T> WithStratifiedKFold(int k = 5, bool shuffle = true, int randomSeed = 42)
+    public DataPreparationPipeline<T> WithStratifiedKFold(int k = 5, bool shuffle = true, int? randomSeed = null)
     {
         _splitter = new StratifiedKFoldSplitter<T>(k, shuffle, randomSeed);
         _isFitted = false;
@@ -259,9 +259,9 @@ public class DataPreparationPipeline<T>
     /// </summary>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     /// <returns>This pipeline for method chaining.</returns>
-    public DataPreparationPipeline<T> WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42)
+    public DataPreparationPipeline<T> WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null)
     {
         _splitter = new StratifiedTrainTestSplitter<T>(testSize, shuffle, randomSeed);
         _isFitted = false;
