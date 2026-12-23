@@ -841,6 +841,9 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
     /// <summary>Whether the training rows were labelled with an evenly spaced time index in their first column.</summary>
     private protected bool HasTimeAxis => _timeAxisKnown;
 
+    // The time index training learned: whether there is one, its first value and its step.
+    private protected (bool Known, double Start, double Step) LearnedTimeAxis => (_timeAxisKnown, _timeAxisStart, _timeAxisStep);
+
     /// <summary>The time index a position (counted from the first training observation) is labelled with.</summary>
     private protected double TimeAxisValueAt(int position) => _timeAxisStart + _timeAxisStep * position;
 
@@ -893,7 +896,11 @@ public abstract partial class TimeSeriesModelBase<T> : ITimeSeriesModel<T>, ICon
         // Auto-scale guard threshold from training data: 1000x max observed absolute value.
         // This adapts overflow protection to the dataset scale instead of a fixed magic number.
         double maxAbsY = 0;
-        if (y.Length > 0)
+        if (y is Vector<double> doubles)
+        {
+            maxAbsY = ArimaEstimation.LargestMagnitude(doubles.AsSpan());
+        }
+        else if (y.Length > 0)
         {
             // Largest finite |y| (NaN and infinite values are ignored)
             var absY = Tensor<T>.FromVector(Engine.Abs(y));

@@ -300,7 +300,9 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
 
         int n = y.Length;
         double[] values = ArimaEstimation.ToDoubles(y);
-        if (values.Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+        bool finite = true;
+        foreach (double value in values) finite &= Math.Abs(value) <= double.MaxValue;
+        if (!finite)
         {
             throw new ArgumentException("A spectrum needs every value of the series; fill the missing or infinite values first.", nameof(y));
         }
@@ -337,7 +339,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         _harmonic = null;
 
         // The time axis Predict maps time stamps through, saved with the fit.
-        bool known = ArimaEstimation.TryLearnTimeIndex(ArimaEstimation.FirstColumn(x), out double start, out double step);
+        var (known, start, step) = LearnedTimeAxis;
         _timeAxis = new[] { known ? 1.0 : 0.0, start, step, n };
 
         // Populate ModelParameters from periodogram for GetParameters()

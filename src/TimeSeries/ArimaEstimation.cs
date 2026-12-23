@@ -222,13 +222,28 @@ internal static class ArimaEstimation
 
     /// <summary>Converts double-precision values to the model's numeric type in one bulk cast.</summary>
     internal static Vector<T> ToVector<T>(double[] values) =>
-        values.Length == 0
-            ? Vector<T>.Empty()
-            : new Tensor<double>(new[] { values.Length }, new Vector<double>(values)).Cast<T>().ToVector();
+        values.Length == 0 ? Vector<T>.Empty()
+        : typeof(T) == typeof(double) && new Vector<double>(values) is Vector<T> same ? same
+        : new Tensor<double>(new[] { values.Length }, new Vector<double>(values)).Cast<T>().ToVector();
 
     /// <summary>The first column of a feature matrix, where callers put the time index; empty when there is none.</summary>
     internal static double[] FirstColumn<T>(Matrix<T> x) =>
-        x is null || x.Rows == 0 || x.Columns == 0 ? Array.Empty<double>() : ToDoubles(x.GetColumn(0));
+        x is null || x.Rows == 0 || x.Columns == 0 ? Array.Empty<double>()
+        : x.Columns == 1 && x is Matrix<double> doubles ? doubles.AsSpan().ToArray()
+        : ToDoubles(x.GetColumn(0));
+
+    /// <summary>The largest absolute value among the finite ones; zero when there is none.</summary>
+    internal static double LargestMagnitude(ReadOnlySpan<double> values)
+    {
+        double largest = 0.0;
+        foreach (double value in values)
+        {
+            double magnitude = Math.Abs(value);
+            if (magnitude > largest && !double.IsInfinity(magnitude)) largest = magnitude;
+        }
+
+        return largest;
+    }
 
     /// <summary>
     /// Learns the time index the training rows were labelled with: the first value and the constant step between
