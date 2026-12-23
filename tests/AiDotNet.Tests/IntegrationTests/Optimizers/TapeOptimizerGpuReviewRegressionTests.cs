@@ -54,8 +54,8 @@ public class TapeOptimizerGpuReviewRegressionTests
                     double g = i == 0 ? 0.5 : -0.25;
                     if (momentum)
                     {
-                        velocity[i] = 0.9 * velocity[i] + rate * g;
-                        expected[i] -= velocity[i];
+                        velocity[i] = 0.9 * velocity[i] + g;
+                        expected[i] -= rate * velocity[i];
                     }
                     else
                     {

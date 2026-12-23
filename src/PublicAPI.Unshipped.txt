@@ -31488,3 +31488,9 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Attributes.PaperOptimizerAttribute.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.MomentumOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.get -> bool
+AiDotNet.Models.Options.RootMeanSquarePropagationOptimizerOptions<T, TInput, TOutput>.VelocityIncludesLearningRate.set -> void

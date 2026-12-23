@@ -305,6 +305,10 @@ internal static class PaperOptimizerFactory
                     // "RMSProp with momentum μ" is momentum on the uncentered update; InitialMomentum alone was
                     // read only by the centered one, so every declared RMSProp momentum was dropped.
                     if (!double.IsNaN(recipe.Momentum)) rmsProp.Momentum = recipe.Momentum;
+                    rmsProp.VelocityIncludesLearningRate = recipe.VelocityIncludesLearningRate;
+                    break;
+                case MomentumOptimizerOptions<T, TInput, TOutput> momentum:
+                    momentum.VelocityIncludesLearningRate = recipe.VelocityIncludesLearningRate;
                     break;
                 case AdagradOptimizerOptions<T, TInput, TOutput> adagrad:
                     if (!double.IsNaN(recipe.Epsilon)) adagrad.Epsilon = recipe.Epsilon;
@@ -658,6 +662,7 @@ internal static class PaperOptimizerFactory
                 child.LayerwiseLearningRateDecay, parent.LayerwiseLearningRateDecay),
 
             UseNesterov = child.UseNesterov || parent.UseNesterov,
+            VelocityIncludesLearningRate = child.VelocityIncludesLearningRate || parent.VelocityIncludesLearningRate,
             WarmupSteps = child.WarmupSteps > 0 ? child.WarmupSteps : parent.WarmupSteps,
             StepSize = child.StepSize > 0 ? child.StepSize : parent.StepSize,
             ReferenceBatchSize = child.ReferenceBatchSize > 0
