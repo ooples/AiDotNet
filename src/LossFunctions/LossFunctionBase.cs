@@ -74,6 +74,11 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     /// </summary>
     internal virtual bool KeepsResultsBetweenCalls => GetType().Assembly != typeof(LossFunctionBase<T>).Assembly;
 
+    /// <summary>Whether splitting a batch across processes changes the objective before gradients are averaged.</summary>
+    internal virtual bool CouplesRows => this is PairwiseRankingLoss<T> or DiceLoss<T> or ChannelwiseDiceLoss<T>
+        or JaccardLoss<T> or CosineSimilarityLoss<T> or RootMeanSquaredErrorLoss<T>;
+
+
     /// <summary>
     /// Whether <see cref="ComputeTapeLoss"/> reads the target's values on the host (decoding encoded labels into index
     /// arrays, say) rather than through engine ops. A compiled training plan replays only engine ops, so it would keep

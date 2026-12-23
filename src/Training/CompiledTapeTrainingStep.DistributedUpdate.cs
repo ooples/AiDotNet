@@ -293,15 +293,39 @@ public static partial class CompiledTapeTrainingStep<T>
         var slots = state.SlotStaging!;
         // The weights first: the gather uses the slots, which hold the gradients from the download to the last read.
         var weights = shm.AllGatherFloat((float)rankWeight);
-        exchange.DownloadInto(slots, rank * state.SlotStride);
-        shm.ReduceSlotPartitions(length, weights);
-        for (int q = 0; q < worldSize; q++)
+        // Failure exchange uses these same slots. Keep every rank in the raw barriers until all reads have
+        // finished, then report local transfer errors before any rank can apply an update.
+        Exception? failure = null;
+        try
         {
-            var (offset, count) = shm.SlotPartition(q, length);
-            if (count > 0) exchange.UploadRangeFrom(slots, q * state.SlotStride, offset, count);
+            exchange.DownloadInto(slots, rank * state.SlotStride);
         }
-        slots.WaitForTransfers();   // the uploads read the peers' slots, which are written again next step
+        catch (Exception ex)
+        {
+            failure = ex;
+            try { slots.WaitForTransfers(); }
+            catch (Exception pending) { failure = new AggregateException(ex, pending); }
+        }
+        shm.ReduceSlotPartitions(length, weights);
+        try
+        {
+            if (failure is null)
+            {
+                for (int q = 0; q < worldSize; q++)
+                {
+                    var (offset, count) = shm.SlotPartition(q, length);
+                    if (count > 0) exchange.UploadRangeFrom(slots, q * state.SlotStride, offset, count);
+                }
+            }
+        }
+        catch (Exception ex) { failure = ex; }
+        try { slots.WaitForTransfers(); }
+        catch (Exception ex) { failure = failure is null ? ex : new AggregateException(failure, ex); }
         shm.FinishSlotReads(length);
+        if (coordinator.Backend is FailureSharingBackend<T> sharing)
+            sharing.CompleteSlotTransfers(failure);
+        else if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         return true;
     }
 

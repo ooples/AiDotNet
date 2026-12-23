@@ -38,10 +38,17 @@ internal sealed class FailureSharingBackend<T> : CommunicationBackendBase<T>
     public override int WorldSize => _inner.WorldSize;
 
     /// <summary>
-    /// The wrapped backend when the processes share memory, for exchanges that work directly in it. They skip the failure
-    /// exchange, so one that goes through this backend has to come first in the same step.
+    /// The wrapped backend for direct transfers. Complete all raw slot barriers before reporting a transfer error
+    /// so the failure exchange can safely reuse the shared slots.
     /// </summary>
     public SharedMemoryCommunicationBackend<T>? SharedMemory => _inner as SharedMemoryCommunicationBackend<T>;
+
+    /// <summary>Every rank reports its transfer status once the shared gradient slots are free.</summary>
+    internal void CompleteSlotTransfers(Exception? failure)
+    {
+        ExchangeFailures(failure);
+        if (_stopped is { } stopped) throw stopped;
+    }
 
     /// <summary>Stops this process if another one failed.</summary>
     public void Check()

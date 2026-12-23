@@ -80,11 +80,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     $"The hyperparameter search failed: {ex.Message} The last failed trial: {lastFailure.Message}", lastFailure);
             }
 
-            int best = result.BestParameters is null
-                ? -1
-                : trials.FindIndex(ran => ran.Status == TrialStatus.Complete
-                    && WriteTrialValues(ran.Parameters).SequenceEqual(WriteTrialValues(result.BestParameters)));
-            if (best < 0) throw new InvalidOperationException("The search returned values that no completed trial used.");
+            int best = WinningEvaluationIndex(result, trials);
             CollectiveValues<T>.BroadcastInt(processes, SearchFinished);
             CollectiveValues<T>.BroadcastInt(processes, best);
             return result;
@@ -119,6 +115,24 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             EndTime = ended,
             TotalTime = ended - started,
         };
+    }
+
+    /// <summary>Maps the search's winning trial to the evaluation order seen by all processes.</summary>
+    internal static int WinningEvaluationIndex(HyperparameterOptimizationResult<T> result, List<HyperparameterTrial<T>> evaluations)
+    {
+        var winner = result.BestTrial ?? throw new InvalidOperationException("The search returned no winning trial.");
+        // Standard searches pass the trial's dictionary to the objective. If a search copies or reuses
+        // dictionaries, use the winning trial's position among all attempts, including failed attempts.
+        int ordinal = result.AllTrials.FindIndex(t => t.TrialId == winner.TrialId);
+        if (ordinal < 0) ordinal = winner.TrialNumber;
+        bool Matches(HyperparameterTrial<T> ran) => ran.Status == TrialStatus.Complete
+            && Equals(ran.ObjectiveValue, winner.ObjectiveValue)
+            && WriteTrialValues(ran.Parameters).SequenceEqual(WriteTrialValues(winner.Parameters));
+        int identity = evaluations.FindIndex(ran => ReferenceEquals(ran.Parameters, winner.Parameters) && Matches(ran));
+        if (identity >= 0 && evaluations.FindLastIndex(ran => ReferenceEquals(ran.Parameters, winner.Parameters)) == identity)
+            return identity;
+        if (ordinal >= 0 && ordinal < evaluations.Count && Matches(evaluations[ordinal])) return ordinal;
+        throw new InvalidOperationException("The winning trial does not identify a completed evaluation.");
     }
 
     /// <summary>The error a trial is judged by: on the validation rows, or on the training rows if there are none.</summary>

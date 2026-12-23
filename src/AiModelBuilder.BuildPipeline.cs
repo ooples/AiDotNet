@@ -2787,7 +2787,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var searched = ReferenceEquals(draft, configured) ? configured : CreateFoldOptimizer(model, draft);
         searched.Reset();
         searched.SetModel(model);
-        if (searched is OptimizerBase<T, TInput, TOutput> own
+        if (!ReferenceEquals(searched, configured) && searched is OptimizerBase<T, TInput, TOutput> own
             && configured is OptimizerBase<T, TInput, TOutput> { DataParallel: { } processes })
         {
             processes.Connect(own);
@@ -2835,11 +2835,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             copy = (GradientBasedOptimizerBase<T, TInput, TOutput>)CloneEngine.RebuildOptimizer(trained, untrained);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex)
         {
+            System.Diagnostics.Trace.TraceWarning(
+                $"[AiDotNet] Could not rebuild {trained.GetType().FullName} for {untrained.GetType().FullName}. Reusing the original optimizer. {ex}");
             return optimizer;
         }
 
+        copy.CallerChoseModelLoss = _configuredLossFunction is not null;
         if (_cacheConfig is not null) copy.ApplyCacheConfiguration(_cacheConfig);
         if (_regularization is not null) copy.SetRegularization(_regularization);
         if (_mixedPrecisionConfig is not null && trained.IsMixedPrecisionEnabled)
@@ -5247,7 +5250,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
         long? maxSteps = null)
     {
-        var effectiveOpt = (_optimizer ?? resolvedOptimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
+        var effectiveOpt = (resolvedOptimizer ?? _optimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
             && neuralNetwork is NeuralNetworks.NeuralNetworkBase<T> neuralNetworkBase)
         {
@@ -6705,32 +6708,57 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     // Every trial trains its own copy of the configured model, which stays as it is for the final training.
                     var trialModel = model.DeepCopy();
-                    var trialOptimizer = CreateSearchedOptimizer(finalOptimizer, trialModel, trialHyperparameters);
-
-                    // Log hyperparameters for this trial to experiment tracker
-                    if (experimentRun is not null)
+                    IOptimizer<T, TInput, TOutput>? trialOptimizer = null;
+                    try
                     {
-                        foreach (var kvp in trialHyperparameters)
+                        trialOptimizer = CreateSearchedOptimizer(finalOptimizer, trialModel, trialHyperparameters);
+
+                        // Log hyperparameters for this trial to experiment tracker
+                        if (experimentRun is not null)
                         {
-                            experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                            foreach (var kvp in trialHyperparameters)
+                            {
+                                experimentRun.LogParameter($"hpo_trial_{kvp.Key}", kvp.Value);
+                            }
                         }
-                    }
 
-                    // Train with current hyperparameters
-                    RequireOptimizerTrainsObjective(finalOptimizer, model, XTrain, yTrain);
+                        // Train with current hyperparameters
+                        RequireOptimizerTrainsObjective(trialOptimizer, trialModel, XTrain, yTrain);
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split
-                    OptimizationResult<T, TInput, TOutput> trialResult;
-                    // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
-                    using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
-                    {
-                        trialResult = trialOptimizer.Optimize(
-                            OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
-                                XTrain, yTrain, XVal, yVal, XTest, yTest));
-                    }
+                        OptimizationResult<T, TInput, TOutput> trialResult;
+                        // Zero-alloc training scope (#1804): reuse Engine-op scratch across the trial's steps.
+                        using (var __trainArena = AiDotNet.Tensors.Helpers.TensorArena.Create())
+                        {
+                            trialResult = trialOptimizer.Optimize(
+                                OptimizerHelper<T, TInput, TOutput>.CreateOptimizationInputData(
+                                    XTrain, yTrain, XVal, yVal, XTest, yTest));
+                        }
 #pragma warning restore CS8604
 
-                    // The validation error, or the training error without validation rows. Neither is a failed trial.
-                    return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
+                        // The validation error, or the training error without validation rows. Neither is a failed trial.
+                        return Score(TrialError(trialResult, XVal, yVal, XTrain, yTrain, convertedX.Columns));
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            if (ReferenceEquals(trialOptimizer, finalOptimizer))
+                            {
+                                // A non-copyable optimizer is borrowed. Keep its original connection alive.
+                                finalOptimizer.SetModel(model);
+                            }
+                            else
+                            {
+                                if (trialOptimizer is OptimizerBase<T, TInput, TOutput> own)
+                                    own.DataParallel?.Disconnect(own);
+                                (trialOptimizer as IDisposable)?.Dispose();
+                            }
+                        }
+                        finally
+                        {
+                            if (!ReferenceEquals(trialModel, model)) (trialModel as IDisposable)?.Dispose();
+                        }
+                    }
                 }
 
                 // Run hyperparameter optimization
@@ -6773,6 +6801,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     ApplyTrialHyperparameters(finalOptimizer.GetOptions(), bestHyperparameters);
                     finalOptimizer = CreateSearchedOptimizer(finalOptimizer, model, bestHyperparameters);
+                    // Direct steps, batch sizing and checkpoints must all see the same live optimizer.
+                    // Leave the adopted optimizer's restore callback in place for ReleaseModelOptimizer.
+                    _optimizer = finalOptimizer;
+                    if (_trainsWithModelOptimizer && !ReferenceEquals(optimizer, finalOptimizer)
+                        && model is NeuralNetworks.NeuralNetworkBase<T> winningNetwork
+                        && finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> winningOptimizer)
+                    {
+                        winningNetwork.SetBaseTrainOptimizer(winningOptimizer);
+                    }
                 }
                 else
                 {

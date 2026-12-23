@@ -128,10 +128,12 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         ? throw new InvalidOperationException(
             "PATE-GAN: the output is not differentially private, because a column's range or categories were read from the "
             + "private data (AllowNonPrivateTraining). No epsilon can be stated for it.")
-        : _privacySpent ?? (IsFitted ? _options.Epsilon : 0.0);
+        : _privacySpent ?? (IsFitted ? _fittedEpsilon : 0.0);
 
     // Whether the last fit took a column's range or categories from the private data.
     private bool _domainFromData;
+    // Only the public upper bound belongs in the checkpoint. The exact spend depends on private votes.
+    private double _fittedEpsilon;
     [Scratch]
     private double? _privacySpent;
 
@@ -352,6 +354,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             SetTrainingMode(false);
         }
 
+        _fittedEpsilon = _options.Epsilon;
         IsFitted = true;
     }
 
@@ -669,6 +672,16 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             throw new ArgumentException(
                 $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {data.Columns} data columns.");
 
+        // Validate the declared metadata before fitting. Even two finite endpoints can overflow on subtraction.
+        for (int column = 0; column < _columns.Count; column++)
+        {
+            if (IsCategorical(column)) continue;
+            int source = SourceColumn(column, data);
+            T lo = lower[source], hi = upper[source];
+            if (NumOps.IsNaN(lo) || NumOps.IsInfinity(lo) || NumOps.IsNaN(hi) || NumOps.IsInfinity(hi)
+                || NumOps.IsInfinity(NumOps.Subtract(hi, lo)))
+                throw new ArgumentException($"Column {source} must have finite numeric bounds and span.");
+        }
         var numeric = new Tensor<int>(Enumerable.Range(0, _columns.Count).Select(c => IsCategorical(c) ? 0 : 1).ToArray(),
             new[] { _columns.Count }).Cast<T>();
         var inverted = Engine.TensorMultiply(numeric, Engine.TensorLessThan(SelectBounds(upper, data), SelectBounds(lower, data)));

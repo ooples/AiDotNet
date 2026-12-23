@@ -92,7 +92,8 @@ var predictions = result.Predict(xTest);
 
 Pass the plain model and optimizer: the builder does the wrapping itself and refuses ones that are already wrapped.
 
-- `BatchSize` counts the rows per process, so N processes train like one with a batch N times as large.
+- Each process handles `BatchSize` rows, so N processes normally match one process with a batch N times as large.
+  Batch normalization uses local statistics on each process, so its results can differ from the combined batch.
 - If every process loads the same rows in the same order, each trains on its share of them. If every process loads
   different rows, they are joined first, and every process then holds the rows of all others in memory. Any mixture is an
   error. Use a streaming loader for data that must stay apart.

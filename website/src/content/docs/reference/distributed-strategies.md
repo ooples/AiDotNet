@@ -16,7 +16,7 @@ Train across multiple workers through the facade with `ConfigureDistributedTrain
 |:---------|:------------|:---------|
 | `DistributedStrategy.DDP` | Distributed Data Parallel — replicate the model, all-reduce gradients | The model fits on one device (covers ~90% of cases) |
 | `DistributedStrategy.FSDP` | Fully Sharded Data Parallel — shard parameters across workers | The model is too large for one device |
-| `DistributedStrategy.ZeRO1`, `ZeRO2` | Divide the optimizer state (and, for ZeRO2, the gradients) between the workers | Optimizer state is what fills the memory |
+| `DistributedStrategy.ZeRO1`, `ZeRO2` | Eligible network steps split optimizer state across workers. ZeRO2 also splits gradients. Models using `AverageGradient` keep the full optimizer state on each worker. | Optimizer state limits memory on eligible networks |
 | `DistributedStrategy.ZeRO3` | ZeRO Stage 3 — full sharding (FSDP terminology) | You prefer ZeRO terminology |
 | `DistributedStrategy.Hybrid` | Trains data-parallel in the builder | Setups that already name this strategy |
 

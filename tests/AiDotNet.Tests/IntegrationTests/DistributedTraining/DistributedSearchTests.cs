@@ -34,6 +34,30 @@ public class DistributedSearchTests : IDisposable
 
     public void Dispose() => AiDotNetEngine.Current = _savedEngine;
 
+    [Theory]
+    [InlineData(2.0)]
+    [InlineData(1.0)]
+    public void RepeatedValuesIdentifyTheWinningEvaluationEvenWhenScoresTie(double firstError)
+    {
+        HyperparameterTrial<double> Trial(int index, double error)
+        {
+            var trial = new HyperparameterTrial<double>(index);
+            trial.Parameters["learning_rate"] = 0.03;
+            trial.Complete(error);
+            return trial;
+        }
+
+        var winner = Trial(1, 1.0);
+        var result = new HyperparameterOptimizationResult<double>
+        {
+            AllTrials = new() { Trial(0, firstError), winner },
+            BestTrial = winner,
+            BestParameters = winner.Parameters,
+        };
+        var evaluations = new List<HyperparameterTrial<double>> { Trial(0, firstError), Trial(1, 1.0) };
+        Assert.Equal(1, AiModelBuilder<double, Tensor<double>, Tensor<double>>.WinningEvaluationIndex(result, evaluations));
+    }
+
     private static (Tensor<double> X, Tensor<double> Y) Data()
     {
         var x = new Tensor<double>(new[] { Rows, 2 });

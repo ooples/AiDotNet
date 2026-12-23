@@ -2015,6 +2015,8 @@ public static partial class CompiledTapeTrainingStep<T>
         using (var scope = GraphMode.EnableTraining(parameters))
         {
             var loss = objective();
+            if (loss.LazySource is LazyNode<T> { BackwardFn: null })
+                throw new InvalidOperationException("The closure loss has no backward operation.");
             if (scope.NodeCount == 0)
                 throw new InvalidOperationException("The closure objective recorded no tensor operations.");
             // The plan's external leaves, in the order the guard copies a later step's data into them: the entry

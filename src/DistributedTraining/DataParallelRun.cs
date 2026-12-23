@@ -68,9 +68,20 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         _optimizers.Add(optimizer);
     }
 
+    /// <summary>Releases a completed trial without retaining its optimizer for the rest of the search.</summary>
+    public void Disconnect(OptimizerBase<T, TInput, TOutput> optimizer)
+    {
+        if (!_optimizers.Remove(optimizer) || !ReferenceEquals(optimizer.DataParallel, this)) return;
+        optimizer.DataParallel = null;
+        Detach();
+        _checkedNetwork = null;
+    }
+
     /// <summary>The rows one step covers over all processes when each process takes <paramref name="batchSize"/>.</summary>
-    public int GlobalBatchSize(int batchSize, int trainingRows)
-        => (int)Math.Min((long)batchSize * WorldSize, Math.Max(batchSize, trainingRows));
+    public int GlobalBatchSize(int batchSize, int trainingRows, bool dropLast = false)
+        // A capped batch would make an incomplete last step look full.
+        => dropLast ? checked(batchSize * WorldSize)
+            : (int)Math.Min((long)batchSize * WorldSize, Math.Max(batchSize, trainingRows));
 
     /// <summary>
     /// Starts one training run: process 0's weights and shuffle seed go to every process.
@@ -191,6 +202,8 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
         ILossFunction<T> loss,
         Func<TInput, TOutput, Vector<T>> meanGradient)
     {
+        if (WorldSize > 1 && loss is LossFunctions.LossFunctionBase<T> { CouplesRows: true })
+            throw new NotSupportedException($"{loss.GetType().Name} couples rows across processes. Use one process.");
         int rows = InputHelper<T, TInput>.GetBatchSize(batchInput);
         int[] share = ShareOf(rows);
         var network = model as NeuralNetworkBase<T>;

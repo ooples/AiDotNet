@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Decides whether the first jobs of new runs may use our own control runner, and frees runs that wait for it while it
-    is offline.
+    is offline or busy for too long.
 .DESCRIPTION
     The first job of a run has no earlier job that could look for a free runner, so its runs-on can only read a
     repository variable. A variable that names a runner goes stale: in #2845 dozens of runs queued behind one machine
@@ -10,7 +10,7 @@
 
     -Renew runs on the control runner, so a renewal proves that the machine works. It withdraws the lease when its own
     job had to wait too long, because the runner is then busy.
-    -Rescue runs on a hosted runner. While no control runner is online it withdraws the lease and restarts the runs whose
+    -Rescue runs on a hosted runner. When all control runners are offline or occupied past the grace period it withdraws the lease and restarts the runs whose
     first job is waiting there. A second attempt never uses the lease.
 
     Whether a run may use the runner at all (never a fork's or a bot's) is decided in the workflows; the self-test
@@ -70,6 +70,10 @@ function Test-Stranded {
             @($_.labels) -ccontains $controlLabel }).Count -gt 0
 }
 
+function Test-AvailableControl([object[]] $Runners) {
+    return @($Runners | Where-Object { $_.status -ceq 'online' -and $_.busy -eq $false -and @($_.labels) -ccontains $controlLabel }).Count -gt 0
+}
+
 if ($SelfTest) {
     function Assert-Equal([string] $Name, $Expected, $Actual) {
         if ($Expected -cne $Actual) { throw "${Name}: expected '$Expected', got '$Actual'" }
@@ -82,6 +86,10 @@ if ($SelfTest) {
     # 1,000 ids a second: 10 minutes since the last run, then 45 minutes of lease.
     Assert-Equal 'a lease of 45 minutes' ([long] 51003900000) (Get-Lease $runs $now 0.5)
     Assert-Equal 'a busy runner' ([long] 0) (Get-Lease $runs $now 6)
+    $busy = @{ status = 'online'; busy = $true; labels = @($controlLabel) }
+    $idle = @{ status = 'online'; busy = $false; labels = @($controlLabel) }
+    Assert-Equal 'all runners occupied' $false (Test-AvailableControl @($busy))
+    Assert-Equal 'one runner free' $true (Test-AvailableControl @($busy, $idle))
     Assert-Equal 'no recent runs' ([long] 0) (Get-Lease @() $now 0.5)
     Assert-Equal 'runs too close together' ([long] 0) (Get-Lease @($runs[0], $runs[0]) $now 0.5)
 
@@ -152,19 +160,26 @@ if ($Renew) {
 }
 
 $online = @(Invoke-WithRunnerToken {
-        Invoke-Api @('--paginate', "repos/$Repository/actions/runners?per_page=100", '--jq', '.runners[] | {status, labels: [.labels[].name]} | tojson')
+        Invoke-Api @('--paginate', "repos/$Repository/actions/runners?per_page=100", '--jq', '.runners[] | {status, busy, labels: [.labels[].name]} | tojson')
     } | Where-Object { $_.status -ceq 'online' -and @($_.labels) -ccontains $controlLabel })
-if ($online.Count -gt 0) { Write-Host 'The control runner is online: nothing to rescue.'; exit 0 }
+if (Test-AvailableControl $online) { Write-Host 'A control runner is idle.'; exit 0 }
 
-Set-Lease 0
-Write-Host '::warning::No control runner is online. First jobs run hosted.'
+$withdrawn = $online.Count -eq 0
+if ($withdrawn) {
+    Set-Lease 0
+    Write-Host '::warning::No control runner is online. First jobs run hosted.'
+}
 $queued = @(Invoke-Api @('--paginate', "repos/$Repository/actions/runs?status=queued&per_page=100", '--jq',
         '.workflow_runs[] | {id, name, path, run_attempt, created_at, head_branch} | tojson') |
         Where-Object { $leasedJobs.ContainsKey([string] $_.path) })
 foreach ($run in $queued) {
     $jobs = @(Invoke-Api @("repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100", '--jq', '.jobs[] | {name, status, labels} | tojson'))
     if (-not (Test-Stranded -Run $run -Jobs $jobs -Now $now)) { continue }
-    Write-Host "Restarting $($run.id) ($($run.name), $($run.head_branch)): its first job waits for the offline control runner."
+    if (-not $withdrawn) {
+        Set-Lease 0
+        $withdrawn = $true
+    }
+    Write-Host "Restarting $($run.id) ($($run.name), $($run.head_branch)): its first job waited for an unavailable control runner."
     gh run cancel $run.id --repo $Repository
     if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Could not cancel run $($run.id)."; continue }
     # Only a completed run can be started again.

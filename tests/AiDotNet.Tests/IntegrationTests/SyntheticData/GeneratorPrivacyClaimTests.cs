@@ -155,6 +155,13 @@ public class GeneratorPrivacyClaimTests
 
         options.DomainUpperBounds = new Vector<double>(new[] { -2.0, 0.0 });
         Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
+        foreach (var (lo, hi) in new[] { (double.NaN, 1.0), (0.0, double.PositiveInfinity), (-double.MaxValue, double.MaxValue) })
+        {
+            options.DomainLowerBounds = new Vector<double>(new[] { lo, 0.0 });
+            options.DomainUpperBounds = new Vector<double>(new[] { hi, 0.0 });
+            Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
+        }
+        options.AllowNonPrivateTraining = true;
         options.DomainUpperBounds = null;
         Assert.Throws<ArgumentException>(() => generator.Fit(Data(), Columns(), epochs: 0));
     }
@@ -187,7 +194,10 @@ public class GeneratorPrivacyClaimTests
         AssertNoClaim(restoredOpen.GetModelMetadata().AdditionalInfo);
         var restored = new PATEGANGenerator<double>(Architecture(), options);
         restored.Deserialize(generator.Serialize());
-        Assert.Equal(options.Epsilon, restored.PrivacySpent);
+        double fittedBudget = options.Epsilon;
+        Assert.Equal(fittedBudget, restored.PrivacySpent);
+        restored.Options.Epsilon = 0.1;
+        Assert.Equal(fittedBudget, restored.PrivacySpent);
         Assert.Equal(0, restored.TeacherCount);
 
         // A budget below the cost of one student step trains nothing, so the generator says so instead of overspending.

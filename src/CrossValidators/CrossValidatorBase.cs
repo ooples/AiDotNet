@@ -260,7 +260,8 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             {
                 TrainingRows.RequireWholeGroups(rowData?.QueryGroups, trainIndices, validationIndices);
                 prepared = PrepareFold(XTrain, yTrain);
-                TrainingRows.Train(foldModel, prepared.TrainingFeatures, prepared.TrainingTargets, TrainingRows.Select(rowData, trainIndices));
+                TrainingRows.Train(foldModel, prepared.TrainingFeatures, prepared.TrainingTargets,
+                    SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
@@ -354,6 +355,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
             )
             {
                 Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
             };
 
             foldResults.Add(foldResult);
@@ -400,5 +402,18 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
                 "Row data needs a model that trains itself; the configured optimizer trains the folds and cannot use " +
                 "it. Remove the row data or the optimizer.");
         }
+    }
+
+    /// <summary>Applies this fold's fitted transformations to explicit validation rows used during training.</summary>
+    internal static TrainingRowData<T, TInput, TOutput>? SelectFoldRows(
+        TrainingRowData<T, TInput, TOutput>? rowData, int[] trainIndices, PreparedFold<T, TInput, TOutput> prepared)
+    {
+        var selected = TrainingRows.Select(rowData, trainIndices);
+        if (selected is { ValidationFeatures: { } features, ValidationLabels: { } labels })
+        {
+            selected.ValidationFeatures = prepared.Features(features);
+            selected.ValidationLabels = prepared.Targets(labels);
+        }
+        return selected;
     }
 }

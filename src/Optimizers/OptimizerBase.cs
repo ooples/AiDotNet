@@ -762,8 +762,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         }
 
         // Step 3: Generate cache key based on the selected features and check cache
-        string cacheKey = GenerateCacheKey(solution, inputData);
-        var cachedStepData = ModelCache.GetCachedStepData(cacheKey);
+        string? cacheKey = DataParallel is null ? GenerateCacheKey(solution, inputData) : null;
+        var cachedStepData = cacheKey is null ? null : ModelCache.GetCachedStepData(cacheKey);
 
         if (cachedStepData != null)
         {
@@ -846,7 +846,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
                 () => ModelHelper<T, TInput, TOutput>.GetColumnVectors(trainingInput, columns));
         }
 
-        ModelCache.CacheStepData(cacheKey, stepData);
+        if (cacheKey is not null) ModelCache.CacheStepData(cacheKey, stepData);
 
         return stepData;
     }

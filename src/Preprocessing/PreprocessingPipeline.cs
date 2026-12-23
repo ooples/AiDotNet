@@ -431,6 +431,11 @@ public class PreprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TIn
     // The persistence settings accept only this library's types, so a user's transformer is constructed again instead.
     private static IDataTransformer<T, TInput, TTo> CopyTransformer<TTo>(IDataTransformer<T, TInput, TTo> transformer)
     {
+        if (transformer is PreprocessingPipeline<T, TInput, TTo> nested)
+        {
+            return nested.CopyToFit();
+        }
+
         if (transformer.GetType().Assembly != typeof(PreprocessingPipeline<T, TInput, TOutput>).Assembly)
         {
             return (IDataTransformer<T, TInput, TTo>)AiDotNet.Models.CloneEngine.CopyConfiguration(transformer);

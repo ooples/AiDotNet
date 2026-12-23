@@ -125,6 +125,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (processes is null) return;
         RejectUnsynchronizedTrainersOnMultipleRanks(processes);
         var refused = new List<string>();
+        var optimizerLoss = (_optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.CurrentLossFunction;
+        var coupled = new[] { _configuredLossFunction, optimizerLoss, _model?.DefaultLossFunction }
+            .OfType<LossFunctions.LossFunctionBase<T>>().FirstOrDefault(loss => loss.CouplesRows);
+        if (processes.WorldSize > 1 && coupled is not null)
+            refused.Add($"{coupled.GetType().Name} couples rows across processes. Use one process or a per-row loss.");
+
         if (_model is null or IAutoMLModel<T, TInput, TOutput>)
         {
             refused.Add("AutoML: each process would choose its own model. Choose one with ConfigureModel.");

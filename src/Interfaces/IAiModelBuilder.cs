@@ -858,10 +858,11 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </code>
     /// </para>
     /// <para>
-    /// <b>Your data:</b> with in-memory data, <c>BatchSize</c> counts the rows per process, so N processes train like one
-    /// with a batch N times as large. If every process loads the same rows in the same order, each trains on its share. If
-    /// every process loads different rows, they are joined first, and every process then holds the rows of all others. Any
-    /// mixture is an error. Use a streaming loader for data that must stay apart; it sends no rows to other processes.
+    /// With in-memory data, <c>BatchSize</c> counts rows per process. N processes normally match one process with
+    /// a batch N times as large. Batch normalization uses local statistics on each process, so its results can differ
+    /// from the combined batch. If every process loads the same rows in the same order, each trains on its share.
+    /// If every process loads different rows, they are joined first and every process holds all the rows. Any
+    /// mixture is an error. Use a streaming loader for data that must stay apart.
     /// </para>
     /// <para>
     /// <b>Not supported yet:</b> the build throws a <see cref="NotSupportedException"/> for the strategies

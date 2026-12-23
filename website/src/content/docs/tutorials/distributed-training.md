@@ -11,7 +11,7 @@ Scale training across workers with `ConfigureDistributedTraining(backend, strate
 
 - **`DistributedStrategy.DDP`** — Distributed Data Parallel. Replicate the model, all-reduce gradients. Best when the model fits on one device.
 - **`DistributedStrategy.FSDP`** — Fully Sharded Data Parallel. Shard parameters across workers when the model is too large to replicate.
-- **`DistributedStrategy.ZeRO1`, `ZeRO2`, `ZeRO3`** — divide the optimizer state between the workers.
+- **`DistributedStrategy.ZeRO1`, `ZeRO2`, `ZeRO3`** split optimizer state across workers for eligible network steps. Models using `AverageGradient` keep the full optimizer state on each worker.
 
 `PipelineParallel` and `TensorParallel` are refused by `BuildAsync` in this version, because they do not train correctly yet.
 

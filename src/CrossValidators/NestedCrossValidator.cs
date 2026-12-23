@@ -175,7 +175,8 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
             if (fitsItself)
             {
                 prepared = PrepareFold(outerTrainX, outerTrainY);
-                TrainingRows.Train(bestModel, prepared.TrainingFeatures, prepared.TrainingTargets, outerTrainRowData);
+                TrainingRows.Train(bestModel, prepared.TrainingFeatures, prepared.TrainingTargets,
+                    SelectFoldRows(rowData, trainIndices, prepared));
             }
             else
             {
@@ -265,7 +266,11 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
                 null,  // clusteringMetrics
                 trainIndices,  // Pass the training indices from outer fold
                 validationIndices  // Pass the validation indices from outer fold
-            );
+            )
+            {
+                Preparation = prepared,
+                SelectedFeatures = selectedFeatures?.ToList(),
+            };
 
             nestedResults.Add(adjustedFoldResult);
             outerFoldIndex++;

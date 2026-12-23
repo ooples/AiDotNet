@@ -292,7 +292,7 @@ internal static class OpenVocabOps
     {
         var engine = AiDotNetEngine.Current;
         if (target is null) throw new ArgumentNullException(nameof(target));
-        if (target.Rank == 2) return engine.Reshape(target, new[] { 1, target.Shape[0], target.Shape[1] });
+        if (target.Rank == 2 && batch == 1) return engine.Reshape(target, new[] { 1, target.Shape[0], target.Shape[1] });
         if (target.Rank == 3 && batch == 1 && target.Shape[0] == classes && classes > 1)
             target = engine.Reshape(target, new[] { 1 }.Concat(target.Shape.ToArray()).ToArray());
         if (target.Rank == 3 && target.Shape[0] == batch) return target;

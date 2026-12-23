@@ -9349,7 +9349,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             var singleGroup = accumClipGroups is { Count: 1 } && accumClipGroups[0] is { Count: > 0 }
                 ? accumClipGroups[0]
-                : CollectLayerOwnedTrainableTensorsForClipping(parameters);
+                : parameters;
             accumModelClip = g => ApplyGradientClipping(g, maxGradNorm, singleGroup);
         }
         Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, parameters, gradients, OptimizerRegularizer(optimizer), accumModelClip);
@@ -10891,15 +10891,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // TrainWithGradientAccumulation step produced visibly different
             // updates whenever the gradient norm exceeded the clip threshold
             // (the Issue1296 GradientAccumulation_MatchesFullBatchGradient
-            // probe caught exactly this). Clips over the layer-collected
-            // params only — the same set TrainWithTape clips — using the
-            // deterministic list order for the norm reduction.
+            // probe caught exactly this). Include standalone tensors in the
+            // same deterministic order as the full-batch step.
             // The optimizer's regularization goes on the side of the clips its RegularizationOrder chooses.
             double maxGradNorm = EffectiveMaxGradNormValue;
             Training.TapeTrainingStepper<T>.RegularizeAndClip(optimizer, paramsList, avgGrads,
                 OptimizerRegularizer(optimizer),
                 maxGradNorm > 0.0 && avgGrads.Count > 0
-                    ? g => ApplyGradientClipping(g, maxGradNorm, CollectLayerOwnedTrainableTensorsForClipping(paramsList))
+                    ? g => ApplyGradientClipping(g, maxGradNorm, paramsList)
                     : null);
             PublishParameterGradients(avgGrads);
             // Include extra trainable tensors in the optimizer's

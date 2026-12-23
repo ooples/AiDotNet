@@ -157,6 +157,69 @@ public class InMemoryDistributedTrainingTests : IDisposable
         })));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task DropLast_UsesTheCompleteGlobalBatchEvenWhenThereAreFewerRows()
+    {
+        await OnProcessesAsync(3, (_, backend) =>
+        {
+            using var run = new DataParallelRun<double, Tensor<double>, Tensor<double>>(backend, DistributedStrategy.DDP, null);
+            var (x, y) = Tensors(Enumerable.Range(0, 10).ToArray());
+            var data = new AiDotNet.Models.Inputs.OptimizationInputData<double, Tensor<double>, Tensor<double>>
+                { XTrain = x, YTrain = y };
+            var dropped = new OptimizationDataBatcher<double, Tensor<double>, Tensor<double>>(
+                data, run.GlobalBatchSize(4, 10, dropLast: true), dropLast: true);
+            Assert.Equal(12, dropped.BatchSize);
+            Assert.Equal(0, dropped.NumBatches);
+            Assert.Equal(10, run.GlobalBatchSize(4, 10));
+            return Task.FromResult(true);
+        });
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PairwiseLoss_IsRefusedBeforeSplittingRows()
+    {
+        var errors = await OnProcessesAsync(2, async (_, backend) =>
+        {
+            var (x, y) = Tensors(AllRows);
+            using var network = Network();
+            return await Assert.ThrowsAsync<NotSupportedException>(() =>
+                new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                    .ConfigureModel(network)
+                    .ConfigureOptimizer(Optimizer("Adam", network, 2))
+                    .ConfigureLossFunction(new AiDotNet.LossFunctions.PairwiseRankingLoss<double>())
+                    .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+                    .ConfigureDistributedTraining(backend)
+                    .BuildAsync());
+        });
+        Assert.All(errors, error => Assert.Contains("PairwiseRankingLoss", error.Message));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SlotTransferFailure_StopsAllRanksAtTheSameExchange()
+    {
+        var errors = await OnProcessesAsync(3, (rank, backend) =>
+        {
+            var sharing = new FailureSharingBackend<double>(backend);
+            try
+            {
+                var error = Assert.Throws<InvalidOperationException>(() =>
+                    sharing.CompleteSlotTransfers(rank == 1 ? new InvalidOperationException("download failed") : null));
+                sharing.Resume();
+                sharing.Check();
+                return Task.FromResult(error);
+            }
+            finally
+            {
+                sharing.Shutdown();
+            }
+        });
+        Assert.All(errors, error =>
+        {
+            Assert.Contains("Process 1 failed", error.Message);
+            Assert.Contains("download failed", error.Message);
+        });
+    }
+
     private static void AssertSameWeights(double[] expected, double[] actual)
     {
         Assert.Equal(expected.Length, actual.Length);

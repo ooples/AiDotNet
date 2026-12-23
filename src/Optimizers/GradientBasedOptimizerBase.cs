@@ -1867,7 +1867,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         OptimizationInputData<T, TInput, TOutput> inputData, int batchSize, IDataSampler? sampler, int epoch)
         => new(
             inputData,
-            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain)) ?? batchSize,
+            DataParallel?.GlobalBatchSize(batchSize, InputHelper<T, TInput>.GetBatchSize(inputData.XTrain),
+                GradientOptions.DropLastBatch) ?? batchSize,
             shuffle: GradientOptions.ShuffleData,
             dropLast: GradientOptions.DropLastBatch,
             seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
