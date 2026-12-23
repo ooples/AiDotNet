@@ -108,6 +108,10 @@ internal sealed class MultiScaleDeformableAttention<T> : CvParameterModule<T>
 
     // Test access for controlled-weight fixtures ([in, out] storage).
     internal Tensor<T> ValueWeight => _valueWeight;
+    /// <summary>The sampling-offset projection's weight (<c>sampling_offsets.weight</c>).</summary>
+    internal Tensor<T> OffsetWeight => _offsetWeight;
+    /// <summary>The sampling-offset projection's bias (<c>sampling_offsets.bias</c>).</summary>
+    internal Tensor<T> OffsetBias => _offsetBias;
     internal Tensor<T> AttentionWeight => _attentionWeight;
     internal Tensor<T> AttentionBias => _attentionBias;
     internal Tensor<T> OutputWeight => _outputWeight;

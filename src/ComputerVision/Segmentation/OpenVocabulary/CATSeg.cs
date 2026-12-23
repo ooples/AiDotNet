@@ -239,6 +239,11 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesPaperLoss;
+
     /// <summary>CAT-Seg's loss of one batch: the stride-4 logits resized to the target and scored by BCE against its
     /// one-hot.</summary>
     internal Tensor<T> PaperLoss(Tensor<T> input, Tensor<T> expected)

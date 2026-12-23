@@ -361,6 +361,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 System.Diagnostics.Trace.TraceWarning(
                     $"LoRA warmup forward failed (proceeding — layers that materialised get wrapped; " +
                     $"lazy ones skipped via IsShapeResolved guard): {ex}");
+
+                // A target layer whose shape is still unknown would be left without its adapter: that is another model
+                // than the one configured.
+                if (neuralNetForLoRA.Layers.OfType<NeuralNetworks.Layers.LayerBase<T>>().Any(layer =>
+                        loraTargetProbe is not null && loraTargetProbe.IsLoRATarget(layer) && !TryDeclareShapeSafely(layer)))
+                {
+                    throw;
+                }
             }
         }
 
@@ -406,7 +414,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (skippedLazyCount > 0)
         {
-            System.Diagnostics.Trace.TraceInformation($"LoRA skipped {skippedLazyCount} layer(s) whose shape was not resolved post-warmup.");
+            _trainingNotices.Add($"LoRA skipped {skippedLazyCount} layer(s) whose shape is not known before training.");
         }
         System.Diagnostics.Trace.TraceInformation($"LoRA applied to {adaptedCount} layers (rank={_loraConfiguration.Rank}, alpha={_loraConfiguration.Alpha})");
     }

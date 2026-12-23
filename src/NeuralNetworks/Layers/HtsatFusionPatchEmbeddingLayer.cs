@@ -156,7 +156,7 @@ public partial class HtsatFusionPatchEmbeddingLayer<T> : LayerBase<T>, IShapeCon
         // suppressed. It takes the fusion branch too (on row 0, drawing nothing), or the branch's weights would first
         // be created inside the trace, after the plan's parameters were collected.
         if (longerCount == 0 && batch > 0
-            && (IsTrainingMode || AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward))
+            && (IsTrainingMode || AiDotNet.Training.CompiledStepRandom<T>.AreDrawsSkipped))
         {
             // htsat.forward: "if self.training: x['longer'][torch.randint(0, B, (1,))] = True". The row is a per-step
             // draw, so a compiled training plan picks a new one on every replay instead of keeping the traced step's.

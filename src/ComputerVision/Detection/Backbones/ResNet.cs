@@ -71,8 +71,12 @@ public partial class ResNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
               new MeanSquaredErrorLoss<T>())
     {
         _variant = options.Variant;
-        _trunkConfiguration = ResNetTrunkConfiguration.For(options.Variant, options.InChannels)
-            with { StrideInFirstConvolution = options.DownsampleInFirstConvolution, DeepStem = options.DeepStem };
+        _trunkConfiguration = ResNetTrunkConfiguration.For(options.Variant, options.InChannels) with
+        {
+            StrideInFirstConvolution = options.DownsampleInFirstConvolution,
+            FrozenBatchNorm = options.FrozenBatchNorm,
+            DeepStem = options.DeepStem
+        };
         OutputChannels = _trunkConfiguration.OutputChannels;
         InitializeLayers();
         // A backbone starts in inference mode: its parent detector switches it to training when it trains, and the

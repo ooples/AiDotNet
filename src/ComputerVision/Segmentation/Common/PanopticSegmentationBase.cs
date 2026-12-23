@@ -78,6 +78,7 @@ public abstract partial class PanopticSegmentationBase<T> : SegmentationModelBas
     /// becomes one segment and every connected component of a thing class becomes one instance.
     /// </summary>
     /// <param name="image">The input image.</param>
+    /// <param name="thingsFirst">Whether the model's thing classes come before its stuff classes.</param>
     /// <returns>The semantic, instance and panoptic maps and the segment list; see
     /// <see cref="SegmentationPostProcessing.PanopticFromSemanticLogits{T}"/>.</returns>
     /// <remarks>
@@ -85,7 +86,7 @@ public abstract partial class PanopticSegmentationBase<T> : SegmentationModelBas
     /// ("stuff", such as sky or road) all the pixels of a class form one segment. For countable classes ("things",
     /// such as people or cars) each separate blob of pixels is treated as its own object.</para>
     /// </remarks>
-    private protected PanopticSegmentationResult<T> SegmentPanopticFromSemanticPrediction(Tensor<T> image)
+    private protected PanopticSegmentationResult<T> SegmentPanopticFromSemanticPrediction(Tensor<T> image, bool thingsFirst = false)
         => SegmentationPostProcessing.PanopticFromSemanticLogits(
-            SegmentationTensorOps.EnsureUnbatched(Predict(image)), _numStuffClasses, _numClasses);
+            SegmentationTensorOps.EnsureUnbatched(Predict(image)), _numStuffClasses, _numClasses, thingsFirst);
 }

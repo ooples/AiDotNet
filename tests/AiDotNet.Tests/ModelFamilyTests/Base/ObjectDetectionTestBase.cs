@@ -576,7 +576,20 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // Two solid rectangles on a dark background, each in a colour of its own, so the class is visible in the
         // pixels: class 0 red at (6, 8)-(26, 30), class 1 green at (34, 30)-(58, 58). Detect reads [0, 255] pixels
         // and normalizes them; TrainDetections reads network input, the same image after the detector's own preprocessing.
-        var objects = new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
+        // YOLOv9 and YOLOv10 get two objects of one size and 140 steps: ultralytics 8.4.253 itself never learned class 0 of
+        // the other detectors' image with YOLOv10n (4 seeds, 200 steps), and needed up to 180 steps with YOLOv9t. The rule was fixed
+        // before the runs: the first of four listed images that ultralytics learns with every one of 8 seeds of both models
+        // within 150 steps, and twice the slowest seed's steps (70). See tools/reference-data/yolo_learning_image.py. Neither
+        // the image nor the budget may be adapted to this library's result.
+        bool dualHeadYolo = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv9<T>
+            or AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv10<T>;
+        // The authors' RT-DETR learns this image with its published recipe and each of 8 seeds in 25 steps, chosen by the same
+        // rule in tools/reference-data/rtdetr_learning_image.py.
+        int stepBudget = dualHeadYolo ? 140
+            : detector is AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.RTDETR<T> ? 50 : OverfitStepBudget;
+        var objects = dualHeadYolo
+            ? new[] { (Class: 0, Left: 4, Top: 20, Right: 28, Bottom: 44), (Class: 1, Left: 36, Top: 20, Right: 60, Bottom: 44) }
+            : new[] { (Class: 0, Left: 6, Top: 8, Right: 26, Bottom: 30), (Class: 1, Left: 34, Top: 30, Right: 58, Bottom: 58) };
         var pixels = new Tensor<T>(new[] { 1, 3, size, size });
         foreach (var o in objects)
             for (int y = o.Top; y < o.Bottom; y++)
@@ -611,18 +624,15 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
                 new[] { (IReadOnlyList<AiDotNet.ComputerVision.Detection.ObjectDetection.Detection<T>>)groundTruth }, 0.5);
         }
 
-        // The authors' RT-DETR learns this image with its published recipe and each of 8 seeds in 25 steps, chosen by the same
-        // rule in tools/reference-data/rtdetr_learning_image.py.
-        int budget = detector is AiDotNet.ComputerVision.Detection.ObjectDetection.DETR.RTDETR<T> ? 50 : OverfitStepBudget;
         double initial = MeanAveragePrecision();
         var trajectory = new List<string> { $"0: mAP {initial:F3}" };
         double final = initial;
-        for (int step = 1; step <= budget && final < OverfitMapFloor; step++)
+        for (int step = 1; step <= stepBudget && final < OverfitMapFloor; step++)
         {
             training.TrainDetections(network, batch);
             double loss = ops.ToDouble(detector.GetLastLoss());
             Assert.False(double.IsNaN(loss) || double.IsInfinity(loss), $"Step {step} reported a non-finite loss {loss}.");
-            if (step % 5 == 0 || step == budget)
+            if (step % 5 == 0 || step == stepBudget)
             {
                 final = MeanAveragePrecision();
                 trajectory.Add($"{step}: loss {loss:G4} mAP {final:F3}");
@@ -632,7 +642,7 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         Assert.True(initial < OverfitMapFloor,
             $"The untrained detector already scores mAP {initial:F3}, so this fixture cannot show learning.");
         Assert.True(final >= OverfitMapFloor,
-            $"After {budget} steps mAP@0.5 is {final:F3}, below {OverfitMapFloor}. " + string.Join("; ", trajectory));
+            $"After {stepBudget} steps mAP@0.5 is {final:F3}, below {OverfitMapFloor}. " + string.Join("; ", trajectory));
     }
 
     /// <summary>Checks real forward, decode, confidence ordering, and suppression with known live heads.</summary>

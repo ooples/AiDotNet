@@ -120,9 +120,8 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
-        _random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
 
         int n = x.Rows;
         int numEstimators = Options.NumEstimators;

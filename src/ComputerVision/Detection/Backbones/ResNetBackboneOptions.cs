@@ -33,6 +33,10 @@ public class ResNetBackboneOptions : DetectionBackboneOptions
     /// <summary>The "vd" ResNet of RT-DETR: a stem of three 3x3 convolutions and average-pooled shortcuts.</summary>
     internal bool DeepStem { get; set; }
 
+    /// <summary>detectron2's FrozenBatchNorm2d in place of BatchNorm (fixed affine and statistics, never trained), as
+    /// the Mask2Former-family R50 configurations use. Internal: set by the networks that embed this backbone.</summary>
+    internal bool FrozenBatchNorm { get; set; }
+
     /// <summary>
     /// Throws when a value on this instance cannot produce a working backbone.
     /// </summary>

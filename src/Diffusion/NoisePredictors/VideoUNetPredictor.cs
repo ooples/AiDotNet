@@ -1212,9 +1212,18 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
                     $"conditioning tensor and produce wrong outputs.");
             }
 
-            x = isVideo
-                ? ProcessVideoFrames(x, frame => SpatialCrossAttentionForward(crossAttnBase, block.CrossAttentionNorm, frame, conditioning))
-                : SpatialCrossAttentionForward(crossAttnBase, block.CrossAttentionNorm, x, conditioning);
+            if (isVideo)
+            {
+                // The frames of each clip attend as a [batch * frames] image batch, so each clip's context is
+                // repeated once per frame (diffusers UNet3DConditionModel: encoder_hidden_states
+                // .repeat_interleave(num_frames, dim=0)).
+                var frameContext = RepeatContextPerFrame(conditioning, x.Shape[0], x.Shape[2]);
+                x = ProcessVideoFrames(x, frame => SpatialCrossAttentionForward(crossAttnBase, block.CrossAttentionNorm, frame, frameContext));
+            }
+            else
+            {
+                x = SpatialCrossAttentionForward(crossAttnBase, block.CrossAttentionNorm, x, conditioning);
+            }
         }
 
         return x;
@@ -1384,6 +1393,25 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         var rows = timeEmbed.Rank == 1 ? Engine.Reshape(timeEmbed, [1, timeEmbed.Shape[0]]) : timeEmbed;
         if (rows.Rank != 2 || rows.Shape[0] != 1) return timeEmbed;
         return Engine.TensorBroadcastTo(rows, [batch, rows.Shape[1]]).Contiguous();
+    }
+
+    /// <summary>
+    /// Repeats a per-clip context <c>[batch, tokens, dim]</c> once per frame, in the <c>[batch * frames]</c> order of
+    /// <see cref="ProcessVideoFrames"/>. A context with one row (or no batch axis) is returned unchanged; the
+    /// cross-attention layer broadcasts it over every frame of every clip.
+    /// </summary>
+    private Tensor<T> RepeatContextPerFrame(Tensor<T> context, int batch, int frames)
+    {
+        if (frames <= 1 || context.Rank != 3 || context.Shape[0] == 1) return context;
+        if (context.Shape[0] != batch)
+            throw new ArgumentException(
+                $"Context batch ({context.Shape[0]}) must match the video batch ({batch}) or be 1.", nameof(context));
+
+        int tokens = context.Shape[1];
+        int dim = context.Shape[2];
+        var perClip = Engine.Reshape(context, [batch, 1, tokens, dim]);
+        var perFrame = Engine.TensorTile(perClip, [1, frames, 1, 1]);
+        return Engine.Reshape(perFrame, [batch * frames, tokens, dim]);
     }
 
     /// <summary>
