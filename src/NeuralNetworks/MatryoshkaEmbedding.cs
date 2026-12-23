@@ -1,255 +1,107 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using AiDotNet.Attributes;
-using AiDotNet.Enums;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tokenization.Interfaces;
 
-namespace AiDotNet.NeuralNetworks
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// A sentence embedding model whose embeddings can be cut short (Kusupati et al. 2022, Matryoshka Representation Learning).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
+/// <remarks>
+/// <para>
+/// Training takes groups <c>[batch, texts, length]</c> and adds up the contrastive loss of the first
+/// <see cref="MatryoshkaEmbeddingOptions.NestedDimensions"/> values, each normalized on its own.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Like nesting dolls, a large embedding holds smaller ones: its first 96 numbers are an embedding too.
+/// Search quickly with short ones, then compare the best results with the full ones.
+/// </para>
+/// </remarks>
+[ModelDomain(ModelDomain.Language)]
+[ModelCategory(ModelCategory.NeuralNetwork)]
+[ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.EmbeddingModel)]
+[ModelTask(ModelTask.Embedding)]
+[ModelComplexity(ModelComplexity.High)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("Matryoshka Representation Learning", "https://arxiv.org/abs/2205.13147", Year = 2022, Authors = "Aditya Kusupati, Gantavya Bhatt, Aniket Rege, Matthew Wallingford, Aditya Sinha, Vivek Ramanujan, William Howard-Snyder, Kaifeng Chen, Sham Kakade, Prateek Jain, Ali Farhadi")]
+public partial class MatryoshkaEmbedding<T> : TransformerEmbeddingNetwork<T>
 {
+    private readonly MatryoshkaEmbeddingOptions _options;
+
     /// <summary>
-    /// Matryoshka Representation Learning (MRL) neural network implementation.
-    /// Learns nested embeddings where smaller prefixes of the full vector are valid representations.
+    /// Creates the model with its default options.
     /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-    /// <remarks>
-    /// <para>
-    /// Matryoshka Representation Learning (MRL) is a technique that enables a single model to adapt 
-    /// its embedding dimension to the requirements of the downstream task. It optimizes for multiple 
-    /// dimensions simultaneously, ensuring high accuracy even when using truncated vector prefixes.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Imagine a Russian nesting doll (a Matryoshka). Inside the big doll is a smaller one, 
-    /// and inside that is an even smaller one. MRL works the same way: it creates a long list of numbers 
-    /// to describe a sentence, but it makes sure that the first few numbers are a "perfect miniature" 
-    /// of the whole meaning. This lets you use a tiny list for a fast search and the full list when 
-    /// you need total accuracy.
-    /// </para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
-    ///     inputType: InputType.OneDimensional,
-    ///     taskType: NeuralNetworkTaskType.Regression,
-    ///     inputSize: 1536,
-    ///     outputSize: 1536);
-    /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 512 });
-    /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-    /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-    /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-    ///     .ConfigureModel(new MatryoshkaEmbedding&lt;float&gt;(architecture))
-    ///     .Build(trainX, trainY);
-    /// var embedding = result.Predict(input);
-    /// </code>
-    /// </example>
-    [ModelDomain(ModelDomain.Language)]
-    [ModelCategory(ModelCategory.NeuralNetwork)]
-    [ModelCategory(ModelCategory.Transformer)]
-    [ModelCategory(ModelCategory.EmbeddingModel)]
-    [ModelTask(ModelTask.Embedding)]
-    [ModelComplexity(ModelComplexity.High)]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Matryoshka Representation Learning", "https://arxiv.org/abs/2205.13147", Year = 2022, Authors = "Aditya Kusupati, Gantavya Bhatt, Aniket Rege, Matthew Wallingford, Aditya Sinha, Vivek Ramanujan, William Howard-Snyder, Kaifeng Chen, Sham Kakade, Prateek Jain, Ali Farhadi")]
-    public partial class MatryoshkaEmbedding<T> : TransformerEmbeddingNetwork<T>
+    public MatryoshkaEmbedding()
+        : this(new NeuralNetworkArchitecture<T>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 768,
+            outputSize: 768))
     {
-        /// <inheritdoc/>
-        /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
-        protected override bool SizesLayersFromOptions => true;
+    }
 
-        private static readonly int DefaultEmbeddingDimension = new MatryoshkaEmbeddingOptions().EmbeddingDimension;
-
-        private readonly MatryoshkaEmbeddingOptions _options;
-
-        #region Fields
-
-        private int[] _nestedDimensions;
-        private int _vocabSize;
-        private int _numLayers;
-        private int _numHeads;
-        private int _feedForwardDim;
-
-        #endregion
-
-        #region Constructors
-
-        /// <summary>
-        /// Initializes a new instance with default architecture settings.
-        /// </summary>
-        /// <remarks>
-        /// The architecture states the default options' width (1536): stating BERT-base's 768 here
-        /// described a model narrower than the one the options build, which #2147 now refuses.
-        /// </remarks>
-        public MatryoshkaEmbedding()
-            : this(new NeuralNetworkArchitecture<T>(
-                inputType: Enums.InputType.OneDimensional,
-                taskType: Enums.NeuralNetworkTaskType.Regression,
-                inputSize: DefaultEmbeddingDimension,
-                outputSize: DefaultEmbeddingDimension))
-        {
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the MatryoshkaEmbedding model.
-        /// </summary>
-        public MatryoshkaEmbedding(
+    /// <summary>
+    /// Creates the model.
+    /// </summary>
+    /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
+    /// <param name="options">The model's options; null uses the defaults.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses the published model's.</param>
+    /// <param name="optimizer">The optimizer; null uses Adam with the published learning rate.</param>
+    /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
+    /// mean squared error.</param>
+    public MatryoshkaEmbedding(
         NeuralNetworkArchitecture<T> architecture,
         MatryoshkaEmbeddingOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            // Materialize ONCE and hand the SAME instance to the base. Passing the raw parameter
-            // and separately defaulting it below gave the two halves of this model different
-            // options objects whenever the caller supplied none: the base built a
-            // TransformerEmbeddingOptions (EmbeddingDimension 768) while this class built a
-            // MatryoshkaEmbeddingOptions (1536), and EmbeddingDimension -- which sizes every layer
-            // and bounds EmbedResized -- is the base's. A model documented and tested as 1536 wide
-            // was therefore built 768 wide.
-            : base(
-                architecture,
-                options ??= new MatryoshkaEmbeddingOptions(),
-                tokenizer,
-                optimizer,
-                lossFunction)
-        {
-        _options = options;
-        _options.Validate();
-            Options = _options;
-            _vocabSize = _options.VocabSize;
-            _numLayers = _options.NumLayers;
-            _numHeads = _options.NumHeads;
-            _feedForwardDim = _options.FeedForwardDim;
-            _nestedDimensions = _options.NestedDimensions;
+        : base(architecture, options ?? new MatryoshkaEmbeddingOptions(), tokenizer, optimizer, lossFunction)
+    {
+        _options = (MatryoshkaEmbeddingOptions)Options;
+    }
 
-            InitializeLayersCore(false);
+    /// <summary>
+    /// Embeds a text and keeps the first <paramref name="dimension"/> values, normalized.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="dimension">How many values to keep, best one of <see cref="MatryoshkaEmbeddingOptions.NestedDimensions"/>.</param>
+    /// <returns>The shorter embedding.</returns>
+    public Vector<T> EmbedResized(string text, int dimension)
+    {
+        if (dimension < 1 || dimension > EmbeddingDimension)
+            throw new ArgumentOutOfRangeException(nameof(dimension), dimension, $"The dimension must lie in [1, {EmbeddingDimension}].");
+        return Embed(text).GetSubVector(0, dimension).SafeNormalize();
+    }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> ContrastiveLoss(Tensor<T> groups)
+    {
+        Tensor<T>? total = null;
+        for (int i = 0; i < _options.NestedDimensions.Length; i++)
+        {
+            var loss = InBatchLoss(Normalize(Engine.TensorNarrow(groups, 2, 0, _options.NestedDimensions[i]).Contiguous()), 0);
+            if (_options.RelativeImportance is { } importance)
+                loss = Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(importance[i]));
+            total = total is null ? loss : Engine.TensorAdd(total, loss);
         }
 
-        #endregion
+        return total ?? throw new InvalidOperationException("NestedDimensions is empty.");
+    }
 
-        #region Initialization
-
-        /// <summary>
-        /// Configures the transformer encoder and projection layers for the MRL architecture.
-        /// </summary>
-        /// <remarks>
-        /// <b>For Beginners:</b> This method builds the model's "nested organization center." 
-        /// It sets up a deep brain that learns to sort information by importance, making sure 
-        /// the absolute most important facts are always at the beginning of its numerical output.
-        /// </remarks>
-        protected override void InitializeLayers()
-        {
-            InitializeLayersCore(true);
-        }
-
-        private void InitializeLayersCore(bool useVirtualValidation)
-        {
-            // Defensive ClearLayers — see SGPT/BGE for context (TE-base layer
-            // doubling bug).
-            ClearLayers();
-
-            if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-            {
-                Layers.AddRange(Architecture.Layers);
-                if (useVirtualValidation)
-                {
-                    ValidateCustomLayers(Layers);
-                }
-                else
-                {
-                    ValidateCustomLayersInternal(Layers);
-                }
-            }
-            else
-            {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultMRLLayers(
-                    _vocabSize,
-                    EmbeddingDimension,
-                    MaxTokens,
-                    _numLayers,
-                    _numHeads,
-                    _feedForwardDim,
-                    hiddenDimension: _options.HiddenDimension));
-            }
-        }
-
-        #endregion
-
-        #region Methods
-
-        /// <summary>
-        /// Encodes text into a truncated and re-normalized embedding of the requested dimension.
-        /// </summary>
-        /// <param name="text">The text to encode.</param>
-        /// <param name="dimension">The target dimension (e.g., 64, 128, 256).</param>
-        /// <returns>A normalized vector containing only the first 'dimension' elements.</returns>
-        /// <remarks>
-        /// <b>For Beginners:</b> This is like picking which doll you want to use. If you want a 
-        /// lightning-fast search, you might only take the first 64 numbers. This method slices 
-        /// the full list and makes sure it's mathematically consistent for comparison.
-        /// </remarks>
-        public Vector<T> EmbedResized(string text, int dimension)
-        {
-            if (dimension > EmbeddingDimension)
-                throw new ArgumentException($"Requested dimension {dimension} exceeds max dimension {EmbeddingDimension}");
-
-            var fullEmbedding = Embed(text);
-            return fullEmbedding.GetSubVector(0, dimension).SafeNormalize();
-        }
-
-        /// <inheritdoc/>
-        protected override Tensor<T> PredictCore(Tensor<T> input)
-        {
-            // The transformer backbone produces token-level [Batch, Seq, Dim] representations,
-            // but Matryoshka's public contract is one nested embedding per input. Returning the
-            // unpooled sequence multiplied the declared embedding width by the token count.
-            return PoolBatchOutput(base.PredictCore(input));
-        }
-
-        /// <summary>
-        /// Retrieves metadata about the Matryoshka configuration.
-        /// </summary>
-        /// <returns>Metadata containing model type and nested dimension information.</returns>
-        public override ModelMetadata<T> GetModelMetadata()
-        {
-            var metadata = base.GetModelMetadata();
-            metadata.Name = "MatryoshkaEmbedding";
-            metadata.Description = "Matryoshka Representation Learning (nested dimension) model";
-            metadata.AdditionalInfo["NestedDimensions"] = _nestedDimensions;
-            return metadata;
-        }
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-        public override Vector<T> Embed(string text)
-        {
-            return base.Embed(text);
-        }
-
-        /// <inheritdoc/>
-        public override Task<Vector<T>> EmbedAsync(string text)
-        {
-            return base.EmbedAsync(text);
-        }
-
-        /// <inheritdoc/>
-        public override Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts)
-        {
-            return base.EmbedBatchAsync(texts);
-        }
-
-        #endregion
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
+    {
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "MatryoshkaEmbedding";
+        metadata.Description = "Matryoshka Representation Learning (nested dimension) model";
+        metadata.AdditionalInfo["NestedDimensions"] = _options.NestedDimensions;
+        return metadata;
     }
 }

@@ -8,34 +8,23 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class SimCSEOptions : TransformerEmbeddingOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="SimCSEOptions"/> class carrying
-    /// this model's shipped defaults.
+    /// Creates options with the model's defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
     public SimCSEOptions()
     {
-        Type = SimCSEType.Unsupervised;
         VocabSize = 30522;
         EmbeddingDimension = 768;
-        MaxSequenceLength = 512;
         NumLayers = 12;
         NumHeads = 12;
         FeedForwardDim = 3072;
+        MaxGradNorm = 1.0;
+        TrainingObjective = EmbeddingTrainingObjective.InBatchContrastive;
+        MaxSequenceLength = 32;
         DropoutRate = 0.1;
         EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.ClsToken;
-        MaxGradNorm = 1.0;
+        Type = SimCSEType.Unsupervised;
+        Temperature = 0.05;
     }
-
 
     /// <summary>
     /// Gets or sets the type.
@@ -43,7 +32,22 @@ public class SimCSEOptions : TransformerEmbeddingOptions
     public SimCSEType Type { get; set; }
 
     /// <summary>
-    /// Gets or sets the dropout rate.
+    /// Gets or sets the logit added to each text's own hard negative (0 by default; Gao et al. 2021, Sec. 4.3 write its
+    /// exponential as alpha).
     /// </summary>
-    public double DropoutRate { get; set; }
+    public double HardNegativeWeight { get; set; }
+
+    /// <summary>
+    /// Throws if a value is out of range.
+    /// </summary>
+    /// <exception cref="ArgumentException">A value is out of range.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        RequireContrastive();
+        if (double.IsNaN(HardNegativeWeight) || double.IsInfinity(HardNegativeWeight))
+            throw new ArgumentException($"HardNegativeWeight must be a finite number; got {HardNegativeWeight}.");
+        if (Type == SimCSEType.Unsupervised && DropoutRate == 0)
+            throw new ArgumentException("Unsupervised SimCSE learns from the difference two dropout masks make; DropoutRate must be above 0.");
+    }
 }

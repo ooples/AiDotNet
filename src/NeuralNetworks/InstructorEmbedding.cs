@@ -1,279 +1,163 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tokenization.Interfaces;
 
-namespace AiDotNet.NeuralNetworks
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// Instructor: embeddings that follow a written instruction (Su et al. 2022, One Embedder, Any Task).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
+/// <remarks>
+/// <para>
+/// An instruction such as "Represent the question for retrieving documents:" goes before the text. The text's token states see it
+/// through attention, but only they are averaged; a linear layer without bias and normalization follow.
+/// </para>
+/// <para>
+/// Training takes groups <c>[batch, 3, length]</c> from <see cref="TransformerEmbeddingNetwork{T}.TokenizeGroups"/>: a query, its match
+/// and a hard negative. Among token ids, those of an instruction are given plus <c>VocabSize</c>, which tells them from the text's.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> One sentence can matter for different reasons: its topic, its mood, the question it answers. You tell this
+/// model in plain words what you need, and it embeds the text for that purpose.
+/// </para>
+/// </remarks>
+[ModelDomain(ModelDomain.Language)]
+[ModelCategory(ModelCategory.NeuralNetwork)]
+[ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.EmbeddingModel)]
+[ModelTask(ModelTask.Embedding)]
+[ModelComplexity(ModelComplexity.High)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("One Embedder, Any Task: Instruction-Finetuned Text Embeddings", "https://arxiv.org/abs/2212.09741", Year = 2023, Authors = "Hongjin Su, Weijia Shi, Jungo Kasai, Yizhong Wang, Yushi Hu, Mari Ostendorf, Wen-tau Yih, Noah A. Smith, Luke Zettlemoyer, Tao Yu")]
+public partial class InstructorEmbedding<T> : TransformerEmbeddingNetwork<T>
 {
+    private readonly InstructorEmbeddingOptions _options;
+
     /// <summary>
-    /// Instructor/E5 (Instruction-Tuned) embedding model implementation.
-    /// Uses task-specific instructions to adapt embeddings for different use cases.
+    /// Creates the model with its default options.
     /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-    /// <remarks>
-    /// <para>
-    /// Instructor models are transformer-based encoders trained with instructions. By prepending a task 
-    /// description (e.g., "Represent the Wikipedia sentence for retrieval:"), the model learns to 
-    /// produce embeddings that are optimized for that specific task.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Most AI models read every sentence the same way. "Instructor" models are 
-    /// like specialized scholars. If you tell them "read this like a doctor looking for a diagnosis," 
-    /// they will focus on medical terms. If you tell them "read this like a poet," they will focus 
-    /// on the mood. It makes the "coordinates" (embeddings) much more useful for your specific goal.
-    /// </para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-    /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 512 });
-    /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-    /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-    /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-    ///     .ConfigureModel(new InstructorEmbedding&lt;float&gt;(architecture))
-    ///     .Build(trainX, trainY);
-    /// var embedding = result.Predict(input);
-    /// </code>
-    /// </example>
-    [ModelDomain(ModelDomain.Language)]
-    [ModelCategory(ModelCategory.NeuralNetwork)]
-    [ModelCategory(ModelCategory.Transformer)]
-    [ModelCategory(ModelCategory.EmbeddingModel)]
-    [ModelTask(ModelTask.Embedding)]
-    [ModelComplexity(ModelComplexity.High)]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("One Embedder, Any Task: Instruction-Finetuned Text Embeddings", "https://arxiv.org/abs/2212.09741", Year = 2023, Authors = "Hongjin Su, Weijia Shi, Jungo Kasai, Yizhong Wang, Yushi Hu, Mari Ostendorf, Wen-tau Yih, Noah A. Smith, Luke Zettlemoyer, Tao Yu")]
-    public partial class InstructorEmbedding<T> : TransformerEmbeddingNetwork<T>
+    public InstructorEmbedding()
+        : this(new NeuralNetworkArchitecture<T>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 768,
+            outputSize: 768))
     {
-        /// <inheritdoc/>
-        /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
-        protected override bool SizesLayersFromOptions => true;
+    }
 
-        private readonly InstructorEmbeddingOptions _options;
-
-        #region Fields
-
-        private string _defaultInstruction = "Represent this text for retrieval: ";
-        private int _vocabSize;
-        private int _numLayers;
-        private int _numHeads;
-        private int _feedForwardDim;
-        private EmbeddingPoolingStrategy _poolingStrategy;
-
-        #endregion
-
-        #region Constructors
-
-        /// <summary>
-        /// Initializes a new instance with default architecture settings.
-        /// </summary>
-        public InstructorEmbedding()
-            : this(new NeuralNetworkArchitecture<T>(
-                inputType: Enums.InputType.OneDimensional,
-                taskType: Enums.NeuralNetworkTaskType.Regression,
-                inputSize: 768,
-                outputSize: 768))
-        {
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the InstructorEmbedding model.
-        /// </summary>
-        public InstructorEmbedding(
+    /// <summary>
+    /// Creates the model.
+    /// </summary>
+    /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
+    /// <param name="options">The model's options; null uses the defaults.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses the published model's.</param>
+    /// <param name="optimizer">The optimizer; null uses Adam with the published learning rate.</param>
+    /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
+    /// mean squared error.</param>
+    public InstructorEmbedding(
         NeuralNetworkArchitecture<T> architecture,
         InstructorEmbeddingOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            : base(architecture, options, tokenizer, optimizer, lossFunction)
-        {
-        _options = options ?? new InstructorEmbeddingOptions();
-        _options.Validate();
-            Options = _options;
-            _vocabSize = _options.VocabSize;
-            _numLayers = _options.NumLayers;
-            _numHeads = _options.NumHeads;
-            _feedForwardDim = _options.FeedForwardDim;
-            _poolingStrategy = _options.EmbeddingPoolingStrategy;
+        : base(architecture, options ?? new InstructorEmbeddingOptions(), tokenizer, optimizer, lossFunction)
+    {
+        _options = (InstructorEmbeddingOptions)Options;
+    }
 
-            InitializeLayersCore(false);
-        }
+    /// <inheritdoc/>
+    private protected override IReadOnlyList<LayerBase<T>> CreateHeads(TransformerEmbeddingOptions options)
+        => new[] { Dense(options.EmbeddingDimension, options.EmbeddingDimension, new IdentityActivation<T>(), BiasMode.Never) };
 
-        #endregion
+    /// <inheritdoc/>
+    private protected override int HeadCount => 1;
 
-        #region Initialization
+    /// <inheritdoc/>
+    private protected override Tensor<T> Represent(Tensor<T> ids)
+    {
+        var projected = Head(0).Forward(Pool(ids));
+        return _options.NormalizeEmbeddings ? Normalize(projected) : projected;
+    }
 
-        /// <summary>
-        /// Configures the transformer encoder layers for the Instructor architecture.
-        /// </summary>
-        protected override void InitializeLayers()
-        {
-            InitializeLayersCore(true);
-        }
+    /// <inheritdoc/>
+    private protected override Tensor<T> Encode(Tensor<T> ids)
+        => base.Encode(Engine.TensorSubtract(ids, Engine.TensorMultiplyScalar(IsInstruction(ids), NumOps.FromDouble(_options.VocabSize))));
 
-        private void InitializeLayersCore(bool useVirtualValidation)
-        {
-            // Defensive ClearLayers — see SGPT/BGE for context (TE-base layer
-            // doubling bug).
-            ClearLayers();
+    /// <summary>1 for the tokens of an instruction and 0 for others.</summary>
+    private Tensor<T> IsInstruction(Tensor<T> ids) => Engine.TensorGreaterThan(ids, NumOps.FromDouble(_options.VocabSize - 0.5));
 
-            if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-            {
-                Layers.AddRange(Architecture.Layers);
-                if (useVirtualValidation)
-                {
-                    ValidateCustomLayers(Layers);
-                }
-                else
-                {
-                    ValidateCustomLayersInternal(Layers);
-                }
-            }
-            else
-            {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultInstructorLayers(
-                    _vocabSize,
-                    EmbeddingDimension,
-                    MaxTokens,
-                    _numLayers,
-                    _numHeads,
-                    _feedForwardDim));
-            }
-        }
+    /// <inheritdoc/>
+    private protected override Tensor<T>? PoolingMask(Tensor<T> ids)
+    {
+        var text = Engine.ScalarMinusTensor(NumOps.One, IsInstruction(ids));
+        return PaddingMask(ids) is { } mask ? Engine.TensorMultiply(mask, text) : text;
+    }
 
-        #endregion
+    /// <summary>
+    /// Embeds a text for the purpose an instruction describes.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="instruction">The instruction; null uses <see cref="InstructorEmbeddingOptions.DefaultInstruction"/>.</param>
+    /// <returns>The embedding.</returns>
+    public Vector<T> EmbedWithInstruction(string text, string? instruction = null)
+        => EmbedRows(new[] { EncodeWithInstruction(text, instruction ?? _options.DefaultInstruction) }).GetRow(0);
 
-        #region Methods
+    /// <inheritdoc/>
+    private protected override List<int> EncodeText(string text, bool isQuery) => EncodeWithInstruction(text, _options.DefaultInstruction);
 
-        /// <summary>
-        /// Sets the default instruction used for general embedding generation.
-        /// </summary>
-        public void SetDefaultInstruction(string instruction)
-        {
-            if (string.IsNullOrWhiteSpace(instruction))
-                throw new ArgumentException("Instruction must be non-empty.", nameof(instruction));
+    /// <summary>
+    /// The ids of the instruction and the text in one sequence. A sequence too long loses the text's end, as in the official program;
+    /// an instruction that leaves no room for the text is refused.
+    /// </summary>
+    private List<int> EncodeWithInstruction(string text, string instruction)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        // The official program counts the instruction's tokens without the closing special token and leaves those out.
+        var closed = EncodeWithin(string.Empty, MaxTokens);
+        int count = EncodeContent(instruction).Count + Math.Max(0, closed.Count - 1);
+        var ids = EncodeWithin(instruction + text, MaxTokens);
+        if (count >= ids.Count)
+            throw new ArgumentException($"The instruction takes {count} of {MaxTokens} tokens and leaves none for the text.", nameof(instruction));
+        for (int i = 0; i < count; i++)
+            ids[i] += _options.VocabSize;
+        return ids;
+    }
 
-            _defaultInstruction = instruction;
-        }
+    /// <inheritdoc/>
+    private protected override void CheckGroups(Tensor<T> input, Tensor<T> target)
+    {
+        if (input.Shape[1] != 3)
+            throw new ArgumentException("Instructor trains on a query, its match and a hard negative per group.", nameof(input));
+    }
 
-        /// <summary>
-        /// Encodes text into a normalized embedding vector using a task-specific instruction.
-        /// </summary>
-        /// <remarks>
-        /// INSTRUCTOR (Su et al. 2023, sec. 2.1) encodes the instruction and the text as one sequence, so the instruction
-        /// conditions every text token through attention, but mean-pools only the text tokens: the instruction tokens
-        /// are masked out of the pooling. The two are tokenized separately, so the last instruction word and the first
-        /// text word cannot merge into one token. (This used to concatenate the two strings and pool every token.)
-        /// Both are tokenized without special tokens and placed in one copy of the tokenizer's template (for BERT,
-        /// <c>[CLS] instruction text [SEP]</c>); the template's positions are reserved before truncation, and only the
-        /// retained text tokens are pooled. When the sequence is too long, the text is truncated and the instruction kept,
-        /// leaving at least one text token.
-        /// </remarks>
-        public Vector<T> EmbedWithInstruction(string text, string? instruction = null)
-        {
-            if (text is null) throw new ArgumentNullException(nameof(text));
-            if (string.IsNullOrWhiteSpace(text))
-                return base.Embed(text);
+    /// <summary>
+    /// The query must find its match among all hard negatives of the batch, and the match its query among all queries.
+    /// </summary>
+    private protected override Tensor<T> ContrastiveLoss(Tensor<T> groups)
+    {
+        int batch = groups.Shape[0], width = groups.Shape[2];
+        var vectors = Engine.Reshape(Normalize(Head(0).Forward(Engine.Reshape(groups, new[] { batch * 3, width }))), groups.Shape.ToArray());
+        Tensor<T> queries = Member(vectors, 0), matches = Member(vectors, 1), negatives = Member(vectors, 2);
+        var own = Engine.ReduceSum(Engine.TensorMultiply(queries, matches), new[] { 1 }, true);
+        var others = Engine.TensorMatMul(queries, Engine.TensorTranspose(negatives));
+        var forward = CrossEntropy(Scale(Engine.TensorConcatenate(new[] { own, others }, 1)), new Tensor<T>(new[] { batch }));
+        var backward = CrossEntropy(Scale(Engine.TensorMatMul(matches, Engine.TensorTranspose(queries))), Engine.TensorArange<T>(0, batch));
+        return Engine.TensorAdd(forward, backward);
+    }
 
-            var (prefix, suffix) = SpecialTokenTemplate();
-            var instructionIds = EncodeTokenIds(instruction ?? _defaultInstruction, addSpecialTokens: false);
-            var textIds = EncodeTokenIds(text, addSpecialTokens: false);
-            if (textIds.Count == 0) textIds.Add(0);
-
-            int budget = MaxTokens - prefix.Count - suffix.Count;
-            if (budget < 1)
-                throw new InvalidOperationException(
-                    $"MaxTokens ({MaxTokens}) cannot hold the tokenizer's {prefix.Count + suffix.Count} special tokens and one text token.");
-            int keepInstruction = Math.Min(instructionIds.Count, budget - 1);
-            int keepText = Math.Min(textIds.Count, budget - keepInstruction);
-            var ids = new List<int>(prefix.Count + keepInstruction + keepText + suffix.Count);
-            ids.AddRange(prefix);
-            ids.AddRange(instructionIds.Take(keepInstruction));
-            ids.AddRange(textIds.Take(keepText));
-            ids.AddRange(suffix);
-            return EmbedTokenIds(ids, prefix.Count + keepInstruction, keepText);
-        }
-
-        private (List<int> Prefix, List<int> Suffix)? _template;
-
-        /// <summary>
-        /// The ids the tokenizer's special-token template puts before and after the content, learned from the tokenizer
-        /// itself: a probe encoded with and without special tokens shows where the content sits. A template that does
-        /// not keep the content intact (none of the bundled tokenizers) is treated as a prefix.
-        /// </summary>
-        private (List<int> Prefix, List<int> Suffix) SpecialTokenTemplate()
-        {
-            if (_template is { } cached) return cached;
-            var empty = EncodeTokenIds(string.Empty, addSpecialTokens: true);
-            const string Probe = "a";
-            var content = EncodeTokenIds(Probe, addSpecialTokens: false);
-            var wrapped = EncodeTokenIds(Probe, addSpecialTokens: true);
-            (List<int> Prefix, List<int> Suffix) template = (empty, new List<int>());
-            if (content.Count > 0 && wrapped.Count == content.Count + empty.Count)
-            {
-                for (int p = 0; p <= empty.Count; p++)
-                {
-                    if (wrapped.Skip(p).Take(content.Count).SequenceEqual(content))
-                    {
-                        template = (wrapped.Take(p).ToList(), wrapped.Skip(p + content.Count).ToList());
-                        break;
-                    }
-                }
-            }
-
-            _template = template;
-            return template;
-        }
-
-        /// <inheritdoc/>
-        public override Vector<T> Embed(string text)
-        {
-            return EmbedWithInstruction(text);
-        }
-
-        /// <summary>
-        /// Retrieves metadata about the Instructor model, including its default instruction.
-        /// </summary>
-        public override ModelMetadata<T> GetModelMetadata()
-        {
-            var metadata = base.GetModelMetadata();
-            metadata.Name = "InstructorEmbedding";
-            metadata.Description = "Instruction-Tuned high-flexibility embedding model";
-
-            if (metadata.AdditionalInfo == null)
-                metadata.AdditionalInfo = new Dictionary<string, object>();
-
-            metadata.AdditionalInfo["DefaultInstruction"] = _defaultInstruction;
-            return metadata;
-        }
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-        public override Task<Vector<T>> EmbedAsync(string text)
-        {
-            return Task.FromResult(Embed(text));
-        }
-
-        /// <inheritdoc/>
-        public override Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts)
-        {
-            return Task.FromResult(EmbedBatch(texts));
-        }
-
-        #endregion
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
+    {
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "InstructorEmbedding";
+        metadata.Description = "Instruction-tuned embedding model";
+        metadata.AdditionalInfo["DefaultInstruction"] = _options.DefaultInstruction;
+        return metadata;
     }
 }

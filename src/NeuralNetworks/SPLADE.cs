@@ -1,225 +1,178 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.ModelLoading;
 
-namespace AiDotNet.NeuralNetworks
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// SPLADE: sparse embeddings with one weight per vocabulary word (Formal et al. 2021).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
+/// <remarks>
+/// <para>
+/// BERT's masked-language-model head scores every vocabulary word at every token; a word's weight is the sum (or maximum) over the
+/// tokens of <c>log(1 + relu(score))</c>. Texts are compared by the dot product of their weights.
+/// </para>
+/// <para>
+/// Training takes groups <c>[batch, texts, length]</c>: a query, a relevant document and hard negatives. The relevant document must
+/// score highest among its hard negatives and the other queries' relevant documents, while a penalty keeps the weights sparse.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> SPLADE describes a text by a list of words with weights, including fitting words the text doesn't
+/// contain. Such lists work with ordinary search engines and can be read by people.
+/// </para>
+/// </remarks>
+[ModelDomain(ModelDomain.Language)]
+[ModelCategory(ModelCategory.NeuralNetwork)]
+[ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.EmbeddingModel)]
+[ModelTask(ModelTask.Embedding)]
+[ModelTask(ModelTask.Ranking)]
+[ModelComplexity(ModelComplexity.High)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("SPLADE: Sparse Lexical and Expansion Model for First Stage Ranking", "https://arxiv.org/abs/2107.05720", Year = 2021, Authors = "Thibault Formal, Benjamin Piwowarski, Stephane Clinchant")]
+public partial class SPLADE<T> : TransformerEmbeddingNetwork<T>
 {
+    private readonly SPLADEOptions _options;
+
     /// <summary>
-    /// SPLADE (Sparse Lexical and Expansion Model) neural network implementation.
-    /// Maps text to a high-dimensional sparse vector in the vocabulary space.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-    /// <remarks>
-    /// <para>
-    /// SPLADE is a sparse retrieval model that learns to represent documents and queries as sparse 
-    /// vectors over the vocabulary. It uses a log-saturation effect and sparsity regularization 
-    /// (e.g., FLOPs or L1) to learn lexical expansion and term importance.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> Imagine a dictionary with 30,000 words. For every sentence, SPLADE 
-    /// creates a giant list of 30,000 numbers, but almost all of them are zero. It only puts 
-    /// numbers next to the words that are actually important to the meaning. 
-    /// </para>
-    /// <para>
-    /// The "Expansion" part is the most interesting: if you say "The smartphone is fast," SPLADE 
-    /// might automatically put a number next to the word "Apple" or "Android" in its dictionary, 
-    /// even if you didn't say them. This helps it find relevant documents that use different words.
-    /// </para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-    /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 256 });
-    /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-    /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-    /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-    ///     .ConfigureModel(new SPLADE&lt;float&gt;(architecture))
-    ///     .Build(trainX, trainY);
-    /// var sparse = result.Predict(input);
-    /// </code>
-    /// </example>
-    [ModelDomain(ModelDomain.Language)]
-    [ModelCategory(ModelCategory.NeuralNetwork)]
-    [ModelCategory(ModelCategory.Transformer)]
-    [ModelCategory(ModelCategory.EmbeddingModel)]
-    [ModelTask(ModelTask.Embedding)]
-    [ModelTask(ModelTask.Ranking)]
-    [ModelComplexity(ModelComplexity.High)]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("SPLADE: Sparse Lexical and Expansion Model for First Stage Ranking", "https://arxiv.org/abs/2107.05720", Year = 2021, Authors = "Thibault Formal, Benjamin Piwowarski, Stephane Clinchant")]
-    public partial class SPLADE<T> : TransformerEmbeddingNetwork<T>
-    {
-        /// <inheritdoc/>
-        /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
-        protected override bool SizesLayersFromOptions => true;
-
-        private readonly SPLADEOptions _options;
-
-        #region Fields
-
-        private int _vocabSize;
-        private int _numLayers;
-        private int _numHeads;
-        private int _feedForwardDim;
-        private readonly ITokenizer _tokenizer;
-
-        #endregion
-
-        #region Constructors
-
-        /// <summary>
-        /// Initializes a new instance of the SPLADE model.
-        /// </summary>
-        /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Creates the model with its default options.
     /// </summary>
     public SPLADE()
         : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.OneDimensional,
-            taskType: Enums.NeuralNetworkTaskType.Regression,
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
             inputSize: new SPLADEOptions().EmbeddingDimension,
-            // The output is the sparse vocabulary-sized term-weight vector, not an embedding (#2147).
             outputSize: new SPLADEOptions().VocabSize))
     {
     }
 
+    /// <summary>
+    /// Creates the model.
+    /// </summary>
+    /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
+    /// <param name="options">The model's options; null uses the defaults.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses the published model's.</param>
+    /// <param name="optimizer">The optimizer; null uses Adam with the published learning rate.</param>
+    /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
+    /// mean squared error.</param>
     public SPLADE(
         NeuralNetworkArchitecture<T> architecture,
         SPLADEOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            : base(architecture, options, tokenizer, optimizer, lossFunction)
+        : base(architecture, options ?? new SPLADEOptions(), tokenizer, optimizer, lossFunction)
+    {
+        _options = (SPLADEOptions)Options;
+    }
+
+    private long _objectiveSteps;
+
+    /// <inheritdoc/>
+    private protected override int EmbeddingWidth(TransformerEmbeddingOptions options) => options.VocabSize;
+
+    /// <summary>The head's transform, its normalization, and the bias of each vocabulary word.</summary>
+    private protected override IReadOnlyList<LayerBase<T>> CreateHeads(TransformerEmbeddingOptions options)
+        => new LayerBase<T>[]
         {
-        _options = options ?? new SPLADEOptions();
-        _options.Validate();
-            Options = _options;
+            Dense(options.EmbeddingDimension, options.EmbeddingDimension, new ExactGELUActivation<T>()),
+            new LayerNormalizationLayer<T>(options.EmbeddingDimension, 1e-12),
+            new VocabularyBiasLayer<T>(options.VocabSize),
+        };
 
-            _vocabSize = _options.VocabSize;
-            _numLayers = _options.NumLayers;
-            _numHeads = _options.NumHeads;
-            _feedForwardDim = _options.FeedForwardDim;
-            _tokenizer = tokenizer ?? Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT);
+    /// <inheritdoc/>
+    private protected override int HeadCount => 3;
 
-            InitializeLayersCore(false);
+    /// <inheritdoc/>
+    private protected override Tensor<T> Represent(Tensor<T> ids)
+    {
+        var states = Encode(ids);
+        int rows = states.Shape[0], length = states.Shape[1], width = states.Shape[2], words = _options.VocabSize;
+        var embedding = Layers.OfType<BertEmbeddingLayer<T>>().FirstOrDefault()
+            ?? throw new InvalidOperationException("SPLADE scores words with BERT's word embeddings; the encoder needs a BertEmbeddingLayer.");
+        var transformed = Head(1).Forward(Head(0).Forward(Engine.Reshape(states, new[] { rows * length, width })));
+        var table = embedding.WordEmbedding.GetMaterializedEmbeddingTable();
+        var scores = Head(2).Forward(Engine.TensorMatMul(transformed, Engine.TensorTranspose(table)));
+        var weights = Engine.Reshape(Engine.TensorLog1p(Engine.ReLU(scores)), new[] { rows, length, words });
+        if (PaddingMask(ids) is { } mask)
+            weights = Engine.TensorMultiply(weights, Engine.TensorBroadcastTo(Engine.Reshape(mask, new[] { rows, length, 1 }), weights.Shape.ToArray()));
+        var pooled = _options.Pooling == SpladePooling.Sum
+            ? Engine.ReduceSum(weights, new[] { 1 }, false)
+            : Engine.ReduceMax(weights, new[] { 1 }, false);
+        return _options.NormalizeEmbeddings ? Normalize(pooled) : pooled;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>The third tensor is the share of the sparsity weights this step uses, which grows quadratically.</remarks>
+    private protected override IReadOnlyList<Tensor<T>> ObjectiveData(Tensor<T> input, Tensor<T> target)
+    {
+        double progress = _options.SparsityWarmupSteps == 0 ? 1.0 : Math.Min(1.0, (_objectiveSteps + 1.0) / _options.SparsityWarmupSteps);
+        return new[] { input, target, new Tensor<T>(new[] { NumOps.FromDouble(progress * progress) }, new[] { 1 }) };
+    }
+
+    /// <inheritdoc/>
+    private protected override void OnObjectiveStep() => _objectiveSteps++;
+
+    /// <summary>The ranking loss (Eq. 5) plus the FLOPS regularization of queries and documents (Eqs. 6 and 7).</summary>
+    private protected override Tensor<T> GroupLoss(IReadOnlyList<Tensor<T>> data)
+    {
+        var ids = data[0];
+        int batch = ids.Shape[0], size = ids.Shape[1], length = ids.Shape[2], words = _options.VocabSize;
+        var groups = Engine.Reshape(Represent(Engine.Reshape(ids, new[] { batch * size, length })), new[] { batch, size, words });
+        var queries = Member(groups, 0);
+        var scores = Engine.TensorMatMul(queries, Engine.TensorTranspose(Member(groups, 1)));
+        if (size > 2)
+        {
+            // A query is ranked against its own hard negatives only, not those of the other queries.
+            var negatives = Engine.TensorNarrow(groups, 1, 2, size - 2).Contiguous();
+            var own = Engine.BatchMatMul(negatives, Engine.Reshape(queries, new[] { batch, words, 1 }));
+            scores = Engine.TensorConcatenate(new[] { scores, Engine.Reshape(own, new[] { batch, size - 2 }) }, 1);
         }
 
-        #endregion
+        var ranking = CrossEntropy(Scale(scores), Engine.TensorArange<T>(0, batch));
+        var documents = Engine.Reshape(Engine.TensorNarrow(groups, 1, 1, size - 1).Contiguous(), new[] { batch * (size - 1), words });
+        var sparsity = Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(Flops(queries), NumOps.FromDouble(_options.QuerySparsityWeight)),
+            Engine.TensorMultiplyScalar(Flops(documents), NumOps.FromDouble(_options.DocumentSparsityWeight)));
+        var scaled = Engine.TensorMultiply(Engine.Reshape(sparsity, new[] { 1 }), data[2]);
+        return Engine.ReduceSum(Engine.TensorAdd(Engine.Reshape(ranking, new[] { 1 }), scaled), new[] { 0 }, false);
+    }
 
-        #region Initialization
+    /// <summary>The sum over the words of their squared mean weight in the batch.</summary>
+    private Tensor<T> Flops(Tensor<T> weights)
+    {
+        var mean = Engine.ReduceMean(weights, new[] { 0 }, false);
+        return Engine.ReduceSum(Engine.TensorMultiply(mean, mean), new[] { 0 }, false);
+    }
 
-        /// <summary>
-        /// Configures the transformer backbone and the ReLU-based expansion head for SPLADE.
-        /// </summary>
-        protected override void InitializeLayers()
-        {
-            InitializeLayersCore(true);
-        }
+    /// <inheritdoc/>
+    private protected override void LoadHeads(TorchTensorSource source, TransformerEmbeddingOptions options)
+    {
+        if (!source.Contains("cls.predictions.transform.dense.weight")) return;
+        int width = options.EmbeddingDimension;
+        TextToSpeech.CodecBased.TorchParameters.Linear(Engine, (DenseLayer<T>)Head(0), width, width, source,
+            "cls.predictions.transform.dense.weight", "cls.predictions.transform.dense.bias");
+        TextToSpeech.CodecBased.TorchParameters.LayerNorm(Engine, (LayerNormalizationLayer<T>)Head(1), source,
+            "cls.predictions.transform.LayerNorm.weight", "cls.predictions.transform.LayerNorm.bias");
+        var bias = ((VocabularyBiasLayer<T>)Head(2)).Bias;
+        source.CopyTo("cls.predictions.bias", new[] { options.VocabSize }, bias);
+        Engine.InvalidatePersistentTensor(bias);
+    }
 
-        private void InitializeLayersCore(bool useVirtualValidation)
-        {
-            // Defensive ClearLayers — see SGPT/BGE for context (TE-base layer
-            // doubling bug).
-            ClearLayers();
-
-            if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-            {
-                Layers.AddRange(Architecture.Layers);
-                if (useVirtualValidation)
-                {
-                    ValidateCustomLayers(Layers);
-                }
-                else
-                {
-                    ValidateCustomLayersInternal(Layers);
-                }
-            }
-            else
-            {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultSPLADELayers(
-                    _vocabSize,
-                    EmbeddingDimension,
-                    MaxTokens,
-                    _numLayers,
-                    _numHeads,
-                    _feedForwardDim));
-            }
-        }
-
-        #endregion
-
-        #region Methods
-
-        /// <summary>
-        /// Encodes text into a high-dimensional sparse lexical representation.
-        /// </summary>
-        public override Vector<T> Embed(string text)
-        {
-            if (string.IsNullOrWhiteSpace(text))
-                return new Vector<T>(_vocabSize);
-
-            var tokenResult = _tokenizer.Encode(text);
-            var tokens = tokenResult.TokenIds.Take(MaxTokens).ToList();
-            if (tokens.Count == 0) tokens.Add(0);
-
-            var inputTensor = new Tensor<int>(tokens.ToArray(), [1, tokens.Count]).Cast<T>();
-
-            // For SPLADE, the last layer is a DenseLayer projecting to vocabSize with ReLU activation
-            var tokenExpansions = Predict(inputTensor); // [1, seqLen, vocabSize]
-
-            // Max pooling over the sequence of max(0, w) (NaN never wins), then the SPLADE
-            // log-saturation log(1 + weight).
-            int seqLen = tokenExpansions.Shape[1];
-            if (seqLen == 0)
-                return new Vector<T>(_vocabSize);
-            var vocabWeights = Engine.TensorSlice(tokenExpansions, [0, 0, 0], [1, seqLen, _vocabSize]);
-            var nonNegative = Engine.TensorClampMin(
-                Engine.TensorWhere(Engine.TensorIsNan(vocabWeights), Engine.TensorZerosLike(vocabWeights), vocabWeights),
-                NumOps.Zero);
-            var pooled = Engine.Reshape(Engine.ReduceMax(nonNegative, [1], false), [_vocabSize]);
-            return Engine.TensorLog1p(pooled).ToVector();
-        }
-
-        /// <summary>
-        /// Retrieves detailed metadata about the SPLADE configuration.
-        /// </summary>
-        public override ModelMetadata<T> GetModelMetadata()
-        {
-            var metadata = base.GetModelMetadata();
-            metadata.Name = "SPLADE";
-            metadata.Description = "SPLADE (Sparse Lexical and Expansion) high-precision retrieval model";
-            metadata.AdditionalInfo["VocabSize"] = _vocabSize;
-            return metadata;
-        }
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-        public override Task<Vector<T>> EmbedAsync(string text)
-        {
-            return Task.FromResult(Embed(text));
-        }
-
-        /// <inheritdoc/>
-        public override Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts)
-        {
-            return Task.FromResult(EmbedBatch(texts));
-        }
-
-        #endregion
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
+    {
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "SPLADE";
+        metadata.Description = "SPLADE (Sparse Lexical and Expansion) retrieval model";
+        metadata.AdditionalInfo["VocabSize"] = _options.VocabSize;
+        return metadata;
     }
 }

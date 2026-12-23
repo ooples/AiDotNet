@@ -8,29 +8,36 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class InstructorEmbeddingOptions : TransformerEmbeddingOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="InstructorEmbeddingOptions"/> class carrying
-    /// this model's shipped defaults.
+    /// Creates options with the model's defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
     public InstructorEmbeddingOptions()
     {
         VocabSize = 30522;
         EmbeddingDimension = 768;
-        MaxSequenceLength = 512;
         NumLayers = 12;
         NumHeads = 12;
         FeedForwardDim = 3072;
-        EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.Mean;
         MaxGradNorm = 1.0;
+        TrainingObjective = EmbeddingTrainingObjective.InBatchContrastive;
+        MaxSequenceLength = 512;
+        EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.Mean;
+        Temperature = 0.1;
+    }
+
+    /// <summary>
+    /// Gets or sets the instruction put before a text when none is given.
+    /// </summary>
+    public string DefaultInstruction { get; set; } = "Represent this text for retrieval: ";
+
+    /// <summary>
+    /// Throws if a value is out of range.
+    /// </summary>
+    /// <exception cref="ArgumentException">A value is out of range.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        RequireContrastive();
+        if (string.IsNullOrWhiteSpace(DefaultInstruction))
+            throw new ArgumentException("DefaultInstruction must not be empty.");
     }
 }

@@ -1,216 +1,95 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using AiDotNet.Attributes;
-using AiDotNet.Enums;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tokenization.Interfaces;
 
-namespace AiDotNet.NeuralNetworks
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// BGE: a general text embedding model (Xiao et al. 2023, C-Pack).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
+/// <remarks>
+/// <para>
+/// The embedding is the normalized state of the <c>[CLS]</c> token. Training takes groups <c>[batch, texts, length]</c>: a query, a
+/// passage that answers it, and hard negatives; the passage must score highest among all passages of the batch.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> BGE is made for search. Embed your documents with <c>Embed</c> and a search question with
+/// <see cref="EmbedQuery"/>; the documents whose embeddings are most similar to the question's are the best answers.
+/// </para>
+/// </remarks>
+[ModelDomain(ModelDomain.Language)]
+[ModelCategory(ModelCategory.NeuralNetwork)]
+[ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.EmbeddingModel)]
+[ModelTask(ModelTask.Embedding)]
+[ModelTask(ModelTask.Ranking)]
+[ModelComplexity(ModelComplexity.High)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper(// Title corrected to the published form; the arXiv id was already right.
+"C-Pack: Packed Resources For General Chinese Embeddings", "https://arxiv.org/abs/2309.07597", Year = 2023, Authors = "Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muennighoff")]
+public partial class BGE<T> : TransformerEmbeddingNetwork<T>
 {
+    private readonly BGEOptions _options;
+
     /// <summary>
-    /// BGE (BAAI General Embedding) neural network implementation.
-    /// A state-of-the-art retrieval model known for its high accuracy across diverse benchmarks.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-    /// <remarks>
-    /// <para>
-    /// BGE is a series of open-source embedding models from the Beijing Academy of Artificial Intelligence (BAAI). 
-    /// These models are specifically optimized for retrieval tasks using a multi-stage training curriculum 
-    /// that includes massive-scale pre-training and fine-grained instruction tuning.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> BGE is currently one of the "smartest" search engines in the world. It has been 
-    /// trained like a student who went through elementary school (general reading), high school (specific facts), 
-    /// and then a PhD program (answering hard questions). This makes it incredibly good at understanding 
-    /// exactly what you're looking for, even if your query is phrased in a confusing way.
-    /// </para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-    /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 512 });
-    /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-    /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-    /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-    ///     .ConfigureModel(new BGE&lt;float&gt;(architecture))
-    ///     .Build(trainX, trainY);
-    /// var embedding = result.Predict(input);
-    /// </code>
-    /// </example>
-    [ModelDomain(ModelDomain.Language)]
-    [ModelCategory(ModelCategory.NeuralNetwork)]
-    [ModelCategory(ModelCategory.Transformer)]
-    [ModelCategory(ModelCategory.EmbeddingModel)]
-    [ModelTask(ModelTask.Embedding)]
-    [ModelTask(ModelTask.Ranking)]
-    [ModelComplexity(ModelComplexity.High)]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper(// Title corrected to the published form; the arXiv id was already right.
-    "C-Pack: Packed Resources For General Chinese Embeddings", "https://arxiv.org/abs/2309.07597", Year = 2023, Authors = "Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muennighoff")]
-    public partial class BGE<T> : TransformerEmbeddingNetwork<T>
-    {
-        /// <inheritdoc/>
-        /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
-        protected override bool SizesLayersFromOptions => true;
-
-        private readonly BGEOptions _options;
-
-        #region Fields
-
-        private int _vocabSize;
-        private int _numLayers;
-        private int _numHeads;
-        private int _feedForwardDim;
-
-        #endregion
-
-        #region Constructors
-
-        /// <summary>
-        /// Initializes a new instance of the BGE model.
-        /// </summary>
-        /// <param name="architecture">The configuration defining the model structure.</param>
-        /// <param name="tokenizer">Optional tokenizer for text processing.</param>
-        /// <param name="optimizer">Optional optimizer for training.</param>
-        /// <param name="vocabSize">The size of the vocabulary (default: 30522).</param>
-        /// <param name="embeddingDimension">The dimension of the embeddings (default: 768).</param>
-        /// <param name="maxSequenceLength">The maximum length of input sequences (default: 512).</param>
-        /// <param name="numLayers">The number of transformer layers (default: 12).</param>
-        /// <param name="numHeads">The number of attention heads (default: 12).</param>
-        /// <param name="feedForwardDim">The hidden dimension of feed-forward networks (default: 3072).</param>
-        /// <param name="poolingStrategy">The strategy used to aggregate token outputs (default: ClsToken).</param>
-        /// <param name="lossFunction">Optional loss function.</param>
-        /// <param name="maxGradNorm">Maximum gradient norm for stability (default: 1.0).</param>
-        /// <summary>
-    /// Initializes a new instance with default architecture settings.
+    /// Creates the model with its default options.
     /// </summary>
     public BGE()
         : this(new NeuralNetworkArchitecture<T>(
-            inputType: Enums.InputType.OneDimensional,
-            taskType: Enums.NeuralNetworkTaskType.Regression,
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
             inputSize: 768,
             outputSize: 768))
     {
     }
 
+    /// <summary>
+    /// Creates the model.
+    /// </summary>
+    /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
+    /// <param name="options">The model's options; null uses the defaults.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses the published model's.</param>
+    /// <param name="optimizer">The optimizer; null uses Adam with the published learning rate.</param>
+    /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
+    /// mean squared error.</param>
     public BGE(
         NeuralNetworkArchitecture<T> architecture,
         BGEOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            : base(architecture, options, tokenizer, optimizer, lossFunction)
-        {
-        _options = options ?? new BGEOptions();
-        _options.Validate();
-            Options = _options;
+        : base(architecture, options ?? new BGEOptions(), tokenizer, optimizer, lossFunction)
+    {
+        _options = (BGEOptions)Options;
+    }
 
-            _vocabSize = _options.VocabSize;
-            _numLayers = _options.NumLayers;
-            _numHeads = _options.NumHeads;
-            _feedForwardDim = _options.FeedForwardDim;
+    /// <inheritdoc/>
+    private protected override double PublishedLearningRate(TransformerEmbeddingOptions options) => 1e-5;
 
-            InitializeLayersCore(false);
-        }
+    /// <inheritdoc/>
+    private protected override List<int> EncodeText(string text, bool isQuery)
+        => base.EncodeText(isQuery ? ((BGEOptions)Options).QueryInstruction + text : text, isQuery);
 
-        #endregion
+    /// <summary>
+    /// Embeds a search query: the text after <see cref="BGEOptions.QueryInstruction"/>.
+    /// </summary>
+    /// <param name="query">The query.</param>
+    /// <returns>The embedding, to be compared with those of passages from <c>Embed</c>.</returns>
+    public Vector<T> EmbedQuery(string query) => EmbedRows(new[] { EncodeText(query, isQuery: true) }).GetRow(0);
 
-        #region Initialization
-
-        /// <summary>
-        /// Configures the transformer layers for the BGE model using optimized retrieval defaults from LayerHelper.
-        /// </summary>
-        /// <remarks>
-        /// <b>For Beginners:</b> This method builds the model's "library index." It sets up a 
-        /// powerful transformer brain and a final precision checkpoint (layer normalization) 
-        /// that makes sure every coordinate it creates is perfect for high-speed searching.
-        /// </remarks>
-        protected override void InitializeLayers()
-        {
-            InitializeLayersCore(true);
-        }
-
-        private void InitializeLayersCore(bool useVirtualValidation)
-        {
-            // Defensive ClearLayers so any future ctor path that forgets the
-            // TE-base typeof gate doesn't double-stack TE encoder + BGE layers
-            // and produce the same mid-pipeline EmbeddingLayer-on-floats bug
-            // that broke SGPT Clone (cloned.Predict() output collapsed to 0).
-            ClearLayers();
-
-            if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-            {
-                Layers.AddRange(Architecture.Layers);
-                if (useVirtualValidation)
-                {
-                    ValidateCustomLayers(Layers);
-                }
-                else
-                {
-                    ValidateCustomLayersInternal(Layers);
-                }
-            }
-            else
-            {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultBGELayers(
-                    _vocabSize,
-                    EmbeddingDimension,
-                    MaxTokens,
-                    _numLayers,
-                    _numHeads,
-                    _feedForwardDim));
-            }
-        }
-
-        #endregion
-
-        #region Methods
-
-        /// <summary>
-        /// Retrieves metadata about the BGE model.
-        /// </summary>
-        /// <returns>Metadata containing model type and naming information.</returns>
-        public override ModelMetadata<T> GetModelMetadata()
-        {
-            var metadata = base.GetModelMetadata();
-            metadata.Name = "BGE";
-            metadata.Description = "BGE (BAAI General Embedding) state-of-the-art retrieval model";
-            return metadata;
-        }
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-        public override Vector<T> Embed(string text)
-        {
-            return base.Embed(text);
-        }
-
-        /// <inheritdoc/>
-        public override Task<Vector<T>> EmbedAsync(string text)
-        {
-            return base.EmbedAsync(text);
-        }
-
-        /// <inheritdoc/>
-        public override Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts)
-        {
-            return base.EmbedBatchAsync(texts);
-        }
-
-        #endregion
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata()
+    {
+        var metadata = base.GetModelMetadata();
+        metadata.Name = "BGE";
+        metadata.Description = "BGE (BAAI General Embedding) retrieval model";
+        metadata.AdditionalInfo["QueryInstruction"] = _options.QueryInstruction;
+        return metadata;
     }
 }

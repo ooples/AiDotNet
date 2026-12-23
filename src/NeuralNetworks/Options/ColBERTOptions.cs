@@ -9,32 +9,22 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class ColBERTOptions : TransformerEmbeddingOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="ColBERTOptions"/> class carrying
-    /// this model's shipped defaults.
+    /// Creates options with the model's defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
     public ColBERTOptions()
     {
         VocabSize = 30522;
-        OutputDimension = 128;
-        MaxSequenceLength = 512;
-        MaxQueryLength = 32;
+        EmbeddingDimension = 768;
         NumLayers = 12;
         NumHeads = 12;
         FeedForwardDim = 3072;
         MaxGradNorm = 1.0;
+        TrainingObjective = EmbeddingTrainingObjective.InBatchContrastive;
+        MaxSequenceLength = 512;
+        OutputDimension = 128;
+        Temperature = 1.0;
+        MaxQueryLength = 32;
     }
-
 
     /// <summary>
     /// Gets or sets the output dimension.
@@ -58,16 +48,55 @@ public class ColBERTOptions : TransformerEmbeddingOptions
     public int MaxQueryLength { get; set; }
 
     /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
+    /// Gets or sets the longest document in tokens, special tokens included (220 by default, as in the official program).
     /// </summary>
-    /// <exception cref="ArgumentException">Thrown when a required size is zero or negative.</exception>
+    public int MaxDocumentLength { get; set; } = 220;
+
+    /// <summary>
+    /// Gets or sets whether the vectors of punctuation are left out of documents (true by default; Khattab and Zaharia
+    /// 2020, Sec. 3.2).
+    /// </summary>
+    public bool MaskPunctuation { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether a query's own tokens attend to the <c>[MASK]</c> tokens that fill it up (false by default).
+    /// </summary>
+    public bool AttendToMaskTokens { get; set; }
+
+    /// <summary>
+    /// Gets or sets the id of the <c>[Q]</c> token that marks a query (1 by default: BERT's <c>[unused0]</c>).
+    /// </summary>
+    public int QueryMarkerTokenId { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets the id of the <c>[D]</c> token that marks a document (2 by default: BERT's <c>[unused1]</c>).
+    /// </summary>
+    public int DocumentMarkerTokenId { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the id of the <c>[MASK]</c> token that fills up queries (103 by default, as in BERT).
+    /// </summary>
+    public int MaskTokenId { get; set; } = 103;
+
+    /// <summary>
+    /// Throws if a value is out of range.
+    /// </summary>
+    /// <exception cref="ArgumentException">A value is out of range.</exception>
     public override void Validate()
     {
         base.Validate();
-        if (MaxQueryLength <= 0 || MaxQueryLength > MaxSequenceLength)
+        RequireContrastive();
+        if (EmbeddingPoolingStrategy != EmbeddingPoolingStrategy.Mean)
+            throw new ArgumentException("ColBERT keeps one vector per token; EmbeddingPoolingStrategy must stay Mean, which Embed uses for its single vector.");
+        Require(OutputDimension, nameof(OutputDimension));
+        if (MaxQueryLength < 4 || MaxQueryLength > MaxSequenceLength)
+            throw new ArgumentException($"MaxQueryLength must be in [4, MaxSequenceLength={MaxSequenceLength}]; got {MaxQueryLength}.");
+        if (MaxDocumentLength < 4 || MaxDocumentLength > MaxSequenceLength)
+            throw new ArgumentException($"MaxDocumentLength must be in [4, MaxSequenceLength={MaxSequenceLength}]; got {MaxDocumentLength}.");
+        foreach (int id in new[] { QueryMarkerTokenId, DocumentMarkerTokenId, MaskTokenId })
         {
-            throw new ArgumentException(
-                $"MaxQueryLength must be in [1, MaxSequenceLength={MaxSequenceLength}]; got {MaxQueryLength}.");
+            if (id < 0 || id >= VocabSize)
+                throw new ArgumentException($"The marker and mask ids must be below VocabSize ({VocabSize}); got {id}.");
         }
     }
 }

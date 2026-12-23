@@ -8,29 +8,36 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class BGEOptions : TransformerEmbeddingOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="BGEOptions"/> class carrying
-    /// this model's shipped defaults.
+    /// Creates options with the model's defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
     public BGEOptions()
     {
         VocabSize = 30522;
         EmbeddingDimension = 768;
-        MaxSequenceLength = 512;
         NumLayers = 12;
         NumHeads = 12;
         FeedForwardDim = 3072;
-        EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.ClsToken;
         MaxGradNorm = 1.0;
+        TrainingObjective = EmbeddingTrainingObjective.InBatchContrastive;
+        MaxSequenceLength = 512;
+        EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.ClsToken;
+        Temperature = 0.02;
+    }
+
+    /// <summary>
+    /// Gets or sets the instruction put before search queries. The default is that of the published English models.
+    /// </summary>
+    public string QueryInstruction { get; set; } = "Represent this sentence for searching relevant passages: ";
+
+    /// <summary>
+    /// Throws if a value is out of range.
+    /// </summary>
+    /// <exception cref="ArgumentException">A value is out of range.</exception>
+    public override void Validate()
+    {
+        base.Validate();
+        RequireContrastive();
+        if (QueryInstruction is null)
+            throw new ArgumentException("QueryInstruction must not be null; use an empty text for none.");
     }
 }

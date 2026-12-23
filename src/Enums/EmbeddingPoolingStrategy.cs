@@ -49,5 +49,16 @@ public enum EmbeddingPoolingStrategy
     /// <para><b>For Beginners:</b> BERT-style models prepend a special token whose final
     /// representation is trained to summarise the whole sequence. This uses that.</para>
     /// </remarks>
-    ClsToken
+    ClsToken,
+
+    /// <summary>
+    /// Mean of the token vectors, each weighted by its position from 1 (Muennighoff 2022). Suits decoders, whose later
+    /// tokens have read more of the text.
+    /// </summary>
+    WeightedMean,
+
+    /// <summary>
+    /// The vector of the last token that isn't padding.
+    /// </summary>
+    LastToken
 }

@@ -1,502 +1,695 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.Interfaces;
+using AiDotNet.Tokenization.Models;
+using AiDotNet.Training;
 
-namespace AiDotNet.NeuralNetworks
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>
+/// A BERT encoder that turns a text into one vector, trained as Sentence-BERT is (Reimers and Gurevych 2019).
+/// </summary>
+/// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
+/// <remarks>
+/// <para>
+/// The encoder is BERT's: token, position and segment embeddings, then post-norm transformer blocks. Padding is hidden
+/// from attention and from the pooling. <c>Predict</c> takes token ids <c>[batch, length]</c> and returns embeddings
+/// <c>[batch, width]</c>; groups of texts <c>[batch, texts, length]</c> give <c>[batch, texts, width]</c>.
+/// </para>
+/// <para>
+/// Training on groups uses the objective chosen in <see cref="TransformerEmbeddingOptions.TrainingObjective"/>. Training on
+/// single texts moves their embeddings towards the target embeddings with the model's loss function.
+/// </para>
+/// <para>
+/// Layers given in the architecture replace the encoder; the model's own heads follow them.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> This network reads a sentence and answers with a list of numbers that stands for its meaning.
+/// Sentences that mean similar things get similar numbers, so they can be searched, grouped and compared.
+/// </para>
+/// </remarks>
+/// <example>
+/// <code>
+/// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 512, outputSize: 768);
+/// var model = new TransformerEmbeddingNetwork&lt;float&gt;(architecture,
+///     new TransformerEmbeddingOptions { TrainingObjective = EmbeddingTrainingObjective.CosineRegression });
+/// Tensor&lt;float&gt; pairs = model.TokenizeGroups(new[]
+/// {
+///     new[] { "A man plays a guitar.", "Someone plays music." },
+///     new[] { "A dog runs.", "The stock market fell." },
+/// });
+/// var scores = new Tensor&lt;float&gt;(new[] { 0.8f, 0.0f }, new[] { 2, 1 });
+/// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+///     .ConfigureModel(model)
+///     .ConfigureDataLoader(DataLoaders.FromTensors(pairs, scores))
+///     .BuildAsync();
+/// </code>
+/// </example>
+[ModelDomain(ModelDomain.Language)]
+[ModelCategory(ModelCategory.NeuralNetwork)]
+[ModelCategory(ModelCategory.Transformer)]
+[ModelCategory(ModelCategory.EmbeddingModel)]
+[ModelTask(ModelTask.Embedding)]
+[ModelComplexity(ModelComplexity.High)]
+[ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[ResearchPaper("Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks", "https://arxiv.org/abs/1908.10084", Year = 2019, Authors = "Nils Reimers, Iryna Gurevych")]
+public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>, ITrainingObjectiveProvider<T>
 {
+    private const int EmbedBatchSize = 32;
+
+    private readonly TransformerEmbeddingOptions _options;
+    private readonly ITokenizer? _tokenizer;
+    private ITokenizer? _defaultTokenizer;
+
     /// <summary>
-    /// A customizable Transformer-based embedding network.
-    /// This serves as the high-performance foundation for modern sentence and document encoders.
+    /// Creates the network with its default options.
     /// </summary>
-    /// <typeparam name="T">The numeric type used for calculations (typically float or double).</typeparam>
-    /// <remarks>
-    /// <para>
-    /// This network provides a flexible implementation of the Transformer encoder architecture, 
-    /// enabling the generation of high-quality semantic embeddings. It supports multiple 
-    /// pooling strategies (Mean, Max, ClsToken) to aggregate token-level information.
-    /// </para>
-    /// <para>
-    /// <b>For Beginners:</b> This is a "universal reading brain." Transformers are the most powerful 
-    /// type of AI for understanding language because they can look at every word in a sentence 
-    /// at the same time and see how they all relate. This customizable version lets you decide 
-    /// how many layers of thinking the brain should have, and how it should summarize its 
-    /// thoughts into a final list of numbers (the embedding).
-    /// </para>
-    /// </remarks>
-    /// <example>
-    /// <code>
-    /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-    /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 128 });
-    /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-    /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-    /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-    ///     .ConfigureModel(new TransformerEmbeddingNetwork&lt;float&gt;(architecture))
-    ///     .Build(trainX, trainY);
-    /// var embedding = result.Predict(input);
-    /// </code>
-    /// </example>
-    [ModelDomain(ModelDomain.Language)]
-    [ModelCategory(ModelCategory.NeuralNetwork)]
-    [ModelCategory(ModelCategory.Transformer)]
-    [ModelCategory(ModelCategory.EmbeddingModel)]
-    [ModelTask(ModelTask.Embedding)]
-    [ModelComplexity(ModelComplexity.High)]
-    [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-    [ResearchPaper("Attention Is All You Need", "https://arxiv.org/abs/1706.03762")]
-    public partial class TransformerEmbeddingNetwork<T> : TextEmbeddingModelLayoutBase<T>, IEmbeddingModel<T>
+    public TransformerEmbeddingNetwork()
+        : this(new NeuralNetworkArchitecture<T>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputSize: 768,
+            outputSize: 768))
     {
-        /// <inheritdoc/>
-        /// <remarks>An architecture may state the embedding width or the maximum token count (#2147).</remarks>
-        protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions => new[] { EmbeddingDimension, MaxTokens };
+    }
 
-        private readonly TransformerEmbeddingOptions _options;
-
-        #region Fields
-
-        /// <summary>
-        /// The tokenizer used to translate raw text into numerical token IDs.
-        /// </summary>
-        private readonly ITokenizer? _tokenizer;
-
-        /// <summary>
-        /// The size of the output embedding vector.
-        /// </summary>
-        private int _embeddingDimension;
-
-        /// <summary>
-        /// The maximum sequence length allowed for input text.
-        /// </summary>
-        private int _maxSequenceLength;
-
-        /// <summary>
-        /// The size of the model's vocabulary (number of unique tokens).
-        /// </summary>
-        private int _vocabSize;
-
-        /// <summary>
-        /// The strategy used to pool token-level representations into a single vector.
-        /// </summary>
-        private EmbeddingPoolingStrategy _poolingStrategy;
-
-        /// <summary>
-        /// The total number of transformer encoder layers in the stack.
-        /// </summary>
-        private int _numLayers;
-
-        /// <summary>
-        /// The number of attention heads used in each multi-head attention layer.
-        /// </summary>
-        private int _numHeads;
-
-        /// <summary>
-        /// The dimensionality of the internal feed-forward hidden layers.
-        /// </summary>
-        private int _feedForwardDim;
-
-        /// <summary>
-        /// The loss function used during training.
-        /// </summary>
-        private ILossFunction<T> _lossFunction;
-
-        /// <summary>
-        /// The optimization algorithm used to refine the network's parameters.
-        /// </summary>
-        private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-
-        /// <summary>
-        /// Cached fallback tokenizer to avoid per-call creation.
-        /// </summary>
-        private ITokenizer? _fallbackTokenizer;
-
-        #endregion
-
-        #region Properties
-
-        /// <inheritdoc/>
-        public int EmbeddingDimension => _embeddingDimension;
-
-        /// <inheritdoc/>
-        public int MaxTokens => _maxSequenceLength;
-
-        #endregion
-
-        #region Constructors
-
-        /// <summary>
-        /// Initializes a new instance with default architecture settings.
-        /// </summary>
-        public TransformerEmbeddingNetwork()
-            : this(new NeuralNetworkArchitecture<T>(
-                inputType: Enums.InputType.OneDimensional,
-                taskType: Enums.NeuralNetworkTaskType.Regression,
-                inputSize: 768,
-                outputSize: 768))
-        {
-        }
-
-        /// <summary>
-        /// Initializes a new instance of the TransformerEmbeddingNetwork.
-        /// </summary>
-        /// <param name="architecture">The architecture metadata configuration.</param>
-        /// <param name="tokenizer">Optional tokenizer for text processing.</param>
-        /// <param name="optimizer">Optional optimizer for training.</param>
-        /// <param name="vocabSize">The size of the vocabulary (default: 30522).</param>
-        /// <param name="embeddingDimension">The size of the output vectors (default: 768).</param>
-        /// <param name="maxSequenceLength">The maximum input sequence length (default: 512).</param>
-        /// <param name="numLayers">The number of transformer layers (default: 12).</param>
-        /// <param name="numHeads">The number of attention heads (default: 12).</param>
-        /// <param name="feedForwardDim">The feed-forward hidden dimension (default: 3072).</param>
-        /// <param name="poolingStrategy">The pooling method (default: Mean).</param>
-        /// <param name="lossFunction">Optional loss function.</param>
-        /// <param name="maxGradNorm">Maximum gradient norm for stability (default: 1.0).</param>
-        public TransformerEmbeddingNetwork(
+    /// <summary>
+    /// Creates the network.
+    /// </summary>
+    /// <param name="architecture">The architecture; layers it holds replace the encoder.</param>
+    /// <param name="options">The model's options; null uses the defaults.</param>
+    /// <param name="tokenizer">Turns text into token ids; null uses BERT's uncased vocabulary, or that of
+    /// <see cref="TransformerEmbeddingOptions.PretrainedModelPath"/>.</param>
+    /// <param name="optimizer">The optimizer; null uses Adam with the model's published learning rate.</param>
+    /// <param name="lossFunction">Compares embeddings with target embeddings when training on single texts; null uses the
+    /// mean squared error.</param>
+    public TransformerEmbeddingNetwork(
         NeuralNetworkArchitecture<T> architecture,
         TransformerEmbeddingOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-            : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), options?.MaxGradNorm ?? 1.0)
-        {
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), options?.MaxGradNorm ?? 1.0)
+    {
         _options = options ?? new TransformerEmbeddingOptions();
         _options.Validate();
-            Options = _options;
+        Options = _options;
+        _tokenizer = tokenizer;
+        BuildLayers();
+        SetBaseTrainOptimizer(optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = PublishedLearningRate(_options) }));
+        if (_options.PretrainedModelPath is { Length: > 0 } path)
+            LoadPretrained(path);
+    }
 
-            _tokenizer = tokenizer;
-            _vocabSize = _options.VocabSize;
-            _embeddingDimension = _options.EmbeddingDimension;
-            _maxSequenceLength = _options.MaxSequenceLength;
-            _poolingStrategy = _options.EmbeddingPoolingStrategy;
-            _numLayers = _options.NumLayers;
-            _numHeads = _options.NumHeads;
-            _feedForwardDim = _options.FeedForwardDim;
-            _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-            // Paper-faithful LR: SBERT (Reimers & Gurevych 2019) and SGPT
-            // (Muennighoff 2022) fine-tune sentence-embedding transformers at
-            // LR=2e-5 to 5e-5. Framework default LR=1e-3 is too aggressive
-            // for BERT-class encoders at random init.
-            _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 5e-5 });
+    /// <inheritdoc/>
+    public int EmbeddingDimension => EmbeddingWidth(_options);
 
-            // Only build default TE encoder layers when this IS the TE class.
-            // Subclasses (SGPT, BGE, ColBERT, InstructorEmbedding, SPLADE, SimCSE,
-            // MatryoshkaEmbedding) drive their own layer construction in their
-            // ctor body using their own field values, which aren't set when the
-            // base ctor runs. Calling InitializeLayersCore here for a subclass
-            // would append TE encoder layers AND THEN the subclass ctor would
-            // append its own layers on top — yielding a 2x-stacked network whose
-            // mid-pipeline EmbeddingLayer treats encoder float outputs as token
-            // IDs (e.g. SGPT clone test: cloned.Predict() output collapses to 0).
-            if (GetType() == typeof(TransformerEmbeddingNetwork<T>))
-            {
-                InitializeLayersCore(false);
-            }
+    /// <inheritdoc/>
+    public int MaxTokens => _options.MaxSequenceLength;
+
+    /// <inheritdoc/>
+    protected override bool SizesLayersFromOptions => true;
+
+    /// <inheritdoc/>
+    /// <remarks>An architecture may state the encoder width or the maximum token count (#2147).</remarks>
+    protected override IReadOnlyCollection<int>? ArchitectureInputSizesFromOptions
+        => new[] { _options.EmbeddingDimension, _options.MaxSequenceLength };
+
+    // The hooks below run in this class's constructor, before a derived class has set its fields, so they read the options
+    // they are given.
+
+    /// <summary>The width of the vectors the model returns.</summary>
+    private protected virtual int EmbeddingWidth(TransformerEmbeddingOptions options) => options.EmbeddingDimension;
+
+    /// <summary>The learning rate of the default optimizer.</summary>
+    private protected virtual double PublishedLearningRate(TransformerEmbeddingOptions options) => 2e-5;
+
+    /// <summary>The layers that turn token ids into token states.</summary>
+    private protected virtual IEnumerable<ILayer<T>> CreateEncoder(TransformerEmbeddingOptions options)
+        => LayerHelper<T>.CreateTransformerEmbeddingLayers(options.VocabSize, options.EmbeddingDimension,
+            options.MaxPositionEmbeddings, options.NumLayers, options.NumHeads, options.FeedForwardDim,
+            options.TypeVocabSize, options.DropoutRate);
+
+    /// <summary>The layers after the encoder. Each has its sizes resolved already.</summary>
+    private protected virtual IReadOnlyList<LayerBase<T>> CreateHeads(TransformerEmbeddingOptions options)
+        => options.TrainingObjective == EmbeddingTrainingObjective.Classification
+            ? new[] { Dense(3 * options.EmbeddingDimension, options.NumClasses, new IdentityActivation<T>(), BiasMode.Never) }
+            : Array.Empty<LayerBase<T>>();
+
+    /// <summary>How many layers <see cref="CreateHeads"/> makes.</summary>
+    private protected virtual int HeadCount => _options.TrainingObjective == EmbeddingTrainingObjective.Classification ? 1 : 0;
+
+    /// <summary>A dense layer whose input width is known.</summary>
+    private protected static DenseLayer<T> Dense(int inputs, int outputs, IActivationFunction<T> activation, BiasMode bias = BiasMode.Auto)
+    {
+        var layer = new DenseLayer<T>(outputs, activation, biasMode: bias);
+        layer.ResolveFromShape(new[] { 1, inputs });
+        return layer;
+    }
+
+    private protected ILayer<T> Head(int index) => Layers[Layers.Count - HeadCount + index];
+
+    private protected IEnumerable<ILayer<T>> Encoder => Layers.Take(Layers.Count - HeadCount);
+
+    /// <inheritdoc/>
+    protected override void InitializeLayers() => BuildLayers();
+
+    private void BuildLayers()
+    {
+        ClearLayers();
+        if (Architecture.Layers is { Count: > 0 } custom)
+        {
+            Layers.AddRange(custom);
+            ValidateCustomLayersInternal(Layers);
+        }
+        else
+        {
+            Layers.AddRange(CreateEncoder(_options));
         }
 
-        #endregion
+        Layers.AddRange(CreateHeads(_options));
+    }
 
-        #region Initialization
-
-        /// <summary>
-        /// Sets up the layer stack for the transformer network, including embedding, positional encoding, and transformer blocks.
-        /// </summary>
-        /// <remarks>
-        /// <b>For Beginners:</b> This method builds the brain's internal architecture. It sets up 
-        /// the "translator" (embedding layer) to understand IDs, the "clock" (positional encoding) 
-        /// to understand word order, and multiple "thinking centers" (transformer encoder layers) 
-        /// to process complex context.
-        /// </remarks>
-        protected override void InitializeLayers()
+    /// <inheritdoc/>
+    /// <remarks>The heads don't follow the encoder as a chain, and have their sizes from the start.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (Architecture.Layers is { Count: > 0 })
         {
-            InitializeLayersCore(true);
+            if (HeadCount == 0) base.ResolveLazyLayerShapes();
+            return;
         }
 
-        private void InitializeLayersCore(bool useVirtualValidation)
+        var ids = new[] { 1, _options.MaxSequenceLength };
+        var states = new[] { 1, _options.MaxSequenceLength, _options.EmbeddingDimension };
+        foreach (var layer in Encoder)
         {
-            ClearLayers();
+            if (layer is LayerBase<T> { IsShapeResolved: false } lazy)
+                lazy.ResolveShapesOnly(layer is BertEmbeddingLayer<T> or EmbeddingLayer<T> ? ids : states);
+        }
+    }
 
-            if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-            {
-                Layers.AddRange(Architecture.Layers);
-                if (useVirtualValidation)
-                {
-                    ValidateCustomLayers(Layers);
-                }
-                else
-                {
-                    ValidateCustomLayersInternal(Layers);
-                }
-            }
-            else
-            {
-                Layers.AddRange(LayerHelper<T>.CreateTransformerEmbeddingLayers(
-                    _vocabSize, _embeddingDimension, _maxSequenceLength,
-                    _numLayers, _numHeads, _feedForwardDim));
-            }
+    /// <inheritdoc/>
+    /// <remarks>The heads don't follow the encoder as a chain, so the activations are those a forward pass records.</remarks>
+    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
+
+    // ---------------------------------------------------------------- text to ids
+
+    /// <summary>The tokenizer: the caller's, the checkpoint's, or the model's published one.</summary>
+    private protected ITokenizer Tokenizer
+        => _tokenizer ?? (_defaultTokenizer ??= _options.PretrainedModelPath is { Length: > 0 } path
+            ? Tokenization.HuggingFace.HuggingFaceTokenizerLoader.LoadFromDirectory(BertCheckpoint.Folder(path))
+            : CreateDefaultTokenizer());
+
+    /// <summary>Whether the caller or a checkpoint gives the tokenizer.</summary>
+    private protected bool HasOwnTokenizer => _tokenizer is not null || _options.PretrainedModelPath is { Length: > 0 };
+
+    /// <summary>The tokenizer of the published model.</summary>
+    private protected virtual ITokenizer CreateDefaultTokenizer() => WordPieceTokenizer.BertBaseUncased();
+
+    /// <summary>
+    /// Turns groups of texts into the token ids training takes: <c>[groups, texts per group, length]</c>.
+    /// </summary>
+    /// <param name="groups">Groups of the same number of texts. The first text of a group is the sentence, anchor or query;
+    /// the second is what belongs to it; further ones are hard negatives.</param>
+    /// <returns>The ids, filled up with <see cref="TransformerEmbeddingOptions.PadTokenId"/> to the longest text.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A model reads numbers, not letters. This turns your sentences into those numbers, in the
+    /// arrangement the training methods expect.</para>
+    /// </remarks>
+    public Tensor<T> TokenizeGroups(IReadOnlyList<IReadOnlyList<string>> groups)
+    {
+        if (groups is null) throw new ArgumentNullException(nameof(groups));
+        if (groups.Count == 0) throw new ArgumentException("There must be at least one group.", nameof(groups));
+        int size = groups[0]?.Count ?? 0;
+        if (size == 0 || groups.Any(group => group is null || group.Count != size))
+            throw new ArgumentException("Every group must have the same number of texts, at least one.", nameof(groups));
+        var rows = groups.SelectMany(group => group.Select((text, index) => EncodeText(text, isQuery: index == 0))).ToList();
+        var flat = PadRows(rows);
+        return Engine.Reshape(flat, new[] { groups.Count, size, flat.Shape[1] });
+    }
+
+    /// <summary>The ids of one text, special tokens included, at most <see cref="MaxTokens"/> of them.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="isQuery">Whether the text searches (true) or is searched (false); models that treat both alike ignore it.</param>
+    private protected virtual List<int> EncodeText(string text, bool isQuery) => EncodeWithin(text, MaxTokens);
+
+    /// <summary>The ids of a text cut so that they fit, closing special tokens kept.</summary>
+    private protected List<int> EncodeWithin(string text, int maxLength)
+    {
+        if (text is null) throw new ArgumentNullException(nameof(text));
+        var ids = Tokenizer.Encode(text, new EncodingOptions { AddSpecialTokens = true, Truncation = true, MaxLength = maxLength })
+            .TokenIds.ToList();
+        if (ids.Count > maxLength)
+            throw new InvalidOperationException(
+                $"The tokenizer returned {ids.Count} tokens for a text truncated to {maxLength}; it must honour EncodingOptions.MaxLength.");
+        CheckIds(ids);
+        return ids;
+    }
+
+    /// <summary>The ids of a text without special tokens, not cut.</summary>
+    private protected List<int> EncodeContent(string text)
+    {
+        var ids = Tokenizer.Encode(text, new EncodingOptions { AddSpecialTokens = false }).TokenIds.ToList();
+        CheckIds(ids);
+        return ids;
+    }
+
+    private protected void CheckIds(List<int> ids)
+    {
+        foreach (int id in ids)
+        {
+            if (id < 0 || id >= _options.VocabSize)
+                throw new InvalidOperationException(
+                    $"The tokenizer returned the id {id}, but the model has VocabSize {_options.VocabSize}. Pass the tokenizer " +
+                    "the model was made for, or set VocabSize to the tokenizer's vocabulary size.");
+        }
+    }
+
+    private protected Tensor<T> PadRows(IReadOnlyList<List<int>> rows)
+    {
+        int length = rows.Max(row => row.Count);
+        if (length == 0)
+            throw new ArgumentException("The tokenizer returned no tokens for the text.");
+        int pad = _options.PadTokenId ?? 0;
+        if (_options.PadTokenId is null && rows.Any(row => row.Count != length))
+            throw new InvalidOperationException("Texts of different lengths need a PadTokenId.");
+        var data = new T[rows.Count * length];
+        for (int row = 0; row < rows.Count; row++)
+        {
+            var ids = rows[row];
+            for (int column = 0; column < length; column++)
+                data[row * length + column] = NumOps.FromDouble(column < ids.Count ? ids[column] : pad);
         }
 
-        #endregion
+        return new Tensor<T>(data, new[] { rows.Count, length });
+    }
 
-        #region Methods
+    // ---------------------------------------------------------------- embedding
 
-        /// <summary>
-        /// Encodes a single string into a normalized summary vector.
-        /// </summary>
-        /// <param name="text">The text to encode.</param>
-        /// <returns>A normalized embedding vector.</returns>
-        /// <remarks>
-        /// <b>For Beginners:</b> This is the main use case. You give the model a sentence, 
-        /// it reads it with all its layers, summarizes the meaning based on your chosen 
-        /// pooling strategy (like taking the average meaning), and returns one final 
-        /// list of numbers.
-        /// </remarks>
-        public virtual Vector<T> Embed(string text)
+    /// <summary>
+    /// Embeds a text.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <returns>The embedding.</returns>
+    public virtual Vector<T> Embed(string text)
+        => EmbedRows(new[] { EncodeText(text, isQuery: false) }).GetRow(0);
+
+    /// <inheritdoc/>
+    public virtual Task<Vector<T>> EmbedAsync(string text) => Task.FromResult(Embed(text));
+
+    /// <summary>
+    /// Embeds several texts, a batch at a time.
+    /// </summary>
+    /// <param name="texts">The texts.</param>
+    /// <returns>One row per text.</returns>
+    public Matrix<T> EmbedBatch(IEnumerable<string> texts)
+    {
+        if (texts is null) throw new ArgumentNullException(nameof(texts));
+        return EmbedRows(texts.Select(text => EncodeText(text, isQuery: false)).ToList());
+    }
+
+    /// <inheritdoc/>
+    public virtual Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts) => Task.FromResult(EmbedBatch(texts));
+
+    /// <summary>Embeds rows of ids in batches, one vector per row.</summary>
+    private protected Matrix<T> EmbedRows(IReadOnlyList<List<int>> rows)
+    {
+        var result = new Matrix<T>(rows.Count, EmbeddingDimension);
+        for (int start = 0; start < rows.Count; start += EmbedBatchSize)
         {
-            if (string.IsNullOrWhiteSpace(text))
-                return new Vector<T>(_embeddingDimension);
+            var batch = rows.Skip(start).Take(EmbedBatchSize).ToList();
+            // Without a padding id, only texts of one length share a batch.
+            if (_options.PadTokenId is null && batch.Any(row => row.Count != batch[0].Count))
+            {
+                for (int i = 0; i < batch.Count; i++)
+                    SetRows(result, start + i, SentenceVectors(Predict(PadRows(new[] { batch[i] }))));
+                continue;
+            }
 
-            var tokens = EncodeTokenIds(text, addSpecialTokens: true).Take(_maxSequenceLength).ToList();
-            if (tokens.Count == 0) tokens.Add(0);
-
-            return EmbedTokenIds(tokens, 0, tokens.Count);
+            SetRows(result, start, SentenceVectors(Predict(PadRows(batch))));
         }
 
-        /// <summary>
-        /// The tokenizer's ids for <paramref name="text"/>, with out-of-vocabulary ids mapped to 0 (the unknown id).
-        /// Not truncated: the caller fits the ids to <see cref="MaxTokens"/>.
-        /// </summary>
-        /// <param name="text">The text to encode.</param>
-        /// <param name="addSpecialTokens">Whether the tokenizer wraps the ids in its special-token template (BERT's
-        /// <c>[CLS] ... [SEP]</c>); false returns the content ids alone, for a caller that builds one template around
-        /// several parts.</param>
-        protected List<int> EncodeTokenIds(string text, bool addSpecialTokens)
+        return result;
+    }
+
+    private static void SetRows(Matrix<T> result, int start, Tensor<T> vectors)
+    {
+        var rows = vectors.ToMatrix();
+        for (int i = 0; i < rows.Rows; i++)
+            result.SetRow(start + i, rows.GetRow(i));
+    }
+
+    /// <summary>One vector per text from what <c>Predict</c> returns.</summary>
+    private protected virtual Tensor<T> SentenceVectors(Tensor<T> prediction) => prediction;
+
+    // ---------------------------------------------------------------- forward
+
+    /// <inheritdoc/>
+    protected override Tensor<T> PredictCore(Tensor<T> input) => Accelerate(input, () => Forward(input));
+
+    /// <inheritdoc/>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+
+    private Tensor<T> Forward(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Rank < 1 || input.Rank > 3 || input.Shape[input.Rank - 1] == 0)
+            throw new ArgumentException(
+                $"{GetType().Name} takes token ids [length], [batch, length] or [batch, texts, length]; got " +
+                $"[{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+        int length = input.Shape[input.Rank - 1];
+        var vectors = Represent(Engine.Reshape(input, new[] { input.Length / length, length }));
+        var tail = vectors.Shape.ToArray().Skip(1);
+        return Engine.Reshape(vectors, input.Shape.ToArray().Take(input.Rank - 1).Concat(tail).ToArray());
+    }
+
+    /// <summary>What the model returns for rows of ids <c>[rows, length]</c>: <c>[rows, width]</c>.</summary>
+    private protected virtual Tensor<T> Represent(Tensor<T> ids)
+    {
+        var pooled = Pool(ids);
+        return _options.NormalizeEmbeddings ? Normalize(pooled) : pooled;
+    }
+
+    /// <summary>One vector per row of ids, before any normalization.</summary>
+    private protected Tensor<T> Pool(Tensor<T> ids)
+    {
+        var states = Encode(ids);
+        // Layers of the caller's own may pool already.
+        return states.Rank == 2 ? states : Pool(states, PoolingMask(ids));
+    }
+
+    /// <summary>The token states <c>[rows, length, width]</c> of rows of ids.</summary>
+    private protected virtual Tensor<T> Encode(Tensor<T> ids)
+    {
+        var mask = AttentionMask(ids);
+        var current = ids;
+        foreach (var layer in Encoder)
         {
-            var tokenizer = _tokenizer ?? (_fallbackTokenizer ??= Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT));
-            var tokens = tokenizer.Encode(text, new Tokenization.Models.EncodingOptions { AddSpecialTokens = addSpecialTokens })
-                .TokenIds.ToList();
-
-            // OOV protection: ensure token IDs are within vocabulary bounds
-            for (int i = 0; i < tokens.Count; i++)
-            {
-                if (tokens[i] < 0 || tokens[i] >= _vocabSize)
-                {
-                    tokens[i] = 0; // Fallback to unknown token ID
-                }
-            }
-
-            return tokens;
+            current = mask is not null && layer is TransformerEncoderBlock<T> block
+                ? block.Forward(current, mask)
+                : layer.Forward(current);
         }
 
-        /// <summary>
-        /// Encodes one token sequence and pools the token states from position <paramref name="poolStart"/> on, so a
-        /// prefix (an instruction, say) conditions the pooled tokens through attention without being pooled itself.
-        /// </summary>
-        /// <param name="tokenIds">The token ids, at most <see cref="MaxTokens"/> of them.</param>
-        /// <param name="poolStart">The first position the pooling covers; earlier positions are excluded.</param>
-        /// <param name="poolCount">How many positions from <paramref name="poolStart"/> on are pooled; later positions
-        /// (a template's closing <c>[SEP]</c>, say) are excluded too.</param>
-        protected Vector<T> EmbedTokenIds(IReadOnlyList<int> tokenIds, int poolStart, int poolCount)
+        return current;
+    }
+
+    /// <summary>1 for tokens other tokens may attend to and 0 for the rest; null when all may be.</summary>
+    private protected virtual Tensor<T>? AttentionMask(Tensor<T> ids) => PaddingMask(ids);
+
+    /// <summary>1 for tokens the pooling reads and 0 for the rest; null when it reads all.</summary>
+    private protected virtual Tensor<T>? PoolingMask(Tensor<T> ids) => PaddingMask(ids);
+
+    /// <summary>1 for text and 0 for padding, computed on the graph so that a recorded step follows each batch.</summary>
+    private protected Tensor<T>? PaddingMask(Tensor<T> ids)
+        => _options.PadTokenId is { } pad ? KeepFirst(Engine.TensorNotEquals(ids, NumOps.FromDouble(pad))) : null;
+
+    /// <summary>Marks the first token of every row as text, so that a row of padding alone still has one.</summary>
+    private protected Tensor<T> KeepFirst(Tensor<T> mask)
+    {
+        var first = new Tensor<T>(new[] { 1, mask.Shape[1] });
+        first[0, 0] = NumOps.One;
+        return Engine.TensorMax(mask, Engine.TensorBroadcastTo(first, mask.Shape.ToArray()));
+    }
+
+    private Tensor<T> Pool(Tensor<T> states, Tensor<T>? mask)
+    {
+        int rows = states.Shape[0], length = states.Shape[1], width = states.Shape[2];
+        mask ??= Tensor<T>.CreateDefault(new[] { rows, length }, NumOps.One);
+        switch (_options.EmbeddingPoolingStrategy)
         {
-            if (tokenIds is null) throw new ArgumentNullException(nameof(tokenIds));
-            int count = tokenIds.Count;
-            if (poolStart < 0 || poolStart >= count)
-                throw new ArgumentOutOfRangeException(nameof(poolStart), "At least one token must be pooled.");
-            if (poolCount < 1 || poolCount > count - poolStart)
-                throw new ArgumentOutOfRangeException(nameof(poolCount), poolCount,
-                    $"Pool between 1 and {count - poolStart} positions from position {poolStart}.");
-
-            var inputTensor = new Tensor<int>(tokenIds.ToArray(), new[] { 1, count }).Cast<T>();
-            var output = Predict(inputTensor);
-            if (poolStart == 0 && poolCount == count)
-                return PoolOutput(output);
-
-            int dim = output.Shape[output.Shape.Length - 1];
-            // Excluding the prefix needs one state per token. A graph that pools its own output (a global pooling layer
-            // at the end) has already mixed the prefix states into its single vector, which cannot be undone here.
-            if (output.Length != (long)count * dim)
-                throw new NotSupportedException(
-                    $"{GetType().Name} cannot pool positions {poolStart}..{poolStart + poolCount - 1} alone: its model returns an output of shape " +
-                    $"[{string.Join(", ", output._shape)}] for {count} tokens, not one {dim}-wide state per token. A model " +
-                    "that pools inside its own layers already includes the prefix (the instruction) in the pool; give it " +
-                    "per-token outputs, or embed without an instruction.");
-            var states = Engine.Reshape(output, new[] { count, dim });
-            return PoolOutput(Engine.TensorNarrow(states, 0, poolStart, poolCount).Contiguous());
+            case EmbeddingPoolingStrategy.ClsToken:
+                return Engine.Reshape(Engine.TensorNarrow(states, 1, 0, 1), new[] { rows, width });
+            case EmbeddingPoolingStrategy.Mean:
+                return WeightedMean(states, mask);
+            case EmbeddingPoolingStrategy.WeightedMean:
+                return WeightedMean(states, Engine.TensorMultiply(mask, Positions(rows, length)));
+            case EmbeddingPoolingStrategy.LastToken:
+                var reached = Engine.TensorMultiply(mask, Positions(rows, length));
+                var last = Engine.TensorBroadcastTo(Engine.ReduceMax(reached, new[] { 1 }, true), new[] { rows, length });
+                return WeightedMean(states, Engine.TensorEquals(reached, last));
+            case EmbeddingPoolingStrategy.Max:
+                var kept = Engine.TensorBroadcastTo(Engine.Reshape(mask, new[] { rows, length, 1 }), states.Shape.ToArray());
+                var floor = Tensor<T>.CreateDefault(states.Shape.ToArray(), NumOps.FromDouble(-1e9));
+                return Engine.ReduceMax(Engine.TensorWhere(kept, states, floor), new[] { 1 }, false);
+            default:
+                throw new NotSupportedException($"{_options.EmbeddingPoolingStrategy} is not a pooling strategy.");
         }
+    }
 
-        /// <inheritdoc/>
-        public virtual Task<Vector<T>> EmbedAsync(string text)
+    /// <summary>1, 2, 3, ... in every row.</summary>
+    private Tensor<T> Positions(int rows, int length)
+        => Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorArange<T>(1, length + 1), new[] { 1, length }), new[] { rows, length });
+
+    private Tensor<T> WeightedMean(Tensor<T> states, Tensor<T> weights)
+    {
+        int rows = states.Shape[0], length = states.Shape[1];
+        var spread = Engine.TensorBroadcastTo(Engine.Reshape(weights, new[] { rows, length, 1 }), states.Shape.ToArray());
+        var sum = Engine.ReduceSum(Engine.TensorMultiply(states, spread), new[] { 1 }, false);
+        var total = Engine.TensorBroadcastTo(Engine.ReduceSum(weights, new[] { 1 }, true), sum.Shape.ToArray());
+        return Engine.TensorDivide(sum, total);
+    }
+
+    /// <summary>Scales the vectors along the last axis to length 1.</summary>
+    private protected Tensor<T> Normalize(Tensor<T> vectors)
+    {
+        var squared = Engine.ReduceSum(Engine.TensorMultiply(vectors, vectors), new[] { vectors.Rank - 1 }, true);
+        var norm = Engine.TensorSqrt(Engine.TensorAddScalar(squared, NumOps.FromDouble(1e-24)));
+        return Engine.TensorDivide(vectors, Engine.TensorBroadcastTo(norm, vectors.Shape.ToArray()));
+    }
+
+    // ---------------------------------------------------------------- training
+
+    /// <summary>
+    /// Groups of texts train the model's own objective; single texts train towards target embeddings.
+    /// </summary>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        var parameters = TrainedParameters();
+        if (!TrainsOwnObjective(input))
         {
-            return Task.FromResult(Embed(text));
-        }
-
-        /// <summary>
-        /// Encodes a collection of strings into a matrix of embeddings.
-        /// </summary>
-        /// <param name="texts">The texts to encode.</param>
-        /// <returns>A matrix where each row is an embedding for the corresponding input string.</returns>
-        public Matrix<T> EmbedBatch(IEnumerable<string> texts)
-        {
-            var textList = texts.ToList();
-            if (textList.Count == 0) return new Matrix<T>(0, _embeddingDimension);
-
-            var matrix = new Matrix<T>(textList.Count, _embeddingDimension);
-            for (int i = 0; i < textList.Count; i++)
+            if (parameters is null) return null;
+            var loss = LossFunction;
+            return new[]
             {
-                var embedding = Embed(textList[i]);
-                // Bulk row copy instead of element-by-element loop
-                matrix.SetRow(i, embedding);
-            }
-            return matrix;
-        }
-
-        /// <inheritdoc/>
-        public virtual Task<Matrix<T>> EmbedBatchAsync(IEnumerable<string> texts)
-        {
-            return Task.FromResult(EmbedBatch(texts));
-        }
-
-        /// <summary>
-        /// Applies the configured pooling strategy to convert token-level outputs into a sentence representation.
-        /// </summary>
-        /// <param name="output">The 3D tensor of token representations [batch, seq, dim].</param>
-        /// <returns>A single pooled vector for each sentence.</returns>
-        protected virtual Vector<T> PoolOutput(Tensor<T> output)
-        {
-            if (output.Shape.Length != 2 && output.Shape.Length != 3)
-                throw new ArgumentException($"PoolOutput expects Rank 2 [Seq, Dim] or Rank 3 [Batch, Seq, Dim] tensor, but got Rank {output.Shape.Length}.");
-
-            int seqLen = output.Shape.Length == 3 ? output.Shape[1] : output.Shape[0];
-            int dim = output.Shape.Length == 3 ? output.Shape[2] : output.Shape[1];
-
-            // Normalize to 2D [seqLen, dim] for Engine operations (take batch index 0 for rank 3)
-            Tensor<T> seq2D;
-            if (output.Shape.Length == 3)
-            {
-                // Extract first batch: copy [seqLen * dim] elements from offset 0
-                var data = new T[seqLen * dim];
-                output.Data.Span.Slice(0, seqLen * dim).CopyTo(data);
-                seq2D = new Tensor<T>(data, [seqLen, dim]);
-            }
-            else
-            {
-                seq2D = output;
-            }
-
-            Vector<T> result;
-
-            if (_poolingStrategy == EmbeddingPoolingStrategy.ClsToken)
-            {
-                // Extract first row [dim] using Engine-friendly bulk copy
-                var clsData = new T[dim];
-                seq2D.Data.Span.Slice(0, dim).CopyTo(clsData);
-                result = new Vector<T>(clsData);
-            }
-            else if (_poolingStrategy == EmbeddingPoolingStrategy.Mean)
-            {
-                // Engine-accelerated mean reduction along sequence axis (axis 0)
-                var meanTensor = Engine.ReduceMean(seq2D, [0], keepDims: false);
-                result = meanTensor.Reshape(dim).ToVector();
-            }
-            else if (_poolingStrategy == EmbeddingPoolingStrategy.Max)
-            {
-                // Engine-accelerated max reduction along sequence axis (axis 0)
-                var maxTensor = Engine.ReduceMax(seq2D, [0], keepDims: false, out _);
-                result = maxTensor.Reshape(dim).ToVector();
-            }
-            else
-            {
-                result = new Vector<T>(dim);
-            }
-
-            return result.SafeNormalize();
-        }
-
-        /// <summary>
-        /// Pools every sequence in a token-level output while preserving the batch axis.
-        /// </summary>
-        /// <param name="output">A <c>[Seq, Dim]</c> or <c>[Batch, Seq, Dim]</c> tensor.</param>
-        /// <returns>A normalized <c>[1, Dim]</c> or <c>[Batch, Dim]</c> tensor.</returns>
-        protected Tensor<T> PoolBatchOutput(Tensor<T> output)
-        {
-            if (output.Shape.Length == 2)
-            {
-                var pooled = PoolOutput(output);
-                return Tensor<T>.FromVector(pooled, [1, pooled.Length]);
-            }
-
-            if (output.Shape.Length != 3)
-                throw new ArgumentException($"PoolBatchOutput expects Rank 2 [Seq, Dim] or Rank 3 [Batch, Seq, Dim] tensor, but got Rank {output.Shape.Length}.");
-
-            int batchSize = output.Shape[0];
-            int sequenceLength = output.Shape[1];
-            int dimension = output.Shape[2];
-            int sequenceSize = sequenceLength * dimension;
-            var pooledData = new T[batchSize * dimension];
-
-            for (int batch = 0; batch < batchSize; batch++)
-            {
-                var sequenceData = new T[sequenceSize];
-                output.Data.Span.Slice(batch * sequenceSize, sequenceSize).CopyTo(sequenceData);
-                var pooled = PoolOutput(new Tensor<T>(sequenceData, [sequenceLength, dimension]));
-                pooled.AsSpan().CopyTo(pooledData.AsSpan(batch * dimension, dimension));
-            }
-
-            return new Tensor<T>(pooledData, [batchSize, dimension]);
-        }
-
-        /// <inheritdoc/>
-        protected override Tensor<T> PredictCore(Tensor<T> input)
-        {
-
-            return Accelerate(input, () =>
-            {
-                Tensor<T> current = input;
-                foreach (var layer in Layers)
-                {
-                    current = layer.Forward(current);
-                }
-                return current;
-            });
-        }
-
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-
-        /// <summary>
-        /// Returns metadata about the transformer network configuration.
-        /// </summary>
-        public override ModelMetadata<T> GetModelMetadata()
-        {
-            return new ModelMetadata<T>
-            {
-                Name = "TransformerEmbeddingNetwork",
-                Description = "Customizable Transformer-based embedding foundation",
-                Complexity = ParameterCount,
-                AdditionalInfo = new Dictionary<string, object>
-                {
-                    { "EmbeddingDimension", _embeddingDimension },
-                    { "NumLayers", _numLayers },
-                    { "NumHeads", _numHeads },
-                    { "EmbeddingPoolingStrategy", _poolingStrategy.ToString() }
-                }
+                new TrainingObjective<T>(new[] { input, target }, data => loss.ComputeTapeLoss(Forward(data[0]), data[1])) { Parameters = parameters },
             };
         }
 
-        /// <inheritdoc/>
-
-
-        /// <inheritdoc/>
-
-
-        #endregion
-
+        CheckGroups(input, target);
+        return new[]
+        {
+            new TrainingObjective<T>(ObjectiveData(input, target), GroupLoss) { AfterStep = OnObjectiveStep, Parameters = parameters },
+        };
     }
+
+    /// <summary>The tensors training changes; null for all of them.</summary>
+    private protected virtual Func<IReadOnlyList<Tensor<T>>>? TrainedParameters() => null;
+
+    /// <summary>Whether the model's own objective trains on this input.</summary>
+    private protected virtual bool TrainsOwnObjective(Tensor<T> input) => input.Rank == 3;
+
+    /// <summary>What the loss reads: the ids, the target, and whatever a model adds.</summary>
+    private protected virtual IReadOnlyList<Tensor<T>> ObjectiveData(Tensor<T> input, Tensor<T> target) => new[] { input, target };
+
+    private protected virtual void OnObjectiveStep()
+    {
+    }
+
+    /// <summary>Refuses groups the objective cannot learn from.</summary>
+    private protected virtual void CheckGroups(Tensor<T> input, Tensor<T> target)
+    {
+        int batch = input.Shape[0], size = input.Shape[1];
+        switch (_options.TrainingObjective)
+        {
+            case EmbeddingTrainingObjective.InBatchContrastive:
+                if (size < 2)
+                    throw new ArgumentException("Contrastive training needs at least two texts per group: a text and its match.", nameof(input));
+                if (batch * (size - 1) < 2)
+                    throw new ArgumentException(
+                        "Contrastive training needs something to tell the match from: a batch of at least 2 groups, or a hard " +
+                        "negative in each group.", nameof(input));
+                break;
+            case EmbeddingTrainingObjective.Triplet:
+                if (size != 3)
+                    throw new ArgumentException($"The triplet objective needs an anchor, a positive and a negative; got groups of {size}.", nameof(input));
+                break;
+            default:
+                if (size != 2)
+                    throw new ArgumentException($"The {_options.TrainingObjective} objective needs pairs of texts; got groups of {size}.", nameof(input));
+                if (target.Length != batch)
+                    throw new ArgumentException(
+                        $"The {_options.TrainingObjective} objective needs one target value per pair: expected {batch}, got {target.Length}.", nameof(target));
+                break;
+        }
+    }
+
+    /// <summary>The loss of a batch of groups.</summary>
+    private protected virtual Tensor<T> GroupLoss(IReadOnlyList<Tensor<T>> data)
+    {
+        var ids = data[0];
+        int batch = ids.Shape[0], size = ids.Shape[1], length = ids.Shape[2];
+        var pooled = Pool(Engine.Reshape(ids, new[] { batch * size, length }));
+        var groups = Engine.Reshape(pooled, new[] { batch, size, pooled.Shape[1] });
+        switch (_options.TrainingObjective)
+        {
+            case EmbeddingTrainingObjective.Classification:
+            {
+                var u = Member(groups, 0);
+                var v = Member(groups, 1);
+                var features = Engine.TensorConcatenate(new[] { u, v, Engine.TensorAbs(Engine.TensorSubtract(u, v)) }, 1);
+                return CrossEntropy(Head(0).Forward(features), Engine.Reshape(data[1], new[] { batch }));
+            }
+
+            case EmbeddingTrainingObjective.CosineRegression:
+            {
+                var u = Normalize(Member(groups, 0));
+                var v = Normalize(Member(groups, 1));
+                var cosine = Engine.ReduceSum(Engine.TensorMultiply(u, v), new[] { 1 }, false);
+                var error = Engine.TensorSubtract(cosine, Engine.Reshape(data[1], new[] { batch }));
+                return Engine.ReduceMean(Engine.TensorMultiply(error, error), new[] { 0 }, false);
+            }
+
+            case EmbeddingTrainingObjective.Triplet:
+            {
+                var gap = Engine.TensorSubtract(Distance(Member(groups, 0), Member(groups, 1)), Distance(Member(groups, 0), Member(groups, 2)));
+                return Engine.ReduceMean(Engine.ReLU(Engine.TensorAddScalar(gap, NumOps.FromDouble(_options.TripletMargin))), new[] { 0 }, false);
+            }
+
+            default:
+                return ContrastiveLoss(groups);
+        }
+    }
+
+    /// <summary>The contrastive loss of pooled groups <c>[batch, texts, width]</c>.</summary>
+    private protected virtual Tensor<T> ContrastiveLoss(Tensor<T> groups) => InBatchLoss(Normalize(groups), 0);
+
+    /// <summary>
+    /// Cross-entropy of every first text over all other texts of the batch, its own second text being the right one.
+    /// </summary>
+    /// <param name="groups">The vectors to multiply, <c>[batch, texts, width]</c>.</param>
+    /// <param name="hardNegativeWeight">Added to the logits of a text's own hard negatives.</param>
+    private protected Tensor<T> InBatchLoss(Tensor<T> groups, double hardNegativeWeight)
+    {
+        int batch = groups.Shape[0], others = groups.Shape[1] - 1, width = groups.Shape[2];
+        // Matches first, then each column of hard negatives, so the right answer of row i is column i.
+        var candidates = Engine.Reshape(Engine.TensorPermute(Engine.TensorNarrow(groups, 1, 1, others), new[] { 1, 0, 2 }).Contiguous(),
+            new[] { others * batch, width });
+        var logits = Scale(Engine.TensorMatMul(Member(groups, 0), Engine.TensorTranspose(candidates)));
+        if (hardNegativeWeight != 0 && others > 1)
+        {
+            var weights = new Tensor<T>(new[] { batch, others * batch });
+            for (int column = 1; column < others; column++)
+            {
+                for (int row = 0; row < batch; row++)
+                    weights[row, column * batch + row] = NumOps.FromDouble(hardNegativeWeight);
+            }
+
+            logits = Engine.TensorAdd(logits, weights);
+        }
+
+        return CrossEntropy(logits, Engine.TensorArange<T>(0, batch));
+    }
+
+    /// <summary>Divides similarities by the temperature.</summary>
+    private protected Tensor<T> Scale(Tensor<T> similarities)
+        => Engine.TensorMultiplyScalar(similarities, NumOps.FromDouble(1.0 / _options.Temperature));
+
+    /// <summary>Mean cross-entropy of logits <c>[rows, classes]</c> for class indices <c>[rows]</c>.</summary>
+    private protected static Tensor<T> CrossEntropy(Tensor<T> logits, Tensor<T> labels)
+        => new CrossEntropyWithLogitsLoss<T>().ComputeTapeLoss(logits, labels);
+
+    /// <summary>The texts at one place of every group: <c>[batch, ...]</c>.</summary>
+    private protected Tensor<T> Member(Tensor<T> groups, int index)
+    {
+        var shape = groups.Shape.ToArray();
+        return Engine.Reshape(Engine.TensorNarrow(groups, 1, index, 1).Contiguous(), new[] { shape[0] }.Concat(shape.Skip(2)).ToArray());
+    }
+
+    private Tensor<T> Distance(Tensor<T> a, Tensor<T> b)
+    {
+        // torch.nn.functional.pairwise_distance adds 1e-6 to the difference, which keeps the gradient finite at 0.
+        var difference = Engine.TensorAddScalar(Engine.TensorSubtract(a, b), NumOps.FromDouble(1e-6));
+        return Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorMultiply(difference, difference), new[] { 1 }, false));
+    }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind
+        => _options.TrainingObjective == EmbeddingTrainingObjective.InBatchContrastive
+            ? TrainingObjectiveKind.ContrastiveAlignment
+            : TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            if (TrainsOwnObjective(input))
+            {
+                CheckGroups(input, target);
+                return GroupLoss(ObjectiveData(input, target)).Data.Span[0];
+            }
+
+            return LossFunction.ComputeTapeLoss(Forward(input), target).Data.Span[0];
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    // ---------------------------------------------------------------- checkpoint
+
+    private void LoadPretrained(string path)
+    {
+        using var source = TorchCheckpointFile.OpenDirectory(BertCheckpoint.Folder(path));
+        LoadWeights(source, _options);
+        LoadHeads(source, _options);
+    }
+
+    /// <summary>Loads a checkpoint's encoder.</summary>
+    private protected virtual void LoadWeights(TorchTensorSource source, TransformerEmbeddingOptions options)
+    {
+        var encoder = Encoder.ToList();
+        var embedding = encoder.OfType<BertEmbeddingLayer<T>>().FirstOrDefault()
+            ?? throw new InvalidOperationException($"{GetType().Name} can load a BERT checkpoint only into its own BERT encoder.");
+        BertCheckpoint.LoadEncoder(Engine, embedding, encoder.OfType<TransformerEncoderBlock<T>>().ToList(), source, BertCheckpoint.Prefix(source));
+    }
+
+    /// <summary>Loads the heads a checkpoint holds; those it lacks keep their random start.</summary>
+    private protected virtual void LoadHeads(TorchTensorSource source, TransformerEmbeddingOptions options)
+    {
+    }
+
+    /// <summary>
+    /// Returns metadata about the model.
+    /// </summary>
+    public override ModelMetadata<T> GetModelMetadata() => new()
+    {
+        Name = "TransformerEmbeddingNetwork",
+        Description = "BERT encoder for sentence embeddings (Sentence-BERT)",
+        Complexity = ParameterCount,
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "EmbeddingDimension", EmbeddingDimension },
+            { "NumLayers", _options.NumLayers },
+            { "NumHeads", _options.NumHeads },
+            { "EmbeddingPoolingStrategy", _options.EmbeddingPoolingStrategy.ToString() },
+            { "TrainingObjective", _options.TrainingObjective.ToString() },
+        },
+    };
 }

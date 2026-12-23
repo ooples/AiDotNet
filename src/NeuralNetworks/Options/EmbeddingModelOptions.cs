@@ -36,7 +36,6 @@ public abstract class EmbeddingModelOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> 30522 is the BERT vocabulary, which many of these models
     /// inherit.</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("FastText's softmax output is the architecture's OutputSize, which VocabSize restates; the layer factory rejects a mismatch, so VocabSize cannot vary on its own.", ModelType = typeof(AiDotNet.NeuralNetworks.FastText<>))]
     public int VocabSize { get; set; }
 
     /// <summary>
@@ -54,27 +53,6 @@ public abstract class EmbeddingModelOptions : ModelHyperparameterOptions
     /// truncated.
     /// </summary>
     public int MaxSequenceLength { get; set; }
-
-    /// <summary>
-    /// Gets or sets the number of stacked transformer blocks.
-    /// </summary>
-    public int NumLayers { get; set; }
-
-    /// <summary>
-    /// Gets or sets the number of attention heads per block.
-    /// </summary>
-    [ModelDimensionRole(ModelDimensionRole.AttentionHeadCount)]
-    public int NumHeads { get; set; }
-
-    /// <summary>
-    /// Gets or sets the width of the feed-forward sub-layer inside each block.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Each block briefly widens its representation to do more
-    /// computation, then narrows it again. In BERT-base this is 3072, four times the 768-wide
-    /// representation.</para>
-    /// </remarks>
-    public int FeedForwardDim { get; set; }
 
     /// <summary>
     /// Throws if a dimension every embedding model requires has been left unset.
