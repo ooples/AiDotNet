@@ -4,15 +4,21 @@ namespace AiDotNet.Regression;
 
 /// <summary>
 /// The link of a generalized linear model: <c>eta = Scale * mu^Power</c>, or <c>eta = log(mu)</c> when
-/// <see cref="Power"/> is 0.
+/// <see cref="Power"/> is 0, or the log-odds of the mean when <see cref="IsLogit"/> is set.
 /// </summary>
 internal readonly struct GeneralizedLinearLink
 {
-    private GeneralizedLinearLink(double power, double scale)
+    private GeneralizedLinearLink(double power, double scale, bool isLogit = false)
     {
         Power = power;
         Scale = scale;
+        IsLogit = isLogit;
     }
+
+    /// <summary><c>eta = log(mu / (1 - mu))</c>, for means between 0 and 1.</summary>
+    public static GeneralizedLinearLink Logit { get; } = new(0.0, 1.0, isLogit: true);
+
+    public bool IsLogit { get; }
 
     public static GeneralizedLinearLink Log { get; } = new(0.0, 1.0);
 
@@ -26,11 +32,12 @@ internal readonly struct GeneralizedLinearLink
     public static GeneralizedLinearLink OfPower(double power, double scale = 1.0)
         => Math.Abs(power) < 1e-10 ? Log : new GeneralizedLinearLink(power, scale);
 
-    public double Apply(double mean) => Power == 0.0 ? Math.Log(mean) : Scale * Math.Pow(mean, Power);
+    public double Apply(double mean) => IsLogit ? Math.Log(mean / (1.0 - mean)) : Power == 0.0 ? Math.Log(mean) : Scale * Math.Pow(mean, Power);
 
     /// <summary>The mean, or NaN where no mean has this linear predictor.</summary>
     public double Invert(double eta)
     {
+        if (IsLogit) return 1.0 / (1.0 + Math.Exp(-eta));
         if (Power == 0.0) return Math.Exp(eta);
         double scaled = eta / Scale;
         if (Power == 1.0) return scaled;
@@ -38,7 +45,7 @@ internal readonly struct GeneralizedLinearLink
     }
 
     /// <summary>d eta / d mu.</summary>
-    public double Derivative(double mean) => Power == 0.0 ? 1.0 / mean : Scale * Power * Math.Pow(mean, Power - 1.0);
+    public double Derivative(double mean) => IsLogit ? 1.0 / (mean * (1.0 - mean)) : Power == 0.0 ? 1.0 / mean : Scale * Power * Math.Pow(mean, Power - 1.0);
 }
 
 /// <summary>
@@ -47,11 +54,20 @@ internal readonly struct GeneralizedLinearLink
 /// </summary>
 internal readonly struct GeneralizedLinearFamily
 {
-    private GeneralizedLinearFamily(double power, double? alpha)
+    private GeneralizedLinearFamily(double power, double? alpha, bool isBinomial = false)
     {
         Power = power;
         Alpha = alpha;
+        IsBinomial = isBinomial;
     }
+
+    /// <summary>Proportions with variance <c>mu (1 - mu)</c>.</summary>
+    public static GeneralizedLinearFamily Binomial { get; } = new(1.0, null, isBinomial: true);
+
+    public bool IsBinomial { get; }
+
+    /// <summary>Whether the variance follows from the mean alone, so that no dispersion is estimated.</summary>
+    public bool HasKnownDispersion => Alpha is not null || Power == 1.0;
 
     public double Power { get; }
 
@@ -62,9 +78,9 @@ internal readonly struct GeneralizedLinearFamily
     public static GeneralizedLinearFamily NegativeBinomial(double alpha) => new(1.0, alpha);
 
     /// <summary>Whether the distribution exists for this mean. Only the normal distribution allows means of 0 or less.</summary>
-    public bool Allows(double mean) => mean > 0.0 ? !double.IsInfinity(mean) : Power == 0.0 && mean <= 0.0 && !double.IsInfinity(mean);
+    public bool Allows(double mean) => IsBinomial ? mean > 0.0 && mean < 1.0 : mean > 0.0 ? !double.IsInfinity(mean) : Power == 0.0 && mean <= 0.0 && !double.IsInfinity(mean);
 
-    public double Variance(double mean) => Alpha is { } alpha
+    public double Variance(double mean) => IsBinomial ? mean * (1.0 - mean) : Alpha is { } alpha
         ? mean * (1.0 + alpha * mean)
         : Power switch
         {
@@ -78,6 +94,12 @@ internal readonly struct GeneralizedLinearFamily
     /// <summary>Twice the log-likelihood lost by predicting <paramref name="mean"/> instead of y itself, in units of the dispersion.</summary>
     public double Deviance(double y, double mean)
     {
+        if (IsBinomial)
+        {
+            return 2.0 * ((y > 0.0 ? y * Math.Log(y / mean) : 0.0)
+                + (y < 1.0 ? (1.0 - y) * Math.Log((1.0 - y) / (1.0 - mean)) : 0.0));
+        }
+
         if (Alpha is { } alpha)
         {
             return 2.0 * ((y > 0.0 ? y * Math.Log(y / mean) : 0.0)
@@ -126,6 +148,10 @@ internal sealed class GeneralizedLinearFitResult
 
     public bool Converged { get; }
 
+    /// <summary>Whether a mean lies at the end of its range, where its row fits without loss.</summary>
+    public static bool FitsExactly(GeneralizedLinearFamily family, GeneralizedLinearLink link, double y, double mean)
+        => link.Power == 0.0 && family.Power < 2.0 && ((mean == 0.0 && y == 0.0) || (family.IsBinomial && mean == 1.0 && y == 1.0));
+
     public PenalizedLeastSquaresResult ToLinearFit() => new(Coefficients, Intercept, Iterations, Converged);
 
     public GeneralizedLinearFitResult NotConverged() => new(Coefficients, Intercept, Means, Iterations, false);
@@ -164,6 +190,9 @@ internal sealed class GeneralizedLinearFit
     private readonly double _l2;
     private readonly Func<Matrix<double>, Vector<double>, Vector<double>>? _solver;
 
+    // Rows r of a further penalty 1/2 sum_r (r b)^2, or empty.
+    private double[] _penaltyRows = Array.Empty<double>();
+
     private GeneralizedLinearFit(
         double[] design, double[] target, double[]? weights, int rows, int columns, bool fitIntercept,
         double l1, double l2, Func<Matrix<double>, Vector<double>, Vector<double>>? solver)
@@ -179,6 +208,12 @@ internal sealed class GeneralizedLinearFit
         _l2 = l2;
         _solver = solver;
     }
+
+    /// <summary>
+    /// Adds the penalty <c>1/2 ||P b||^2</c> to the objective, replacing one set before.
+    /// </summary>
+    /// <param name="rows">P, row by row, with one column per feature.</param>
+    public void SetQuadraticPenalty(double[] rows) => _penaltyRows = rows;
 
     /// <summary>The targets in double precision.</summary>
     public double[] Target => _target;
@@ -213,6 +248,11 @@ internal sealed class GeneralizedLinearFit
                 throw new ArgumentException($"{modelName} requires targets that are not negative. Found {target[i]} at row {i}.", nameof(y));
             }
 
+            if (family.IsBinomial && target[i] > 1.0)
+            {
+                throw new ArgumentException($"{modelName} requires targets between 0 and 1. Found {target[i]} at row {i}.", nameof(y));
+            }
+
             if (family.Power >= 2.0 && target[i] == 0.0)
             {
                 throw new ArgumentException($"{modelName} requires targets above 0. Found 0 at row {i}.", nameof(y));
@@ -235,9 +275,15 @@ internal sealed class GeneralizedLinearFit
     public static Vector<T> Invert<T>(Vector<T> eta, GeneralizedLinearLink link)
     {
         var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        if (link.IsLogit)
+        {
+            var odds = engine.Exp(engine.Multiply(eta, ops.FromDouble(-1.0)));
+            return engine.Reciprocal(RegressionEngineOps2.AddScalar(odds, ops.One));
+        }
+
         if (link.Power == 0.0) return engine.Exp(eta);
         if (link.Power == 1.0) return eta;
-        var ops = MathHelper.GetNumericOperations<T>();
         var scaled = engine.Divide(eta, ops.FromDouble(link.Scale)).AsTensor();
         var means = link.Power == -1.0
             ? engine.TensorReciprocal(scaled)
@@ -269,10 +315,14 @@ internal sealed class GeneralizedLinearFit
             throw new ArgumentOutOfRangeException(nameof(tolerance), tolerance, "The tolerance must be positive.");
         }
 
-        if (family.Power >= 1.0 && _fitIntercept && AllUsedTargetsAreZero())
+        bool allZero = family.Power >= 1.0 && _fitIntercept && AllUsedTargetsAre(0.0);
+        if (allZero || (family.IsBinomial && _fitIntercept && AllUsedTargetsAre(1.0)))
         {
-            // The likelihood grows without end as the mean goes to 0, so the fit is the constant that is 0 in practice.
-            double vanishing = link.Power > 0.0 ? 0.0 : link.Apply(Math.Exp(VanishingLogMean));
+            // The likelihood grows without end as the mean goes to 0 (or 1), so the fit is the constant that is 0 (or 1)
+            // in practice.
+            double vanishing = link.IsLogit ? (allZero ? VanishingLogMean : -VanishingLogMean)
+                : !allZero ? link.Apply(1.0)
+                : link.Power > 0.0 ? 0.0 : link.Apply(Math.Exp(VanishingLogMean));
             return new GeneralizedLinearFitResult(
                 new double[_columns], vanishing, Enumerable.Repeat(link.Invert(vanishing), _rows).ToArray(), 0, true);
         }
@@ -305,12 +355,9 @@ internal sealed class GeneralizedLinearFit
         {
             for (int i = 0; i < _rows; i++)
             {
-                double slope = link.Derivative(means[i]);
-                double weight = (_weights is null ? 1.0 : _weights[i]) / (family.Variance(means[i]) * slope * slope);
-                double value = eta[i] + (_target[i] - means[i]) * slope;
-
-                // A mean at the end of the number range has no usable least-squares row left.
-                bool usable = weight > 0.0 && !double.IsInfinity(weight) && !double.IsNaN(value) && !double.IsInfinity(value);
+                double weight = WorkingWeight(family, link, i, means[i]);
+                double value = eta[i] + (_target[i] - means[i]) * link.Derivative(means[i]);
+                bool usable = weight > 0.0 && !double.IsNaN(value) && !double.IsInfinity(value);
                 rowWeights[i] = usable ? weight : 0.0;
                 response[i] = usable ? value : 0.0;
             }
@@ -376,7 +423,10 @@ internal sealed class GeneralizedLinearFit
     /// Pearson's estimate of the dispersion: <c>sum_i w_i (y_i - mu_i)^2 / V(mu_i)</c> over the residual degrees of
     /// freedom, where a row of weight 2 counts as two rows. NaN when no degrees of freedom are left.
     /// </summary>
-    public double PearsonDispersion(GeneralizedLinearFamily family, GeneralizedLinearFitResult fit)
+    /// <param name="family">The distribution of the target.</param>
+    /// <param name="fit">The fit.</param>
+    /// <param name="parameters">The degrees of freedom the fit uses, or null for one per coefficient.</param>
+    public double PearsonDispersion(GeneralizedLinearFamily family, GeneralizedLinearFitResult fit, double? parameters = null)
     {
         double total = 0.0;
         double count = 0.0;
@@ -389,15 +439,15 @@ internal sealed class GeneralizedLinearFit
             if (residual != 0.0) total += weight * residual * residual / family.Variance(fit.Means[i]);
         }
 
-        double freedom = count - _columns - (_fitIntercept ? 1 : 0);
+        double freedom = count - (parameters ?? (_columns + (_fitIntercept ? 1 : 0)));
         return freedom > 0.0 ? total / freedom : double.NaN;
     }
 
-    private bool AllUsedTargetsAreZero()
+    private bool AllUsedTargetsAre(double value)
     {
         for (int i = 0; i < _rows; i++)
         {
-            if (_target[i] != 0.0 && (_weights is null || _weights[i] > 0.0)) return false;
+            if (_target[i] != value && (_weights is null || _weights[i] > 0.0)) return false;
         }
 
         return true;
@@ -419,6 +469,7 @@ internal sealed class GeneralizedLinearFit
 
         // Normal and extreme stable targets may have a mean below 0, where only the identity link is defined.
         double mean = total / count;
+        if (family.IsBinomial) mean = (total + 0.5) / (count + 1.0);
         if (!(mean > 0.0) && !(family.Allows(mean) && link.Power == 1.0)) mean = magnitude > 0.0 ? magnitude / count : 1.0;
         if (_fitIntercept) return (new double[_columns], link.Apply(mean));
         if (link.Power == 0.0 || (link.Power == 1.0 && family.Power == 0.0)) return (new double[_columns], 0.0);
@@ -427,7 +478,7 @@ internal sealed class GeneralizedLinearFit
         var response = new double[_rows];
         for (int i = 0; i < _rows; i++)
         {
-            double guess = _target[i] > 0.0 ? (_target[i] + mean) / 2.0 : mean / 2.0;
+            double guess = _target[i] > 0.0 || family.IsBinomial ? (_target[i] + mean) / 2.0 : mean / 2.0;
             double slope = link.Derivative(guess);
             weights[i] = (_weights is null ? 1.0 : _weights[i]) / (family.Variance(guess) * slope * slope);
             response[i] = link.Apply(guess);
@@ -440,10 +491,12 @@ internal sealed class GeneralizedLinearFit
     {
         var y = new Vector<double>(response);
         var w = new Vector<double>(weights);
+
+        // Coordinate descent stops at a duality gap, which is quadratic in the error.
+        double gap = Math.Max(1e-15, Math.Min(1e-8, tolerance * tolerance));
+        if (_penaltyRows.Length > 0) return SolveWithPenaltyRows(y, w, start, gap);
         if (_solver is null || _l1 > 0.0 || _columns == 0)
         {
-            // Coordinate descent stops at a duality gap, which is quadratic in the error.
-            double gap = Math.Max(1e-15, Math.Min(1e-8, tolerance * tolerance));
             var fit = PenalizedLeastSquares.Fit(
                 _features, y, _fitIntercept, _l1, _l2, w, maxIterations: 100000, tolerance: gap, start: start);
             return (fit.Coefficients, fit.Intercept);
@@ -457,6 +510,65 @@ internal sealed class GeneralizedLinearFit
         double intercept = targetMean;
         for (int j = 0; j < _columns; j++) intercept -= columnMeans[j] * solution[j];
         return (solution, _fitIntercept ? intercept : 0.0);
+    }
+
+    /// <summary>The penalty rows join the centred, weighted features as further rows with a target of 0.</summary>
+    private (double[] Coefficients, double Intercept) SolveWithPenaltyRows(
+        Vector<double> y, Vector<double> weights, double[]? start, double gap)
+    {
+        var (design, target, columnMeans, targetMean, _) = PenalizedLeastSquares.Prepare(_features, y, _fitIntercept, weights);
+        int extra = _penaltyRows.Length / _columns;
+        var rows = new double[design.Length + _penaltyRows.Length];
+        Array.Copy(design, rows, design.Length);
+        Array.Copy(_penaltyRows, 0, rows, design.Length, _penaltyRows.Length);
+        var targets = new double[_rows + extra];
+        Array.Copy(target, targets, _rows);
+        var fit = PenalizedLeastSquares.Fit(
+            RegressionEngineOps2.FromRowMajor(new Vector<double>(rows), _rows + extra, _columns), new Vector<double>(targets),
+            fitIntercept: false, _l1, _l2, maxIterations: 100000, tolerance: gap, start: start);
+        double intercept = targetMean;
+        for (int j = 0; j < _columns; j++) intercept -= columnMeans[j] * fit.Coefficients[j];
+        return (fit.Coefficients, _fitIntercept ? intercept : 0.0);
+    }
+
+    /// <summary>
+    /// The least-squares problem at a fit: the features' weighted means, the sum of the weights, and the product
+    /// <c>X'WX</c> of the centred features.
+    /// </summary>
+    public (double[] Means, double TotalWeight, Matrix<double> Gram) Information(
+        GeneralizedLinearFamily family, GeneralizedLinearLink link, GeneralizedLinearFitResult fit)
+    {
+        var weights = new double[_rows];
+        for (int i = 0; i < _rows; i++) weights[i] = WorkingWeight(family, link, i, fit.Means[i]);
+        var zeros = new Vector<double>(_rows);
+        var (design, _, means, _, _) = PenalizedLeastSquares.Prepare(_features, zeros, _fitIntercept, new Vector<double>(weights));
+        var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), _rows, _columns);
+        return (means, weights.Sum(), matrix.Transpose().Multiply(matrix));
+    }
+
+    /// <summary>The weighted deviance of a fit, without any penalty.</summary>
+    public double Deviance(GeneralizedLinearFamily family, GeneralizedLinearLink link, GeneralizedLinearFitResult fit)
+    {
+        double total = 0.0;
+        for (int i = 0; i < _rows; i++)
+        {
+            double weight = _weights is null ? 1.0 : _weights[i];
+            if (weight == 0.0 || GeneralizedLinearFitResult.FitsExactly(family, link, _target[i], fit.Means[i])) continue;
+            total += weight * family.Deviance(_target[i], fit.Means[i]);
+        }
+
+        return total;
+    }
+
+    /// <summary>The number of rows, a row of weight 2 counting twice.</summary>
+    public double RowCount => _weights is null ? _rows : _weights.Sum();
+
+    /// <summary>The weight of a row in the least-squares problem, 0 where its mean is at the end of the number range.</summary>
+    private double WorkingWeight(GeneralizedLinearFamily family, GeneralizedLinearLink link, int row, double mean)
+    {
+        double slope = link.Derivative(mean);
+        double weight = (_weights is null ? 1.0 : _weights[row]) / (family.Variance(mean) * slope * slope);
+        return weight > 0.0 && !double.IsInfinity(weight) ? weight : 0.0;
     }
 
     private double[] Predictor(double[] coefficients, double intercept)
@@ -485,8 +597,8 @@ internal sealed class GeneralizedLinearFit
             means[i] = link.Invert(eta[i]);
             if (weight == 0.0) continue;
 
-            // The log link reaches a mean of exactly 0 only by underflow, where a target of 0 fits without loss.
-            if (means[i] == 0.0 && link.Power == 0.0 && _target[i] == 0.0 && family.Power < 2.0) continue;
+            // The log and logit links reach the end of the range only by rounding.
+            if (GeneralizedLinearFitResult.FitsExactly(family, link, _target[i], means[i])) continue;
             if (!family.Allows(means[i])) return null;
             deviance += weight * family.Deviance(_target[i], means[i]);
         }
@@ -495,6 +607,13 @@ internal sealed class GeneralizedLinearFit
         foreach (double coefficient in coefficients)
         {
             penalty += _l1 * Math.Abs(coefficient) + 0.5 * _l2 * coefficient * coefficient;
+        }
+
+        for (int offset = 0; offset < _penaltyRows.Length; offset += _columns)
+        {
+            double product = 0.0;
+            for (int j = 0; j < _columns; j++) product += _penaltyRows[offset + j] * coefficients[j];
+            penalty += 0.5 * product * product;
         }
 
         double objective = 0.5 * deviance + penalty;

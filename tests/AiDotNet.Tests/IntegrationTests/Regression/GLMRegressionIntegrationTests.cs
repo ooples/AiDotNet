@@ -448,7 +448,7 @@ public class GLMRegressionIntegrationTests
         // Arrange
         var (X, y) = GenerateNonLinearData(25);
 
-        var fewSplines = new GeneralizedAdditiveModelOptions<double> { NumSplines = 2, Degree = 2 };
+        var fewSplines = new GeneralizedAdditiveModelOptions<double> { NumSplines = 3, Degree = 2 };
         var manySplines = new GeneralizedAdditiveModelOptions<double> { NumSplines = 10, Degree = 3 };
 
         var gamFew = new GeneralizedAdditiveModel<double>(fewSplines);

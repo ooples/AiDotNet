@@ -60,6 +60,12 @@ scikit-learn 1.10.0's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor
 link, its L1 penalty and `NegativeBinomial`, each with and without an intercept and row weights.
 `GeneralizedLinearModelReferenceTests` reads it.
 
+## Generalized additive models
+
+`generalized_additive_models.py` writes `ModelFamilyTests/Regression/ReferenceData/generalized_additive_models.json`: pyGAM
+0.12.0's predictions, degrees of freedom, dispersion and chosen smoothing for five distributions, and Bayesian intervals of
+the mean from the same matrices. `GeneralizedAdditiveModelPaperTests` reads it.
+
 ## Robust, beta and isotonic regression
 
 `robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'

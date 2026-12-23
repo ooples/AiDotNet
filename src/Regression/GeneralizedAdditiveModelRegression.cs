@@ -14,6 +14,12 @@ namespace AiDotNet.Regression;
 /// the model is expressed as a sum of these transformations. This approach balances flexibility and interpretability,
 /// as the effect of each feature can be visualized independently.
 /// </para>
+/// <para>
+/// Each effect is a sum of B-splines on equally spaced knots, and the squared differences of neighbouring coefficients are
+/// penalized, which makes the curve smooth (P-splines, Eilers and Marx 1996). How smooth is either set or chosen by
+/// generalized cross-validation. The target can be normal, a count, a positive amount or a probability. With the default
+/// options the model is pyGAM's <c>LinearGAM</c>.
+/// </para>
 /// <para><b>For Beginners:</b> A Generalized Additive Model is like a more flexible version of linear regression.
 /// 
 /// Instead of assuming that each feature has a straight-line relationship with the target (like y = mx + b),
@@ -60,422 +66,495 @@ namespace AiDotNet.Regression;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
+[ResearchPaper("Flexible smoothing with B-splines and penalties", "https://doi.org/10.1214/ss/1038425655", Year = 1996, Authors = "Paul H. C. Eilers, Brian D. Marx")]
 [ResearchPaper("Generalized Additive Models", "https://doi.org/10.1214/ss/1177013604", Year = 1986, Authors = "Trevor Hastie, Robert Tibshirani")]
 public partial class GeneralizedAdditiveModel<T> : RegressionBase<T>
 {
-    /// <summary>
-    /// Configuration options for the Generalized Additive Model.
-    /// </summary>
     private readonly GeneralizedAdditiveModelOptions<T> _options;
+
+    // The range of each feature in training, over which its splines are laid out.
+    [Buffer]
+    private Vector<T> _lowest = new(0);
+
+    [Buffer]
+    private Vector<T> _highest = new(0);
+
+    // What PredictMeanInterval needs: the splines' weighted means, and the covariance of the coefficients.
+    [Buffer]
+    private Vector<T> _basisMeans = new(0);
+
+    [Buffer]
+    private Matrix<T> _covariance = new(0, 0);
+
+    // The standard deviation of each feature's effect over the training rows.
+    [Buffer]
+    private Vector<T> _effectSpreads = new(0);
+
+    private T _interceptVariance;
+    private T _intervalFreedom;
+    private T _dispersion;
+    private T _smoothing;
+    private T _effectiveDegreesOfFreedom;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
     /// <summary>
-    /// Matrix of basis functions applied to the input features.
+    /// Gets the estimated dispersion: the residual variance for the normal distribution, 1 for the Poisson and binomial.
     /// </summary>
-    [Buffer]
-    private Matrix<T> _basisFunctions;
+    public T Dispersion => _dispersion;
+
+    /// <summary>Gets the smoothing the fit used: the one from the options, or the one training chose.</summary>
+    public T Smoothing => _smoothing;
 
     /// <summary>
-    /// Vector of model coefficients for the basis functions.
+    /// Gets how many free coefficients the smoothed curves amount to, including the intercept. A straight line counts 1 and
+    /// an unpenalized curve one less than its number of splines.
     /// </summary>
-    [Buffer]
-    private Vector<T> _coefficients;
-    [Buffer]
-    private Vector<T> _basisScales = new Vector<T>(0);
-
-    /// <summary>
-    /// Knots fitted from the TRAINING feature distribution, one knot vector per feature
-    /// column. Reused at predict time so test-data basis functions are evaluated against
-    /// the same break-points the coefficients were learned over — without this, knots
-    /// were recomputed from each call's input data, and predictions on a held-out
-    /// distribution landed in a completely different basis (Hastie &amp; Tibshirani 1986
-    /// §4: knot placement is part of the fitted model, not a per-call decision).
-    /// </summary>
-    [Buffer]
-    private List<Vector<T>>? _trainingKnots;
+    public T EffectiveDegreesOfFreedom => _effectiveDegreesOfFreedom;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="GeneralizedAdditiveModel{T}"/> class.
     /// </summary>
-    /// <param name="options">Optional configuration options for the Generalized Additive Model.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
-    /// <remarks>
-    /// <para>
-    /// This constructor creates a new Generalized Additive Model with the specified options and regularization
-    /// strategy. If no options are provided, default values are used. If no regularization is specified, no regularization
-    /// is applied.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how you create a new GAM model.
-    /// 
-    /// When creating a GAM, you can specify:
-    /// - Options: Controls how many splines to use and their shape
-    /// - Regularization: Helps prevent the model from becoming too wiggly or overfitting
-    /// 
-    /// If you don't specify these parameters, the model will use reasonable default settings.
-    /// 
-    /// Example:
-    /// ```csharp
-    /// // Create a GAM with default settings
-    /// var gam = new GeneralizedAdditiveModel&lt;double&gt;();
-    /// 
-    /// // Create a GAM with custom options
-    /// var options = new GeneralizedAdditiveModelOptions&lt;double&gt; { 
-    ///     NumSplines = 10,
-    ///     Degree = 3
-    /// };
-    /// var customGam = new GeneralizedAdditiveModel&lt;double&gt;(options);
-    /// ```
-    /// </para>
-    /// </remarks>
+    /// <param name="options">The options, or null for the defaults.</param>
+    /// <param name="regularization">
+    /// An L2 penalty on the spline coefficients in addition to the smoothing, or null for none. Smoothness itself is set in
+    /// the options.
+    /// </param>
     public GeneralizedAdditiveModel(
         GeneralizedAdditiveModelOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options, regularization)
+        : base(options ??= new GeneralizedAdditiveModelOptions<T>(), regularization)
     {
-        _options = options ?? new GeneralizedAdditiveModelOptions<T>();
-        _basisFunctions = new Matrix<T>(0, 0);
-        _coefficients = new Vector<T>(0);
+        _options = options;
+        _interceptVariance = NumOps.Zero;
+        _intervalFreedom = NumOps.Zero;
+        _dispersion = NumOps.One;
+        _smoothing = NumOps.Zero;
+        _effectiveDegreesOfFreedom = NumOps.Zero;
     }
 
     /// <summary>
-    /// Trains the Generalized Additive Model using the provided input features and target values.
+    /// Gets whether initial parameters can be set before training. They can't: the splines are laid out over the training data.
     /// </summary>
-    /// <param name="x">A matrix where each row represents a sample and each column represents a feature.</param>
-    /// <param name="y">A vector of target values corresponding to each sample in x.</param>
-    /// <remarks>
-    /// <para>
-    /// This method builds the Generalized Additive Model by creating basis functions (splines) for each feature,
-    /// and then fitting coefficients to these basis functions to minimize the prediction error.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method teaches the model how to make predictions using your data.
-    /// 
-    /// During training:
-    /// 1. The model transforms each feature into a set of basis functions (mathematical curves)
-    /// 2. For each feature, it creates multiple basis functions to capture different aspects of the relationship
-    /// 3. It then finds the best coefficients (weights) for each basis function
-    /// 4. These coefficients determine how much each curve contributes to the final prediction
-    /// 
-    /// After training, the model can predict values for new data by applying these same transformations
-    /// and combining them according to the learned coefficients.
-    /// 
-    /// Example:
-    /// ```csharp
-    /// // Train the model
-    /// gam.Train(features, targets);
-    /// ```
-    /// </para>
-    /// </remarks>
-    /// <summary>GAM doesn't benefit from optimizer parameter injection.</summary>
-        /// <remarks>
-    /// Expressed as a capability, not as a count. A zero ParameterCount also suppresses
-    /// injection -- that is why this was written that way -- but it overloads a COUNT to carry
-    /// a CAPABILITY: the model does have parameters (the base getter returns its coefficients
-    /// and intercept), so the count contradicted the vector and anything pairing the two by
-    /// length saw parameters the model claimed not to have.
-    /// </remarks>
     public override bool SupportsParameterInitialization => false;
 
-    /// <inheritdoc />
-    public override void Train(Matrix<T> x, Vector<T> y)
+    /// <inheritdoc/>
+    public override bool SupportsSampleWeights => true;
+
+    /// <inheritdoc/>
+    public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>Fits all curves together by penalized iteratively reweighted least squares.</summary>
+    /// <remarks>
+    /// The objective is half the weighted deviance plus, for every feature, half the smoothing times the sum of the squared
+    /// differences of neighbouring spline coefficients. A weight of 2 counts a row twice.
+    /// </remarks>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The targets, in the range of the configured distribution.</param>
+    /// <param name="sampleWeights">One weight per row, or null for 1 each.</param>
+    protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
-        ValidateInputs(x, y);
-        TrainingFeatureCount = x.Columns;
-
-        // An additive regression spline (Hastie & Tibshirani 1986): every feature gets the cubic (Degree) polynomial
-        // terms x, ..., x^Degree plus a truncated-power term (x - k)_+^Degree at each of its NumSplines knots, and the
-        // whole additive basis is fitted by least squares. Three things here made it something else: the basis had
-        // only the truncated-power terms (no polynomial part, so below the first knot every feature's function was
-        // flat zero), a fixed ridge of 0.001 was added to the normal equations, and Intercept / Coefficients were then
-        // overwritten by a separate ordinary-least-squares fit of the raw features that has nothing to do with the
-        // model that predicts.
-        _basisFunctions = CreateBasisFunctions(x, storeFittedKnots: true);
-        FitModel(y);
-
-        // The linear descriptors come from the fitted model itself: the intercept, and each feature's coefficient on
-        // its linear term, both on the caller's scale.
-        var unscaled = Engine.Divide(_coefficients, _basisScales);
-        Intercept = unscaled[0];
-        int block = BasisColumnsPerFeature;
-        Coefficients = RegressionEngineOps.Gather(unscaled, Enumerable.Range(0, x.Columns).Select(i => 1 + i * block).ToArray());
-    }
-
-    /// <summary>Basis columns per feature: the polynomial terms x..x^Degree, then one per knot.</summary>
-    private int BasisColumnsPerFeature => _options.Degree + _options.NumSplines;
-
-    /// <summary>
-    /// Validates that the input data dimensions are compatible.
-    /// </summary>
-    /// <param name="x">The feature matrix.</param>
-    /// <param name="y">The target vector.</param>
-    /// <exception cref="ArgumentException">Thrown when the number of rows in x doesn't match the length of y.</exception>
-    /// <summary>
-    /// Divides every column j of <paramref name="matrix"/> by <paramref name="scales"/>[j].
-    /// </summary>
-    private Matrix<T> DivideColumns(Matrix<T> matrix, Vector<T> scales)
-    {
-        var broadcastScales = Engine.TensorBroadcastTo(
-            new Tensor<T>(new[] { 1, scales.Length }, scales), new[] { matrix.Rows, matrix.Columns });
-        return Engine.TensorDivide(Tensor<T>.FromMatrix(matrix), broadcastScales).ToMatrix();
-    }
-
-    private void ValidateInputs(Matrix<T> x, Vector<T> y)
-    {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of rows in x must match the length of y.");
-        }
-    }
-
-    /// <summary>
-    /// Creates basis functions for each feature in the input data. During training
-    /// (<paramref name="storeFittedKnots"/> = true) the knots are computed from the
-    /// training feature distribution and stored on the model; at predict time the
-    /// stored training knots are reused so the test-data basis functions live in the
-    /// same basis the coefficients were fitted against.
-    /// </summary>
-    /// <param name="x">The feature matrix.</param>
-    /// <param name="storeFittedKnots">
-    /// True only inside <see cref="Train"/> — compute fresh knots from
-    /// <paramref name="x"/> and cache them on the model. False elsewhere (predict
-    /// path) — require the cached training knots and reuse them.
-    /// </param>
-    private Matrix<T> CreateBasisFunctions(Matrix<T> x, bool storeFittedKnots)
-    {
-        int numFeatures = x.Columns;
-        // +1 for the intercept column
-        int block = BasisColumnsPerFeature;
-        int numBasisFunctions = block * numFeatures + 1;
-        Matrix<T> basisFunctions = new Matrix<T>(x.Rows, numBasisFunctions);
-
-        // First column is the intercept (all 1s)
-        basisFunctions.SetColumn(0, Engine.Fill(x.Rows, NumOps.One));
-
-        if (storeFittedKnots)
-        {
-            _trainingKnots = new List<Vector<T>>(numFeatures);
-        }
-        else if (_trainingKnots is null || _trainingKnots.Count != numFeatures)
-        {
-            throw new InvalidOperationException(
-                "GeneralizedAdditiveModel.Predict was called before Train, or the model was " +
-                "loaded without its fitted knot vectors. Train the model on data with the same " +
-                "feature count before predicting.");
-        }
-
-        for (int i = 0; i < numFeatures; i++)
-        {
-            Vector<T> feature = x.GetColumn(i);
-            Vector<T> knots;
-            if (storeFittedKnots)
-            {
-                knots = CreateKnots(feature);
-                _trainingKnots.Add(knots);
-            }
-            else
-            {
-                knots = _trainingKnots[i];
-            }
-
-            int column = 1 + i * block;
-            for (int power = 1; power <= _options.Degree; power++)
-            {
-                basisFunctions.SetColumn(column++,
-                    Engine.TensorPower(Tensor<T>.FromVector(feature), NumOps.FromDouble(power)).ToVector());
-            }
-
-            foreach (var knot in knots.Take(_options.NumSplines))
-            {
-                basisFunctions.SetColumn(column++, CreateSpline(feature, knot, _options.Degree));
-            }
-        }
-
-        return basisFunctions;
-    }
-
-    /// <summary>
-    /// Creates knot points for spline basis functions based on the feature values.
-    /// </summary>
-    /// <param name="feature">The feature vector.</param>
-    /// <returns>A vector of knot points.</returns>
-    private Vector<T> CreateKnots(Vector<T> feature)
-    {
-        Vector<T> sortedFeature = new Vector<T>(feature.OrderBy(v => v));
-        int step = sortedFeature.Length / (_options.NumSplines + 1);
-        var knotPositions = Enumerable.Range(1, _options.NumSplines).Select(i => i * step).ToArray();
-        return RegressionEngineOps.Gather(sortedFeature, knotPositions);
-    }
-
-    /// <summary>
-    /// Creates a spline basis function for a feature using the specified knot and degree.
-    /// </summary>
-    /// <param name="feature">The feature vector.</param>
-    /// <param name="knot">The knot point for the spline.</param>
-    /// <param name="degree">The degree of the spline.</param>
-    /// <returns>A vector of spline function values.</returns>
-    private Vector<T> CreateSpline(Vector<T> feature, T knot, int degree)
-    {
-        // Truncated power basis: (x - knot)^degree where x > knot, else 0
-        var diff = Engine.Subtract(feature, Engine.Fill(feature.Length, knot));
-        var diffTensor = Tensor<T>.FromVector(diff);
-        return Engine.TensorWhere(
-            Engine.TensorGreaterThan(diffTensor, NumOps.Zero),
-            Engine.TensorPower(diffTensor, NumOps.FromDouble(degree)),
-            Tensor<T>.FromVector(Engine.FillZero<T>(feature.Length))).ToVector();
-    }
-
-    /// <summary>
-    /// Fits the model coefficients using the basis functions and target values.
-    /// </summary>
-    /// <param name="y">The target vector.</param>
-    private void FitModel(Vector<T> y)
-    {
-        // Standardize each basis function column to prevent ill-conditioning
-        // Truncated power splines produce values like (x-knot)^3 which vary enormously
-        int n = _basisFunctions.Rows;
-        int p = _basisFunctions.Columns;
-        // Column RMS, with near-zero scales replaced by 1
-        var sumSq = Engine.ReduceSum(
-            Engine.TensorSquare(Tensor<T>.FromMatrix(_basisFunctions)), new[] { 0 }, keepDims: false).ToVector();
-        var scales = Engine.Sqrt(Engine.Divide(sumSq, NumOps.FromDouble(n)));
-        var scaleTensor = Tensor<T>.FromVector(scales);
-        _basisScales = Engine.TensorWhere(
-            Engine.TensorLessThan(scaleTensor, NumOps.FromDouble(1e-10)),
-            Tensor<T>.FromVector(Engine.Fill(p, NumOps.One)),
-            scaleTensor).ToVector();
-        _basisFunctions = DivideColumns(_basisFunctions, _basisScales);
-
-        // Column 0 is the intercept, which the solver fits itself and leaves out of the penalty.
+        ValidationHelper<T>.ValidateInputData(x, y);
+        _options.Validate();
         var (l1, l2) = GetPenalty();
-        if (Options.DecompositionMethod is { } supplied)
+        if (l1 > 0.0)
         {
-            if (l1 > 0.0 || l2 > 0.0)
-            {
-                throw new NotSupportedException(
-                    $"{nameof(Options.DecompositionMethod)} holds an already factorized matrix, so a regularization " +
-                    "penalty cannot be added to it. Configure one or the other.");
-            }
-
-            // The factorization of B'B, with B the scaled basis whose first column is the intercept.
-            _coefficients = supplied.Solve(_basisFunctions.Transpose().Multiply(y));
-            return;
+            throw new NotSupportedException(
+                "GeneralizedAdditiveModel supports the L2 regularizer only: an L1 penalty would remove single splines and " +
+                $"tear holes into the curves. Use {nameof(_options.Smoothing)} for simpler curves.");
         }
 
-        var fit = PenalizedLeastSquares.Fit(
-            _basisFunctions.GetSubMatrix(0, 1, n, p - 1), y, fitIntercept: true, l1, l2);
-        _coefficients = new Vector<T>(
-            new[] { fit.Intercept }.Concat(fit.Coefficients).Select(NumOps.FromDouble).ToArray());
+        if (_options.DecompositionMethod is not null)
+        {
+            throw new NotSupportedException(
+                $"GeneralizedAdditiveModel cannot use {nameof(_options.DecompositionMethod)}: the smoothing changes the matrix " +
+                "that would have to be factorized.");
+        }
+
+        var family = Family;
+        var link = Link;
+        var (lowest, highest) = Ranges(x, sampleWeights);
+        double[] design = Design(x, lowest, highest);
+        int columns = x.Columns * _options.NumSplines;
+        var weights = sampleWeights?.AsTensor().Cast<double>().ToVector();
+        var problem = GeneralizedLinearFit.Create(
+            RegressionEngineOps2.FromRowMajor(new Vector<double>(design), x.Rows, columns), y.AsTensor().Cast<double>().ToVector(),
+            _options.UseIntercept, 0.0, l2, weights, MatrixDecompositionType.Qr, family, GetType().Name);
+
+        SmoothedFit? best = null;
+        SmoothedFit? last = null;
+        foreach (double smoothing in _options.Smoothing is { } given ? new[] { given } : _options.SmoothingCandidates)
+        {
+            last = FitSmoothed(problem, family, link, smoothing, l2, x.Columns, last?.Fit);
+            if (best is null || last.Score < best.Score) best = last;
+        }
+
+        if (best is null) throw new InvalidOperationException($"{nameof(_options.SmoothingCandidates)} is empty.");
+        TrainingFeatureCount = x.Columns;
+        _lowest = ToVector(lowest);
+        _highest = ToVector(highest);
+        Store(best, problem, family, design, x.Rows, x.Columns);
     }
 
+    /// <inheritdoc/>
+    public override Vector<T> Predict(Matrix<T> input) => GeneralizedLinearFit.Invert(base.Predict(Basis(input)), Link);
+
     /// <summary>
-    /// Predicts target values for the provided input features using the trained Generalized Additive Model.
+    /// Returns the curve of one feature: what each of its values adds to the prediction, before the link is undone. Over the
+    /// training rows a curve averages to 0 when the model has an intercept.
     /// </summary>
-    /// <param name="input">A matrix where each row represents a sample to predict and each column represents a feature.</param>
-    /// <returns>A vector of predicted values corresponding to each input sample.</returns>
+    /// <param name="featureIndex">The feature's column.</param>
+    /// <param name="values">The feature values to evaluate the curve at.</param>
+    /// <returns>One effect per value.</returns>
     /// <remarks>
-    /// <para>
-    /// This method predicts target values for new input data by transforming the input features into basis functions
-    /// and applying the learned coefficients to compute the predictions.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
-    /// 
-    /// The prediction process:
-    /// 1. Each input feature is transformed into the same basis functions used during training
-    /// 2. These basis functions are multiplied by the coefficients learned during training
-    /// 3. The results are summed to produce the final prediction
-    /// 
-    /// This is similar to how linear regression makes predictions, but with transformed features
-    /// that allow for non-linear relationships.
-    /// 
-    /// Example:
-    /// ```csharp
-    /// // Make predictions
-    /// var predictions = gam.Predict(newFeatures);
-    /// ```
+    /// <para><b>For Beginners:</b> Plot the values against the result to see how this one feature moves the prediction.
     /// </para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input)
+    public Vector<T> PartialEffect(int featureIndex, Vector<T> values)
     {
-        Matrix<T> inputBasisFunctions = CreateBasisFunctions(input, storeFittedKnots: false);
-
-        // Apply the same scaling used during training
-        if (_basisScales.Length == inputBasisFunctions.Columns)
+        RequireTrained();
+        RequireFeature(featureIndex);
+        int splines = _options.NumSplines;
+        double low = NumOps.ToDouble(_lowest[featureIndex]);
+        double high = NumOps.ToDouble(_highest[featureIndex]);
+        double[] at = values.AsTensor().Cast<double>().ToArray();
+        var rows = new double[at.Length * splines];
+        for (int i = 0; i < at.Length; i++)
         {
-            inputBasisFunctions = DivideColumns(inputBasisFunctions, _basisScales);
+            PenalizedSplineBasis.Evaluate(at[i], low, high, _options.Degree, rows, i * splines, splines);
         }
 
-        return inputBasisFunctions.Multiply(_coefficients);
+        return ToMatrix(rows, at.Length, splines).Multiply(Coefficients.GetSubVector(featureIndex * splines, splines));
     }
 
     /// <summary>
-    /// Gets metadata about the Generalized Additive Model and its configuration.
+    /// Predicts the mean together with a confidence interval for it.
     /// </summary>
-    /// <returns>A ModelMetadata object containing information about the model.</returns>
+    /// <param name="input">The features, one row per sample.</param>
+    /// <param name="confidenceLevel">The probability the interval is meant to have, between 0 and 1.</param>
+    /// <returns>The lower and upper ends, one per row.</returns>
     /// <remarks>
     /// <para>
-    /// This method returns metadata about the model, including its type, coefficients, feature importances,
-    /// and configuration options. This information can be useful for model management, comparison, visualization,
-    /// and documentation purposes.
+    /// The interval is the Bayesian one of Wahba (1983) and Wood (2017, Sec. 6.10), as R's mgcv gives it: it counts the
+    /// uncertainty that comes from smoothing. It takes the smoothing as given, and it covers the mean, not single targets.
     /// </para>
-    /// <para><b>For Beginners:</b> This method provides information about your GAM model.
-    /// 
-    /// The metadata includes:
-    /// - The type of model (Generalized Additive Model)
-    /// - The coefficients for each basis function
-    /// - How important each feature is for predictions
-    /// - Configuration settings like the number of splines and their degree
-    /// 
-    /// This information is helpful when:
-    /// - Comparing different models
-    /// - Visualizing how each feature affects predictions
-    /// - Documenting your model's configuration
-    /// - Troubleshooting model performance
-    /// 
-    /// Example:
-    /// ```csharp
-    /// var metadata = gam.GetModelMetadata();
-    /// // Result is available in the returned value
-    /// // Result is available in the returned value
-    /// ```
+    /// <para><b>For Beginners:</b> A wide interval means that the training data say little about this input. Single
+    /// observations scatter more widely than the interval, because it is about their average.
     /// </para>
     /// </remarks>
-    public override ModelMetadata<T> GetModelMetadata()
+    public (Vector<T> Lower, Vector<T> Upper) PredictMeanInterval(Matrix<T> input, double confidenceLevel = 0.95)
     {
-        return new ModelMetadata<T>
+        if (!(confidenceLevel > 0.0 && confidenceLevel < 1.0))
         {
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "Coefficients", _coefficients },
-                { "FeatureImportance", CalculateFeatureImportances() },
-                { "NumSplines", _options.NumSplines },
-                { "Degree", _options.Degree }
-            }
-        };
-    }
-
-    /// <summary>
-    /// Gets the model type of the Generalized Additive Model.
-    /// </summary>
-    /// <returns>The model type enumeration value.</returns>
-
-    /// <summary>
-    /// Calculates the importance of each feature in the model based on the magnitude of its coefficients.
-    /// </summary>
-    /// <returns>A vector of feature importance scores.</returns>
-    protected override Vector<T> CalculateFeatureImportances()
-    {
-        int block = BasisColumnsPerFeature;
-        int numFeatures = _coefficients.Length > 0 ? (_coefficients.Length - 1) / block : 0;
-        if (numFeatures <= 0)
-        {
-            return new Vector<T>(0);
+            throw new ArgumentOutOfRangeException(nameof(confidenceLevel), confidenceLevel, "The level must lie between 0 and 1.");
         }
 
-        // importance_i = sum_j |coefficient| over feature i's block of basis columns (column 0 is the intercept)
-        int span = numFeatures * block;
-        var absCoefficients = Engine.Abs(_coefficients.GetSubVector(1, span));
-        return Engine.ReduceSum(
-            new Tensor<T>(new[] { numFeatures, block }, absCoefficients), new[] { 1 }, keepDims: false).ToVector();
+        var basis = Basis(input);
+        var predictor = base.Predict(basis);
+        var centred = Engine.TensorSubtract(
+            Tensor<T>.FromMatrix(basis),
+            Engine.TensorBroadcastTo(new Tensor<T>(new[] { 1, basis.Columns }, _basisMeans), new[] { basis.Rows, basis.Columns }));
+        var products = Engine.TensorMultiply(Tensor<T>.FromMatrix(centred.ToMatrix().Multiply(_covariance)), centred);
+        var variance = RegressionEngineOps2.AddScalar(
+            Engine.ReduceSum(products, new[] { 1 }, keepDims: false).ToVector(), _interceptVariance);
+
+        double upperTail = 0.5 + confidenceLevel / 2.0;
+        double freedom = NumOps.ToDouble(_intervalFreedom);
+        double quantile = freedom > 0.0
+            ? StatisticalSpecialFunctions.InverseStudentT(upperTail, freedom)
+            : StatisticalSpecialFunctions.InverseNormal(upperTail);
+        var margin = Engine.Multiply(
+            Engine.Sqrt(RegressionEngineOps2.ClampMin(variance, NumOps.Zero)), NumOps.FromDouble(quantile));
+        var first = GeneralizedLinearFit.Invert(Engine.Subtract(predictor, margin), Link);
+        var second = GeneralizedLinearFit.Invert(Engine.Add(predictor, margin), Link);
+
+        // The inverse link falls, so it swaps the ends.
+        return _options.Link == AdditiveModelLink.Inverse ? (second, first) : (first, second);
     }
+
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata() => new()
+    {
+        FeatureCount = FeatureCount,
+        Complexity = Coefficients.Length,
+        Description = $"Generalized additive model with {FeatureCount} smooth effects",
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "Coefficients", Coefficients },
+            { "FeatureImportance", CalculateFeatureImportances() },
+            { "NumSplines", _options.NumSplines },
+            { "Degree", _options.Degree },
+            { "Smoothing", NumOps.ToDouble(_smoothing) },
+            { "EffectiveDegreesOfFreedom", NumOps.ToDouble(_effectiveDegreesOfFreedom) },
+        },
+    };
+
+    /// <summary>
+    /// The importance of a feature is the standard deviation of its effect over the training rows, so it doesn't depend on
+    /// the feature's units.
+    /// </summary>
+    protected override Vector<T> CalculateFeatureImportances() => _effectSpreads.Clone();
+
+    /// <inheritdoc/>
+    public override int[] GetInputShape() => new[] { FeatureCount };
+
+    /// <inheritdoc/>
+    public override bool IsFeatureUsed(int featureIndex)
+    {
+        RequireFeature(featureIndex);
+        var block = Coefficients.GetSubVector(featureIndex * _options.NumSplines, _options.NumSplines);
+        return NumOps.GreaterThan(RegressionEngineOps2.MaxAbs(block), NumOps.Zero);
+    }
+
+    /// <inheritdoc/>
+    public override IEnumerable<int> GetActiveFeatureIndices()
+        => Coefficients.Length == 0 ? Array.Empty<int>() : Enumerable.Range(0, FeatureCount).Where(IsFeatureUsed).ToArray();
+
+    /// <summary>Sets the effect of every feature that isn't named to 0.</summary>
+    /// <param name="featureIndices">The features to keep.</param>
+    public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+    {
+        int splines = _options.NumSplines;
+        base.SetActiveFeatureIndices(featureIndices.SelectMany(feature => Enumerable.Range(feature * splines, splines)));
+    }
+
+    /// <summary>The gradient of half the mean squared error of the predictions, for every coefficient and the intercept.</summary>
+    /// <param name="input">The features.</param>
+    /// <param name="target">The targets.</param>
+    /// <param name="lossFunction">Not used: the gradient is that of the squared error, as for every linear model here.</param>
+    /// <returns>The gradient in the order of the parameters.</returns>
+    public override Vector<T> ComputeGradients(Matrix<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
+    {
+        var basis = Basis(input);
+        var link = Link;
+        var means = GeneralizedLinearFit.Invert(base.Predict(basis), link);
+        double[] slopes = means.AsTensor().Cast<double>().ToArray().Select(mean => 1.0 / link.Derivative(mean)).ToArray();
+        var errors = Engine.Multiply(Engine.Subtract(means, target), ToVector(slopes));
+        var count = NumOps.FromDouble(input.Rows);
+        var gradient = Engine.Divide(basis.Transpose().Multiply(errors), count);
+        return _options.UseIntercept
+            ? RegressionEngineOps2.Append(gradient, NumOps.Divide(Engine.Sum(errors), count))
+            : gradient;
+    }
+
+    // The base class's count is not saved with the model.
+    private int FeatureCount => _lowest.Length;
+
+    private GeneralizedLinearFamily Family => _options.Distribution switch
+    {
+        AdditiveModelDistribution.Normal => GeneralizedLinearFamily.Tweedie(0.0),
+        AdditiveModelDistribution.Poisson => GeneralizedLinearFamily.Tweedie(1.0),
+        AdditiveModelDistribution.Gamma => GeneralizedLinearFamily.Tweedie(2.0),
+        AdditiveModelDistribution.InverseGaussian => GeneralizedLinearFamily.Tweedie(3.0),
+        AdditiveModelDistribution.Binomial => GeneralizedLinearFamily.Binomial,
+        _ => throw new NotSupportedException($"Unknown distribution {_options.Distribution}."),
+    };
+
+    private GeneralizedLinearLink Link => _options.Link switch
+    {
+        AdditiveModelLink.Automatic => _options.Distribution switch
+        {
+            AdditiveModelDistribution.Normal => GeneralizedLinearLink.Identity,
+            AdditiveModelDistribution.Binomial => GeneralizedLinearLink.Logit,
+            _ => GeneralizedLinearLink.Log,
+        },
+        AdditiveModelLink.Identity => GeneralizedLinearLink.Identity,
+        AdditiveModelLink.Log => GeneralizedLinearLink.Log,
+        AdditiveModelLink.Logit => GeneralizedLinearLink.Logit,
+        AdditiveModelLink.Inverse => GeneralizedLinearLink.OfPower(-1.0),
+        _ => throw new NotSupportedException($"Unknown link {_options.Link}."),
+    };
+
+    private sealed class SmoothedFit
+    {
+        public SmoothedFit(
+            GeneralizedLinearFitResult fit, double smoothing, double freedom, double score,
+            double[] means, double totalWeight, Matrix<double> inverse)
+        {
+            Fit = fit;
+            Smoothing = smoothing;
+            Freedom = freedom;
+            Score = score;
+            Means = means;
+            TotalWeight = totalWeight;
+            Inverse = inverse;
+        }
+
+        public GeneralizedLinearFitResult Fit { get; }
+
+        public double Smoothing { get; }
+
+        /// <summary>The effective degrees of freedom.</summary>
+        public double Freedom { get; }
+
+        /// <summary>The generalized cross-validation score, or its counterpart for a known dispersion. Lower is better.</summary>
+        public double Score { get; }
+
+        public double[] Means { get; }
+
+        public double TotalWeight { get; }
+
+        /// <summary>(X'WX + penalty)^-1 of the centred splines.</summary>
+        public Matrix<double> Inverse { get; }
+    }
+
+    private SmoothedFit FitSmoothed(
+        GeneralizedLinearFit problem, GeneralizedLinearFamily family, GeneralizedLinearLink link, double smoothing, double l2,
+        int features, GeneralizedLinearFitResult? start)
+    {
+        int splines = _options.NumSplines;
+        int columns = features * splines;
+        var differences = PenalizedSplineBasis.Differences(splines, _options.PenaltyOrder);
+        double root = Math.Sqrt(smoothing);
+        var penalty = new double[features * differences.Length * columns];
+        for (int f = 0; f < features; f++)
+        {
+            for (int r = 0; r < differences.Length; r++)
+            {
+                int offset = (f * differences.Length + r) * columns + f * splines;
+                for (int k = 0; k < splines; k++) penalty[offset + k] = root * differences[r][k];
+            }
+        }
+
+        problem.SetQuadraticPenalty(penalty);
+        var fit = problem.Fit(family, link, _options.MaxIterations, _options.Tolerance, start);
+        var (means, totalWeight, gram) = problem.Information(family, link, fit);
+        var rows = RegressionEngineOps2.FromRowMajor(new Vector<double>(penalty), features * differences.Length, columns);
+        var system = RegressionEngineOps2.AddDiagonal(gram.Add(rows.Transpose().Multiply(rows)), l2);
+
+        // The splines of a feature add up to 1, which the intercept already covers, so each feature leaves one direction
+        // that neither the data nor the penalty determine. A trace of ridge fixes it; no prediction depends on it.
+        double size = Tensor<double>.FromMatrix(system).ToArray().Where((_, i) => i % (columns + 1) == 0).Sum() / columns;
+        system = RegressionEngineOps2.AddDiagonal(system, size > 0.0 ? 1e-10 * size : 1.0);
+        var inverse = new CholeskyDecomposition<double>(system).Invert();
+        double[] left = Tensor<double>.FromMatrix(inverse).ToArray();
+        double[] right = Tensor<double>.FromMatrix(gram).ToArray();
+        double freedom = _options.UseIntercept ? 1.0 : 0.0;
+        for (int i = 0; i < left.Length; i++) freedom += left[i] * right[i];
+
+        double count = problem.RowCount;
+        double deviance = problem.Deviance(family, link, fit);
+        double used = _options.SelectionPenalty * freedom;
+        double score = family.HasKnownDispersion
+            ? (deviance + 2.0 * used) / count
+            : used < count ? count * deviance / ((count - used) * (count - used)) : double.PositiveInfinity;
+        return new SmoothedFit(fit, smoothing, freedom, score, means, totalWeight, inverse);
+    }
+
+    /// <summary>Keeps a fit, with every curve moved so that it averages to 0 over the training rows.</summary>
+    private void Store(SmoothedFit best, GeneralizedLinearFit problem, GeneralizedLinearFamily family, double[] design, int rows, int features)
+    {
+        int splines = _options.NumSplines;
+        double[] coefficients = (double[])best.Fit.Coefficients.Clone();
+        double intercept = best.Fit.Intercept;
+        var spreads = new double[features];
+        double total = problem.RowCount;
+        for (int f = 0; f < features; f++)
+        {
+            double sum = 0.0;
+            double squares = 0.0;
+            for (int i = 0; i < rows; i++)
+            {
+                double weight = problem.Weights is null ? 1.0 : problem.Weights[i];
+                double effect = 0.0;
+                int offset = i * features * splines + f * splines;
+                for (int k = 0; k < splines; k++) effect += design[offset + k] * coefficients[f * splines + k];
+                sum += weight * effect;
+                squares += weight * effect * effect;
+            }
+
+            double mean = sum / total;
+            spreads[f] = Math.Sqrt(Math.Max(0.0, squares / total - mean * mean));
+            if (!_options.UseIntercept) continue;
+
+            // The splines add up to 1, so lowering all coefficients lowers the curve by the same amount everywhere.
+            for (int k = 0; k < splines; k++) coefficients[f * splines + k] -= mean;
+            intercept += mean;
+        }
+
+        SetLeastSquaresFit(new PenalizedLeastSquaresResult(coefficients, intercept, best.Fit.Iterations, best.Fit.Converged));
+        double dispersion = family.HasKnownDispersion ? 1.0 : problem.PearsonDispersion(family, best.Fit, best.Freedom);
+        _dispersion = NumOps.FromDouble(dispersion);
+        _smoothing = NumOps.FromDouble(best.Smoothing);
+        _effectiveDegreesOfFreedom = NumOps.FromDouble(best.Freedom);
+        _effectSpreads = ToVector(spreads);
+        _basisMeans = ToVector(best.Means);
+        _covariance = ToMatrix(
+            Tensor<double>.FromMatrix(best.Inverse).ToArray().Select(v => v * dispersion).ToArray(),
+            features * splines, features * splines);
+        _interceptVariance = NumOps.FromDouble(_options.UseIntercept ? dispersion / best.TotalWeight : 0.0);
+        _intervalFreedom = NumOps.FromDouble(family.HasKnownDispersion ? 0.0 : Math.Max(0.0, total - best.Freedom));
+    }
+
+    /// <summary>The smallest and largest value of every feature over the rows that count.</summary>
+    private (double[] Lowest, double[] Highest) Ranges(Matrix<T> x, Vector<T>? sampleWeights)
+    {
+        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        double[]? weights = sampleWeights?.AsTensor().Cast<double>().ToArray();
+        var lowest = Enumerable.Repeat(double.PositiveInfinity, x.Columns).ToArray();
+        var highest = Enumerable.Repeat(double.NegativeInfinity, x.Columns).ToArray();
+        for (int i = 0; i < x.Rows; i++)
+        {
+            if (weights is not null && weights[i] == 0.0) continue;
+            for (int j = 0; j < x.Columns; j++)
+            {
+                lowest[j] = Math.Min(lowest[j], values[i * x.Columns + j]);
+                highest[j] = Math.Max(highest[j], values[i * x.Columns + j]);
+            }
+        }
+
+        return (lowest, highest);
+    }
+
+    /// <summary>The values of all splines of all features, row by row.</summary>
+    private double[] Design(Matrix<T> x, double[] lowest, double[] highest)
+    {
+        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        int features = x.Columns;
+        int splines = _options.NumSplines;
+        var design = new double[x.Rows * features * splines];
+        for (int i = 0; i < x.Rows; i++)
+        {
+            for (int f = 0; f < features; f++)
+            {
+                PenalizedSplineBasis.Evaluate(
+                    values[i * features + f], lowest[f], highest[f], _options.Degree, design, (i * features + f) * splines, splines);
+            }
+        }
+
+        return design;
+    }
+
+    private Matrix<T> Basis(Matrix<T> input)
+    {
+        RequireTrained();
+        if (input.Columns != FeatureCount)
+        {
+            throw new ArgumentException(
+                $"The model was trained on {FeatureCount} features, but the input has {input.Columns}.", nameof(input));
+        }
+
+        double[] design = Design(input, _lowest.AsTensor().Cast<double>().ToArray(), _highest.AsTensor().Cast<double>().ToArray());
+        return ToMatrix(design, input.Rows, input.Columns * _options.NumSplines);
+    }
+
+    private void RequireTrained()
+    {
+        if (_lowest.Length == 0) throw new InvalidOperationException("GeneralizedAdditiveModel must be trained before it is used.");
+    }
+
+    private void RequireFeature(int featureIndex)
+    {
+        if (featureIndex < 0 || featureIndex >= FeatureCount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(featureIndex), featureIndex, $"The model has {FeatureCount} features.");
+        }
+    }
+
+    private Vector<T> ToVector(double[] values) => new(values.Select(NumOps.FromDouble).ToArray());
+
+    private Matrix<T> ToMatrix(double[] rowMajor, int rows, int columns)
+        => RegressionEngineOps2.FromRowMajor(ToVector(rowMajor), rows, columns);
 }
