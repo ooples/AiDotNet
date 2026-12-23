@@ -41,7 +41,7 @@ public class DeclaredObjectiveFacadeTests
     {
         "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN",
         "CSDI", "ChronosBolt", "LLMTime", "LagLlama", "MOIRAI", "TS2Vec", "TimesFM", "TinyTimeMixers",
-        "FloRNN", "ShiftNet", "UDVD",
+        "MOMENT", "FloRNN", "ShiftNet", "UDVD",
     };
 
     public static TheoryData<string> ModelNames()
@@ -140,6 +140,12 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumMixerLayers = 1, ExpansionFactor = 2,
             QuantileLevels = new[] { 0.1, 0.5, 0.9 }, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
+        // Only the imputation task declares an objective: it hides patches and scores the hidden values.
+        "MOMENT" => (new MOMENT<double>(Series(16, 16), new MOMENTOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 16, 1 }),
         "FloRNN" => (new FloRNN<double>(Clip(4, 16), new FloRNNOptions
         {
             Seed = 1, NumFeatures = 8, NumResBlocks = 1, ForwardCount = 1, FlowPyramidLevels = 3,
