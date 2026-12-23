@@ -325,17 +325,22 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
     private void ResolveLayerShapes()
     {
         int covariates = _numSeries > 1 ? _numFeatures - 1 : _numFeatures;
-        _seriesEmbedding?.ResolveFromShape([1]);
-        _loadings?.ResolveFromShape([1, _seriesEmbeddingDim]);
+        Size(_seriesEmbedding, [1]);
+        Size(_loadings, [1, _seriesEmbeddingDim]);
         Resolve(_factorRnnLayers, covariates, _factorHiddenDim);
-        _factorOutput?.ResolveFromShape([1, _lookbackWindow, _factorHiddenDim]);
+        Size(_factorOutput, [1, _lookbackWindow, _factorHiddenDim]);
         Resolve(_localLayers, _seriesEmbeddingDim + covariates, _localHiddenDim);
-        _localOutput?.ResolveFromShape([1, _lookbackWindow, _localHiddenDim]);
+        Size(_localOutput, [1, _lookbackWindow, _localHiddenDim]);
 
         void Resolve(List<ILayer<T>> layers, int inputSize, int hiddenSize)
         {
             for (int i = 0; i < layers.Count; i++)
-                layers[i].ResolveFromShape([1, _lookbackWindow, i == 0 ? inputSize : hiddenSize]);
+                Size(layers[i], [1, _lookbackWindow, i == 0 ? inputSize : hiddenSize]);
+        }
+
+        static void Size(ILayer<T>? layer, int[] inputShape)
+        {
+            if (layer is LayerBase<T> sized) sized.ResolveFromShape(inputShape);
         }
     }
 
