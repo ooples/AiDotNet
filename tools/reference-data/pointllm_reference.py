@@ -191,9 +191,10 @@ def tokenized():
     glamm_tokenizer_reference.ADDED = ADDED
     try:
         sp, encode, image_token, _ = glamm_tokenizer_reference.wrap(base64.b64decode(stored["model"]))
-        conversation = SYSTEM
+        # Vicuna v1.1's template in FastChat (Apache-2.0): a space after the system prompt, none after </s>.
+        conversation = SYSTEM + " "
         for i, (question, answer) in enumerate(TURNS):
-            conversation += " USER: " + ("<p_start><image><p_end>" if i == 0 else "") + question + " ASSISTANT: " + answer + "</s>"
+            conversation += "USER: " + ("<p_start><image><p_end>" if i == 0 else "") + question + " ASSISTANT: " + answer + "</s>"
         prompt = SYSTEM + " USER: <p_start><image><p_end>" + TURNS[0][0] + " ASSISTANT:"
         ids, prompt_ids = image_token(conversation), image_token(prompt)
         labels, cur = [-100] * len(ids), 1

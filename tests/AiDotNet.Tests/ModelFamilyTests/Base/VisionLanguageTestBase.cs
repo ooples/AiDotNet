@@ -65,9 +65,9 @@ public abstract class VisionLanguageTestBase<T> : NeuralNetworkModelTestBase<T>
         var words = new[] { "dog", "cat", "couch", "lake", "bridge", "boat", "window", "horse" };
         string Word(int i) => target.Length == 0 ? words[0]
             : words[Math.Min(words.Length - 1, (int)(words.Length * (0.5 + 0.5 * Math.Tanh(ops.ToDouble(target[i % target.Length])))))];
-        return new AiDotNet.VisionLanguage.VisualConversation<T>(input, new[]
+        return new AiDotNet.VisionLanguage.VisualConversation<T>(new[]
         {
-            new AiDotNet.VisionLanguage.VisualConversationTurn("What is this?", string.Join(" ", Enumerable.Range(0, 4).Select(Word)) + "."),
+            new AiDotNet.VisionLanguage.VisualConversationTurn<T>("What is this?", string.Join(" ", Enumerable.Range(0, 4).Select(Word)) + ".", new[] { input }),
         });
     }
 

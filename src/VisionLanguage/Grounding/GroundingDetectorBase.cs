@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -84,15 +85,20 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
     public Tensor<T> EncodeImage(Tensor<T> image)
     {
         ThrowIfDisposed();
+        return Detector.Evaluate(() => Tokens(image));
+    }
+
+    private Tensor<T> Tokens(Tensor<T> image)
+    {
         var tokens = Detector.ImageTokens(GroundingDinoDetector<T>.Batched(Engine, image));
         return image.Rank == 3 ? Engine.Reshape(tokens, new[] { tokens.Shape[1], tokens.Shape[2] }) : tokens;
     }
 
     /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input) => EncodeImage(input);
+    protected override Tensor<T> PredictCore(Tensor<T> input) => Tokens(input);
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => EncodeImage(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Tokens(input);
 
     /// <summary>
     /// The regions the caption's phrases name (the official <c>predict</c>): each query whose best token probability
@@ -163,17 +169,7 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
         ThrowIfDisposed();
         var batch = GroundingDinoDetector<T>.Batched(Engine, image);
         var (prompt, target) = GroundingDinoDetector<T>.Supervision(caption, boxes);
-        using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        bool training = Network.Training;
-        try
-        {
-            Network.Training = false;
-            return Detector.Loss(batch, prompt, target)[0];
-        }
-        finally
-        {
-            Network.Training = training;
-        }
+        return Detector.Evaluate(() => Detector.Loss(batch, prompt, target)[0]);
     }
 
     /// <summary>These detectors train on grounded phrases, which a tensor target cannot carry.</summary>
@@ -190,6 +186,24 @@ public abstract partial class GroundingDetectorBase<T> : VisionLanguageModelBase
 
     /// <inheritdoc />
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input) => ObservedLayerActivations(input);
+
+    /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">The file holds another network: the options differ, or an earlier release saved
+    /// it, before the model had its published layers. The model stays as it was.</exception>
+    public override void Deserialize(Stream source)
+    {
+        if (!SerializedArchitectureAdoption.IsActive && Layers.Count > 0 && SavedNetworkHeader.Read(Architecture, source) is { } saved)
+        {
+            var first = Layers[0].GetType();
+            if (saved.Layers != Layers.Count || saved.FirstType != DeserializationHelper.GetLayerTypeIdentity(
+                    first.IsGenericType ? first.GetGenericTypeDefinition() : first))
+                throw new NotSupportedException(
+                    $"The file holds a network of {saved.Layers} layers, but {GetType().Name.Split('`')[0]} with these options has {Layers.Count}. "
+                    + "Either the options differ from the saved model's, or the file comes from an earlier release, whose network was a "
+                    + "different one: its weights cannot be used, so train the model again.");
+        }
+        base.Deserialize(source);
+    }
 
     /// <inheritdoc/>
     protected override bool SupportsParameterMutation => true;

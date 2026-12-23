@@ -169,7 +169,7 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.Audio.Speaker.CAMPlusPlus<T> && option is "FrameShiftMilliseconds" or "FrameLengthMilliseconds" ? "cam-audio-frontend"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "RegionGroupNormGroups" ? "glamm-region-conversation"
             : network is AiDotNet.VisionLanguage.Grounding.GLaMM<T> && option == "TokenizerPieces" ? "glamm-unloaded-tokenizer"
-            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "TokenizerPieces" ? "pointllm-unloaded-tokenizer"
+            : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "VocabSize" ? "pointllm-unloaded-tokenizer"
             : network is AiDotNet.VisionLanguage.ThreeD.PointLLM<T> && option == "MaxGenerationLength" ? "pointllm-answer"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option is "EmotionGroupSizes" or "EmotionMode" ? "index-emotion-table"
             : network is AiDotNet.TextToSpeech.Latest.IndexTTS2<T> && option == "LatentFusionProbability" ? "index-latent-fusion"
@@ -2773,11 +2773,8 @@ internal static class OptionSensitivityFixtureSetup
             dgcnn.UseDropout = true;
             dgcnn.DropoutRate = 0.5;
         }
-        if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "TokenizerPieces")
-        {
-            pointLlm.TokenizerModel = null;
-            pointLlm.TokenizerPath = null; // As GLaMM's below.
-        }
+        if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
+            pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
         {
             glamm.TokenizerModel = null;

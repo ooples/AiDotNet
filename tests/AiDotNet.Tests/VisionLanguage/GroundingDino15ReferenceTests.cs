@@ -156,11 +156,35 @@ public class GroundingDino15ReferenceTests
     }
 
     [Fact]
-    public void Pro_SaysWhatIsMissing()
+    public void ImageStatistics_ThatCannotNormalize_AreRejected()
     {
-        var error = Assert.Throws<NotSupportedException>(() =>
-            new GroundingDINO15<double>(Architecture(), new GroundingDINO15Options { Variant = GroundingDINO15Variant.Pro }));
-        Assert.Contains("EVA-02", error.Message);
+        foreach (var deviation in new[] { new[] { 0, 0.224, 0.225 }, new[] { 0.229, double.NaN, 0.225 }, new[] { 0.229, 0.224 } })
+        {
+            var options = Small();
+            options.ImageStd = deviation;
+            Assert.Contains("ImageStd", Assert.Throws<ArgumentException>(() => new GroundingDINO15<double>(Architecture(), options)).Message);
+        }
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task Evaluation_IsTheSameInEveryMode_AndChangesNothing()
+    {
+        await Task.Yield();
+        using var model = new GroundingDINO15<double>(Architecture(), Small());
+        var random = new Random(7);
+        var image = new Tensor<double>(new[] { 3, 64, 64 });
+        for (int i = 0; i < image.Length; i++) image[i] = random.NextDouble();
+        var boxes = new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) };
+        double fresh = model.EvaluateGroundingLoss(image, "cat .", boxes);
+        model.SetTrainingMode(true);
+        double training = model.EvaluateGroundingLoss(image, "cat .", boxes);
+        var tokens = model.EncodeImage(image).ToArray();
+        model.GroundText(image, "cat .");
+        Assert.True(model.IsTrainingMode && model.Network.Training);
+        model.SetTrainingMode(false);
+        Assert.Equal(fresh, training, 12);
+        Assert.Equal(fresh, model.EvaluateGroundingLoss(image, "cat .", boxes), 12);
+        Assert.Equal(tokens, model.EncodeImage(image).ToArray());
     }
 
     [Fact(Timeout = 600000)]
@@ -205,5 +229,19 @@ public class GroundingDino15ReferenceTests
         Assert.Equal(after, loaded.EvaluateTrainingObjective(sample), 10);
         Assert.Equal(after, clone.EvaluateTrainingObjective(sample), 10);
         Assert.Equal(model.Predict(image).ToArray(), loaded.Predict(image).ToArray());
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task FileOfAnotherNetwork_IsRefused_AndTheModelStaysAsItWas()
+    {
+        await Task.Yield();
+        using var model = new GroundingDINO15<double>(Architecture(), Small());
+        var before = model.GetParameters().ToArray();
+        var options = Small();
+        options.NumDecoderLayers = 2;
+        using var larger = new GroundingDINO15<double>(Architecture(), options);
+        var error = Assert.Throws<NotSupportedException>(() => model.Deserialize(larger.Serialize()));
+        Assert.Contains("earlier release", error.Message);
+        Assert.Equal(before, model.GetParameters().ToArray());
     }
 }
