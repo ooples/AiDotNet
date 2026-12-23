@@ -28,6 +28,17 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
                 .ToList();
         }
 
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(OptimizationResult<,,>))
+        {
+            var best = properties.First(p => p.PropertyName == "BestSolution");
+            if (best.ValueProvider is { } inner)
+            {
+                // Declared as object, so the JSON can hold the reference where the model would be.
+                best.PropertyType = typeof(object);
+                best.ValueProvider = new BestSolutionProvider(inner);
+            }
+        }
+
         if (type.GetInterfaces().Any(implemented => implemented.IsGenericType
             && implemented.GetGenericTypeDefinition() == typeof(IDataTransformer<,,>)))
         {
@@ -45,6 +56,37 @@ internal sealed class AiModelResultContractResolver : DefaultContractResolver
         }
 
         return properties;
+    }
+
+    /// <summary>
+    /// Writes a network as its type only. Its state is saved as its own bytes, and most networks have no constructor the
+    /// JSON library could call.
+    /// </summary>
+    private sealed class BestSolutionProvider : IValueProvider
+    {
+        private readonly IValueProvider _inner;
+
+        public BestSolutionProvider(IValueProvider inner) => _inner = inner;
+
+        public object? GetValue(object target)
+        {
+            object? value = _inner.GetValue(target);
+            return value is not null && IsOrDerivesFromRawGeneric(value.GetType(), typeof(NeuralNetworkBase<>))
+                ? SavedNetworkReference.To(value.GetType())
+                : value;
+        }
+
+        public void SetValue(object target, object? value)
+        {
+            if (value is SavedNetworkReference reference)
+            {
+                target.GetType().GetProperty("SavedNetwork", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?.SetValue(target, reference);
+                return;
+            }
+
+            _inner.SetValue(target, value);
+        }
     }
 
     /// <summary>

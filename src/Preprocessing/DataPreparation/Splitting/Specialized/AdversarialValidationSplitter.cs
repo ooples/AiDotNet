@@ -51,8 +51,8 @@ public class AdversarialValidationSplitter<T> : DataSplitterBase<T>
     /// Proportion of samples to use as validation (selecting most test-like samples).
     /// Default is 0.2 (20%).
     /// </param>
-    /// <param name="randomSeed">Random seed for any ties. Default is 42.</param>
-    public AdversarialValidationSplitter(double[] testProbabilities, double testSize = 0.2, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for breaking ties, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public AdversarialValidationSplitter(double[] testProbabilities, double testSize = 0.2, int? randomSeed = null)
         : base(shuffle: false, randomSeed)
     {
         if (testProbabilities is null || testProbabilities.Length == 0)

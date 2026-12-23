@@ -107,7 +107,12 @@ public static class ModelLoader
             ModelPersistenceGuard.EnforceBeforeLoad();
         }
 
-        var instance = ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        IModelSerializer instance;
+        using (var saved = new PayloadWindowStream(file, info.HeaderLength, info.PayloadLength))
+        {
+            instance = ModelTypeRegistry.CreateInstance<T>(openGenericType, saved);
+        }
+
         // Chosen from the instance the registered factory returned, not from the registered type: a factory may
         // hand back a byte-only serializer (or a subclass that overrides Deserialize(byte[])), and that instance
         // receives the payload as one array, under the same scopes and without running the factory or gate again.
@@ -153,6 +158,13 @@ public static class ModelLoader
     /// Thrown when the license key is incorrect or the encrypted data has been tampered with.
     /// </exception>
     public static IModelSerializer LoadFromBytes<T>(byte[] data, string? licenseKey = null, byte[]? decryptionToken = null)
+        => LoadFromBytes<T>(data, licenseKey, decryptionToken, into: null);
+
+    /// <summary>
+    /// <see cref="LoadFromBytes{T}(byte[], string, byte[])"/>, restoring into <paramref name="into"/> when that is a
+    /// model of the saved type.
+    /// </summary>
+    internal static IModelSerializer LoadFromBytes<T>(byte[] data, string? licenseKey, byte[]? decryptionToken, IModelSerializer? into)
     {
         if (data is null)
         {
@@ -185,8 +197,9 @@ public static class ModelLoader
             throw new InvalidOperationException(
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +
-                "The model type may not be available in the current assembly. " +
-                "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly().");
+                (RemovedModels.Advice(info.TypeName)
+                    ?? "The model type may not be available in the current assembly. " +
+                       "Register external model types using ModelTypeRegistry.Register() or ModelTypeRegistry.RegisterAssembly()."));
         }
 
         // Extract payload (raw bytes, possibly encrypted)
@@ -228,7 +241,16 @@ public static class ModelLoader
 
         // Created only now: for an encrypted file the payload has been authenticated (the type name is part of
         // the AAD), so no model constructor runs for a header that was not written by the key holder.
-        var model = ModelTypeRegistry.CreateInstance<T>(openGenericType);
+        IModelSerializer model;
+        if (into is not null && IsSameModel(into.GetType(), openGenericType))
+        {
+            model = into;
+        }
+        else
+        {
+            using var saved = new MemoryStream(payload, writable: false);
+            model = ModelTypeRegistry.CreateInstance<T>(openGenericType, saved);
+        }
 
         // The persistence check already ran. The registry created the deserialization target,
         // so a network restores its saved architecture along with its fitted layers.
@@ -473,4 +495,7 @@ public static class ModelLoader
 
         return true;
     }
+
+    private static bool IsSameModel(Type supplied, Type saved)
+        => supplied == saved || (supplied.IsGenericType && supplied.GetGenericTypeDefinition() == saved);
 }

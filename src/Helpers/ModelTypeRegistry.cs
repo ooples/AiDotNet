@@ -214,6 +214,19 @@ internal static class ModelTypeRegistry
         return null;
     }
 
+    // An explicit factory (including a registered alias) takes precedence over saved constructor metadata.
+    private static Func<Type, IModelSerializer>? FindFactory(Type modelType)
+    {
+        if (Factories.TryGetValue(modelType.Name, out var factory)) return factory;
+        var definition = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        foreach (var entry in TypesByName)
+        {
+            if ((entry.Value == modelType || entry.Value == definition)
+                && Factories.TryGetValue(entry.Key, out factory)) return factory;
+        }
+        return null;
+    }
+
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is
     // not representable in metadata (DBNull/Missing), which C# only allows for null / default(struct).
     private static object? OptionalArgument(ParameterInfo parameter)
@@ -225,6 +238,31 @@ internal static class ModelTypeRegistry
         }
 
         return value;
+    }
+
+    /// <summary>
+    /// Creates the instance a saved payload is restored into: a network the way its file says it was constructed,
+    /// anything else as <see cref="CreateInstance{T}(Type)"/> does.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The network was built with something a file cannot hold.</exception>
+    public static IModelSerializer CreateInstance<T>(Type openGenericType, Stream payload)
+    {
+        if (openGenericType is null) throw new ArgumentNullException(nameof(openGenericType));
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+
+        var type = openGenericType.IsGenericTypeDefinition && openGenericType.GetGenericArguments().Length == 1
+            ? openGenericType.MakeGenericType(typeof(T))
+            : openGenericType;
+        if (!typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
+            || FindFactory(openGenericType) is not null
+            || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
+        {
+            return CreateInstance<T>(openGenericType);
+        }
+
+        using var buffer = new MemoryStream(record);
+        using var reader = new BinaryReader(buffer);
+        return (IModelSerializer?)AiDotNet.Models.CloneEngine.ReadConstruction(reader, type) ?? CreateInstance<T>(openGenericType);
     }
 
     /// <summary>
@@ -273,24 +311,7 @@ internal static class ModelTypeRegistry
                 "Ensure the type is a valid AiDotNet model.");
         }
 
-        // Strategy 1: Try registered factory
-        // Look up by the type's short name first, then check any registered alias
-        // that maps to the same type (e.g., plugin-registered names).
-        string typeName = openGenericType.Name;
-        Func<Type, IModelSerializer>? factory = null;
-        if (!Factories.TryGetValue(typeName, out factory))
-        {
-            // Search for any registered name that maps to this type
-            foreach (var kvp in TypesByName)
-            {
-                if (kvp.Value == openGenericType && Factories.TryGetValue(kvp.Key, out factory))
-                {
-                    break;
-                }
-            }
-        }
-
-        if (factory is not null)
+        if (FindFactory(openGenericType) is { } factory)
         {
             var factoryResult = factory(closedType);
             if (factoryResult is not null)

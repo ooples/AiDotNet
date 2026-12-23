@@ -141,7 +141,10 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // Files of releases up to 0.237.1 hold a LearningRate that nothing read; those models trained at 0.001.
         state.DeclareLayoutVersion("RecurrentNeuralNetwork.LearningRate", 1, saved =>
         {
-            if (saved == 0) _options.LearningRate = new RecurrentNeuralNetworkOptions().LearningRate;
+            if (saved != 0) return;
+            _options.LearningRate = new RecurrentNeuralNetworkOptions().LearningRate;
+            if (!((AiDotNet.Interfaces.IOwnTrainingSetup<T>)this).DeclaresTrainingOptimizer)
+                SetBaseTrainOptimizer(null);
         });
     }
 
@@ -248,11 +251,14 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
     }
 
     /// <inheritdoc/>
-    /// <remarks>Each step starts from a fresh recurrent state.</remarks>
+    /// <remarks>
+    /// Each step starts from a fresh recurrent state. A dropout layer keeps counting: resetting it would drop the same
+    /// units at every step.
+    /// </remarks>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         foreach (var layer in Layers)
-            layer.ResetState();
+            if (layer is not DropoutLayer<T>) layer.ResetState();
     }
     /// <summary>
     /// Updates the parameters of all layers in the network based on computed gradients.

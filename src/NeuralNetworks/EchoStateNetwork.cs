@@ -665,11 +665,12 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
 
     // The sums X'X and X'Y of the states (with a constant 1) and targets seen in this training run, in double: forming
     // X'X squares the condition number.
-    [Scratch]
-    private Tensor<double>? _stateProducts;
+    // They are saved, so a loaded or cloned model continues the run.
+    [Buffer]
+    private double[]? _stateProducts;
 
-    [Scratch]
-    private Tensor<double>? _targetProducts;
+    [Buffer]
+    private double[]? _targetProducts;
 
     // True for a model of release 0.237.1 or earlier, whose readout was fitted on a state that had settled on one input.
     private bool _readoutUsesSettledState;
@@ -740,6 +741,9 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        // Earlier releases did not save the sums, so their files start a new run.
+        state.ResetWhenAbsent("EchoStateNetwork._stateProducts", () => _stateProducts = null);
+        state.ResetWhenAbsent("EchoStateNetwork._targetProducts", () => _targetProducts = null);
         state.DeclareLayoutVersion("EchoStateNetwork.Readout", 1, saved =>
         {
             if (saved == 0) _readoutUsesSettledState = true;
@@ -752,8 +756,6 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         base.OnMutableConstructorConfigurationRestored();
         // Earlier releases saved a layer chain next to the matrices; nothing read it.
         if (Layers.Count > 0) ClearLayers();
-        _stateProducts = null;
-        _targetProducts = null;
     }
 
     /// <inheritdoc />
@@ -842,15 +844,8 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
                 nameof(input));
         }
 
-        if (_readoutUsesSettledState)
-        {
-            // Training again replaces the readout that needed the settled state.
-            _readoutUsesSettledState = false;
-            _stateProducts = null;
-            _targetProducts = null;
-        }
-
-        var allStates = States(sequences, batch, steps);
+        // Fit a fresh sequence readout without changing a loaded settled-state model if validation or solving fails.
+        var allStates = RunReservoir(sequences, batch, steps, new Tensor<T>(new[] { batch, _reservoirSize }));
         var states = DropWarmup(allStates, batch, steps, _reservoirSize);
         var targets = DropWarmup(expectedOutput, batch, steps, _outputSize);
 
@@ -863,15 +858,23 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         var stateProducts = Engine.TensorMatMul(transposed, design);
         var targetProducts = Engine.TensorMatMul(transposed, BeforeOutputActivation(targets.Cast<double>()));
 
-        stateProducts = RidgeReadout.Add(Engine, _stateProducts, stateProducts);
-        targetProducts = RidgeReadout.Add(Engine, _targetProducts, targetProducts);
+        if (!_readoutUsesSettledState)
+        {
+            stateProducts = RidgeReadout.Add(Engine, Products(_stateProducts, _reservoirSize + 1), stateProducts);
+            targetProducts = RidgeReadout.Add(Engine, Products(_targetProducts, _outputSize), targetProducts);
+        }
         SolveReadout(stateProducts, targetProducts);
-        _stateProducts = stateProducts;
-        _targetProducts = targetProducts;
+        _readoutUsesSettledState = false;
+        _stateProducts = stateProducts.ToArray();
+        _targetProducts = targetProducts.ToArray();
 
         LastLoss = _lossFunction.CalculateLoss(Readout(states).ToVector(), targets.ToVector());
         return true;
     }
+
+    // One row per reservoir unit, and one for the bias.
+    private Tensor<double>? Products(double[]? values, int columns)
+        => values is null ? null : new Tensor<double>(values, [_reservoirSize + 1, columns]);
 
     /// <summary>
     /// Ends a training run: the readout stays, and the next <c>Train</c> call starts a new fit.
@@ -988,7 +991,10 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     private Tensor<T> SettledState(Tensor<T> input)
     {
         const int maxSteps = 200;
-        var drive = Drive(input);
+        // Released readouts were fitted without the input projection activation.
+        var drive = Engine.TensorAdd(
+            Engine.TensorMatMul(input, Tensor<T>.FromMatrix(_inputWeights)),
+            new Tensor<T>(new[] { 1, _reservoirSize }, _reservoirBias));
         var weights = Tensor<T>.FromMatrix(_reservoirWeights);
         var state = new Tensor<T>(new[] { 1, _reservoirSize });
         T tolerance = NumOps.FromDouble(1e-6);
@@ -1008,8 +1014,10 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
 
     private Tensor<T> Readout(Tensor<T> states)
     {
+        // Earlier releases fitted W_out directly on the settled state.
+        var features = _readoutUsesSettledState ? states : ReservoirOutput(states);
         var linear = Engine.TensorAdd(
-            Engine.TensorMatMul(ReservoirOutput(states), _outputWeights), new Tensor<T>(new[] { 1, _outputSize }, _outputBias));
+            Engine.TensorMatMul(features, _outputWeights), new Tensor<T>(new[] { 1, _outputSize }, _outputBias));
         return Activate(linear, _outputScalarActivation, _outputVectorActivation);
     }
 

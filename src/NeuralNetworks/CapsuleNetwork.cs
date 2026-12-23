@@ -60,6 +60,11 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 {
     private readonly CapsuleNetworkOptions _options;
     private readonly bool _usesDefaultOptimizer;
+
+    // Says how this instance was built, so a file must not restore it: it would replace a loss the caller gave.
+    [Scratch]
+    private bool _usesDefaultLoss;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>The last training batch, for <see cref="GetDiagnostics"/>.</summary>
@@ -107,6 +112,7 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
 
         InitializeLayers();
 
+        _usesDefaultLoss = lossFunction is null;
         _usesDefaultOptimizer = optimizer is null;
         _optimizer = optimizer;
     }
@@ -156,8 +162,16 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         }
 
         _options.Validate();
-        // The default optimizer takes its rate from the options, so it is built again from the restored ones.
+        // Rebuild only defaults derived from the saved options. Preserve caller-supplied losses and optimizers.
+        if (_usesDefaultLoss) LossFunction = CreateMarginLoss(_options);
         if (_usesDefaultOptimizer) _optimizer = null;
+    }
+
+    /// <inheritdoc />
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction)
+    {
+        base.OnLossFunctionConfigured(lossFunction);
+        _usesDefaultLoss = false;
     }
 
     /// <inheritdoc />
@@ -412,7 +426,14 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
     private Tensor<T> ToOneHot(Tensor<T> labels, int batch)
     {
         int classes = Architecture.OutputSize;
-        if (labels.Length == batch * classes) return Engine.Reshape(labels, new[] { batch, classes });
+        if (labels.Length == batch * classes)
+        {
+            var rows = Engine.Reshape(labels, new[] { batch, classes });
+            RequireClassRows(rows);
+            return rows;
+        }
+
+
         if (labels.Length != batch)
             throw new ArgumentException(
                 $"Expected {batch} class indices or {batch} rows of {classes} class values, got [{string.Join(", ", labels._shape)}].", nameof(labels));
@@ -422,5 +443,22 @@ public partial class CapsuleNetwork<T> : ImageClassifierModelLayoutBase<T>, IDia
         if (!(lowest >= 0) || !(highest < classes))
             throw new ArgumentException($"Class indices must lie between 0 and {classes - 1}.", nameof(labels));
         return Engine.TensorOneHot<T>(Engine.Reshape(labels, new[] { batch }).Cast<int>(), classes);
+    }
+
+    // Every value must be 0 or 1. A row marks exactly one class, except in multi-label tasks, where the margin loss
+    // allows several (Sabour et al. 2017, Sec. 3), and with a single class, which is present or not.
+    private void RequireClassRows(Tensor<T> labels)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        // Between 0 and 1, v - v * v is never negative, and it is zero only at 0 and 1.
+        double between = NumOps.ToDouble(Engine.TensorSum(Engine.TensorSubtract(labels, Engine.TensorMultiply(labels, labels))));
+        if (!(NumOps.ToDouble(Engine.TensorMinValue(labels)) >= 0) || !(NumOps.ToDouble(Engine.TensorMaxValue(labels)) <= 1) || between != 0)
+            throw new ArgumentException("Class rows must hold only zeros and ones.", nameof(labels));
+
+        if (labels.Shape[1] == 1 || Architecture.TaskType == Enums.NeuralNetworkTaskType.MultiLabelClassification) return;
+
+        var marked = Engine.ReduceSum(labels, new[] { 1 }, keepDims: false);
+        if (NumOps.ToDouble(Engine.TensorMinValue(marked)) != 1 || NumOps.ToDouble(Engine.TensorMaxValue(marked)) != 1)
+            throw new ArgumentException("Each class row must mark exactly one class.", nameof(labels));
     }
 }

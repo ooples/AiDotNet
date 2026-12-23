@@ -42,8 +42,10 @@ public class LeavePOutSplitter<T> : DataSplitterBase<T>
     /// Creates a new Leave-P-Out cross-validation splitter.
     /// </summary>
     /// <param name="p">Number of samples to leave out for each test set. Default is 2.</param>
-    public LeavePOutSplitter(int p = 2) : base(shuffle: false, randomSeed: 42)
+    public LeavePOutSplitter(int p = 2) : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (p < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(p), "P must be at least 1.");
