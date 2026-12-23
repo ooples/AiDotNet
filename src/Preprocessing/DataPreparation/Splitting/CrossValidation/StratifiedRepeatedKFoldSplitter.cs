@@ -34,7 +34,7 @@ public class StratifiedRepeatedKFoldSplitter<T> : DataSplitterBase<T>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="nRepeats">Number of repeats. Default is 10.</param>
     /// <param name="randomSeed">Base random seed.</param>
-    public StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42)
+    public StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (k < 2)

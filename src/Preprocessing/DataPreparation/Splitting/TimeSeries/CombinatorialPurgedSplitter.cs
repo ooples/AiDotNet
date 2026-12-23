@@ -43,13 +43,13 @@ public class CombinatorialPurgedSplitter<T> : DataSplitterBase<T>
     /// <param name="nTestGroups">Number of groups to use for testing in each split. Default is 2.</param>
     /// <param name="purgeSize">Number of samples to remove near test boundaries. Default is 0.</param>
     /// <param name="embargoSize">Number of samples to block after test period. Default is 0.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public CombinatorialPurgedSplitter(
         int nGroups = 6,
         int nTestGroups = 2,
         int purgeSize = 0,
         int embargoSize = 0,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: false, randomSeed) // Never shuffle time series
     {
         if (nGroups < 2)

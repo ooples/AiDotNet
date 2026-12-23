@@ -152,11 +152,10 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// between external factors and what you're predicting.
     /// </remarks>
     /// <para>
-    /// Declared as persistent state so a saved model keeps its fitted slopes: Predict and every forecast multiply the
-    /// regressors by this vector. It is not counted among the trainable parameters, whose layout is fixed by the
-    /// constructor while the slope count follows the regressor columns seen in training.
+    /// Predict and every forecast multiply the regressors by this vector. Its length follows the regressor columns seen
+    /// in training.
     /// </para>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _regressionCoefficients;
 
     /// <summary>
@@ -197,7 +196,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// The regression is fitted on the differenced regressors, so the first <c>DifferenceOrder</c> future rows are
     /// differenced against these when the model forecasts past the end of the training data.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _exogenousTail = Vector<T>.Empty();
 
     /// <summary>
@@ -228,7 +227,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     private bool _forecastReady;
 
     /// <summary>Stored training series for in-sample predictions.</summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     /// <summary>
@@ -236,8 +235,15 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     /// so <see cref="ForecastWithExogenous"/> can seed its AR error forecast from the tail of the
     /// data the model was actually fit on.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingResiduals = Vector<T>.Empty();
+
+    /// <summary>
+    /// The training regressors, one row per observation: replaced slopes leave different residuals. Empty in a model
+    /// loaded from a checkpoint that did not keep them, whose residuals stay as they were fitted.
+    /// </summary>
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private Matrix<T> _trainingRegressors = new Matrix<T>(0, 0);
 
     /// <summary>
     /// Creates a new Dynamic Regression with ARIMA Errors model with the specified options.
@@ -1385,6 +1391,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
         _exogenousTail = Vector<T>.Empty();
         _trainingSeries = Vector<T>.Empty();
         _trainingResiduals = Vector<T>.Empty();
+        _trainingRegressors = new Matrix<T>(0, 0);
 
         // Reset intercept
         _intercept = NumOps.Zero;
@@ -1578,6 +1585,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
 
         // Store training series for in-sample predictions
         _trainingSeries = y.Clone();
+        _trainingRegressors = x.Clone();
 
         // Step 1: difference the series and the regressors together, so the regression relates the differenced
         // series to the differenced regressors (Hyndman and Athanasopoulos, FPP section 10.1; R's Arima with xreg).
@@ -1620,6 +1628,29 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
 
         // Last: the slopes, mean, errors and regressor tail above now all belong to this fit.
         _forecastReady = true;
+    }
+
+    /// <summary>
+    /// Recomputes the regression residuals for the restored slopes: the forecast starts from them, so residuals of the
+    /// previous slopes would mix two models.
+    /// </summary>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (_forecastReady && _trainingRegressors.Rows == _trainingSeries.Length
+            && _trainingRegressors.Columns == _regressionCoefficients.Length)
+        {
+            _trainingResiduals = ExtractResiduals(
+                TimeSeriesEngineOps<T>.DifferenceRows(_trainingRegressors, _fittedDifferenceOrder),
+                DifferenceTimeSeries(_trainingSeries, _fittedDifferenceOrder));
+        }
+    }
+
+    /// <inheritdoc/>
+    private protected override void ClearStateBeforeRestore()
+    {
+        base.ClearStateBeforeRestore();
+        _trainingRegressors = new Matrix<T>(0, 0);
     }
 
     /// <summary>

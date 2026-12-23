@@ -2369,7 +2369,7 @@
    }
   },
   {
-   "reference": "sklearn.isotonic.IsotonicRegression() fit, read at the nearest training x [bmi]",
+   "reference": "sklearn.isotonic.IsotonicRegression(out_of_bounds='clip') [bmi]",
    "model": "IsotonicRegression",
    "dataset": "diabetes",
    "features": [

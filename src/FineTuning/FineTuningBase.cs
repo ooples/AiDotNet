@@ -23,8 +23,16 @@ namespace AiDotNet.FineTuning;
 /// <typeparam name="T">The numeric data type used for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type for the model.</typeparam>
 /// <typeparam name="TOutput">The output data type for the model.</typeparam>
-public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T, TInput, TOutput>, IModelShape
+public abstract partial class FineTuningBase<T, TInput, TOutput> : IRecordsUsedSeed, IFineTuning<T, TInput, TOutput>, IModelShape
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     // --- declared state (ModelStateRegistry) ---
     // Identical in every model base because these bases are siblings over the same interfaces rather
     // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -41,6 +49,7 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -96,9 +105,8 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T
     {
         Guard.NotNull(options);
         Options = options;
-        Random = options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : RandomHelper.CreateSeededRandom(Environment.TickCount);
+        Random = AiDotNet.Helpers.FitSeed.Start(options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         CurrentMetrics = new FineTuningMetrics<T>();
     }
 
@@ -136,9 +144,8 @@ public abstract partial class FineTuningBase<T, TInput, TOutput> : IFineTuning<T
     public virtual void Reset()
     {
         CurrentMetrics = new FineTuningMetrics<T>();
-        Random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSeededRandom(Environment.TickCount);
+        Random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <inheritdoc/>
