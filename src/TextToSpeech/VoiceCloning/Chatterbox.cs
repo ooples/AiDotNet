@@ -1,6 +1,5 @@
 using AiDotNet.ModelLoading;
 using AiDotNet.Attributes;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Audio.Watermarking;
 using AiDotNet.TextToSpeech.FrontEnd;
 using AiDotNet.Helpers;
@@ -572,9 +571,9 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         // The condition is cached per voice across Generate calls: build it outside any caller's TensorArena, which
         // would reissue an engine result's buffer after Reset/Dispose, and keep the embedding in storage of its own.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
-        // prepare_conditionals first resamples the complete 24 kHz reference with librosa's default soxr_hq.
+        // prepare_conditionals first resamples the complete 24 kHz reference.
         // This deliberately differs from S3Gen's torchaudio resampler in base.CreateVoice.
-        var reference16k = LibrosaResample(reference, _options.SampleRate, 16000);
+        var reference16k = ResampleAudio(reference, _options.SampleRate, 16000);
         int samples = Math.Min(reference16k.Length, _options.EncoderReferenceSeconds * 16000);
         var prefix = Engine.TensorSlice(reference16k, new[] { 0 }, new[] { samples });
         int[] prompt = SpeechTokens(prefix, 16000).Take(_options.SpeechConditionPromptTokens).ToArray();
@@ -597,12 +596,12 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
     private Tensor<T> Resample(Tensor<T> audio, int from, int to)
     {
         var flat = Engine.Reshape(audio, new[] { audio.Length });
-        return from == to ? flat : LibrosaResample(flat, from, to);
+        return from == to ? flat : ResampleAudio(flat, from, to);
     }
 
-    private Tensor<T> LibrosaResample(Tensor<T> audio, int from, int to)
+    private Tensor<T> ResampleAudio(Tensor<T> audio, int from, int to)
     {
-        return FromDoubles(SoxrResampler.LibrosaResample(TensorCopyHelper.CastLogical<T, double>(audio).ToArray(), from, to));
+        return FromDoubles(AudioHelper<double>.ResampleSamples(TensorCopyHelper.CastLogical<T, double>(audio).ToArray(), from, to));
     }
 
     private static Tensor<T> FromDoubles(double[] values) => new Tensor<double>(values, new[] { values.Length }).Cast<T>();

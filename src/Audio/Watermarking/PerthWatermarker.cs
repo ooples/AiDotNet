@@ -1,4 +1,4 @@
-using AiDotNet.Audio.Resampling;
+using AiDotNet.Helpers;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.FlowDiffusion;
@@ -11,7 +11,7 @@ namespace AiDotNet.Audio.Watermarking;
 /// <c>perth_net_250000</c> PerthNet), the watermark Chatterbox puts on everything it says.
 /// </summary>
 /// <remarks>
-/// <para><b>Embedding</b> (<c>apply_watermark</c>): the signal resampled to 32 kHz (librosa's default soxr_hq), a 2048-point
+/// <para><b>Embedding</b> (<c>apply_watermark</c>): the signal resampled to 32 kHz, a 2048-point
 /// STFT (periodic Hann, hop 320, centred, reflect-padded), each bin's magnitude in dB normalized over
 /// [20·log10(1e-9), +15 dB]; the encoder — a 1×1 convolution, five 7-wide ones (LeakyReLU after each) and a 1×1 back —
 /// reads the lowest 128 bins (up to 2 kHz) and adds its output to them on frames whose summed magnitude exceeds 5 % of the
@@ -108,7 +108,7 @@ internal sealed class PerthWatermarker<T>
     {
         if (signal is null) throw new ArgumentNullException(nameof(signal));
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var resampled = sampleRate == SampleRate ? signal : SoxrResampler.LibrosaResample(signal, sampleRate, SampleRate);
+        var resampled = sampleRate == SampleRate ? signal : AudioHelper<double>.ResampleSamples(signal, sampleRate, SampleRate);
         var (magnitude, phase) = MagnitudeAndPhase(ToTensor(resampled));
         int bins = magnitude.Shape[1], frames = magnitude.Shape[2];
         var sub = Band(magnitude, 0, Subband);
@@ -121,7 +121,7 @@ internal sealed class PerthWatermarker<T>
         var exponent = _engine.TensorClamp(_engine.TensorMultiplyScalar(db, NumOps.FromDouble(1.0 / 20)), NumOps.FromDouble(-1e30), NumOps.FromDouble(10));
         var amplitude = _engine.TensorExp(_engine.TensorMultiplyScalar(exponent, NumOps.FromDouble(Math.Log(10))));
         var watermarked = ConversionsHelper.ToDoubles<T>(_istft.Forward(amplitude, phase).ToArray());
-        return sampleRate == SampleRate ? watermarked : SoxrResampler.LibrosaResample(watermarked, SampleRate, sampleRate);
+        return sampleRate == SampleRate ? watermarked : AudioHelper<double>.ResampleSamples(watermarked, SampleRate, sampleRate);
     }
 
     /// <summary>The decoder's unclipped score of a 32 kHz magnitude <c>[1, 1025, frames]</c>.</summary>

@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Audio.Features;
 using AiDotNet.Audio.Foundations;
-using AiDotNet.Audio.Resampling;
 using AiDotNet.Audio.Speaker;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -252,7 +251,7 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
         public Tensor<T> Style = null!;            // CAM++ [style]
         public double[] Samples = null!;           // the cut recording at its own rate
         public int SampleRate;
-        public Tensor<T>? EmotionFeatures;         // the recording read as a style prompt (librosa's 16 kHz load)
+        public Tensor<T>? EmotionFeatures;         // the recording read as a style prompt (at 16 kHz)
     }
 
     private readonly ConditionalWeakTable<TtsVoice<T>, PromptInfo> _prompts = new();
@@ -381,11 +380,11 @@ public partial class IndexTTS2<T> : TtsModelBase<T>
     private Tensor<T>? _emotionCacheAudio;
     private Tensor<T>? _emotionCacheFeatures;
 
-    // The release reads a style prompt with librosa at 16 kHz (soxr_hq), cut to 15 seconds — the speaker's recording too
+    // The release reads a style prompt at 16 kHz, cut to 15 seconds — the speaker's recording too
     // when no other is given, unlike the speaker prompt's torchaudio resampling.
     private Tensor<T> StyleFeatures(double[] samples, int sampleRate)
     {
-        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : SoxrResampler.LibrosaResample(samples, sampleRate, _options.SemanticSampleRate);
+        var audio16k = sampleRate == _options.SemanticSampleRate ? samples : AudioHelper<double>.ResampleSamples(samples, sampleRate, _options.SemanticSampleRate);
         return SemanticFeatures(Cut(audio16k, _options.SemanticSampleRate));
     }
 
