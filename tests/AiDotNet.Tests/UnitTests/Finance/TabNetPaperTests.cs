@@ -62,8 +62,12 @@ public class TabNetPaperTests
     {
         await Task.Yield();
         var model = new TabNet<double>(Architecture(), Small());
-        var (x, loss) = Market(2000, seed: 1);
-        for (int i = 0; i < 400; i++) model.Train(x, loss);
+        // New rows for every step, so the model can't learn the noise of a few by heart.
+        for (int i = 0; i < 300; i++)
+        {
+            var (x, loss) = Market(2000, seed: 100 + i);
+            model.Train(x, loss);
+        }
 
         // Rejection level 1%, 2000 rows the model hasn't seen, fixed seed.
         var (unseen, realized) = Market(2000, seed: 2);
