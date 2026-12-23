@@ -27,15 +27,16 @@ namespace AiDotNet.Tests.ComputerVision;
 /// hard-pixel selection, sampled prompts, path signatures) train on a compiled plan that makes them again on every step.
 /// Each model trains on three different batches, compiled and eager, from the same weights: a plan that replayed the first
 /// batch's choices would give the later batches another loss and another update, and a silent eager fallback fails the
-/// fused-step count.
+/// fused-step count. Every compiled step starts from the weights the eager run had there, so each step is compared on its
+/// own: from weights that differ by 1e-10, two eager YOLO26-Seg runs are already 0.7% of an update apart after one step.
+/// Models with dropout get a seed, without which two eager runs differ too.
 /// </summary>
 [Collection("FusedOptimizerGlobalState")]
 public class HostDependentCompiledTrainingTests
 {
     private const int Steps = 3;
 
-    // The fused plan takes Adam's beta1, beta2 and epsilon as float (see ClosureObjectiveFusedTrainingTests), so double
-    // updates agree to a few 1e-8 relative rather than to double rounding.
+    // The largest difference of any update, relative to the step's largest update.
     private const double UpdateTolerance = 1e-5;
     private const double LossTolerance = 1e-9;
 
@@ -147,7 +148,7 @@ public class HostDependentCompiledTrainingTests
         "BiomedParse" => Segmenter(() => new BiomedParse<double>(Architecture(64, 3), options: new BiomedParseOptions
         {
             NumClasses = 3, ChannelDimensions = new[] { 8, 16, 32, 64 }, StageDepths = new[] { 1, 1, 1, 1 }, FocalLevels = 2,
-            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64,
+            DecoderDimension = 32, NumQueries = 6, DecoderLayers = 2, PixelDecoderLayers = 1, AttentionHeads = 4, FeedForwardDimension = 64, Seed = 7,
         }), 64, 3, oneHot: true),
         "OpenVocabSAM" => Segmenter(() => new OpenVocabSAM<double>(Architecture(64, 3), Text(), options: new OpenVocabSAMOptions
         {
@@ -177,12 +178,13 @@ public class HostDependentCompiledTrainingTests
         // An epoch per step moves the one-to-many weight on every step too.
         "YOLO26Seg" => Yolo(a => new YOLO26Seg<double>(a, options: new YOLO26SegOptions { NumClasses = 4, TrainingEpochs = 3, StepsPerEpoch = 1 }), 4, (m, x, t) => m.TrainInstances(x, t)),
         "SignatureInformedTransformer" => new Case(
-            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12 }),
+            () => new SignatureInformedTransformer<double>(new SignatureInformedTransformerOptions<double> { NumAssets = 4, LookbackWindow = 12, Seed = 7 }),
             (m, step) => m.Train(Prices(step, 12, 4), new Tensor<double>(Enumerable.Range(0, 4).Select(a => Math.Cos(a + 2.0 * step)).ToArray(), new[] { 4 }))),
         _ => throw new ArgumentOutOfRangeException(nameof(model), model, "No training case."),
     };
 
-    private static Run Train(Case model, bool compile, ref double[]? initial)
+    // With stepStarts, step k + 1 starts from stepStarts[k] instead of this run's own weights after step k.
+    private static Run Train(Case model, bool compile, ref double[]? initial, double[][]? stepStarts = null)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -197,6 +199,7 @@ public class HostDependentCompiledTrainingTests
             var parameters = new double[Steps][];
             for (int step = 0; step < Steps; step++)
             {
+                if (step > 0 && stepStarts is not null) network.SetParameters(new Vector<double>(stepStarts[step - 1]));
                 network.SetTrainingMode(true);
                 model.Train(network, step);
                 losses[step] = network.GetLastLoss();
@@ -241,7 +244,7 @@ public class HostDependentCompiledTrainingTests
         await Task.Yield();
         double[]? initial = null;
         var eager = Train(Of(model), compile: false, ref initial);
-        var compiled = Train(Of(model), compile: true, ref initial);
+        var compiled = Train(Of(model), compile: true, ref initial, eager.Parameters);
         double[] start = initial ?? throw new InvalidOperationException("The eager run recorded no weights.");
 
         Assert.Equal(0, eager.FusedSteps);
@@ -251,21 +254,18 @@ public class HostDependentCompiledTrainingTests
         {
             Assert.False(double.IsNaN(eager.Losses[step]) || double.IsInfinity(eager.Losses[step]), $"{model} step {step}: the loss is not finite.");
             double lossScale = Math.Max(1.0, Math.Abs(eager.Losses[step]));
-            // The weights of the steps before agree only to UpdateTolerance of an update, which a loss may magnify.
-            double tolerance = step == 0 ? LossTolerance : UpdateTolerance;
-            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= tolerance * lossScale,
+            Assert.True(Math.Abs(compiled.Losses[step] - eager.Losses[step]) <= LossTolerance * lossScale,
                 $"{model} step {step}: compiled loss {compiled.Losses[step]:R}, eager {eager.Losses[step]:R}");
 
-            double[] eagerFrom = step == 0 ? start : eager.Parameters[step - 1];
-            double[] compiledFrom = step == 0 ? start : compiled.Parameters[step - 1];
+            double[] from = step == 0 ? start : eager.Parameters[step - 1];
             double[] eagerTo = eager.Parameters[step], compiledTo = compiled.Parameters[step];
             Assert.Equal(eagerTo.Length, compiledTo.Length);
             double scale = 0, worst = 0;
             for (int i = 0; i < eagerTo.Length; i++)
             {
-                double update = eagerTo[i] - eagerFrom[i];
+                double update = eagerTo[i] - from[i];
                 scale = Math.Max(scale, Math.Abs(update));
-                worst = Math.Max(worst, Math.Abs(compiledTo[i] - compiledFrom[i] - update));
+                worst = Math.Max(worst, Math.Abs(compiledTo[i] - from[i] - update));
             }
             Assert.True(scale > 0, $"{model} step {step} did not move the parameters.");
             Assert.True(worst <= UpdateTolerance * scale,

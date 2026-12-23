@@ -2,6 +2,7 @@ using AiDotNet.Enums;
 using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -63,10 +64,6 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [AutoParameters]
 public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 {
-    // Taylor degree of the zero-order-hold matrix exponential once the argument is scaled to norm <= 1/2:
-    // the truncation error is below 0.5^13 / 13! ~ 2e-14, under double precision.
-    private const int ExponentialTaylorDegree = 12;
-
     private readonly int _sequenceLength;
     private readonly int _modelDimension;
     private readonly int _stateDimension;
@@ -432,7 +429,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
 
         // Causal convolution y_t = sum_{j <= t} K_j u_{t-j}.
         var u = Engine.TensorPermute(Engine.Reshape(input, [batch, seqLen, _modelDimension]), [0, 2, 1]); // [B, H, L]
-        var y = CausalConvolution(u, Engine.Reshape(kernel, [1, _modelDimension, seqLen]));
+        var y = CausalConvolution(u, kernel);
         y = Engine.TensorAdd(y, Engine.TensorMultiply(u, Engine.Reshape(_skip, [1, _modelDimension, 1])));
         y = Engine.TensorPermute(y, [0, 2, 1]);                                                         // [B, L, H]
 
@@ -451,13 +448,32 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return Engine.Reshape(output, (int[])input._shape.Clone());
     }
 
-    // Convolution over the last axis as a product of spectra. Zero-padding both sides to a power of two of at least 2L - 1
-    // keeps the circular convolution of the transform from wrapping into the first L outputs.
-    private Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
+    // On the CPU the kernel and the convolution are single tape entries. Other engines and compiled plans need engine operations.
+    private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
+
+    // Zero-padding both sides to a power of two of at least 2L - 1 keeps the circular convolution of the transform from
+    // wrapping into the first L outputs.
+    private static int TransformSize(int length)
     {
-        int length = signal.Shape[2];
         int size = 2;
         while (size < 2 * length - 1) size *= 2;
+        return size;
+    }
+
+    /// <summary>
+    /// Convolves the signal [B, H, L] with the kernel [H, L] over the last axis, each output reading no later input.
+    /// </summary>
+    internal Tensor<T> CausalConvolution(Tensor<T> signal, Tensor<T> kernel)
+        => UsesCpuOperations
+            ? S4CpuOperations.CausalConvolution(Engine, signal, kernel, TransformSize(signal.Shape[2]))
+            : CausalConvolutionWithEngine(signal, kernel);
+
+    /// <summary>
+    /// <see cref="CausalConvolution"/> through batched engine operations.
+    /// </summary>
+    internal Tensor<T> CausalConvolutionWithEngine(Tensor<T> signal, Tensor<T> kernel)
+    {
+        int length = signal.Shape[2], size = TransformSize(length);
         int bins = size / 2 + 1;
 
         (Tensor<T> Real, Tensor<T> Imaginary) Spectrum(Tensor<T> x)
@@ -468,7 +484,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         }
 
         var (signalReal, signalImaginary) = Spectrum(signal);
-        var (kernelReal, kernelImaginary) = Spectrum(kernel);
+        var (kernelReal, kernelImaginary) = Spectrum(Engine.Reshape(kernel, [1, _modelDimension, length]));
         var real = Engine.TensorSubtract(Engine.TensorMultiply(signalReal, kernelReal),
             Engine.TensorMultiply(signalImaginary, kernelImaginary));
         var imaginary = Engine.TensorAdd(Engine.TensorMultiply(signalReal, kernelImaginary),
@@ -485,6 +501,16 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
     internal Tensor<T> ComputeKernel(int length)
     {
         if (length <= 0) throw new ArgumentOutOfRangeException(nameof(length));
+        return UsesCpuOperations
+            ? S4CpuOperations.Compute(_normalA, _lowRankP, _inputMatrix, _outputMatrix, _logStep, _discretizationMethod, length)
+            : ComputeKernelWithEngine(length);
+    }
+
+    /// <summary>
+    /// <see cref="ComputeKernel"/> through batched engine operations.
+    /// </summary>
+    internal Tensor<T> ComputeKernelWithEngine(int length)
+    {
         int h = _modelDimension, n = _stateDimension;
 
         var a = _normalA;
@@ -590,7 +616,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         var identity = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorEye<T>(m), [1, m, m]), [matrix.Shape[0], m, m]);
         var result = identity;
         var term = identity;
-        for (int k = 1; k <= ExponentialTaylorDegree; k++)
+        for (int k = 1; k <= S4CpuOperations.ExponentialTaylorDegree; k++)
         {
             term = Engine.TensorMultiplyScalar(Engine.BatchMatMul(term, scaled), NumOps.FromDouble(1.0 / k));
             result = Engine.TensorAdd(result, term);
