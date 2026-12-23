@@ -9,6 +9,16 @@ internal sealed record GroundingDinoConfiguration
     /// <summary>Swin-T, with the official backbone's stochastic depth (0.2, SwinTransformer's default, which build_swin_transformer keeps).</summary>
     public SwinConfiguration Backbone { get; init; } = new() { DropPathRate = 0.2 };
 
+    /// <summary>An EfficientViT backbone instead of the Swin one (Grounding DINO 1.5 Edge).</summary>
+    public EfficientVitConfiguration? EfficientVit { get; init; }
+
+    /// <summary>
+    /// Grounding DINO 1.5 Edge's efficient feature enhancer: the text meets the coarsest level (P5) only, whose tokens
+    /// attend to each other with plain instead of deformable self-attention, and a cross-scale fusion then brings the
+    /// finer levels in.
+    /// </summary>
+    public bool EfficientEnhancer { get; init; }
+
     public BertConfiguration Text { get; init; } = new();
 
     public int Dim { get; init; } = 256;
@@ -76,7 +86,7 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     internal sealed record EncoderLayer(Fusion Fusion,
         Attention TextAttention, DenseLayer<T> TextFc1, DenseLayer<T> TextFc2, LayerNormalizationLayer<T> TextNormBefore, LayerNormalizationLayer<T> TextNormAfter,
-        Deformable ImageAttention, LayerNormalizationLayer<T> ImageNorm, DenseLayer<T> ImageFc1, DenseLayer<T> ImageFc2, LayerNormalizationLayer<T> ImageFinalNorm);
+        Deformable? ImageAttention, Attention? ImageSelfAttention, LayerNormalizationLayer<T> ImageNorm, DenseLayer<T> ImageFc1, DenseLayer<T> ImageFc2, LayerNormalizationLayer<T> ImageFinalNorm);
 
     internal sealed record DecoderLayer(Attention SelfAttention, LayerNormalizationLayer<T> SelfNorm, Attention TextAttention,
         LayerNormalizationLayer<T> TextNorm, Deformable ImageAttention, LayerNormalizationLayer<T> ImageNorm,
@@ -101,7 +111,9 @@ internal sealed partial class GroundingDinoNetwork<T>
         Deformable Sample(int heads, int points)
             => new(Linear(heads * c.Levels * points * 2), Linear(heads * c.Levels * points), Linear(c.Dim), Linear(c.Dim), heads, points);
 
-        Backbone = new SwinNetwork<T>(engine, layers, c.Backbone);
+        Backbone = c.EfficientVit is null
+            ? new SwinNetwork<T>(engine, layers, c.Backbone)
+            : new EfficientVitNetwork<T>(engine, layers, c.EfficientVit);
         Text = new BertNetwork<T>(engine, layers, c.Text);
         TextProjection = Linear(c.Dim);
         var outChannels = Backbone.OutChannels;
@@ -112,7 +124,8 @@ internal sealed partial class GroundingDinoNetwork<T>
             InputNorms.Add(Add(new GroupNormalizationLayer<T>(c.GroupNormGroups, c.Dim, 1e-5)));
             InputKernel.Add(fromBackbone ? 1 : 3);
         }
-        LevelEmbedding = Values(c.Levels * c.Dim);
+        // The efficient enhancer attends within one level, so it has no levels to tell apart.
+        LevelEmbedding = c.EfficientEnhancer ? null : Values(c.Levels * c.Dim);
         QueryEmbedding = Values(c.Queries * c.Dim);
         int half = c.EncoderFfn / 2;
         for (int i = 0; i < c.EncoderLayers; i++)
@@ -121,8 +134,10 @@ internal sealed partial class GroundingDinoNetwork<T>
                 Values(c.Dim), Values(c.Dim));
             EncoderLayers.Add(new EncoderLayer(fusion,
                 Attend(c.EncoderHeads / 2), Linear(half), Linear(c.Dim), Norm(c.Dim), Norm(c.Dim),
-                Sample(c.EncoderHeads, c.EncoderPoints), Norm(c.Dim), Linear(c.EncoderFfn), Linear(c.Dim), Norm(c.Dim)));
+                c.EfficientEnhancer ? null : Sample(c.EncoderHeads, c.EncoderPoints), c.EfficientEnhancer ? Attend(c.EncoderHeads) : null,
+                Norm(c.Dim), Linear(c.EncoderFfn), Linear(c.Dim), Norm(c.Dim)));
         }
+        if (c.EfficientEnhancer) ScaleFusion = new CrossScaleFusion<T>(engine, layers, c.Dim, c.Levels);
         EncoderOutput = Linear(c.Dim);
         EncoderOutputNorm = Norm(c.Dim);
         EncoderBoxHead = new[] { Linear(c.Dim), Linear(c.Dim), Linear(4) };
@@ -137,7 +152,7 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     public GroundingDinoConfiguration Configuration { get; }
 
-    public SwinNetwork<T> Backbone { get; }
+    public IImagePyramid<T> Backbone { get; }
 
     public BertNetwork<T> Text { get; }
 
@@ -151,7 +166,11 @@ internal sealed partial class GroundingDinoNetwork<T>
 
     public List<int> InputKernel { get; } = new();
 
-    public BiasFreeLinearLayer<T> LevelEmbedding { get; }
+    /// <summary>The learned embedding per feature level; none with the efficient enhancer.</summary>
+    public BiasFreeLinearLayer<T>? LevelEmbedding { get; }
+
+    /// <summary>The efficient enhancer's fusion of the text-aware coarsest level with the finer ones.</summary>
+    public CrossScaleFusion<T>? ScaleFusion { get; }
 
     public BiasFreeLinearLayer<T> QueryEmbedding { get; }
 
@@ -180,6 +199,7 @@ internal sealed partial class GroundingDinoNetwork<T>
             _training = value;
             Backbone.Training = value;
             Text.Training = value;
+            if (ScaleFusion is not null) ScaleFusion.Training = value;
         }
     }
 

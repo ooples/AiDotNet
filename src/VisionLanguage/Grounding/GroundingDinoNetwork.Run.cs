@@ -40,7 +40,7 @@ internal sealed partial class GroundingDinoNetwork<T>
         var starts = new int[c.Levels];
         int tokens = 0;
         for (int level = 0; level < c.Levels; level++) { starts[level] = tokens; tokens += shapes[level].Item1 * shapes[level].Item2; }
-        var levelTable = _engine.Reshape(Value(LevelEmbedding), new[] { c.Levels, c.Dim });
+        var levelTable = LevelEmbedding is null ? null : _engine.Reshape(Value(LevelEmbedding), new[] { c.Levels, c.Dim });
         var sources = new List<Tensor<T>>();
         var positionParts = new List<Tensor<T>>();
         for (int level = 0; level < c.Levels; level++)
@@ -51,11 +51,16 @@ internal sealed partial class GroundingDinoNetwork<T>
             var tableValues = new double[h * w * c.Dim];
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int d = 0; d < c.Dim; d++) tableValues[(y * w + x) * c.Dim + d] = sine[d, y, x];
             var table = new Tensor<T>(ConversionsHelper.FromDoubles<T>(tableValues), new[] { 1, h * w, c.Dim });
-            var levelRow = _engine.Reshape(_engine.TensorSlice(levelTable, new[] { level, 0 }, new[] { 1, c.Dim }), new[] { 1, 1, c.Dim });
-            positionParts.Add(_engine.TensorBroadcastTo(_engine.TensorAdd(table, _engine.TensorBroadcastTo(levelRow, new[] { 1, h * w, c.Dim })), new[] { b, h * w, c.Dim }));
+            if (levelTable is not null)
+            {
+                var levelRow = _engine.Reshape(_engine.TensorSlice(levelTable, new[] { level, 0 }, new[] { 1, c.Dim }), new[] { 1, 1, c.Dim });
+                table = _engine.TensorAdd(table, _engine.TensorBroadcastTo(levelRow, new[] { 1, h * w, c.Dim }));
+            }
+            positionParts.Add(_engine.TensorBroadcastTo(table, new[] { b, h * w, c.Dim }));
         }
-        var vision = _engine.TensorConcatenate(sources.ToArray(), 1);                                              // [B, S, D]
-        var visionPosition = _engine.TensorConcatenate(positionParts.ToArray(), 1);
+        // [B, S, D]: every level's tokens, or the coarsest level's alone with the efficient enhancer.
+        var vision = c.EfficientEnhancer ? sources[^1] : _engine.TensorConcatenate(sources.ToArray(), 1);
+        var visionPosition = c.EfficientEnhancer ? positionParts[^1] : _engine.TensorConcatenate(positionParts.ToArray(), 1);
 
         // Encoder reference points: every token's own normalized centre, on every level.
         var referenceValues = new double[b * tokens * c.Levels * 2];
@@ -100,13 +105,24 @@ internal sealed partial class GroundingDinoNetwork<T>
             text = Rows(layer.TextNormBefore, _engine.TensorAdd(text, Attend(layer.TextAttention, tq, tq, text, textSelfBias)));
             text = Rows(layer.TextNormAfter, _engine.TensorAdd(text, Rows(layer.TextFc2, _engine.ReLU(Rows(layer.TextFc1, text)))));
             if (first) Record("enhancer0", text);
-            var attended = Sample(layer.ImageAttention, _engine.TensorAdd(vision, visionPosition), vision, encoderReference, shapes, starts);
+            var imageQuery = _engine.TensorAdd(vision, visionPosition);
+            var attended = layer.ImageAttention is not null
+                ? Sample(layer.ImageAttention, imageQuery, vision, encoderReference, shapes, starts)
+                : Attend(layer.ImageSelfAttention ?? throw new InvalidOperationException("The enhancer layer has no image attention."),
+                    imageQuery, imageQuery, vision, null);
             vision = Rows(layer.ImageNorm, _engine.TensorAdd(vision, Dropout(attended, c.Dropout)));
             var ffn = Rows(layer.ImageFc2, _engine.ReLU(Rows(layer.ImageFc1, vision)));
             vision = Rows(layer.ImageFinalNorm, _engine.TensorAdd(vision, Dropout(ffn, c.Dropout)));
             if (first) Record("deformable0", vision);
         }
 
+        if (ScaleFusion is not null)
+        {
+            var (h, w) = shapes[^1];
+            maps[^1] = _engine.Reshape(_engine.TensorPermute(vision, new[] { 0, 2, 1 }), new[] { b, c.Dim, h, w });
+            vision = _engine.TensorConcatenate(ScaleFusion.Forward(maps).Select(m => _engine.TensorPermute(
+                _engine.Reshape(m, new[] { b, c.Dim, m.Shape[2] * m.Shape[3] }), new[] { 0, 2, 1 })).ToArray(), 1);
+        }
         Record("encoder_vision", vision);
         Record("encoder_text", text);
         // Language-guided query selection (two-stage): score every encoder token against the text and keep the best.

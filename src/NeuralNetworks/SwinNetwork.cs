@@ -41,7 +41,7 @@ internal sealed record SwinConfiguration
 /// <para>Parameter names follow the Hugging Face <c>SwinBackbone</c> checkpoints (<c>swin.embeddings.*</c>,
 /// <c>swin.encoder.layers.{s}.blocks.{b}.*</c>, <c>hidden_states_norms.stage{s}.*</c>).</para>
 /// </remarks>
-internal sealed class SwinNetwork<T>
+internal sealed class SwinNetwork<T> : IImagePyramid<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
@@ -289,7 +289,7 @@ internal sealed class SwinNetwork<T>
         LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), prefix);
 
     /// <summary>Loads a Hugging Face <c>SwinBackbone</c> state dict straight from <paramref name="source"/> into the layers.</summary>
-    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "")
+    public void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix = "")
     {
         source = source.WithPrefix(prefix);
         var c = Configuration;
