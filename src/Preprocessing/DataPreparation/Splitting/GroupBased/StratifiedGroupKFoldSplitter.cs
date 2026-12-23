@@ -34,8 +34,8 @@ public class StratifiedGroupKFoldSplitter<T> : DataSplitterBase<T>
     /// <param name="k">Number of folds. Default is 5.</param>
     /// <param name="groups">Optional array assigning each sample to a group.</param>
     /// <param name="shuffle">Whether to shuffle groups before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (k < 2)

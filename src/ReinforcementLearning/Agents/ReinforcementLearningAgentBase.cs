@@ -35,9 +35,17 @@ namespace AiDotNet.ReinforcementLearning.Agents;
 /// their own unique learning logic while sharing common functionality.
 /// </para>
 /// </remarks>
-public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSeed, IRLAgent<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Models.Parameters.IParameterManifestProvider, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
+
     /// <summary>Streams state in manifest order without flattening tensor-backed components.</summary>
     public virtual IEnumerable<Tensor<T>> GetParameterChunks()
         => GetParameterStateChunks().Select(chunk => chunk.Tensor);
@@ -66,6 +74,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
+        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -165,23 +174,19 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         Guard.NotNull(options);
         Options = options;
         NumOps = MathHelper.GetNumericOperations<T>();
+        // With no seed from the options or the ambient scope, the agent draws one and records it.
+        Random = AiDotNet.Helpers.FitSeed.Start(options.Seed ?? LayerInitializationSeedScope.AmbientFallbackSeed, out int usedSeed);
+        UsedSeed = usedSeed;
         // Arm the per-layer initialization seed scope before any layer is built: this agent is not a NeuralNetworkBase,
         // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
-        // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
-        // initialization unseeded.
-        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(options.Seed);
-        // An explicit Seed always wins. Failing that, honour the ambient deterministic-initialisation
+        // armed, and equal seeds gave run-order-dependent weights.
+        AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(usedSeed);
+        // Above, an explicit Seed always wins. Failing that, honour the ambient deterministic-initialisation
         // scope the surrounding code may have opened: an agent built inside one is expected to be
         // reproducible, and its exploration draws and replay sampling are as much a part of that as
         // its layer weights. Reading AmbientFallbackSeed does NOT consume the scope's per-layer seed
         // stream, so the weights an agent's networks receive are unchanged either way. The property
-        // is null unless a caller sets it, so an agent constructed normally still gets secure entropy.
-        int? ambientSeed = LayerInitializationSeedScope.AmbientFallbackSeed;
-        Random = options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(options.Seed.Value)
-            : ambientSeed.HasValue
-                ? RandomHelper.CreateSeededRandom(ambientSeed.Value)
-                : RandomHelper.CreateSecureRandom();
+        // is null unless a caller sets it, so an agent constructed normally still gets a random seed.
 
         // The settings of the agents built on neural networks; the others set the ones they use themselves.
         var network = options as ReinforcementLearningOptions<T>;

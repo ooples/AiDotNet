@@ -72,7 +72,8 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
         if (perturbFactor <= 0 || perturbFactor > 1)
             throw new ArgumentException("perturbFactor must be in (0, 1].", nameof(perturbFactor));
 
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _numOps = MathHelper.GetNumericOperations<T>();
         _populationSize = populationSize;
         _readyInterval = readyInterval;
