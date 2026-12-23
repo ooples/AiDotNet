@@ -45,13 +45,13 @@ public class DirichletSplitter<T> : DataSplitterBase<T>
     /// <param name="alpha">Dirichlet concentration parameter. Default is 0.5 (moderate heterogeneity).</param>
     /// <param name="testRatio">Ratio for global test set. Default is 0.1 (10%).</param>
     /// <param name="minSamplesPerClient">Minimum samples each client must have. Default is 10.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public DirichletSplitter(
         int numClients = 10,
         double alpha = 0.5,
         double testRatio = 0.1,
         int minSamplesPerClient = 10,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (numClients < 2)
