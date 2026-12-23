@@ -11,7 +11,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
 
 /// <summary>
-/// What Predict returns, and the integrated Brier score against scikit-survival 0.28.0.
+/// What Predict returns.
 /// </summary>
 public class SurvivalPredictionAndScoreTests
 {
@@ -134,94 +134,6 @@ public class SurvivalPredictionAndScoreTests
         Assert.Equal(subjects / 2.0, model.PredictMedianSurvivalTime()[0]);
     }
 
-    // scikit-survival 0.28.0, integrated_brier_score, with the curves of lifelines 0.30.3. Fitted on the first 300 rows and
-    // scored on the other 132; every third row is censored early, so that events and censorings share times. At week 30 the
-    // curves are read as steps: predict_survival_function(times) of lifelines draws a line from week 28 to 31.
-    [Theory]
-    [InlineData("KaplanMeier", false, 0.11205076661599096)]
-    [InlineData("KaplanMeier", true, 0.1202270964281467)]
-    [InlineData("Cox", false, 0.11118897832989673)]
-    [InlineData("Cox", true, 0.1188521206027009)]
-    public void IntegratedBrierScore_MatchesScikitSurvival(string name, bool chosenTimes, double expected)
-    {
-        Assert.Equal(expected, Score<double>(name, chosenTimes), 6);
-        Assert.Equal(expected, Score<float>(name, chosenTimes), 4);
-    }
-
-    [Fact]
-    public void IntegratedBrierScore_IsTheSameAfterLoading_AndRefusesTimesOutOfRange()
-    {
-        var (x, weeks, events) = CensoredRossi<double>(0, 300);
-        var (testX, testWeeks, testEvents) = CensoredRossi<double>(300, 432);
-        var model = Fit("Cox", new SurvivalModelOptions(), x, weeks, events);
-        var loaded = new CoxProportionalHazards<double>();
-        loaded.Deserialize(model.Serialize());
-
-        var chosen = new Vector<double>(new[] { 45.0, 10.0, 20.0, 30.0 });
-        Assert.Equal(model.CalculateIntegratedBrierScore(testX, testWeeks, testEvents, chosen),
-            loaded.CalculateIntegratedBrierScore(testX, testWeeks, testEvents, chosen));
-        Assert.Equal(model.CalculateIntegratedBrierScore(testX, testWeeks, testEvents),
-            loaded.CalculateIntegratedBrierScore(testX, testWeeks, testEvents));
-
-        foreach (var times in new[] { new[] { 10.0 }, new[] { 10.0, 10.0 }, new[] { 0.5, 10.0 }, new[] { 10.0, 52.0 } })
-        {
-            Assert.Throws<ArgumentException>(
-                () => model.CalculateIntegratedBrierScore(testX, testWeeks, testEvents, new Vector<double>(times)));
-        }
-
-        Assert.Throws<ArgumentException>(() => model.CalculateIntegratedBrierScore(testX, testWeeks, events));
-    }
-
-    // scikit-survival 0.28.0, concordance_index_ipcw and the mean of cumulative_dynamic_auc, with the partial hazards of
-    // lifelines 0.30.3 on the same rows.
-    [Theory]
-    [InlineData(null, 0.5633805296299544)]
-    [InlineData(40.0, 0.5552352953264514)]
-    [InlineData(30.0, 0.5599666034836533)]
-    public void UnoConcordanceIndex_MatchesScikitSurvival(double? truncationTime, double expected)
-    {
-        var (x, weeks, events) = CensoredRossi<double>(0, 300);
-        var (testX, testWeeks, testEvents) = CensoredRossi<double>(300, 432);
-        var model = Fit("Cox", new SurvivalModelOptions(), x, weeks, events);
-
-        Assert.Equal(expected, model.CalculateUnoConcordanceIndex(testX, testWeeks, testEvents, truncationTime), 8);
-    }
-
-    [Theory]
-    [InlineData(new double[0], 0.5815860814598534)]
-    [InlineData(new[] { 10.0, 20.0, 30.0, 45.0 }, 0.5816870498035339)]
-    [InlineData(new[] { 30.0 }, 0.5732194266058928)]
-    public void TimeDependentAuc_MatchesScikitSurvival(double[] chosen, double expected)
-    {
-        var (x, weeks, events) = CensoredRossi<double>(0, 300);
-        var (testX, testWeeks, testEvents) = CensoredRossi<double>(300, 432);
-        var model = Fit("Cox", new SurvivalModelOptions(), x, weeks, events);
-        var times = chosen.Length == 0 ? null : new Vector<double>(chosen);
-
-        Assert.Equal(expected, model.CalculateTimeDependentAUC(testX, testWeeks, testEvents, times), 8);
-        if (times is null) return;
-
-        // The setting does the same as the argument.
-        var configured = new CoxProportionalHazards<double>(new CoxProportionalHazardsOptions { ScoringTimes = chosen });
-        configured.FitSurvival(x, weeks, events);
-        Assert.Equal(expected, configured.CalculateTimeDependentAUC(testX, testWeeks, testEvents), 8);
-    }
-
-    [Fact]
-    public void UnoConcordanceIndex_CutsOffAtTheLastTrainingTime_AndRefusesALaterChoice()
-    {
-        var x = new Matrix<double>(6, 1);
-        for (int i = 0; i < 6; i++) x[i, 0] = i % 3;
-        var model = new CoxProportionalHazards<double>();
-        model.FitSurvival(x, new Vector<double>(new[] { 1.0, 2, 3, 4, 5, 6 }), new Vector<int>(new[] { 1, 1, 0, 1, 0, 1 }));
-
-        var times = new Vector<double>(new[] { 2.0, 1, 4, 9, 8, 7 });
-        var events = new Vector<int>(new[] { 1, 1, 1, 0, 1, 1 });
-        Assert.Equal(model.CalculateUnoConcordanceIndex(x, times, events, 6.0), model.CalculateUnoConcordanceIndex(x, times, events));
-        Assert.Throws<ArgumentException>(() => model.CalculateUnoConcordanceIndex(x, times, events, 7.5));
-        Assert.Throws<ArgumentOutOfRangeException>(() => model.CalculateUnoConcordanceIndex(x, times, events, 0.0));
-    }
-
     [Theory]
     [InlineData("Weibull")]
     [InlineData("LogNormal")]
@@ -248,7 +160,7 @@ public class SurvivalPredictionAndScoreTests
     }
 
     [Fact]
-    public void ShareAndScoringSettingsOutOfRange_AreRefused()
+    public void ShareSettingsOutOfRange_AreRefused()
     {
         foreach (double share in new[] { 0.0, 1.0, -0.5, double.NaN })
         {
@@ -261,22 +173,6 @@ public class SurvivalPredictionAndScoreTests
             PredictionType = SurvivalPredictionType.Risk,
             PredictionSurvivalShare = 0.9
         }));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTruncationTime = -1.0 }));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTimes = new[] { 1.0, double.NaN } }));
-        Assert.Throws<ArgumentException>(() =>
-            new KaplanMeierEstimator<double>(new KaplanMeierEstimatorOptions { ScoringTimes = Array.Empty<double>() }));
-    }
-
-    private static double Score<T>(string name, bool chosenTimes)
-    {
-        var ops = MathHelper.GetNumericOperations<T>();
-        var (x, weeks, events) = CensoredRossi<T>(0, 300);
-        var (testX, testWeeks, testEvents) = CensoredRossi<T>(300, 432);
-        var model = Fit(name, new SurvivalModelOptions(), x, weeks, events);
-        var times = chosenTimes ? new Vector<T>(new[] { 10.0, 20.0, 30.0, 45.0 }.Select(ops.FromDouble).ToArray()) : null;
-        return ops.ToDouble(model.CalculateIntegratedBrierScore(testX, testWeeks, testEvents, times));
     }
 
     private static (Matrix<T> X, Vector<T> Weeks, Vector<int> Events) CensoredRossi<T>(int start, int end)

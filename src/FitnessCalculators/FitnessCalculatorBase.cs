@@ -191,8 +191,7 @@ public abstract class FitnessCalculatorBase<T, TInput, TOutput> : IPreferredData
         {
             throw new InvalidOperationException(
                 $"{GetType().Name.Split('`')[0]} does not apply to survival models: a predicted time can be infinite, and the " +
-                "true time of a censored row is unknown. Use ConcordanceIndexFitnessCalculator (the default), " +
-                "UnoConcordanceIndexFitnessCalculator, TimeDependentAUCFitnessCalculator or IntegratedBrierScoreFitnessCalculator.");
+                "true time of a censored row is unknown. Use ConcordanceIndexFitnessCalculator, the default.");
         }
 
         return _numOps.FromDouble(_isHigherScoreBetter ? survival.ConcordanceIndex ?? 0.0 : survival.Loss);

@@ -5366,9 +5366,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             Add("concordance_index", survival.ConcordanceIndex);
-            Add("integrated_brier_score", survival.IntegratedBrierScore);
-            Add("uno_concordance_index", survival.UnoConcordanceIndex);
-            Add("time_dependent_auc", survival.TimeDependentAUC);
         }
         else if (result.ErrorStats is { } errors)
         {

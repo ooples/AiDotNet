@@ -19,18 +19,13 @@ namespace AiDotNet.Tests.UnitTests.SurvivalAnalysis;
 /// </summary>
 public class SurvivalScoreReportTests
 {
-    private static readonly MetricType[] SurvivalMetrics =
-    {
-        MetricType.ConcordanceIndex, MetricType.IntegratedBrierScore, MetricType.UnoConcordanceIndex, MetricType.TimeDependentAUC
-    };
-
     private static (Matrix<double> X, Vector<double> Weeks, Vector<int> Events) Rossi()
     {
         var (x, weeks, arrests) = RossiRecidivismData.Load();
         double[] times = weeks.ToArray();
         int[] events = arrests.ToArray();
 
-        // Some rows leave the study early, so that the censoring weights matter.
+        // Some rows leave the study early, so that the censoring matters.
         for (int i = 0; i < times.Length; i += 3)
         {
             double limit = 10 + (i % 30);
@@ -84,9 +79,6 @@ public class SurvivalScoreReportTests
         var scores = training.SurvivalStats;
         Assert.NotNull(scores);
         Assert.Equal(model.CalculateConcordanceIndex(x, weeks, events), Assert.IsType<double>(scores.ConcordanceIndex), 12);
-        Assert.Equal(model.CalculateIntegratedBrierScore(x, weeks, events), Assert.IsType<double>(scores.IntegratedBrierScore), 12);
-        Assert.Equal(model.CalculateUnoConcordanceIndex(x, weeks, events), Assert.IsType<double>(scores.UnoConcordanceIndex), 12);
-        Assert.Equal(model.CalculateTimeDependentAUC(x, weeks, events), Assert.IsType<double>(scores.TimeDependentAUC), 12);
     }
 
     [Fact]
@@ -99,7 +91,6 @@ public class SurvivalScoreReportTests
         AssertOrdinaryScoresDoNotApply(test.ErrorStats, test.PredictionStats);
         Assert.NotNull(test.SurvivalStats);
         Assert.InRange(Assert.IsType<double>(test.SurvivalStats.ConcordanceIndex), 0.0, 1.0);
-        Assert.InRange(Assert.IsType<double>(test.SurvivalStats.IntegratedBrierScore), 0.0, 0.5);
     }
 
     [Fact]
@@ -140,20 +131,11 @@ public class SurvivalScoreReportTests
     {
         var scores = CoxScores();
         double index = scores.SurvivalStats?.ConcordanceIndex ?? double.NaN;
-        FitnessCalculatorBase<double, Matrix<double>, Vector<double>>[] calculators =
-        {
-            new ConcordanceIndexFitnessCalculator<double, Matrix<double>, Vector<double>>(),
-            new IntegratedBrierScoreFitnessCalculator<double, Matrix<double>, Vector<double>>(),
-            new UnoConcordanceIndexFitnessCalculator<double, Matrix<double>, Vector<double>>(),
-            new TimeDependentAUCFitnessCalculator<double, Matrix<double>, Vector<double>>(),
-        };
-        for (int i = 0; i < calculators.Length; i++)
-        {
-            Assert.Equal(scores.SurvivalStats?.Get(SurvivalMetrics[i]), calculators[i].CalculateFitnessScore(scores));
-            Assert.Equal(SurvivalMetrics[i] != MetricType.IntegratedBrierScore, calculators[i].IsHigherScoreBetter);
-            Assert.Throws<InvalidOperationException>(() =>
-                calculators[i].CalculateFitnessScore(new DataSetStats<double, Matrix<double>, Vector<double>>()));
-        }
+        var calculator = new ConcordanceIndexFitnessCalculator<double, Matrix<double>, Vector<double>>();
+        Assert.Equal(index, calculator.CalculateFitnessScore(scores));
+        Assert.True(calculator.IsHigherScoreBetter);
+        Assert.Throws<InvalidOperationException>(() =>
+            calculator.CalculateFitnessScore(new DataSetStats<double, Matrix<double>, Vector<double>>()));
 
         Assert.Equal(index, new AiDotNet.Models.Options.OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>>()
             .FitnessCalculator.CalculateFitnessScore(scores));
@@ -173,7 +155,6 @@ public class SurvivalScoreReportTests
         {
             string message = Assert.Throws<InvalidOperationException>(() => calculator.CalculateFitnessScore(scores)).Message;
             Assert.Contains("ConcordanceIndexFitnessCalculator", message);
-            Assert.Contains("IntegratedBrierScoreFitnessCalculator", message);
         }
     }
 
@@ -192,11 +173,8 @@ public class SurvivalScoreReportTests
         AssertOrdinaryScoresDoNotApply(folds[0].ValidationErrors, folds[0].ValidationPredictionStats);
         var result = new CrossValidationResult<double, Matrix<double>, Vector<double>>(folds, TimeSpan.Zero);
         Assert.NotNull(result.ConcordanceIndexStats);
-        Assert.NotNull(result.IntegratedBrierScoreStats);
-        Assert.NotNull(result.UnoConcordanceIndexStats);
-        Assert.NotNull(result.TimeDependentAUCStats);
         Assert.Equal(scores?.ConcordanceIndex ?? double.NaN, result.ConcordanceIndexStats.Mean, 12);
-        Assert.Equal(scores?.IntegratedBrierScore ?? double.NaN, result.GetMetricStats(MetricType.IntegratedBrierScore).Mean, 12);
+        Assert.Equal(scores?.ConcordanceIndex ?? double.NaN, result.GetMetricStats(MetricType.ConcordanceIndex).Mean, 12);
         Assert.Throws<ArgumentException>(() => result.GetMetricStats(MetricType.R2));
         string report = result.GenerateReport();
         Assert.Contains("Concordance index", report);

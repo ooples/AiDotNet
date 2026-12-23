@@ -104,24 +104,6 @@ public class CrossValidationResult<T, TInput, TOutput>
     public BasicStats<T>? ConcordanceIndexStats { get; }
 
     /// <summary>
-    /// Gets the statistics of the integrated Brier score over the folds that allow it.
-    /// </summary>
-    /// <value>Null for models other than survival models, and when no fold allows this score.</value>
-    public BasicStats<T>? IntegratedBrierScoreStats { get; }
-
-    /// <summary>
-    /// Gets the statistics of the Uno's concordance index over the folds that allow it.
-    /// </summary>
-    /// <value>Null for models other than survival models, and when no fold allows this score.</value>
-    public BasicStats<T>? UnoConcordanceIndexStats { get; }
-
-    /// <summary>
-    /// Gets the statistics of the time-dependent AUC over the folds that allow it.
-    /// </summary>
-    /// <value>Null for models other than survival models, and when no fold allows this score.</value>
-    public BasicStats<T>? TimeDependentAUCStats { get; }
-
-    /// <summary>
     /// Gets the average time taken to train the model across all folds.
     /// </summary>
     public TimeSpan AverageTrainingTime { get; }
@@ -168,9 +150,6 @@ public class CrossValidationResult<T, TInput, TOutput>
         FeatureImportanceStats = AggregateFeatureImportance(foldResults);
 
         ConcordanceIndexStats = SurvivalStatsOver(foldResults, MetricType.ConcordanceIndex);
-        IntegratedBrierScoreStats = SurvivalStatsOver(foldResults, MetricType.IntegratedBrierScore);
-        UnoConcordanceIndexStats = SurvivalStatsOver(foldResults, MetricType.UnoConcordanceIndex);
-        TimeDependentAUCStats = SurvivalStatsOver(foldResults, MetricType.TimeDependentAUC);
 
         // Aggregate clustering metrics if available
         var foldsWithClustering = foldResults.Where(r => r.ClusteringMetrics != null).ToList();
@@ -334,9 +313,6 @@ public class CrossValidationResult<T, TInput, TOutput>
             void AppendScore(string name, BasicStats<T>? score) => report.AppendLine(
                 score is null ? $"{name}: not available for these folds" : $"{name}: {score.Mean} ± {score.StandardDeviation}");
             AppendScore("Concordance index", ConcordanceIndexStats);
-            AppendScore("Integrated Brier score", IntegratedBrierScoreStats);
-            AppendScore("Uno's concordance index", UnoConcordanceIndexStats);
-            AppendScore("Time-dependent AUC", TimeDependentAUCStats);
         }
         else
         {

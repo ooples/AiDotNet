@@ -38,8 +38,6 @@ public class SurvivalModelOptions : ModelOptions
         PredictionType = other.PredictionType;
         PredictionTime = other.PredictionTime;
         PredictionSurvivalShare = other.PredictionSurvivalShare;
-        ScoringTruncationTime = other.ScoringTruncationTime;
-        ScoringTimes = (double[]?)other.ScoringTimes?.Clone();
     }
 
     /// <summary>
@@ -125,32 +123,6 @@ public class SurvivalModelOptions : ModelOptions
     public double PredictionSurvivalShare { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the time up to which events count in Uno's concordance index.
-    /// </summary>
-    /// <value>
-    /// Null by default: all events count that the censoring of the training data allows a weight for.
-    /// </value>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Near the end of a study few subjects are left, so late events get very large weights. A limit
-    /// before the end makes the score steadier.
-    /// </para>
-    /// </remarks>
-    public double? ScoringTruncationTime { get; set; }
-
-    /// <summary>
-    /// Gets or sets the times at which the integrated Brier score and the time-dependent AUC look at the predictions.
-    /// </summary>
-    /// <value>Null by default: the event times of the training data inside the follow-up of the scored rows.</value>
-    /// <remarks>
-    /// <para>
-    /// The integrated Brier score needs at least two different times. Every time must lie inside the follow-up of the rows
-    /// you score.
-    /// </para>
-    /// </remarks>
-    public double[]? ScoringTimes { get; set; }
-
-    /// <summary>
     /// Checks the settings.
     /// </summary>
     /// <exception cref="ArgumentException">A setting is out of range, or two settings contradict each other.</exception>
@@ -163,7 +135,6 @@ public class SurvivalModelOptions : ModelOptions
         }
 
         ValidatePrediction();
-        ValidateScoring();
 
         if (EventColumnName is null) return;
 
@@ -222,26 +193,6 @@ public class SurvivalModelOptions : ModelOptions
         }
 
         RequirePositiveTime(time, nameof(PredictionTime));
-    }
-
-    private void ValidateScoring()
-    {
-        if (ScoringTruncationTime is double limit)
-        {
-            RequirePositiveTime(limit, nameof(ScoringTruncationTime));
-        }
-
-        if (ScoringTimes is null) return;
-
-        if (ScoringTimes.Length == 0)
-        {
-            throw new ArgumentException("ScoringTimes is empty. Name at least one time, or use null.", nameof(ScoringTimes));
-        }
-
-        foreach (double time in ScoringTimes)
-        {
-            RequirePositiveTime(time, nameof(ScoringTimes));
-        }
     }
 
     private static void RequirePositiveTime(double time, string setting)

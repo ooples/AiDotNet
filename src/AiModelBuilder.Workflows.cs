@@ -1017,7 +1017,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             MetricType.BIC => false,
             MetricType.AICAlt => false,
             MetricType.Perplexity => false,
-            MetricType.IntegratedBrierScore => false,
             _ => true
         };
     }
