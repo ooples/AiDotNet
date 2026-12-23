@@ -46,8 +46,13 @@ public class METEROptions : FoundationalVLMOptions
         TextEncoder = other.TextEncoder;
     }
 
-    /// <summary>Gets or sets the number of cross-attention fusion layers.</summary>
-    public int NumCrossAttentionLayers { get; set; } = 6;
+    /// <summary>Gets or sets the number of co-attention fusion layers; the same setting as
+    /// <see cref="FoundationalVLMOptions.NumFusionLayers"/> (6, the authors' <c>num_top_layer</c>).</summary>
+    public int NumCrossAttentionLayers
+    {
+        get => NumFusionLayers;
+        set => NumFusionLayers = value;
+    }
 
     /// <summary>Gets or sets the vision encoder type.</summary>
     public ViTVariant VisionEncoder { get; set; } = ViTVariant.ViTB16;
@@ -66,5 +71,8 @@ public class METEROptions : FoundationalVLMOptions
         NumVisionLayers = 12;
         NumTextLayers = 12;
         NumFusionLayers = 6;
+        // CLIP's image normalization, which METER's clip transforms use (vision_transform.py).
+        ImageMean = [0.48145466, 0.4578275, 0.40821073];
+        ImageStd = [0.26862954, 0.26130258, 0.27577711];
     }
 }
