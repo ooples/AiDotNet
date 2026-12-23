@@ -270,7 +270,8 @@ public partial class LEOVL<T> : VisualChatModelBase<T>, ISampleObjectiveModel<T,
         Write(i => reference[i].Reference);
         try
         {
-            var scores = conversations.Select(conversation => NumOps.ToDouble(LogProbability(conversation).Value[0])).ToArray();
+            var values = conversations.Select(conversation => Engine.Reshape(LogProbability(conversation).Value, new[] { 1 })).ToArray();
+            var scores = ConversionsHelper.ToDoubles<T>(Engine.TensorConcatenate(values, 0).ToArray());
             _referenceScores.Add(sample, scores);
             return scores;
         }

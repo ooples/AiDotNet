@@ -663,7 +663,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Robotics.HelixOptions.NumJoints",
             "AiDotNet.VisionLanguage.Robotics.OctoOptions.TotalParameters",
             "AiDotNet.VisionLanguage.Robotics.PaLMEOptions.TotalParameters",
-            "AiDotNet.VisionLanguage.ThreeD.LEOVLOptions.NumViews",
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.ProjectionDim",
             "AiDotNet.VisionLanguage.VideoLanguage.VideoLanguageOptions.SystemPrompt",
         };
