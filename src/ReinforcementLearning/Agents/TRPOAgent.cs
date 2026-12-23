@@ -136,6 +136,7 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         {
             InitialLearningRate = NumOps.ToDouble(_options.ValueLearningRate),
             UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
         }));
 
     private INeuralNetwork<T> CreateMlp(List<int> hidden, int outputSize, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)

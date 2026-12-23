@@ -21,7 +21,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// <code>
     /// // Create a deterministic policy for DDPG/TD3 continuous control
     /// var network = new NeuralNetwork&lt;double&gt;();
-    /// var policy = new DeterministicPolicy&lt;double&gt;(network, actionSize: 2, new EpsilonGreedyExploration&lt;double&gt;());
+    /// var policy = new DeterministicPolicy&lt;double&gt;(network, actionSize: 2, new GaussianNoiseExploration&lt;double&gt;());
     ///
     /// // Get a deterministic action with exploration noise
     /// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2 });
@@ -46,13 +46,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly bool _useTanhSquashing;
 
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
         /// </summary>
         public DeterministicPolicy()
-            : this(
-                new NeuralNetwork<T>(),
-                2,
-                new EpsilonGreedyExploration<T>())
+            : this(new DeterministicPolicyOptions<T> { StateSize = 4, ActionSize = 2 })
         {
         }
 
@@ -69,7 +66,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 options.ActionSize,
                 options.ExplorationStrategy ?? new OrnsteinUhlenbeckNoise<T>(Math.Max(1, options.ActionSize)),
                 options.UseTanhSquashing,
-                PolicyNetworks.RandomFor(options.Seed))
+                PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -81,13 +78,16 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// <param name="explorationStrategy">The exploration strategy for training.</param>
         /// <param name="useTanhSquashing">Whether to apply tanh squashing to bound actions to [-1, 1].</param>
         /// <param name="random">Optional random number generator.</param>
+        /// <param name="lossFunction">The loss <see cref="Train"/> puts between the policy's action and the one to
+        /// imitate; mean squared error when null.</param>
         public DeterministicPolicy(
             INeuralNetwork<T> policyNetwork,
             int actionSize,
             IExplorationStrategy<T> explorationStrategy,
             bool useTanhSquashing = true,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(policyNetwork);
             _policyNetwork = policyNetwork;
@@ -109,7 +109,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 (options ?? throw new ArgumentNullException(nameof(options))).ActionSize,
                 options.ExplorationStrategy ?? new OrnsteinUhlenbeckNoise<T>(Math.Max(1, options.ActionSize)),
                 options.UseTanhSquashing,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -143,15 +144,26 @@ namespace AiDotNet.ReinforcementLearning.Policies
         }
 
         /// <summary>
-        /// Computes log probability for a deterministic policy.
-        /// This returns a constant (zero) since deterministic policies have delta distribution.
+        /// Not available: a deterministic policy puts all probability on one action, so an action has no density.
         /// </summary>
+        /// <exception cref="NotSupportedException">Always.</exception>
         public override T ComputeLogProb(Vector<T> state, Vector<T> action)
+            => throw new NotSupportedException(
+                "A deterministic policy has no log-probability: all probability is on one action. " +
+                "Use ContinuousPolicy, BetaPolicy or MultiModalPolicy for algorithms that need one.");
+
+        /// <summary>
+        /// One step on the loss (mean squared error unless another was given) between the policy's action and
+        /// <paramref name="expectedOutput"/>.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The action to imitate.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
         {
-            // Deterministic policies have infinite log probability at the selected action
-            // and negative infinity elsewhere. In practice, we return zero or handle specially.
-            // For compatibility with policy gradient methods, return zero.
-            return NumOps.Zero;
+            ValidateExample(input, expectedOutput, _actionSize);
+            var loss = DefaultLossFunction;
+            Fit(_policyNetwork, input, expectedOutput, (output, action) =>
+                loss.ComputeTapeLoss(_useTanhSquashing ? AiDotNetEngine.Current.TensorTanh(output) : output, action));
         }
 
         /// <summary>
@@ -168,18 +180,6 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public override void Reset()
         {
             _explorationStrategy.Reset();
-        }
-
-        /// <summary>
-        /// Disposes of policy resources.
-        /// </summary>
-        protected override void Dispose(bool disposing)
-        {
-            if (!_disposed && disposing)
-            {
-                // Cleanup resources if needed
-            }
-            base.Dispose(disposing);
         }
     }
 }

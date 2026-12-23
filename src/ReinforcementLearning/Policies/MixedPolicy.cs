@@ -53,16 +53,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// Initializes a new instance of the MixedPolicy class.
         /// </summary>
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions of each kind, with the defaults of its options.
         /// </summary>
         public MixedPolicy()
-            : this(
-                new NeuralNetwork<T>(),
-                new NeuralNetwork<T>(),
-                2,
-                2,
-                new EpsilonGreedyExploration<T>(),
-                new EpsilonGreedyExploration<T>())
+            : this(new MixedPolicyOptions<T> { StateSize = 4, DiscreteActionSize = 2, ContinuousActionSize = 2 })
         {
         }
 
@@ -80,7 +74,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private MixedPolicy((INeuralNetwork<T> Discrete, INeuralNetwork<T> Continuous) networks, MixedPolicyOptions<T> options)
             : this(networks.Discrete, networks.Continuous, options.DiscreteActionSize, options.ContinuousActionSize,
                 options.DiscreteExplorationStrategy, options.ContinuousExplorationStrategy, options.SharedFeatures,
-                PolicyNetworks.RandomFor(options.Seed))
+                PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -111,6 +105,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// <param name="continuousExploration">Exploration strategy for continuous actions.</param>
         /// <param name="sharedFeatures">Whether networks share feature extraction layers.</param>
         /// <param name="random">Optional random number generator.</param>
+        /// <param name="lossFunction">The loss <see cref="Train"/> puts on the policy's expected action, or null to
+        /// minimise the negative log-likelihood of the action.</param>
 
         public MixedPolicy(
             INeuralNetwork<T> discreteNetwork,
@@ -120,8 +116,9 @@ namespace AiDotNet.ReinforcementLearning.Policies
             IExplorationStrategy<T> discreteExploration,
             IExplorationStrategy<T> continuousExploration,
             bool sharedFeatures = false,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(discreteNetwork);
             _discreteNetwork = discreteNetwork;
@@ -160,7 +157,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 options.DiscreteExplorationStrategy,
                 options.ContinuousExplorationStrategy,
                 options.SharedFeatures,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -245,6 +243,35 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // Total log prob is sum (since actions are independent)
             return NumOps.Add(discreteLogProb, continuousLogProb);
         }
+
+        /// <summary>
+        /// One step on the action's negative log-likelihood, the sum of the discrete and the continuous part. A policy
+        /// given a loss function puts it on the action probabilities and on the Gaussian means, and adds the two.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The discrete one-hot action followed by the continuous action.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+        {
+            ValidateExample(input, expectedOutput, _discreteActionSize + _continuousActionSize);
+            if (_sharedFeatures)
+            {
+                Fit(_discreteNetwork, input, expectedOutput, (output, action) => AiDotNetEngine.Current.TensorAdd(
+                    DiscreteLoss(Columns(output, 0, _discreteActionSize), action),
+                    ContinuousLoss(Columns(output, _discreteActionSize, 2 * _continuousActionSize), action)));
+                return;
+            }
+
+            // The networks share no weight, so a step on each part is the step on the sum.
+            Fit(_discreteNetwork, input, expectedOutput, DiscreteLoss);
+            Fit(_continuousNetwork, input, expectedOutput, ContinuousLoss);
+        }
+
+        private Tensor<T> DiscreteLoss(Tensor<T> logits, Tensor<T> action)
+            => PolicyLosses.Categorical(logits, Columns(action, 0, _discreteActionSize), _lossFunction);
+
+        private Tensor<T> ContinuousLoss(Tensor<T> output, Tensor<T> action)
+            => PolicyLosses.Gaussian(output, Columns(action, _discreteActionSize, _continuousActionSize),
+                _continuousActionSize, squashed: false, _lossFunction);
 
         /// <summary>
         /// Gets the neural networks used by this policy.

@@ -22,7 +22,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// <code>
     /// // Create a Beta policy for bounded continuous actions in [0, 1]
     /// var network = new NeuralNetwork&lt;double&gt;();
-    /// var policy = new BetaPolicy&lt;double&gt;(network, actionSize: 2, new EpsilonGreedyExploration&lt;double&gt;());
+    /// var policy = new BetaPolicy&lt;double&gt;(network, actionSize: 2, new NoExploration&lt;double&gt;());
     ///
     /// // Sample an action bounded between 0 and 1
     /// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2 });
@@ -55,13 +55,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// </summary>
         /// <param name="policyNetwork">Network that outputs alpha and beta parameters (2 * actionSize outputs).</param>
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
         /// </summary>
         public BetaPolicy()
-            : this(
-                new NeuralNetwork<T>(),
-                2,
-                new EpsilonGreedyExploration<T>())
+            : this(new BetaPolicyOptions<T> { StateSize = 4, ActionSize = 2 })
         {
         }
 
@@ -75,7 +72,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
                     options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(BetaPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, options.ActionMin, options.ActionMax,
-                PolicyNetworks.RandomFor(options.Seed))
+                PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -84,14 +81,17 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// <param name="actionMin">Minimum action value (default: 0.0).</param>
         /// <param name="actionMax">Maximum action value (default: 1.0).</param>
         /// <param name="random">Optional random number generator.</param>
+        /// <param name="lossFunction">The loss <see cref="Train"/> puts on the policy's expected action, or null to
+        /// minimise the negative log-likelihood of the action.</param>
         public BetaPolicy(
             INeuralNetwork<T> policyNetwork,
             int actionSize,
             IExplorationStrategy<T> explorationStrategy,
             double actionMin = 0.0,
             double actionMax = 1.0,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(policyNetwork);
             _policyNetwork = policyNetwork;
@@ -126,7 +126,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 options.ExplorationStrategy,
                 options.ActionMin,
                 options.ActionMax,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -240,6 +241,19 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // Account for rescaling Jacobian: log(actionMax - actionMin) per dimension
             T rescaleLogProb = numOps.Multiply(numOps.FromDouble(actionSize), numOps.Log(range));
             return numOps.Subtract(engine.TensorSum(betaLogProb), rescaleLogProb);
+        }
+
+        /// <summary>
+        /// One step on the action's negative log-density under the Beta distributions, the quantity
+        /// <see cref="ComputeLogProb"/> reports. A policy given a loss function puts it on the distributions' mean instead.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The action, between the policy's action bounds.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+        {
+            ValidateExample(input, expectedOutput, _actionSize);
+            Fit(_policyNetwork, input, expectedOutput,
+                (output, action) => PolicyLosses.Beta(output, action, _actionSize, _actionMin, _actionMax, _lossFunction));
         }
 
         /// <summary>

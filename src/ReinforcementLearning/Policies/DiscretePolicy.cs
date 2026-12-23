@@ -43,13 +43,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly int _actionSize;
 
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
         /// </summary>
         public DiscretePolicy()
-            : this(
-                new NeuralNetwork<T>(),
-                2,
-                new EpsilonGreedyExploration<T>())
+            : this(new DiscretePolicyOptions<T> { StateSize = 4, ActionSize = 2 })
         {
         }
 
@@ -62,7 +59,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
             : this(
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
                     options.HiddenLayers, options.ActionSize, options.LossFunction, nameof(DiscretePolicyOptions<T>), options.Seed),
-                options.ActionSize, options.ExplorationStrategy, PolicyNetworks.RandomFor(options.Seed))
+                options.ActionSize, options.ExplorationStrategy, PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -70,8 +67,9 @@ namespace AiDotNet.ReinforcementLearning.Policies
             INeuralNetwork<T> policyNetwork,
             int actionSize,
             IExplorationStrategy<T> explorationStrategy,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(policyNetwork);
             _policyNetwork = policyNetwork;
@@ -91,7 +89,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 policyNetwork,
                 (options ?? throw new ArgumentNullException(nameof(options))).ActionSize,
                 options.ExplorationStrategy,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -132,6 +131,18 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // Exact log-softmax, log p(a) = z_a - logsumexp(z), as torch's Categorical.log_prob. The former
             // log(p + 1e-8) biased every log-probability and left the probabilities summing past 1.
             return RLTensorOps.LogSoftmaxAt(logits, actionIndex);
+        }
+
+        /// <summary>
+        /// One step on -log pi(a | s), the cross-entropy of the softmax with the action's one-hot vector. A policy given
+        /// a loss function puts it on the action probabilities instead.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The one-hot action, or a probability for every action.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+        {
+            ValidateExample(input, expectedOutput, _actionSize);
+            Fit(_policyNetwork, input, expectedOutput, (logits, action) => PolicyLosses.Categorical(logits, action, _lossFunction));
         }
 
         /// <inheritdoc />

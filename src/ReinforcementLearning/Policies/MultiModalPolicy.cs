@@ -21,7 +21,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// // Create a multi-modal policy with mixture of Gaussians
     /// var network = new NeuralNetwork&lt;double&gt;();
     /// var policy = new MultiModalPolicy&lt;double&gt;(network, actionSize: 2, numComponents: 3,
-    ///     new EpsilonGreedyExploration&lt;double&gt;());
+    ///     new NoExploration&lt;double&gt;());
     ///
     /// // Sample an action from the mixture distribution
     /// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2 });
@@ -46,14 +46,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly int _numComponents;
 
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
         /// </summary>
         public MultiModalPolicy()
-            : this(
-                new NeuralNetwork<T>(),
-                2,
-                3,
-                new EpsilonGreedyExploration<T>())
+            : this(new MultiModalPolicyOptions<T> { StateSize = 4, ActionSize = 2 })
         {
         }
 
@@ -70,7 +66,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                     options.ActionSize > 0 ? options.NumComponents * (1 + 2 * options.ActionSize) : 0,
                     options.LossFunction, nameof(MultiModalPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.NumComponents, options.ExplorationStrategy,
-                PolicyNetworks.RandomFor(options.Seed))
+                PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -79,8 +75,9 @@ namespace AiDotNet.ReinforcementLearning.Policies
             int actionSize,
             int numComponents,
             IExplorationStrategy<T> explorationStrategy,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(policyNetwork);
             _policyNetwork = policyNetwork;
@@ -102,7 +99,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 (options ?? throw new ArgumentNullException(nameof(options))).ActionSize,
                 options.NumComponents,
                 options.ExplorationStrategy,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -259,25 +257,21 @@ namespace AiDotNet.ReinforcementLearning.Policies
             var outputTensor = _policyNetwork.Predict(stateTensor);
             var output = outputTensor.ToVector();
 
-            // Output layout: [mixing logits (K) | means (K x A) | log standard deviations (K x A)].
-            int components = _numComponents;
-            int width = _actionSize;
-            var engine = AiDotNetEngine.Current;
-            var mixingCoefficients = Softmax(output.GetSubVector(0, components));
-            var means = engine.Reshape(output.GetSubVector(components, components * width).AsTensor(), [components, width]);
-            var logStds = engine.Reshape(
-                output.GetSubVector(components + components * width, components * width).AsTensor(), [components, width]);
-            var actions = engine.TensorTile(engine.Reshape(action.AsTensor(), [1, width]), [components, 1]);
+            return AiDotNetEngine.Current.TensorSum(
+                PolicyLosses.MixtureLogDensity(Row(output), Row(action), _numComponents, _actionSize));
+        }
 
-            // log N(a; mu_k, sigma_k) = sum_i [-0.5 ((a_i - mu_ki) / sigma_ki)^2 - log sigma_ki] - 0.5 A log(2 pi)
-            var z = engine.TensorDivide(engine.TensorSubtract(actions, means), engine.TensorExp(logStds));
-            var perDimension = engine.TensorSubtract(engine.TensorMultiplyScalar(engine.TensorMultiply(z, z), NumOps.FromDouble(-0.5)), logStds);
-            var componentLogProb = engine.TensorSubtractScalar(
-                engine.ReduceSum(perDimension, [1], false), NumOps.FromDouble(0.5 * Math.Log(2.0 * Math.PI) * width));
-
-            // log(sum_k w_k exp(log N_k) + 1e-8), the floored log in double (1e-8 rounds to zero in Half)
-            T totalProb = engine.TensorSum(engine.TensorMultiply(mixingCoefficients.AsTensor(), engine.TensorExp(componentLogProb)));
-            return RLTensorOps.LogWithFloor(totalProb, 1e-8);
+        /// <summary>
+        /// One step on the mixture's negative log-likelihood, the error function of Bishop (1994), Eq. 29. A policy given
+        /// a loss function puts it on the mixture's mean instead.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The action.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+        {
+            ValidateExample(input, expectedOutput, _actionSize);
+            Fit(_policyNetwork, input, expectedOutput,
+                (output, action) => PolicyLosses.Mixture(output, action, _numComponents, _actionSize, _lossFunction));
         }
 
         /// <inheritdoc />

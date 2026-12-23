@@ -24,6 +24,12 @@ namespace AiDotNet.ReinforcementLearning.Policies
         protected readonly Random _random;
 
         /// <summary>
+        /// The loss <see cref="Train"/> puts on the policy's expected action; null for the distribution's negative
+        /// log-likelihood.
+        /// </summary>
+        private protected readonly ILossFunction<T>? _lossFunction;
+
+        /// <summary>
         /// Tracks whether the object has been disposed.
         /// </summary>
         protected bool _disposed;
@@ -33,8 +39,14 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// </summary>
         /// <param name="random">Optional random number generator. If null, a new instance will be created.</param>
         protected PolicyBase(Random? random = null)
+            : this(random, lossFunction: null)
+        {
+        }
+
+        private protected PolicyBase(Random? random, ILossFunction<T>? lossFunction)
         {
             _random = random ?? RandomHelper.CreateSecureRandom();
+            _lossFunction = lossFunction;
             _disposed = false;
         }
 
@@ -122,12 +134,52 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public override Vector<T> Predict(Vector<T> input) => SelectAction(input, training: false);
 
         /// <summary>
-        /// Training is handled by RL algorithms, not directly on the policy.
+        /// Takes one optimizer step that makes <paramref name="expectedOutput"/> a more likely action in the state
+        /// <paramref name="input"/> (behaviour cloning). The library's policies minimise the negative log-likelihood of
+        /// the action, or the loss function given to the policy.
         /// </summary>
-        public override void Train(Vector<T> input, Vector<T> expectedOutput) { }
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The action to imitate, in the form <see cref="SelectAction"/> returns.</param>
+        /// <exception cref="NotSupportedException">The policy defines no training step of its own.</exception>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+            => throw new NotSupportedException(
+                $"{GetType().Name} defines no training step. Override Train, or train its networks with an agent.");
+
+        /// <summary>
+        /// One step of <paramref name="network"/>, by its own optimizer, on a loss of its output for one state.
+        /// </summary>
+        /// <param name="network">The network to train.</param>
+        /// <param name="state">The state.</param>
+        /// <param name="action">The action the loss compares with.</param>
+        /// <param name="loss">The scalar loss from the network's output [1, outputs] and the action [1, size].</param>
+        private protected void Fit(
+            INeuralNetwork<T> network, Vector<T> state, Vector<T> action, Func<Tensor<T>, Tensor<T>, Tensor<T>> loss)
+        {
+            if (network is not NeuralNetworkBase<T> trainable)
+                throw new NotSupportedException(
+                    $"{GetType().Name} trains networks derived from NeuralNetworkBase; {network.GetType().Name} is not one.");
+
+            trainable.TrainCustomTapeStep(Row(state), Row(action), trainable.ForwardForTraining, loss);
+        }
+
+        /// <summary>The vector as a batch of one row.</summary>
+        private protected static Tensor<T> Row(Vector<T> values)
+            => AiDotNetEngine.Current.Reshape(values.AsTensor(), [1, values.Length]);
+
+        /// <summary><paramref name="width"/> columns of a one-row batch, from <paramref name="start"/>.</summary>
+        private protected static Tensor<T> Columns(Tensor<T> row, int start, int width)
+            => AiDotNetEngine.Current.TensorSlice(row, [0, start], [1, width]);
+
+        /// <summary>Checks the arguments of <see cref="Train"/>.</summary>
+        private protected void ValidateExample(Vector<T> state, Vector<T> action, int actionSize)
+        {
+            ValidateState(state, nameof(state));
+            if (action is null) throw new ArgumentNullException(nameof(action));
+            ValidateActionSize(actionSize, action.Length, nameof(action));
+        }
 
         /// <inheritdoc />
-        public override ILossFunction<T> DefaultLossFunction => new MeanSquaredErrorLoss<T>();
+        public override ILossFunction<T> DefaultLossFunction => _lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         /// <inheritdoc />
         public override IFullModel<T, Vector<T>, Vector<T>> WithParameters(Vector<T> parameters)
@@ -136,10 +188,6 @@ namespace AiDotNet.ReinforcementLearning.Policies
             ((IParameterizable<T, Vector<T>, Vector<T>>)copy).SetParameters(parameters);
             return copy;
         }
-
-        /// <inheritdoc />
-        public override IFullModel<T, Vector<T>, Vector<T>> DeepCopy()
-            => (PolicyBase<T>)MemberwiseClone();
 
         #endregion
 

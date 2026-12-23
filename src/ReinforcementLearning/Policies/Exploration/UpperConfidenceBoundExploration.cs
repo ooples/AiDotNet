@@ -35,7 +35,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         Authors = "Auer, P., Cesa-Bianchi, N., & Fischer, P.")]
     public class UpperConfidenceBoundExploration<T> : ExplorationStrategyBase<T>
     {
-        private readonly Dictionary<int, int> _actionCounts;
+        private Dictionary<int, int> _actionCounts;
         private int _totalSteps;
         private readonly double _explorationConstant;
 
@@ -107,6 +107,14 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         {
             _actionCounts.Clear();
             _totalSteps = 0;
+        }
+
+        /// <inheritdoc/>
+        public override IExplorationStrategy<T> DeepCopy()
+        {
+            var copy = (UpperConfidenceBoundExploration<T>)MemberwiseClone();
+            copy._actionCounts = new Dictionary<int, int>(_actionCounts);
+            return copy;
         }
 
         /// <summary>

@@ -468,6 +468,7 @@ public static partial class CloneEngine
         foreach (var candidate in plan.ConstructorCandidates)
         {
             var arguments = new object?[candidate.Count];
+            var components = new Dictionary<object, object?>(ReferenceIdentityComparer.Instance);
             var readable = true;
 
             for (int i = 0; i < arguments.Length; i++)
@@ -488,7 +489,7 @@ public static partial class CloneEngine
                     continue;
                 }
 
-                arguments[i] = DuplicateConstructorArgument(arguments[i]);
+                arguments[i] = DuplicateConstructorArgument(arguments[i], components);
             }
 
             if (!readable) continue;
@@ -1077,10 +1078,16 @@ public static partial class CloneEngine
     /// instance by reference. Model components use their public clone contract; mutable containers
     /// use the same deep-container policy as generated configuration properties.
     /// </summary>
-    private static object? DuplicateConstructorArgument(object? value)
+    /// <param name="value">The source's argument.</param>
+    /// <param name="components">The model components this constructor call has already copied. One network passed as two
+    /// arguments (a trunk shared by two heads) has to be one network in the copy too.</param>
+    private static object? DuplicateConstructorArgument(object? value, Dictionary<object, object?> components)
     {
+        if (value is not null && components.TryGetValue(value, out object? shared)) return shared;
         object? componentCopy = DuplicateSubModel(value);
-        return ReferenceEquals(componentCopy, value) ? Duplicate(value) : componentCopy;
+        if (value is null || ReferenceEquals(componentCopy, value)) return Duplicate(value);
+        if (FindCloneContract(value.GetType()) is not null) components[value] = componentCopy;
+        return componentCopy;
     }
 
     /// <summary>

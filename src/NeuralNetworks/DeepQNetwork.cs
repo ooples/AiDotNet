@@ -63,6 +63,10 @@ public partial class DeepQNetwork<T> : VectorModelLayoutBase<T>
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
+    /// <inheritdoc/>
+    /// <remarks>From <see cref="DeepQNetworkOptions.MaxGradNorm"/>; 0 does not clip.</remarks>
+    public override double MaxGradNormValue => _options?.MaxGradNorm ?? base.MaxGradNormValue;
+
     /// <summary>
     /// Gets or sets the number of possible actions the agent can take in the environment.
     /// </summary>
@@ -279,6 +283,8 @@ public partial class DeepQNetwork<T> : VectorModelLayoutBase<T>
                     InitialMomentum = _options.GradientMomentum,
                     Decay = _options.SquaredGradientMomentum,
                     Epsilon = _options.MinSquaredGradient,
+                    EnableGradientClipping = _options.MaxGradNorm > 0.0,
+                    MaxGradientNorm = _options.MaxGradNorm > 0.0 ? _options.MaxGradNorm : 1.0,
                 }));
 
         // Only create the target network if this is not already a target network (prevents infinite recursion)

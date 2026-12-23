@@ -102,7 +102,7 @@ public class PoliciesIntegrationTests
         var action = policy.SelectAction(state, training: false);
 
         AssertVectorInRange(action, 0, ContinuousActionSize, -1.0, 1.0);
-        Assert.Equal(0.0, policy.ComputeLogProb(state, action));
+        Assert.Throws<NotSupportedException>(() => policy.ComputeLogProb(state, action));
         Assert.Single(policy.GetNetworks());
 
         policy.Reset();

@@ -32,7 +32,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// <value>Defaults to [256, 256], TD3's actor; each layer is dense with ReLU.</value>
         public int[] HiddenLayers { get; set; } = new int[] { 256, 256 };
 
-        /// <summary>Gets or sets the loss the policy network is trained with when it is fitted directly.</summary>
+        /// <summary>Gets or sets the loss <c>Train</c> puts between the policy's action and the action to imitate.</summary>
         /// <value>Defaults to mean squared error.</value>
         public ILossFunction<T> LossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
 

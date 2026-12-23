@@ -17,7 +17,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     internal static class PolicyNetworks
     {
         internal static NeuralNetwork<T> Build<T>(int stateSize, int[] hiddenLayers, int outputSize,
-            ILossFunction<T> lossFunction, string optionsName, int? seed)
+            ILossFunction<T>? lossFunction, string optionsName, int? seed)
         {
             if (stateSize <= 0)
                 throw new ArgumentOutOfRangeException(nameof(stateSize), stateSize, optionsName + ".StateSize must be positive.");
@@ -25,7 +25,6 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 throw new ArgumentOutOfRangeException(nameof(outputSize), outputSize,
                     optionsName + " describes no action: its action sizes must be positive.");
             if (hiddenLayers is null) throw new ArgumentNullException(nameof(hiddenLayers), optionsName + ".HiddenLayers is null.");
-            if (lossFunction is null) throw new ArgumentNullException(nameof(lossFunction), optionsName + ".LossFunction is null.");
 
             // The policy's seed reaches its weights: arm the layer seed scope before the first layer, and hand the seed to
             // the network, which re-seeds the layers it is given from it. Without either the options' Seed set only the

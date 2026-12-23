@@ -42,8 +42,8 @@ public static class PolicyFixtureParts
 /// </summary>
 /// <remarks>
 /// <para>
-/// Policies were excluded because the RL agent family asserts agent semantics a policy does not have (it does not train
-/// itself). This base asserts what a policy does promise. Inference (Predict, training: false) is the distribution's mode,
+/// Policies were excluded because the RL agent family asserts agent semantics a policy does not have (it does not explore
+/// an environment itself). This base asserts what a policy does promise. Inference (Predict, training: false) is the distribution's mode,
 /// so it is deterministic; writing this family found that four policies sampled there, so Predict changed on every call.
 /// Sampled actions are finite and as long as inference ones, sampling from a seeded generator is reproducible, and
 /// log-probabilities are finite (and, for a discrete policy, normalized).
@@ -101,11 +101,32 @@ public abstract class PolicyTestBase
     }
 
     [ScaledFact(60000)]
+    public async Task Training_MovesThePolicyTowardsTheAction()
+    {
+        await Task.Yield();
+        var policy = CreatePolicy();
+        var action = policy.SelectAction(State, training: true);
+        double Distance() => policy is DeterministicPolicy<double>
+            ? policy.Predict(State).ToArray().Zip(action.ToArray(), (x, y) => (x - y) * (x - y)).Sum()
+            : -policy.ComputeLogProb(State, action);
+
+        double before = Distance();
+        for (int i = 0; i < 20; i++) policy.Train(State, action);
+
+        Assert.True(Distance() < before, $"Twenty steps on one action moved its loss from {before} to {Distance()}.");
+    }
+
+    [ScaledFact(60000)]
     public async Task LogProbability_IsFinite_AndNormalizedForADiscretePolicy()
     {
         await Task.Yield();
         var policy = CreatePolicy();
         var action = policy.SelectAction(State, training: true);
+        if (policy is DeterministicPolicy<double>)
+        {
+            Assert.Throws<NotSupportedException>(() => policy.ComputeLogProb(State, action));
+            return;
+        }
 
         double logProb = Convert.ToDouble(policy.ComputeLogProb(State, action));
         Assert.False(double.IsNaN(logProb) || double.IsInfinity(logProb), $"log-probability is {logProb}.");

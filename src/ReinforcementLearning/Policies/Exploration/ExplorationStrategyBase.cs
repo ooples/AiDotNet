@@ -9,7 +9,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
     /// Provides common functionality for noise generation and action clamping.
     /// </summary>
     /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-    public abstract class ExplorationStrategyBase<T> : IExplorationStrategy<T>
+    public abstract class ExplorationStrategyBase<T> : IExplorationStrategy<T>, AiDotNet.Interfaces.ICloneable<IExplorationStrategy<T>>
     {
         /// <summary>
         /// Numeric operations helper for type-agnostic calculations.
@@ -56,6 +56,16 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
 
         /// <inheritdoc/>
         public virtual bool UsesActionValues => false;
+
+        /// <summary>
+        /// A copy with the same settings and progress that then changes on its own: exploring with one does not decay the
+        /// other's rate, move its noise or add to its counts.
+        /// </summary>
+        /// <remarks>A strategy that holds a collection or a vector overrides this to copy that too.</remarks>
+        public virtual IExplorationStrategy<T> DeepCopy() => (IExplorationStrategy<T>)MemberwiseClone();
+
+        /// <inheritdoc cref="DeepCopy"/>
+        public IExplorationStrategy<T> Clone() => DeepCopy();
 
         /// <summary>
         /// Generates a standard normal random sample using the Box-Muller transform.

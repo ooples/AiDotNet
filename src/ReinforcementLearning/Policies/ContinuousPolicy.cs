@@ -20,7 +20,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// <code>
     /// // Create a Gaussian continuous policy for unbounded continuous actions
     /// var network = new NeuralNetwork&lt;double&gt;();
-    /// var policy = new ContinuousPolicy&lt;double&gt;(network, actionSize: 2, new EpsilonGreedyExploration&lt;double&gt;());
+    /// var policy = new ContinuousPolicy&lt;double&gt;(network, actionSize: 2, new GaussianNoiseExploration&lt;double&gt;());
     ///
     /// // Sample an action from the Gaussian distribution
     /// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2 });
@@ -45,17 +45,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         private readonly bool _useTanhSquashing;
 
         /// <summary>
-        /// Initializes a new instance with default settings.
+        /// Initializes a new instance for 4 state values and 2 actions, with the defaults of its options.
         /// </summary>
         public ContinuousPolicy()
-            : this(
-                new NeuralNetwork<T>(new NeuralNetworkArchitecture<T>(
-                    inputType: Enums.InputType.OneDimensional,
-                    taskType: Enums.NeuralNetworkTaskType.Regression,
-                    inputSize: 4,
-                    outputSize: 4)),
-                2,
-                new EpsilonGreedyExploration<T>())
+            : this(new ContinuousPolicyOptions<T> { StateSize = 4, ActionSize = 2 })
         {
         }
 
@@ -69,7 +62,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 PolicyNetworks.Build((options ?? throw new ArgumentNullException(nameof(options))).StateSize,
                     options.HiddenLayers, 2 * options.ActionSize, options.LossFunction, nameof(ContinuousPolicyOptions<T>), options.Seed),
                 options.ActionSize, options.ExplorationStrategy, options.UseTanhSquashing,
-                PolicyNetworks.RandomFor(options.Seed))
+                PolicyNetworks.RandomFor(options.Seed), options.LossFunction)
         {
         }
 
@@ -78,8 +71,9 @@ namespace AiDotNet.ReinforcementLearning.Policies
             int actionSize,
             IExplorationStrategy<T> explorationStrategy,
             bool useTanhSquashing = false,
-            Random? random = null)
-            : base(random)
+            Random? random = null,
+            ILossFunction<T>? lossFunction = null)
+            : base(random, lossFunction)
         {
             Guard.NotNull(policyNetwork);
             _policyNetwork = policyNetwork;
@@ -101,7 +95,8 @@ namespace AiDotNet.ReinforcementLearning.Policies
                 (options ?? throw new ArgumentNullException(nameof(options))).ActionSize,
                 options.ExplorationStrategy,
                 options.UseTanhSquashing,
-                RandomFromSeed(options.Seed))
+                RandomFromSeed(options.Seed),
+                options.LossFunction)
         {
         }
 
@@ -158,6 +153,19 @@ namespace AiDotNet.ReinforcementLearning.Policies
             // former code evaluated the Gaussian at the squashed action and squashed it a second time. The clip
             // bound stays below one in T, so a saturated action keeps a finite log-density in Half.
             return RLTensorOps.SquashedGaussianLogProb(mean, logStd, taken);
+        }
+
+        /// <summary>
+        /// One step on the action's negative log-density, the quantity <see cref="ComputeLogProb"/> reports. A policy
+        /// given a loss function puts it on the action of <see cref="PolicyBase{T}.Predict"/> instead.
+        /// </summary>
+        /// <param name="input">The state.</param>
+        /// <param name="expectedOutput">The action, inside (-1, 1) when tanh squashing is on.</param>
+        public override void Train(Vector<T> input, Vector<T> expectedOutput)
+        {
+            ValidateExample(input, expectedOutput, _actionSize);
+            Fit(_policyNetwork, input, expectedOutput,
+                (output, action) => PolicyLosses.Gaussian(output, action, _actionSize, _useTanhSquashing, _lossFunction));
         }
 
         /// <inheritdoc />

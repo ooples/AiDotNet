@@ -29,6 +29,8 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
         GradientMomentum = other.GradientMomentum;
         SquaredGradientMomentum = other.SquaredGradientMomentum;
         MinSquaredGradient = other.MinSquaredGradient;
+        MaxGradNorm = other.MaxGradNorm;
+        Epsilon = other.Epsilon;
     }
 
     /// <summary>Gets or sets the RMSProp learning rate.</summary>
@@ -75,6 +77,16 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// </remarks>
     public double MinSquaredGradient { get; set; } = 0.01;
 
+    /// <summary>Gets or sets the largest gradient norm of a training step; 0 does not limit it.</summary>
+    /// <remarks>
+    /// <para>
+    /// Default 0: Mnih et al. 2015 clip the error term of the loss to [-1, 1] and not the gradient's norm.
+    /// </para>
+    /// <para><b>For Beginners:</b> A limit scales an unusually large update down, so that a single batch cannot throw
+    /// the network far off.</para>
+    /// </remarks>
+    public double MaxGradNorm { get; set; }
+
     /// <summary>
     /// Validates the training settings, throwing on values the optimizer cannot use.
     /// </summary>
@@ -113,6 +125,12 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
         {
             throw new ArgumentOutOfRangeException(nameof(MinSquaredGradient), MinSquaredGradient,
                 "MinSquaredGradient must be a positive, finite number.");
+        }
+
+        if (double.IsNaN(MaxGradNorm) || double.IsInfinity(MaxGradNorm) || MaxGradNorm < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxGradNorm), MaxGradNorm,
+                "MaxGradNorm must be zero or a positive, finite number.");
         }
     }
 

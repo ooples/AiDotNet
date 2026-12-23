@@ -37,7 +37,7 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         Authors = "Thompson, W. R.")]
     public class ThompsonSamplingExploration<T> : ExplorationStrategyBase<T>
     {
-        private readonly Dictionary<int, BetaDistribution> _actionDistributions;
+        private Dictionary<int, BetaDistribution> _actionDistributions;
         private readonly double _priorAlpha;
         private readonly double _priorBeta;
 
@@ -129,6 +129,15 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
         /// </summary>
         public override void ObserveReward(Vector<T> action, T reward)
             => UpdateDistribution(RLTensorOps.ArgMax(action), NumOps.ToDouble(reward));
+
+        /// <inheritdoc/>
+        public override IExplorationStrategy<T> DeepCopy()
+        {
+            var copy = (ThompsonSamplingExploration<T>)MemberwiseClone();
+            copy._actionDistributions = _actionDistributions.ToDictionary(
+                entry => entry.Key, entry => new BetaDistribution(entry.Value.Alpha, entry.Value.Beta));
+            return copy;
+        }
 
         /// <inheritdoc/>
         public override void Reset()

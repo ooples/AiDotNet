@@ -113,6 +113,14 @@ namespace AiDotNet.ReinforcementLearning.Policies.Exploration
             // No explicit decay needed
         }
 
+        /// <inheritdoc/>
+        public override IExplorationStrategy<T> DeepCopy()
+        {
+            var copy = (OrnsteinUhlenbeckNoise<T>)MemberwiseClone();
+            copy._state = new Vector<T>(_state.ToArray());
+            return copy;
+        }
+
         /// <summary>
         /// Starts the noise from zero in every episode.
         /// </summary>

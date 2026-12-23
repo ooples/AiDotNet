@@ -33,9 +33,10 @@ public static partial class CloneEngine
                 throw new InvalidOperationException($"The explicit clone bindings for {type.Name} match multiple constructors.");
 
             var arguments = new object?[originalArguments.Length];
+            var components = new Dictionary<object, object?>(ReferenceIdentityComparer.Instance);
             for (int i = 0; i < arguments.Length; i++)
                 arguments[i] = ReferenceEquals(originalArguments[i], Type.Missing)
-                    ? Type.Missing : DuplicateConstructorArgument(originalArguments[i]);
+                    ? Type.Missing : DuplicateConstructorArgument(originalArguments[i], components);
 
             return constructors[0].Invoke(BindingFlags.OptionalParamBinding, binder: null, arguments, culture: null);
         }

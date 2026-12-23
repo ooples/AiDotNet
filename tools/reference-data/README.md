@@ -155,6 +155,8 @@ class-embedding table.
 | `seem_reference.py` | `ComputerVision/ReferenceData/seem_reference.json` | UX-Decoder/Segment-Everything-Everywhere-All-At-Once@7b2e76db (`seem_v1`), microsoft/BiomedParse@db5c1078 (`seem_demo`); spatial queries use the same evenly spaced picks as AiDotNet instead of random ones |
 | `ovsam_reference.py` | `ComputerVision/ReferenceData/ovsam_reference.json` | HarborYuan/ovsam@b6f33a33, mmdetection v3.3.0@44ebd17b; mmcv's RoIAlign via `torchvision.ops.roi_align` |
 | `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
+| `on_policy_reference.py` | `ReinforcementLearning/ReferenceData/on_policy_reference.json` | two rollouts and their updates each of PPO, A2C, A3C and REINFORCE, written from the papers in PyTorch |
+| `policy_reference.py` | `ReinforcementLearning/ReferenceData/policy_reference.json` | two gradient descent steps of each policy on an action's negative log-likelihood and on a mean squared error, from `torch.distributions` |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

@@ -1,4 +1,3 @@
-using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
 
@@ -37,9 +36,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// <value>Defaults to [256, 256]; each layer is dense with ReLU.</value>
         public int[] HiddenLayers { get; set; } = new int[] { 256, 256 };
 
-        /// <summary>Gets or sets the loss the policy network is trained with when it is fitted directly.</summary>
-        /// <value>Defaults to mean squared error.</value>
-        public ILossFunction<T> LossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
+        /// <summary>Gets or sets the loss <c>Train</c> uses to imitate an action.</summary>
+        /// <value>Defaults to null: the negative log-likelihood of the action, which fits the whole distribution. A loss
+        /// function is put on the mixture's mean instead.</value>
+        public ILossFunction<T>? LossFunction { get; set; }
 
         /// <summary>Gets or sets the exploration applied to sampled actions during training.</summary>
         /// <value>Defaults to none: sampling from the mixture already explores.</value>

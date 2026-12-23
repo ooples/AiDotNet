@@ -1,4 +1,3 @@
-using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
 
@@ -135,31 +134,10 @@ namespace AiDotNet.ReinforcementLearning.Policies
         /// </remarks>
         public int[] HiddenLayers { get; set; } = new int[] { 128, 128 };
 
-        /// <summary>
-        /// Gets or sets the loss function used to train the policy network.
-        /// </summary>
-        /// <value>The loss function for computing training error. Defaults to Mean Squared Error.</value>
-        /// <remarks>
-        /// <para>
-        /// The loss function quantifies how well the policy's predictions match the target values during
-        /// training. For policy gradient methods (PPO, A2C), this is typically used for value function
-        /// approximation or advantage estimation. Mean Squared Error is the standard choice as it provides
-        /// stable gradients and works well with continuous value predictions. Some advanced algorithms may
-        /// benefit from Huber loss for robustness to outliers.
-        /// </para>
-        /// <para><b>For Beginners:</b> The loss function measures "how wrong" the policy is during learning.
-        ///
-        /// The default Mean Squared Error (MSE) works by:
-        /// - Taking the difference between predicted and actual values
-        /// - Squaring it (so negatives don't cancel positives)
-        /// - Averaging across all examples
-        ///
-        /// You almost never need to change this from the default. MSE is the industry standard
-        /// and works well for reinforcement learning. Only consider alternatives if you're implementing
-        /// advanced research algorithms or experiencing specific training instabilities.
-        /// </para>
-        /// </remarks>
-        public ILossFunction<T> LossFunction { get; set; } = new MeanSquaredErrorLoss<T>();
+        /// <summary>Gets or sets the loss <c>Train</c> uses to imitate an action.</summary>
+        /// <value>Defaults to null: the negative log-likelihood of the action, which fits the whole distribution. A loss
+        /// function is put on the action probabilities instead.</value>
+        public ILossFunction<T>? LossFunction { get; set; }
 
         /// <summary>
         /// Gets or sets the exploration strategy for balancing exploration vs exploitation during training.
