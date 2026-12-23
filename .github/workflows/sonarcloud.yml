@@ -1644,15 +1644,7 @@ jobs:
           $null = Split-CiWorkloads -Shards $all
           $workloads = Split-CiWorkloads -Shards @($matrixShards)
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS `
-              -Runners (Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN)
-          if ($plan.Count -gt 0) {
-            # One scan counts both: a heavy job's label array carries the shard label too.
-            $pending = Get-SelfHostedPendingJobCounts -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN `
-                -Labels @($plan.Label, $plan.HeavyLabel)
-            $heavyPending = if ($plan.HeavyLabel) { [int] $pending[$plan.HeavyLabel] } else { 0 }
-            $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Pending ([int] $pending[$plan.Label]) -HeavyPending $heavyPending `
-                -Runners (Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN)
-          }
+              -Runners (Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -OwnRunner ([string] $env:RUNNER_NAME))
           Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
           if ($plan.Warning) { Write-Host "::warning::Self-hosted routing is off: $($plan.Reason)" }
           "self_hosted_shards=$($plan.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

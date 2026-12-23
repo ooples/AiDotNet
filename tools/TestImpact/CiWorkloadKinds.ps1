@@ -247,22 +247,21 @@ function Get-CanonicalHeavyShardNames {
 }
 
 # Plans self-hosted routing from the SELF_HOSTED_RUNNERS secret, e.g. {"label":"aidotnet-cpu","shardsPerRunner":6},
-# and the repository's runners. Each online runner carrying the label can hold shardsPerRunner shards, so a runner
-# that is asleep, stopped or removed gets nothing and its shards stay on the hosted pool. Jobs other runs have
-# already sent to the label ($Pending) use up that room: a self-hosted runner works one job at a time, so
-# routing past its backlog would make it the slowest path of every run instead of relief. Anything missing or
-# malformed routes nothing, because the hosted pool is always a correct place to run a shard; Warning marks a
-# configuration that is present but unusable, so the run says why routing is off.
+# and the repository's runners. Each idle runner carrying the label can hold shardsPerRunner shards, so a runner
+# that is asleep, stopped or removed gets nothing and its shards stay on the hosted pool. A busy runner gets nothing
+# either: it works one job at a time, and how much already waits behind that job is not known without reading the jobs of
+# every active run (Get-SelfHostedRunners says why that is not done). Anything missing or malformed routes
+# nothing, because the hosted pool is always a correct place to run a shard; Warning marks a configuration that
+# is present but unusable, so the run says why routing is off.
 #
 # Optional fields, defaults derived from the runners' own labels:
 #   heavyLabel            label of the runners that take heavy and custom-timeout shards (Set-CiShardRunners says
-#                         why). Default 'super-server'; "" turns heavy routing off. Only an online runner carrying
+#                         why). Default 'super-server'; "" turns heavy routing off. Only an idle runner carrying
 #                         both the label and heavyLabel counts, which keeps every heavy job inside the failover pool.
 #   heavyShardsPerRunner  default shardsPerRunner.
 # HeavyCount is bounded by Count: heavy runners also carry the label, so a heavy shard uses the same room.
-# $HeavyPending counts jobs queued for heavyLabel, which $Pending already includes (their label array has both).
 function Get-SelfHostedShardPlan {
-    param([string] $Config, [AllowNull()] [object[]] $Runners, [int] $Pending = 0, [int] $HeavyPending = 0)
+    param([string] $Config, [AllowNull()] [object[]] $Runners)
     $off = { param([string] $Reason, [bool] $Warn)
         [pscustomobject]@{ Count = 0; Label = ''; HeavyCount = 0; HeavyLabel = ''; Reason = $Reason; Warning = $Warn } }
     if ([string]::IsNullOrWhiteSpace($Config)) { return & $off 'SELF_HOSTED_RUNNERS is not set.' $false }
@@ -289,23 +288,23 @@ function Get-SelfHostedShardPlan {
     if ($null -eq $Runners) {
         return & $off 'the runner list could not be read (is SELF_HOSTED_RUNNER_TOKEN set, with Administration: read?).' $true
     }
-    $labelled = @($Runners | Where-Object { $_.status -eq 'online' -and @($_.labels.name) -ccontains $label })
-    $online = $labelled.Count
-    $count = [Math]::Max(0, $online * $perRunner - [Math]::Max(0, $Pending))
-    $heavyOnline = if ($heavyLabel) { @($labelled | Where-Object { @($_.labels.name) -ccontains $heavyLabel }).Count } else { 0 }
-    $heavyCount = [Math]::Min($count, [Math]::Max(0, $heavyOnline * $heavyPerRunner - [Math]::Max(0, $HeavyPending)))
+    $online = @($Runners | Where-Object { $_ -and $_.status -eq 'online' -and @($_.labels.name) -ccontains $label })
+    $idle = @($online | Where-Object { -not $_.busy })
+    $count = $idle.Count * $perRunner
+    $heavyIdle = if ($heavyLabel) { @($idle | Where-Object { @($_.labels.name) -ccontains $heavyLabel }).Count } else { 0 }
+    $heavyCount = [Math]::Min($count, $heavyIdle * $heavyPerRunner)
     $heavyReason = if ($heavyLabel) {
-        " Heavy and custom-timeout shards: $heavyOnline of them also labelled '$heavyLabel' x $heavyPerRunner each, less $HeavyPending waiting, so $heavyCount."
+        " Heavy and custom-timeout shards: $heavyIdle of them also labelled '$heavyLabel' x $heavyPerRunner each, so $heavyCount."
     } else { ' Heavy routing is off (heavyLabel "").' }
     return [pscustomobject]@{
         Count = $count; Label = $label; HeavyCount = $heavyCount; HeavyLabel = $heavyLabel; Warning = $false
-        Reason = "$online online runner(s) labelled '$label' x $perRunner shard(s) each, less $Pending job(s) already waiting for or running on them.$heavyReason"
+        Reason = "$($idle.Count) idle of $($online.Count) online runner(s) labelled '$label' x $perRunner shard(s) each.$heavyReason"
     }
 }
 
 # Where sonarcloud.yml's light control jobs and its two build jobs run, as the JSON they pass to fromJSON in runs-on.
 # It is decided at run time, by the last step of a job of the same run that the routed jobs need, from the live
-# runner list and the live job queue (Get-ControlRouteState), and handed to them as a job output:
+# runner list (Get-SelfHostedRunners), and handed to them as a job output:
 #   validation-source (hosted)  -> select-shards              (Get-ControlRunsOn)
 #   select-shards               -> build, build-compat        (Get-BuildRunsOn)
 #   runner-failover-plan (hosted) -> reconcile-shard-attempts (Get-ControlRunsOn)
@@ -318,9 +317,8 @@ function Get-SelfHostedShardPlan {
 #                 takes 10 minutes and gigabytes of memory, and the control jobs must not wait behind it).
 # The cpu label's count includes the shards queued for it, so while shards wait for those runners nothing else
 # takes them. Anything unreadable routes hosted.
-# $Claimants closes the race between runs that decide at the same moment: each counts the slots other runs' routing
-# steps may already have taken but whose jobs are not queued yet (Get-ControlRouteState), so two runs cannot both
-# take the last free slot.
+# Two runs that decide within the seconds before the first one's job starts can choose the same idle runner, and one job
+# then waits for the other; ruling that out took hundreds of requests per decision.
 function Get-ControlRoutingLabels {
     param([string] $Config)
     $label = 'aidotnet-cpu'
@@ -384,168 +382,35 @@ function Get-BuildRunsOn {
     })
 }
 
-# The live state the routing decides from, read in one pass over the queued and in-progress runs:
-#   Pending:   per label, the jobs of every run queued for or running on it ($null when the scan fails, so the caller
-#              routes hosted rather than trusting a partial count);
-#   Claimants: slots that OTHER runs' routing steps ($RoutingSteps: step name -> slots it may take) may hold whose
-#              jobs are not queued yet: a routing step in progress in any other run, or one that finished in the last
-#              $ClaimSeconds (its jobs may not be listed yet). Both counts are conservative: two runs routing at once
-#              each count the other, so neither takes a slot only one of them could have (both may go hosted; that is
-#              the safe error). A run still on its earlier steps holds nothing: it reads the queue again when it
-#              decides. Get-SettledControlRouteState closes the remaining gap, a step the API does not list yet.
-# -Get replaces the HTTP call in tests; -Now fixes the clock.
-function Get-ControlRouteState {
-    param([string] $Repository, [string] $Token, [string[]] $Labels, [long] $RunId, [hashtable] $RoutingSteps,
-        [int] $ClaimSeconds = 180, [int] $BudgetSeconds = 120, [scriptblock] $Get = $null, [Nullable[DateTime]] $Now = $null)
-    $failed = [pscustomobject]@{ Pending = $null; Claimants = 0 }
-    if ([string]::IsNullOrWhiteSpace($Token)) { return $failed }
-    $clock = if ($null -ne $Now) { ([DateTime] $Now).ToUniversalTime() } else { [DateTime]::UtcNow }
-    $deadline = [DateTime]::UtcNow.AddSeconds($BudgetSeconds)
-    if ($null -eq $Get) {
-        $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-        $boundsBodyReads = (Get-Command Invoke-RestMethod).Parameters.ContainsKey('OperationTimeoutSeconds')
-        $Get = { param([string] $Uri) for ($try = 1; ; $try++) {
-            $left = [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds)
-            if ($left -lt 1) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
-            # -TimeoutSec bounds only the request and the response headers; -OperationTimeoutSeconds (PowerShell 7.4+)
-            # bounds each body read, so a body that stalls after the headers cannot hold the job past the budget.
-            $bodyLimit = @{}
-            if ($boundsBodyReads) { $bodyLimit['OperationTimeoutSeconds'] = [Math]::Min(30, $left) }
-            try { return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec ([Math]::Min(30, $left)) @bodyLimit -ErrorAction Stop }
-            catch { if ($try -ge 3) { throw }; Start-Sleep -Seconds (2 * $try) } } }
-    }
-    try {
-        $runs = foreach ($status in 'queued', 'in_progress') {
-            for ($page = 1; ; $page++) {
-                if ([DateTime]::UtcNow -gt $deadline) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
-                $batch = @((& $Get "https://api.github.com/repos/$Repository/actions/runs?status=$status&per_page=100&page=$page").workflow_runs | Where-Object { $_ })
-                $batch
-                if ($batch.Count -lt 100) { break }
-            }
-        }
-        $pending = @{}
-        foreach ($label in $Labels) { if (-not [string]::IsNullOrWhiteSpace($label)) { $pending[$label] = 0 } }
-        $claimants = 0
-        foreach ($run in @($runs | Where-Object { $_ } | Sort-Object id -Unique)) {
-            for ($page = 1; ; $page++) {
-                if ([DateTime]::UtcNow -gt $deadline) { throw "control routing scan exceeded its $BudgetSeconds s budget" }
-                $jobs = @((& $Get "https://api.github.com/repos/$Repository/actions/runs/$($run.id)/jobs?filter=latest&per_page=30&page=$page").jobs | Where-Object { $_ })
-                $open = @($jobs | Where-Object { $_.status -ne 'completed' })
-                foreach ($label in @($pending.Keys)) { $pending[$label] += @($open | Where-Object { @($_.labels) -ccontains $label }).Count }
-                if ([long] $run.id -ne $RunId -and $null -ne $RoutingSteps) {
-                    foreach ($step in @($jobs | ForEach-Object { @($_ | Select-Object -ExpandProperty steps -ErrorAction Ignore) } | Where-Object { $_ -and $RoutingSteps.ContainsKey([string] $_.name) })) {
-                        $slots = [int] $RoutingSteps[[string] $step.name]
-                        if ($step.status -eq 'in_progress') { $claimants += $slots }
-                        elseif ($step.status -eq 'completed' -and $step.completed_at -and
-                            ($clock - ([DateTime] $step.completed_at).ToUniversalTime()).TotalSeconds -le $ClaimSeconds) { $claimants += $slots }
-                    }
-                }
-                if ($jobs.Count -lt 30) { break }
-            }
-        }
-        return [pscustomobject]@{ Pending = $pending; Claimants = $claimants }
-    }
-    catch {
-        Write-Host "Control routing scan failed: $($_.Exception.Message)"
-        return $failed
-    }
-}
-
-# Get-ControlRouteState twice, $SettleSeconds apart, keeping the larger count of each kind. A routing step that
-# started just before this one may not be listed by the API at the first scan; every routing step runs for longer
-# than the settle time, so if two runs route at the same moment each sees the other by the second scan at the
-# latest, and neither takes a slot only one could. Either scan failing fails the whole state (routes hosted).
-# -Scan replaces Get-ControlRouteState and -Sleep the wait in tests.
+# What waits for the labels beyond the runner list, for Get-ControlRunsOn and Get-BuildRunsOn. Always nothing: they take
+# only idle runners, and GitHub would have started a waiting job on an idle runner. Reading the jobs of every active run
+# instead, twice per decision, was some 200 requests a step with 100 active runs, and a few pushes used up the
+# token's 5,000 an hour.
 function Get-SettledControlRouteState {
-    param([hashtable] $ScanArguments, [int] $SettleSeconds = 10, [scriptblock] $Scan = $null,
-        [scriptblock] $Sleep = { param($seconds) Start-Sleep -Seconds $seconds })
-    if ($null -eq $Scan) { $Scan = { param([hashtable] $Arguments) Get-ControlRouteState @Arguments } }
-    $first = & $Scan $ScanArguments
-    if ($null -eq $first.Pending) { return $first }
-    & $Sleep $SettleSeconds
-    $second = & $Scan $ScanArguments
-    if ($null -eq $second.Pending) { return $second }
+    param([hashtable] $ScanArguments)
     $pending = @{}
-    foreach ($label in @($first.Pending.Keys) + @($second.Pending.Keys) | Select-Object -Unique) {
-        $pending[$label] = [Math]::Max([int] $first.Pending[$label], [int] $second.Pending[$label])
-    }
-    return [pscustomobject]@{ Pending = $pending; Claimants = [Math]::Max([int] $first.Claimants, [int] $second.Claimants) }
+    foreach ($label in $ScanArguments.Labels) { $pending[$label] = 0 }
+    return [pscustomobject]@{ Pending = $pending; Claimants = 0 }
 }
 
-# Counts jobs of unfinished runs that are queued for, or running on, the label. Returns 0 when the count
-# cannot be read in time; the online-runner check still bounds routing then. Get-SelfHostedPendingJobCounts
-# counts several labels in the one scan and returns a hashtable of label to count.
-# Every page of runs and of jobs is read (a busy repository has more than one page of each), within one overall
-# budget so the calling job can still write its outputs before its own timeout. -Get replaces the HTTP call in tests.
-function Get-SelfHostedPendingJobs {
-    param([string] $Repository, [string] $Token, [string] $Label, [int] $BudgetSeconds = 90, [scriptblock] $Get = $null)
-    if ([string]::IsNullOrWhiteSpace($Label)) { return 0 }
-    $counts = Get-SelfHostedPendingJobCounts -Repository $Repository -Token $Token -Labels @($Label) -BudgetSeconds $BudgetSeconds -Get $Get
-    return [int] $counts[$Label]
-}
-
-function Get-SelfHostedPendingJobCounts {
-    param([string] $Repository, [string] $Token, [string[]] $Labels, [int] $BudgetSeconds = 90, [scriptblock] $Get = $null)
-    $Labels = @($Labels | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
-    $zero = @{}
-    foreach ($label in $Labels) { $zero[$label] = 0 }
-    if ([string]::IsNullOrWhiteSpace($Token) -or $Labels.Count -eq 0) { return $zero }
-    $deadline = [DateTime]::UtcNow.AddSeconds($BudgetSeconds)
-    $remaining = { [int][Math]::Floor(($deadline - [DateTime]::UtcNow).TotalSeconds) }
-    if ($null -eq $Get) {
-        $headers = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-        # -TimeoutSec bounds only the request and the response headers; a body that stalls after them is bounded per
-        # read by -OperationTimeoutSeconds (PowerShell 7.4+, whose default 0 means no limit). Passed only where the
-        # parameter exists: on an older pwsh it would fail binding, and the scan would silently count 0.
-        $boundsBodyReads = (Get-Command Invoke-RestMethod).Parameters.ContainsKey('OperationTimeoutSeconds')
-        # Three tries for transient errors, each request capped by what is left of the budget.
-        $Get = { param([string] $Uri) for ($try = 1; ; $try++) {
-            $left = & $remaining
-            if ($left -lt 1) { throw "pending-job scan exceeded its $BudgetSeconds s budget" }
-            $limit = [Math]::Min(30, $left)
-            $bodyLimit = @{}
-            if ($boundsBodyReads) { $bodyLimit['OperationTimeoutSeconds'] = $limit }
-            try { return Invoke-RestMethod -Uri $Uri -Headers $headers -TimeoutSec $limit @bodyLimit -ErrorAction Stop }
-            catch { if ($try -ge 3 -or (& $remaining) -lt (2 * $try + 1)) { throw }; Start-Sleep -Seconds (2 * $try) } } }
-    }
-    try {
-        $runs = foreach ($status in 'queued', 'in_progress') {
-            for ($page = 1; ; $page++) {
-                if ((& $remaining) -lt 1) { throw "pending-job scan exceeded its $BudgetSeconds s budget" }
-                $batch = @((& $Get "https://api.github.com/repos/$Repository/actions/runs?status=$status&per_page=100&page=$page").workflow_runs | Where-Object { $_ })
-                $batch
-                if ($batch.Count -lt 100) { break }
-            }
-        }
-        $pending = @{}
-        foreach ($label in $Labels) { $pending[$label] = 0 }
-        foreach ($run in @($runs | Where-Object { $_ } | Sort-Object id -Unique)) {
-            # Pages of 30: a job list of 100 from a large run answered 502 every time.
-            for ($page = 1; ; $page++) {
-                if ((& $remaining) -lt 1) { throw "pending-job scan exceeded its $BudgetSeconds s budget" }
-                $jobs = @((& $Get "https://api.github.com/repos/$Repository/actions/runs/$($run.id)/jobs?filter=latest&per_page=30&page=$page").jobs | Where-Object { $_ })
-                $open = @($jobs | Where-Object { $_.status -ne 'completed' })
-                foreach ($label in $Labels) { $pending[$label] += @($open | Where-Object { @($_.labels) -ccontains $label }).Count }
-                if ($jobs.Count -lt 30) { break }
-            }
-        }
-        return $pending
-    }
-    catch {
-        Write-Host "Pending self-hosted job count failed: $($_.Exception.Message)"
-        return $zero
-    }
-}
-
-# Lists the repository's self-hosted runners, or $null when there is no token or the request fails.
+# Lists the repository's self-hosted runners with their status and whether they are busy, or $null when there is no
+# token or the request fails. This is the only request a routing decision makes, whatever the length of the queue.
+# One attempt: when GitHub refuses it, waiting only delays the job, and the caller routes hosted.
+# The workflow's own token cannot list runners (that needs Administration: read), so this needs the runner token.
+# -OwnRunner: the runner of the calling job counts as idle, because the job ends before the jobs it routes start.
+# -Get replaces the HTTP call in tests.
 function Get-SelfHostedRunners {
-    param([string] $Repository, [string] $Token)
+    param([string] $Repository, [string] $Token, [string] $OwnRunner = '', [scriptblock] $Get = $null)
     if ([string]::IsNullOrWhiteSpace($Token)) { return $null }
+    if ($null -eq $Get) {
+        $Get = { param([string] $Uri)
+            Invoke-RestMethod -Uri $Uri -TimeoutSec 15 -ErrorAction Stop `
+                -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' } }
+    }
     try {
-        $response = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/actions/runners?per_page=100" `
-            -Headers @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' } `
-            -TimeoutSec 30 -ErrorAction Stop
-        return , @($response.runners)
+        $runners = @((& $Get "https://api.github.com/repos/$Repository/actions/runners?per_page=100").runners | Where-Object { $_ })
+        foreach ($runner in $runners) { if ($OwnRunner -and $runner.name -ceq $OwnRunner) { $runner.busy = $false } }
+        return , $runners
     }
     catch {
         Write-Host "Runner list request failed: $($_.Exception.Message)"
