@@ -40,19 +40,11 @@ namespace AiDotNet.Diffusion;
 /// Specific diffusion models (like DDPM, Latent Diffusion) extend this base to implement
 /// their unique noise prediction architectures.</para>
 /// </remarks>
-public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusionModel<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IOwnTrainingSetup<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     AiDotNet.Interfaces.IStreamingModelSerializer,
     AiDotNet.Interfaces.ISelfSupervisedModel, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterSurfaceLifecycle, AiDotNet.Models.Parameters.IParameterChunkSource<T>
 {
-    /// <summary>
-    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
-    /// </summary>
-    /// <remarks>
-    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
-    /// </remarks>
-    public int? UsedSeed { get; private protected set; }
-
     /// <summary>Exposes canonical registered state for device-side checkpoints.</summary>
     public virtual IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>> GetParameterStateChunks()
     {
@@ -99,7 +91,6 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// <param name="state">The registry to declare into.</param>
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -790,11 +781,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // Diffusion models are model roots but do not derive from NeuralNetworkBase. Establish the
         // same deterministic per-layer initialization scope before the derived constructor creates
         // any model-owned layers; an architecture seed is the most specific initialization choice.
-        // With no seed from anywhere, the model draws one and records it.
-        int layerSeed = AiDotNet.Helpers.FitSeed.Choose(architecture?.RandomSeed ?? _options.Seed ?? constructionSeed
-            ?? LayerInitializationSeedScope.AmbientFallbackSeed);
-        UsedSeed = _options.Seed ?? layerSeed;
-        LayerInitializationSeedScope.ResetForModelConstruction(layerSeed);
+        LayerInitializationSeedScope.ResetForModelConstruction(
+            architecture?.RandomSeed ?? _options.Seed ?? constructionSeed);
         _constructionSequence = LayerInitializationSeedScope.CurrentSequence;
 
         // Create scheduler from options if not provided
@@ -814,7 +802,9 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         LearningRate = NumOps.FromDouble(_options.LearningRate);
 
         // Set up random generator
-        RandomGenerator = RandomHelper.CreateSeededRandom(_options.Seed ?? layerSeed);
+        RandomGenerator = _options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
     }
 
     /// <summary>
@@ -1999,6 +1989,17 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         _lastTrainingLoss = loss;
         _lastTrainingLossRecorded = true;
     }
+
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer => true;
+
+    // Predict runs the sampling loop from noise, so its distance from a target says nothing about training.
+    bool IOwnTrainingSetup<T>.HasValidationScore => false;
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => GetOrCreateTrainingOptimizer();
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
+        => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(NumOps.ToDouble(epochLoss));
 
     /// <summary>
     /// The optimizer every training step uses: the configured factory's, or the DDPM default of Adam with

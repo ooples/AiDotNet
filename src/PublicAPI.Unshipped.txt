@@ -28804,6 +28804,12 @@ override AiDotNet.CausalInference.SLearner<T>.RegisterGeneratedState(AiDotNet.Mo
 override AiDotNet.TimeSeries.MAModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.PredictVariance(int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.GARCHModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.ARIMAXModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.BayesianStructuralTimeSeriesModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.DynamicRegressionWithARIMAErrors<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.StateSpaceModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.TransferFunctionModel<T>.OnParametersRestored() -> void
+override AiDotNet.TimeSeries.UnobservedComponentsModel<T, TInput, TOutput>.OnParametersRestored() -> void
 override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.TimeSeries.SpectralAnalysisModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.VARMAModel<T>.Reset() -> void
@@ -29151,6 +29157,7 @@ AiDotNet.Diffusion.Conditioning.TextConditioningBase<T>.EncodeCompiledAsync(AiDo
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiled(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledAsync(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
 AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.PredictCompiledMulti(AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs, System.Func<System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! eagerFallback) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.ReportTrainingLoss(T loss) -> void
 AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Flux2Empirical = 1 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
 AiDotNet.Enums.FlowMatchingDynamicShiftRule.Linear = 0 -> AiDotNet.Enums.FlowMatchingDynamicShiftRule
@@ -30788,3 +30795,12 @@ AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainTestS
 AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainValTestSplitter<T>.StratifiedTrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> void
 *REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int randomSeed = 42) -> void
 AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int? randomSeed = null) -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.Epochs.set -> void
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.get -> int
+AiDotNet.Attributes.PaperOptimizerAttribute.TrainingSteps.set -> void
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.get -> bool
+AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.RestoreBestModel.set -> void
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.ReturnedEpoch.get -> int?
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.TrainingNotices.get -> System.Collections.Generic.IReadOnlyList<string!>!
+*REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?

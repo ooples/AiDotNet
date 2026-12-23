@@ -40,6 +40,10 @@ public class ClusteringEvaluator<T>
     private readonly INumericOperations<T> _numOps;
     private readonly List<IClusterMetric<T>> _internalMetrics;
     private readonly List<IExternalClusterMetric<T>> _externalMetrics;
+    private readonly Dictionary<string, Exception> _failures = new(StringComparer.Ordinal);
+
+    /// <summary>The metrics that threw, by name. Their value is NaN.</summary>
+    internal IReadOnlyDictionary<string, Exception> Failures => _failures;
 
     /// <summary>
     /// Initializes a new ClusteringEvaluator with default metrics.
@@ -281,14 +285,16 @@ public class ClusteringEvaluator<T>
     }
 
     // One metric that fails does not cost the others.
-    private static double ValueOf(string name, Func<double> compute)
+    private double ValueOf(string name, Func<double> compute)
     {
+        _failures.Remove(name);
         try
         {
             return compute();
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
+            _failures[name] = error;
             System.Diagnostics.Trace.TraceWarning($"{name} could not be computed: {error.Message}");
             return double.NaN;
         }

@@ -162,6 +162,20 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// </remarks>
     public double LayerwiseLearningRateDecay { get; set; } = double.NaN;
 
+    /// <summary>The number of epochs the paper trains for. Unset (0) means it states none.</summary>
+    /// <remarks>Epochs set on the optimizer's options, by the user or the model, win.</remarks>
+    public int Epochs { get; set; }
+
+    /// <summary>
+    /// The number of optimizer steps the paper trains for, for papers that count steps rather than epochs. Unset (0)
+    /// means it states none.
+    /// </summary>
+    /// <remarks>
+    /// Training ends after this many steps, however many epochs they take. Epochs set on the optimizer's options win, and
+    /// so does <see cref="Epochs"/>.
+    /// </remarks>
+    public int TrainingSteps { get; set; }
+
     /// <summary>Epochs without improvement before training stops. Unset means the paper does not stop early.</summary>
     /// <remarks>
     /// For several papers this IS the stopping rule — DeepAR states early stopping and no length at
@@ -413,6 +427,8 @@ public sealed class PaperOptimizerAttribute : Attribute
         || Schedule != LearningRateSchedulerType.Constant
         || !double.IsNaN(EmaDecay)
         || !double.IsNaN(LayerwiseLearningRateDecay)
+        || Epochs > 0
+        || TrainingSteps > 0
         || EarlyStoppingPatience > 0
         || GradientAccumulationSteps > 0
         || SearchedValues.Length > 0;

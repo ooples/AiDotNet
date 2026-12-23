@@ -2145,9 +2145,25 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             if (restoreParametersAfterCore && parameterSnapshot is not null)
             {
                 if (checkpointLayout is null)
+                {
+                    // The fitted state is restored by now, so the parameter count is the model's own. Without names, a
+                    // vector that also held the fitted statistics cannot be told apart, and an empty coefficient field
+                    // would take them in.
+                    long? expected = _parameterRegistry.ParameterLayout.ParameterCount;
+                    if (expected != parameterSnapshot.Length && KeepsFittedStateOutsideParameters())
+                    {
+                        throw new InvalidDataException(
+                            $"it holds {parameterSnapshot.Length} unnamed parameter values where this version expects " +
+                            $"{expected?.ToString() ?? "a different number"}. It was saved by an earlier version that kept fitted " +
+                            "statistics among the parameters. Retrain the model and save it again.");
+                    }
+
                     _parameterRegistry.SetParameters(parameterSnapshot);
+                }
                 else
+                {
                     _parameterRegistry.SetMatchingParameters(parameterSnapshot, checkpointLayout, RequiresEveryParameterSlotOnRestore);
+                }
             }
 
             // The generator marks only trainable CLR storage whose precision can exceed T for this
@@ -2159,7 +2175,9 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException("Failed to deserialize model data. The data may be corrupted or incompatible with this model version.", ex);
+            // The restore stopped part-way, so whatever this instance now holds is not a fitted model.
+            IsTrained = false;
+            throw new InvalidOperationException($"This {GetType().Name} checkpoint cannot be loaded: {ex.Message}", ex);
         }
 
         // The stable-ID restore loads every slot the checkpoint names and leaves the rest at their construction
@@ -2172,6 +2190,23 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
                 $"This {GetType().Name} checkpoint is marked trained but lacks {missing}, which the model needs to " +
                 "predict; it was probably saved by an earlier version. Retrain the model and save it again.");
         }
+    }
+
+    /// <summary>Whether this model saves fitted statistics by name only, outside its parameter vector.</summary>
+    private bool KeepsFittedStateOutsideParameters()
+    {
+        const System.Reflection.BindingFlags Declared = System.Reflection.BindingFlags.Instance
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        for (Type? type = GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.GetFields(Declared).Any(field => Attribute.GetCustomAttribute(
+                    field, typeof(AiDotNet.Attributes.FittedParameterAttribute)) is AiDotNet.Attributes.FittedParameterAttribute { InputSized: true }))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

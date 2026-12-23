@@ -64,7 +64,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     private readonly List<NeuralNetworks.Layers.LayerBase<T>> _layers = new();
     private readonly DeepAntNetwork<T> _network;
     private readonly Random _random;
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainingSeries = Vector<T>.Empty();
 
     // Min-max scaling fitted on the training data (the reference's MinMaxScaler): x' = (x − min) / (max − min).

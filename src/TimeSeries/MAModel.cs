@@ -89,7 +89,7 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// These are the differences between the model's recent predictions and the actual values.
     /// The model uses these errors to adjust future predictions.
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _recentErrors;
 
     /// <summary>
@@ -105,7 +105,7 @@ public partial class MAModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The series the model was trained on, kept for in-sample predictions and forecasts from its end.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trainedSeries;
 
     /// <summary>

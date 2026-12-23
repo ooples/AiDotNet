@@ -91,6 +91,20 @@ public class SampleObjectiveFacadeTrainingTests
         }
     }
 
+    /// <summary>Without one comparable held-out score, the last epoch is returned and the result says so.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task Build_WithoutAFiniteHeldOutScore_ReportsTheLastEpoch()
+    {
+        await Task.Yield();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(new ScriptedObjectiveFastSpeech2(new[] { double.NaN, double.PositiveInfinity }))
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 2, EarlyStoppingPatience = 0 })
+            .BuildAsync(Enumerable.Range(0, 10).Select(Sample).ToList());
+
+        Assert.Equal(2, result.ReturnedEpoch);
+        Assert.Contains("no epoch had a finite validation score", Assert.Single(result.TrainingNotices));
+    }
+
     [Theory(Timeout = 180000)]
     [InlineData(true)]
     [InlineData(false)]
