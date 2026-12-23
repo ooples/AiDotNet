@@ -17,7 +17,7 @@ namespace AiDotNet.Models.Options;
 /// publishes differ per model, so the property lives on each leaf with its own type.
 /// </para>
 /// </remarks>
-public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions
+public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the number of semantic classes the model predicts. Default: per model,
@@ -97,4 +97,11 @@ public abstract class PanopticSegmentationOptions : ModelHyperparameterOptions
                     + "but an ignored label needs class-label targets, which need at least two classes. Leave it null.",
                 OptionsParameterName);
     }
+
+    /// <summary>
+    /// Carries every derived type's non-public settings (test-scale widths, architecture overrides, internal loss
+    /// weights), which the generated property-based options copy does not see.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => AiDotNet.Models.NonPublicConfigurationCopy.Copy(source, this);
 }
