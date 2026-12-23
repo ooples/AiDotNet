@@ -636,15 +636,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// <remarks>
     /// Prototypical networks (Snell et al. 2017) take the ways from the labels: one prototype per class present.
     /// P>M>F (Hu et al. 2022) is a prototypical classifier over a pre-trained backbone, so it takes them the same way.
+    /// NPBML (Raymond et al. 2024) sizes its permutation-invariant classifier from the support labels.
+    /// Meta-Baseline (Chen et al. 2021), FEAT (Ye et al. 2020) and DeepEMD (Zhang et al. 2020) score queries against
+    /// class prototypes of the support embeddings, one per class present. On the scalar-per-row base their embedding is
+    /// one wide, where the normalization each applies is constant (an L2-normalized scalar is its sign; FEAT's layer
+    /// norm over one value is its shift), so every class scored alike, the gradient was zero and MetaTrain left the
+    /// meta-model where it was.
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> ClassifierMetaLearnersWithoutClassCount =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
             "ProtoNetsAlgorithm",
             "PMFAlgorithm",
-            "DeepEMDAlgorithm",
-            "FEATAlgorithm",
+            "NPBMLAlgorithm",
             "MetaBaselineAlgorithm",
+            "FEATAlgorithm",
+            "DeepEMDAlgorithm",
         };
 
     /// <summary>
@@ -758,10 +765,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// Algorithm 1 meta-learns two other things instead: psi, the initialisation of the GENERATOR that each
     /// task starts from (line 18, lambda_i &lt;- theta), and phi_0, the initialisation of the
     /// compression-lemma network (line 3). Both are declared state on the learner.
+    /// NPBML (Raymond et al., 2024) freezes the pretrained backbone and meta-learns only its own adapt, warp,
+    /// classifier and loss-network weights.
     /// </remarks>
     private static readonly System.Collections.Generic.HashSet<string> MetaLearnersFrozenByDesign =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-        { "CAMLAlgorithm", "SImPaAlgorithm" };
+        { "CAMLAlgorithm", "SImPaAlgorithm", "NPBMLAlgorithm" };
 
     /// <summary>Overridable surface of <c>DeepfakeDetectorTestBase</c>.</summary>
     private static readonly System.Collections.Generic.HashSet<string> DeepfakeDetectorTestBaseMembers =
@@ -7562,6 +7571,32 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 1), " +
                     "options: new AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAMOptions { EncoderDim = 48, EncoderDepth = 2, EncoderHeads = 3 })";
+            }
+            else if (model.ClassName == "DiffCut" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Semantic.", System.StringComparison.Ordinal))
+            {
+                // DiffCut builds the SDXL VAE and the SSD-1B U-Net encoder; the fixture keeps the VAE, both U-Net
+                // level kinds and the tapped attention at CI width through the public options.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.DiffCutOptions { " +
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BlockChannels = new[] { 32, 64 }, TransformerDepths = new[] { 0, 1 }, AttentionHeadDimension = 32, ContextDimension = 32, PooledTextDimension = 32, AddTimeDimension = 16, MaskSize = 16 })";
+            }
+            else if (model.ClassName == "DiffSeg" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Semantic.", System.StringComparison.Ordinal))
+            {
+                // DiffSeg builds the SD v1.4 VAE and U-Net; the fixture keeps the VAE, the full down/middle/up U-Net
+                // with its tapped self-attention at two resolutions, and the merging at CI width through the public options.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1), " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.DiffSegOptions { " +
+                    "NumClasses = 1, " +
+                    "ImageSize = 64, VaeBaseChannels = 32, BaseChannels = 32, ChannelMultipliers = new[] { 1, 2 }, AttentionHeadCount = 2, ContextDimension = 32, AnchorsPerSide = 4 })";
             }
             else if (model.ClassName == "DiffCutSegmentation" && model.TypeParameterCount == 1)
             {

@@ -447,8 +447,17 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        _random = CreateSamplingStream();
-        return _useNativeMode ? InInferenceMode(() => ForecastNative(input)) : ForecastOnnx(input);
+        if (!_useNativeMode)
+            return ForecastOnnx(input);
+
+        // The score network conditions on one flattened window, so a [B, L, F] batch is predicted row by row, each row
+        // from a fresh sampling stream, as Forecast does: flattening the batch into one context returned a single
+        // horizon for B windows.
+        return PredictEachRow(input, row =>
+        {
+            _random = CreateSamplingStream();
+            return InInferenceMode(() => ForecastNative(row));
+        });
     }
 
     /// <summary>
