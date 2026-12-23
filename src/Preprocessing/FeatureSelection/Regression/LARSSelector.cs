@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -64,6 +70,13 @@ public class LARSSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && n > 0 && p > 0)
+        {
+            FitCpuFast(data, target, n, p);
+            return;
+        }
 
         var engine = Engine;
 
@@ -152,6 +165,323 @@ public class LARSSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
         IsFitted = true;
     }
 
+    private void FitCpuFast(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        double invN = 1.0 / n;
+        int numToSelect = Math.Min(_nFeaturesToSelect, p);
+
+        var xCols = ArrayPool<double>.Shared.Rent(p * n);
+        var yCentered = ArrayPool<double>.Shared.Rent(n);
+        var residual = ArrayPool<double>.Shared.Rent(n);
+        var u = ArrayPool<double>.Shared.Rent(n);
+        var corrs = ArrayPool<double>.Shared.Rent(p);
+        var aVec = ArrayPool<double>.Shared.Rent(p);
+        var active = ArrayPool<int>.Shared.Rent(numToSelect);
+        var isActive = ArrayPool<bool>.Shared.Rent(p);
+        var signs = ArrayPool<double>.Shared.Rent(numToSelect);
+        var gram = ArrayPool<double>.Shared.Rent(numToSelect * numToSelect);
+        var ginvOnes = ArrayPool<double>.Shared.Rent(numToSelect);
+        var ranks = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            Array.Clear(isActive, 0, p);
+            Array.Clear(ranks, 0, p);
+            var dataSpan = data.AsSpan();
+            var targetSpan = target.AsSpan();
+
+            // Standardize X (population std; near-constant columns keep scale 1) and center y
+            if (isDouble)
+            {
+                ref double ySpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double yc = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = yc;
+                    residual[i] = yc;
+                }
+
+                ref double dSpan = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double mean = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        xCols[colOff + i] = v;
+                        mean += v;
+                    }
+                    mean *= invN;
+                    double sumSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double c = xCols[colOff + i] - mean;
+                        xCols[colOff + i] = c;
+                        sumSq += c * c;
+                    }
+                    double std = Math.Sqrt(sumSq * invN);
+                    if (std >= 1e-10)
+                    {
+                        double invStd = 1.0 / std;
+                        for (int i = 0; i < n; i++)
+                            xCols[colOff + i] *= invStd;
+                    }
+                }
+            }
+            else
+            {
+                ref float ySpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                double yMean = 0.0;
+                for (int i = 0; i < n; i++) yMean += Unsafe.Add(ref ySpan, i);
+                yMean *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    double yc = Unsafe.Add(ref ySpan, i) - yMean;
+                    yCentered[i] = yc;
+                    residual[i] = yc;
+                }
+
+                ref float dSpan = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double mean = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double v = Unsafe.Add(ref dSpan, i * p + j);
+                        xCols[colOff + i] = v;
+                        mean += v;
+                    }
+                    mean *= invN;
+                    double sumSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double c = xCols[colOff + i] - mean;
+                        xCols[colOff + i] = c;
+                        sumSq += c * c;
+                    }
+                    double std = Math.Sqrt(sumSq * invN);
+                    if (std >= 1e-10)
+                    {
+                        double invStd = 1.0 / std;
+                        for (int i = 0; i < n; i++)
+                            xCols[colOff + i] *= invStd;
+                    }
+                }
+            }
+
+            // First entrant: max |X'y|
+            int activeCount = 0;
+            int first = -1;
+            double maxAbs = 0.0;
+            for (int j = 0; j < p; j++)
+            {
+                int colOff = j * n;
+                double dot = 0.0;
+                for (int i = 0; i < n; i++)
+                    dot += xCols[colOff + i] * residual[i];
+                corrs[j] = dot;
+                double ac = Math.Abs(dot);
+                if (ac > maxAbs)
+                {
+                    maxAbs = ac;
+                    first = j;
+                }
+            }
+            if (first >= 0 && numToSelect > 0)
+            {
+                active[activeCount++] = first;
+                isActive[first] = true;
+            }
+
+            const double tiny = 1e-12;
+            while (activeCount > 0 && activeCount < numToSelect)
+            {
+                // Current correlations c = X' residual
+                for (int j = 0; j < p; j++)
+                {
+                    int colOff = j * n;
+                    double dot = 0.0;
+                    for (int i = 0; i < n; i++)
+                        dot += xCols[colOff + i] * residual[i];
+                    corrs[j] = dot;
+                }
+
+                double bigC = 0.0;
+                for (int k = 0; k < activeCount; k++)
+                {
+                    double ck = corrs[active[k]];
+                    signs[k] = ck > 0.0 ? 1.0 : (ck < 0.0 ? -1.0 : 0.0);
+                    double ac = Math.Abs(ck);
+                    if (ac > bigC) bigC = ac;
+                }
+
+                // Gram matrix G = X_A' X_A where X_A has signed columns
+                for (int r = 0; r < activeCount; r++)
+                {
+                    int offR = active[r] * n;
+                    double sR = signs[r];
+                    for (int c = 0; c <= r; c++)
+                    {
+                        int offC = active[c] * n;
+                        double dot = 0.0;
+                        for (int i = 0; i < n; i++)
+                            dot += xCols[offR + i] * xCols[offC + i];
+                        double val = dot * sR * signs[c];
+                        gram[r * activeCount + c] = val;
+                        gram[c * activeCount + r] = val;
+                    }
+                }
+
+                // Solve G * ginvOnes = 1 using Gaussian elimination with partial pivoting
+                for (int r = 0; r < activeCount; r++) ginvOnes[r] = 1.0;
+                if (!SolveLinearSystemCpu(gram, ginvOnes, activeCount))
+                    break;
+
+                double sumGinv = 0.0;
+                for (int r = 0; r < activeCount; r++) sumGinv += ginvOnes[r];
+                if (sumGinv <= 0.0)
+                    break;
+
+                double aa = 1.0 / Math.Sqrt(sumGinv);
+
+                // Equiangular unit vector u = aa * X_A * ginvOnes
+                Array.Clear(u, 0, n);
+                for (int k = 0; k < activeCount; k++)
+                {
+                    double w = aa * signs[k] * ginvOnes[k];
+                    int offK = active[k] * n;
+                    for (int i = 0; i < n; i++)
+                        u[i] += w * xCols[offK + i];
+                }
+
+                // a = X' u and find smallest positive gamma over inactive features
+                double smallest = double.PositiveInfinity;
+                int next = -1;
+                for (int j = 0; j < p; j++)
+                {
+                    if (isActive[j]) continue;
+                    int offJ = j * n;
+                    double aj = 0.0;
+                    for (int i = 0; i < n; i++)
+                        aj += xCols[offJ + i] * u[i];
+
+                    double gm = (bigC - corrs[j]) / (aa - aj);
+                    double gp = (bigC + corrs[j]) / (aa + aj);
+                    double g = double.PositiveInfinity;
+                    if (gm > tiny && gm < g) g = gm;
+                    if (gp > tiny && gp < g) g = gp;
+                    if (g < smallest)
+                    {
+                        smallest = g;
+                        next = j;
+                    }
+                }
+
+                if (next < 0 || double.IsPositiveInfinity(smallest))
+                    break;
+
+                for (int i = 0; i < n; i++)
+                    residual[i] -= smallest * u[i];
+                active[activeCount++] = next;
+                isActive[next] = true;
+            }
+
+            for (int k = 0; k < activeCount; k++)
+                ranks[active[k]] = p - k;
+
+            var rankVec = new Vector<T>(p);
+            var rvSpan = rankVec.AsWritableSpan();
+            if (isDouble)
+            {
+                ref double rvD = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rvSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref rvD, j) = ranks[j];
+            }
+            else
+            {
+                ref float rvF = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rvSpan));
+                for (int j = 0; j < p; j++) Unsafe.Add(ref rvF, j) = (float)ranks[j];
+            }
+            _featureRanks = rankVec;
+
+            var selected = new int[activeCount];
+            Array.Copy(active, 0, selected, 0, activeCount);
+            Array.Sort(selected);
+            _selectedIndices = selected;
+            IsFitted = true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(xCols);
+            ArrayPool<double>.Shared.Return(yCentered);
+            ArrayPool<double>.Shared.Return(residual);
+            ArrayPool<double>.Shared.Return(u);
+            ArrayPool<double>.Shared.Return(corrs);
+            ArrayPool<double>.Shared.Return(aVec);
+            ArrayPool<int>.Shared.Return(active);
+            ArrayPool<bool>.Shared.Return(isActive);
+            ArrayPool<double>.Shared.Return(signs);
+            ArrayPool<double>.Shared.Return(gram);
+            ArrayPool<double>.Shared.Return(ginvOnes);
+            ArrayPool<double>.Shared.Return(ranks);
+        }
+    }
+
+    private static bool SolveLinearSystemCpu(double[] a, double[] b, int k)
+    {
+        for (int i = 0; i < k; i++)
+        {
+            int pivot = i;
+            double maxAbs = Math.Abs(a[i * k + i]);
+            for (int r = i + 1; r < k; r++)
+            {
+                double v = Math.Abs(a[r * k + i]);
+                if (v > maxAbs)
+                {
+                    maxAbs = v;
+                    pivot = r;
+                }
+            }
+            if (maxAbs < 1e-14)
+                return false;
+
+            if (pivot != i)
+            {
+                for (int c = i; c < k; c++)
+                {
+                    double tmp = a[i * k + c];
+                    a[i * k + c] = a[pivot * k + c];
+                    a[pivot * k + c] = tmp;
+                }
+                double tb = b[i];
+                b[i] = b[pivot];
+                b[pivot] = tb;
+            }
+
+            double diag = a[i * k + i];
+            for (int r = i + 1; r < k; r++)
+            {
+                double factor = a[r * k + i] / diag;
+                for (int c = i + 1; c < k; c++)
+                    a[r * k + c] -= factor * a[i * k + c];
+                b[r] -= factor * b[i];
+            }
+        }
+
+        for (int i = k - 1; i >= 0; i--)
+        {
+            double sum = b[i];
+            for (int c = i + 1; c < k; c++)
+                sum -= a[i * k + c] * b[c];
+            b[i] = sum / a[i * k + i];
+        }
+        return true;
+    }
+
     /// <inheritdoc />
     public Matrix<T> FitTransform(Matrix<T> data, Vector<T> target)
     {
@@ -164,6 +494,31 @@ public class LARSSelector<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISuperv
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("LARSSelector has not been fitted.");
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            int n = data.Rows;
+            int p = data.Columns;
+            int k = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)p)
+                    throw new ArgumentOutOfRangeException(
+                        nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(n, k);
+            var src = data.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int sRow = i * p;
+                int dRow = i * k;
+                for (int j = 0; j < k; j++)
+                    dst[dRow + j] = src[sRow + _selectedIndices[j]];
+            }
+            return result;
+        }
 
         return PreprocessingTensorOps.SelectColumns(data, _selectedIndices);
     }
