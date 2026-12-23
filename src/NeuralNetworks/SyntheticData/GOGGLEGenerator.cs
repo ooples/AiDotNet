@@ -816,7 +816,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 if (AiDotNet.Training.FusedTrainingStep<T>.TryStep(
                         trainableLayers, input, expectedOutput,
                         forward: Fwd, computeLoss: Loss,
-                        optimizer: _optimizer,
+                        optimizer: ResolveCustomStepOptimizer(_optimizer),
                         out T _, owner: this,
                         extraTensors: extras))
                 {

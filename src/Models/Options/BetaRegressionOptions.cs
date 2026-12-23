@@ -79,8 +79,8 @@ public class BetaRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets whether to use regularization.
     /// </summary>
-    /// <value>Default is true.</value>
-    public bool UseRegularization { get; set; } = true;
+    /// <value>Default is false, as in statsmodels and R's betareg.</value>
+    public bool UseRegularization { get; set; }
 
     /// <summary>
     /// Gets or sets the regularization strength.

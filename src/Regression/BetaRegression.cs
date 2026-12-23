@@ -68,6 +68,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 {
     private const double MuFloor = 1e-10;
     private const double MuCeiling = 1.0 - 1e-10;
+    // The standard normal quantile of MuFloor.
+    private const double ProbitFloor = -6.361340902404056;
     private const double PivotThreshold = 1e-10;
 
     /// <summary>
@@ -130,9 +132,13 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     public Vector<T>? PrecisionCoefficients => _precisionCoefficients;
 
     /// <summary>
-    /// Gets the precision (or its intercept if constant).
+    /// Gets the precision of the fitted Beta distributions: larger means less spread around the mean.
     /// </summary>
-    public T Precision => _precisionIntercept;
+    /// <remarks>
+    /// With variable precision (see <see cref="PrecisionCoefficients"/>) this is the precision where every feature is
+    /// zero.
+    /// </remarks>
+    public T Precision => NumOps.Exp(_precisionIntercept);
 
     /// <summary>
     /// Initializes a new instance of BetaRegression.
@@ -349,7 +355,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var oneMinusMu = Engine.Subtract(ones, mus);
         var alphas = Engine.Multiply(mus, phis);
         var betas = Engine.Multiply(oneMinusMu, phis);
-        var gPrime = LinkFunctionDerivative(mus);
+        var eta = LinkFunction(x, mus);
+        var gPrime = LinkFunctionDerivative(mus, eta);
         var ystar = Engine.Log(Engine.Divide(y, Engine.Subtract(ones, y)));
         var mustar = Engine.Subtract(Digamma(alphas), Digamma(betas));
         var v = Engine.Add(Trigamma(alphas), Trigamma(betas));
@@ -357,7 +364,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var weights = Engine.Divide(Engine.Multiply(phis, phiV), Engine.Multiply(gPrime, gPrime));
 
         // Working response
-        var eta = LinkFunction(mus);
         var z = Engine.Add(eta, Engine.Divide(Engine.Multiply(gPrime, Engine.Subtract(ystar, mustar)), phiV));
 
         // Weighted least squares
@@ -499,16 +505,19 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Applies the link function.
+    /// The link of the fitted means of <paramref name="x"/>: the linear predictor, within the means' bounds.
     /// </summary>
-    private Vector<T> LinkFunction(Vector<T> mu)
+    private Vector<T> LinkFunction(Matrix<T> x, Vector<T> mu)
     {
         mu = ClampMu(mu);
         var ones = Engine.Fill(mu.Length, NumOps.One);
         return _options.LinkFunction switch
         {
             BetaLinkFunction.Logit => Engine.Log(Engine.Divide(mu, Engine.Subtract(ones, mu))),
-            BetaLinkFunction.Probit => InverseStandardNormalCdf(mu),
+            // The predictor itself. The scoring step's fixed point is only the maximum of the likelihood when
+            // link(mu(eta)) = eta: an inverse normal with four digits moved the estimates by 1e-4.
+            BetaLinkFunction.Probit => Engine.Clamp(LinearPredictor(x, _meanCoefficients, _meanIntercept),
+                NumOps.FromDouble(ProbitFloor), NumOps.FromDouble(-ProbitFloor)),
             BetaLinkFunction.CLogLog => Engine.Log(Engine.Multiply(Engine.Log(Engine.Subtract(ones, mu)), NumOps.Negate(NumOps.One))),
             BetaLinkFunction.Log => Engine.Log(mu),
             _ => Engine.Log(Engine.Divide(mu, Engine.Subtract(ones, mu)))
@@ -533,17 +542,19 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
     }
 
     /// <summary>
-    /// Computes the derivative of the link function.
+    /// Computes the derivative of the link function at the means whose links are <paramref name="eta"/>.
     /// </summary>
-    private Vector<T> LinkFunctionDerivative(Vector<T> mu)
+    private Vector<T> LinkFunctionDerivative(Vector<T> mu, Vector<T> eta)
     {
         mu = ClampMu(mu);
         var oneMinusMu = Engine.Subtract(Engine.Fill(mu.Length, NumOps.One), mu);
         return _options.LinkFunction switch
         {
             BetaLinkFunction.Logit => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu)),
-            BetaLinkFunction.Probit => Engine.Reciprocal(StandardNormalPdf(InverseStandardNormalCdf(mu))),
-            BetaLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu))),
+            BetaLinkFunction.Probit => Engine.Reciprocal(StandardNormalPdf(eta)),
+            // 1 / ((1 - mu) * -log(1 - mu)), positive because log(1 - mu) is negative.
+            BetaLinkFunction.CLogLog => Engine.Reciprocal(Engine.Multiply(
+                Engine.Multiply(oneMinusMu, Engine.Log(oneMinusMu)), NumOps.Negate(NumOps.One))),
             BetaLinkFunction.Log => Engine.Reciprocal(mu),
             _ => Engine.Reciprocal(Engine.Multiply(mu, oneMinusMu))
         };
@@ -551,9 +562,8 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
     private Vector<T> StandardNormalCdf(Vector<T> z)
     {
-        // 0.5 * (1 + erf(z / sqrt(2)))
-        var erf = Erf(Engine.Divide(z, NumOps.FromDouble(Math.Sqrt(2))));
-        return Engine.Multiply(Engine.Add(Engine.Fill(z.Length, NumOps.One), erf), NumOps.FromDouble(0.5));
+        var scaled = Engine.Divide(z, NumOps.FromDouble(-Math.Sqrt(2)));
+        return Engine.Multiply(Engine.TensorErfc(Tensor<T>.FromVector(scaled)).ToVector(), NumOps.FromDouble(0.5));
     }
 
     private Vector<T> StandardNormalPdf(Vector<T> z)
@@ -561,62 +571,6 @@ public partial class BetaRegression<T> : AsyncDecisionTreeRegressionBase<T>
         // exp(-0.5 * z * z) / sqrt(2 pi)
         var exponent = Engine.Multiply(Engine.Multiply(z, NumOps.FromDouble(-0.5)), z);
         return Engine.Divide(Engine.Exp(exponent), NumOps.FromDouble(Math.Sqrt(2 * Math.PI)));
-    }
-
-    private Vector<T> InverseStandardNormalCdf(Vector<T> p)
-    {
-        // Rational approximation (Abramowitz & Stegun 26.2.23); -inf at p <= 0, +inf at p >= 1
-        int n = p.Length;
-        var ones = Engine.Fill(n, NumOps.One);
-        var pTensor = Tensor<T>.FromVector(p);
-        var lowerTail = Engine.TensorLessThan(pTensor, NumOps.FromDouble(0.5));
-        var tail = Engine.TensorWhere(lowerTail, pTensor, Tensor<T>.FromVector(Engine.Subtract(ones, p))).ToVector();
-        var t = Engine.Sqrt(Engine.Multiply(Engine.Log(tail), NumOps.FromDouble(-2)));
-
-        T c0 = NumOps.FromDouble(2.515517), c1 = NumOps.FromDouble(0.802853), c2 = NumOps.FromDouble(0.010328);
-        T d1 = NumOps.FromDouble(1.432788), d2 = NumOps.FromDouble(0.189269), d3 = NumOps.FromDouble(0.001308);
-
-        // c0 + c1 t + c2 t t
-        var numerator = Engine.Add(
-            Engine.Add(Engine.Fill(n, c0), Engine.Multiply(t, c1)),
-            Engine.Multiply(Engine.Multiply(t, c2), t));
-
-        // 1 + d1 t + d2 t t + d3 t t t
-        var denominator = Engine.Add(
-            Engine.Add(Engine.Add(ones, Engine.Multiply(t, d1)), Engine.Multiply(Engine.Multiply(t, d2), t)),
-            Engine.Multiply(Engine.Multiply(Engine.Multiply(t, d3), t), t));
-
-        var result = Tensor<T>.FromVector(Engine.Subtract(t, Engine.Divide(numerator, denominator)));
-        var signed = Engine.TensorWhere(lowerTail, Engine.TensorNegate(result), result);
-
-        // Saturate outside (0, 1)
-        var negativeInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.NegativeInfinity)));
-        var positiveInfinity = Tensor<T>.FromVector(Engine.Fill(n, NumOps.FromDouble(double.PositiveInfinity)));
-        signed = Engine.TensorWhere(
-            Engine.TensorGreaterEqual(pTensor, Tensor<T>.FromVector(ones)), positiveInfinity, signed);
-        signed = Engine.TensorWhere(
-            Engine.TensorLessEqual(pTensor, Tensor<T>.FromVector(Engine.FillZero<T>(n))), negativeInfinity, signed);
-        return signed.ToVector();
-    }
-
-    private Vector<T> Erf(Vector<T> x)
-    {
-        // Abramowitz & Stegun 7.1.26
-        int n = x.Length;
-        var xTensor = Tensor<T>.FromVector(x);
-        var negative = Engine.TensorLessThan(xTensor, NumOps.Zero);
-        var ax = Engine.Abs(x);
-        var t = Engine.Reciprocal(Engine.Add(Engine.Fill(n, NumOps.One), Engine.Multiply(ax, NumOps.FromDouble(0.3275911))));
-
-        // ((((1.061405429 t - 1.453152027) t + 1.421413741) t - 0.284496736) t + 0.254829592) t exp(-x x)
-        var poly = Engine.Subtract(Engine.Multiply(t, NumOps.FromDouble(1.061405429)), Engine.Fill(n, NumOps.FromDouble(1.453152027)));
-        poly = Engine.Add(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(1.421413741)));
-        poly = Engine.Subtract(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(0.284496736)));
-        poly = Engine.Add(Engine.Multiply(poly, t), Engine.Fill(n, NumOps.FromDouble(0.254829592)));
-        var tail = Engine.Multiply(Engine.Multiply(poly, t), Engine.Exp(Engine.Multiply(Engine.Multiply(ax, ax), NumOps.Negate(NumOps.One))));
-        var y = Tensor<T>.FromVector(Engine.Subtract(Engine.Fill(n, NumOps.One), tail));
-
-        return Engine.TensorWhere(negative, Engine.TensorNegate(y), y).ToVector();
     }
 
     private Vector<T> LogGamma(Vector<T> x)
