@@ -800,7 +800,8 @@ shard:
       FullyQualifiedName~IntegrationTests.ComputerVision.PointCloudMedicalSegmentation|
       FullyQualifiedName~IntegrationTests.ComputerVision.SegFormer|
       FullyQualifiedName~IntegrationTests.ComputerVision.SemanticSegmentation|
-      FullyQualifiedName~IntegrationTests.ComputerVision.VideoDiffusionSegmentation)
+      FullyQualifiedName~IntegrationTests.ComputerVision.VideoDiffusionSegmentation|
+      FullyQualifiedName~IntegrationTests.ComputerVision.VideoMaskPropagation)
   - name: Integration C - ComputerVision Segmentation Contracts
     project: tests/AiDotNet.Tests/AiDotNetTests.csproj
     framework: net10.0
