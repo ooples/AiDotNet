@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Foundation;
@@ -12,13 +12,13 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// trainable parameters. Options inherit from NeuralNetworkOptions.
 /// </para>
 /// </remarks>
-public class OMGSegOptions : PanopticSegmentationOptions
+public class OMGSegOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public OMGSegOptions()
     {
         NumClasses = 150;   // ADE20K
-        NumQueries = 200;
+        NumQueries = 300;   // omg_convl_*.py num_queries
         DropRate = 0.1;
         ModelSize = OMGSegModelSize.Base;
     }
@@ -36,8 +36,12 @@ public class OMGSegOptions : PanopticSegmentationOptions
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
+        ArchitectureOverride = other.ArchitectureOverride;
+        TextDimOverride = other.TextDimOverride;
+        ArchitectureScale = other.ArchitectureScale;
     }
 
     /// <summary>
@@ -49,11 +53,28 @@ public class OMGSegOptions : PanopticSegmentationOptions
     /// </remarks>
     public OMGSegModelSize ModelSize { get; set; }
 
+    /// <summary>A network configuration that replaces the one <see cref="ModelSize"/> selects (reduced widths for tests).</summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>A text-space width that replaces the CLIP one (reduced widths for tests).</summary>
+    internal int? TextDimOverride { get; set; }
+
+    /// <summary>
+    /// A proportional reduction of the <see cref="ModelSize"/> configuration (tests): the selected size's paper
+    /// configuration is built narrower and shallower, so every size still builds a distinct network. Null builds the
+    /// paper size.
+    /// </summary>
+    internal AiDotNet.ComputerVision.Segmentation.Common.ArchitectureScale? ArchitectureScale { get; set; }
+
     /// <summary>
     /// Throws if a value this model requires has been left unset or is not positive.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// Thrown when a required dimension is zero or negative.
     /// </exception>
-    public void Validate() => ValidateCore();
+    public void Validate()
+    {
+        ValidateCore();
+        ArchitectureScale?.Validate();
+    }
 }
