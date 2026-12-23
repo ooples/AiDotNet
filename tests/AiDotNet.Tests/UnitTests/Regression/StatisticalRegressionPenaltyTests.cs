@@ -81,8 +81,9 @@ public class StatisticalRegressionPenaltyTests
     {
         Assert.NotNull(model.MeanCoefficients);
         Assert.NotNull(model.PrecisionCoefficients);
-        return new[] { model.MeanIntercept }.Concat(model.MeanCoefficients.ToArray())
-            .Append(model.Precision).Concat(model.PrecisionCoefficients.ToArray()).Select(convert).ToArray();
+        // The reference uses the log-link intercept. Precision exposes its value on the response scale.
+        return new[] { model.MeanIntercept }.Concat(model.MeanCoefficients.ToArray()).Select(convert)
+            .Append(Math.Log(convert(model.Precision))).Concat(model.PrecisionCoefficients.ToArray().Select(convert)).ToArray();
     }
 
     // The model does not expose its intercepts; the predictions for a row of zeros give both.
