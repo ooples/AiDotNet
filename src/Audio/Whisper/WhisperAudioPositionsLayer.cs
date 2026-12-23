@@ -12,7 +12,7 @@ namespace AiDotNet.Audio.Whisper;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 [LayerCategory(LayerCategory.Other)]
 [LayerTask(LayerTask.FeatureExtraction)]
-[LayerProperty(IsTrainable = false, HasTrainingMode = false, TestInputShape = "1, 3, 4", TestConstructorArgs = "5, 4")]
+[LayerProperty(IsTrainable = false, HasTrainingMode = false, TestInputShape = "1, 5, 4", TestConstructorArgs = "5, 4")]
 [ElementWiseShape(Note = "Adds a position to every frame; the shape is carried through.")]
 [AutoParameters]
 internal sealed partial class WhisperAudioPositionsLayer<T> : LayerBase<T>
