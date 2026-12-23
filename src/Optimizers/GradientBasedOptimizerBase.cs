@@ -2778,7 +2778,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (UnwrapNetwork(solution) is not { } network) return;
 
         string setting = GetType().Name + (LastModelStepDeclineReason is { } reason ? ": " + reason : " does not take the model's own step");
-        bool chosenLoss = GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction);
+        bool chosenLoss = CallerChoseModelLoss
+            || (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction));
         if (chosenLoss && _reportedChosenLoss) return;
         if (network.DescribeIgnoredObjective(input, target, setting) is not { } refusal) return;
         if (!chosenLoss) throw new NotSupportedException(refusal);
@@ -2786,8 +2787,14 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         _reportedChosenLoss = true;
         System.Diagnostics.Trace.TraceWarning(
             $"{network.GetType().Name} has a training objective of its own. It is trained on {LossFunction.GetType().Name} "
-            + "instead, the loss chosen in the optimizer's options. Leave LossFunction unset to train the model's own objective.");
+            + "instead, the loss you chose. Choose none to train the model's own objective.");
     }
+
+    /// <summary>
+    /// Set by the builder when its caller configured a loss. The model and this optimizer then both hold that loss, so
+    /// comparing the two does not show that it was chosen over a network's own objective.
+    /// </summary>
+    internal bool CallerChoseModelLoss { get; set; }
 
     private bool _reportedChosenLoss;
 
@@ -2835,6 +2842,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (_mixedPrecisionContext is not null) return Decline("mixed-precision loss scaling");
         if (FlatGradientsConsumed) return Decline("a wrapper synchronizes LastComputedGradients, which only the flat path produces");
         if (GradientOptions.LossFunctionExplicitlySet && !ReferenceEquals(LossFunction, network.DefaultLossFunction)) return Decline("explicit loss differs from the network's");
+        if (ownObjective && CallerChoseModelLoss) return Decline("the configured loss replaces the network's own objective");
         double optimizerClip = !GradientOptions.EnableGradientClipping ? 0.0
             : GradientOptions.GradientClippingMethod == GradientClippingMethod.ByNorm ? GradientOptions.MaxGradientNorm
             : double.NaN;
@@ -3282,6 +3290,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         base.Reset();
         GradientCache.ClearCache();
         ClearSerializedTapeState();
+        _loopVelocities.Clear();
         // The moments and the step count of their bias correction start over together.
         foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
         DisposeCachedGpuGradBuffers();

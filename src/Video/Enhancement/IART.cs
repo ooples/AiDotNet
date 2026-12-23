@@ -242,7 +242,7 @@ public partial class IART<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
 
     /// <inheritdoc />
     // Prediction uses the average of the trained weights.
-    private protected override bool StepHooksChangeTraining => true;
+    private protected override bool StepHooksChangeTraining => !_usingCustomLayers && _average is not null;
 
     /// <inheritdoc />
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)

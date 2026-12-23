@@ -4407,6 +4407,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IOptimizer<T, TInput, TOutput> optimizer, IFullModel<T, TInput, TOutput> model, TInput xTrain, TOutput yTrain)
     {
         while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientBased)
+            gradientBased.CallerChoseModelLoss = _configuredLossFunction is not null;
         if (optimizer is IGradientBasedOptimizer<T, TInput, TOutput>
             || model is not NeuralNetworks.NeuralNetworkBase<T> network
             || xTrain is not Tensor<T> || yTrain is not Tensor<T>

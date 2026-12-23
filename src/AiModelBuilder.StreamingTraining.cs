@@ -1570,11 +1570,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? gboTrain)
     {
         // The accumulated step minimizes the plain prediction error of its micro-batches.
-        if (microBatchBuffer.Count > 0
-            && neuralNet.DescribeIgnoredObjective(microBatchBuffer[0].Input, microBatchBuffer[0].Target,
-                "gradient accumulation, or a distributed step without the compiled data-parallel update") is { } refusal)
+        if (neuralNet.MayTrainOwnObjective)
         {
-            throw new NotSupportedException(refusal);
+            string? refusal = microBatchBuffer.Count == 0 ? null
+                : neuralNet.DescribeIgnoredObjective(microBatchBuffer[0].Input, microBatchBuffer[0].Target,
+                    "gradient accumulation, or a distributed step without the compiled data-parallel update");
+            // A process without rows cannot tell, and would wait for the others' gradients: all of them stop together.
+            bool accepted = refusal is null;
+            if (!(neuralNet.DistributedCoordinator?.AllRanks(accepted) ?? accepted))
+                throw new NotSupportedException(refusal
+                    ?? $"Another process cannot train {neuralNet.GetType().Name} with this setting; its error names the reason.");
         }
 
         neuralNet.TrainWithTapeAccumulated(microBatchBuffer, optimizer: gboTrain);

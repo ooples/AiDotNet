@@ -343,7 +343,13 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
     /// <inheritdoc />
     // Without held-out selection and without a shortfall head, the rule above is the standard step.
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
-        => _options.ValidationFraction > 0 || HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+    {
+        // The condition of RiskModelBase.TrainWithHeldOutSelection: a small batch may leave no row to hold out.
+        int rows = input.Rank > 0 ? input.Shape[0] : 0;
+        int heldOut = (int)Math.Floor(rows * _options.ValidationFraction);
+        bool selects = heldOut >= 1 && heldOut < rows && target.Rank > 0 && target.Shape[0] == rows;
+        return selects || HasShortfallHead(InInferenceMode(() => ForwardHeads(input)));
+    }
 
     /// <summary>
     /// The held-out score an iterate is selected on: with a shortfall head, the configured quantile loss of the VaR head
