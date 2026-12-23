@@ -28,7 +28,7 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 /// of three sequences, drawn with equal chance so that every modality is seen about equally often (§3.3): the speech
 /// alone, the text alone, or both interleaved at word boundaries. Interleaving needs a word alignment: the text tokens
 /// per word in <see cref="TtsTrainingSample{T}.WordLengths"/> and the unit frames per word in
-/// <see cref="TtsTrainingSample{T}.Durations"/>; text spans then hold 10–30 words and speech spans 5–15 (Appendix A),
+/// <see cref="TtsTrainingSample{T}.WordFrames"/>; text spans then hold 10–30 words and speech spans 5–15 (Appendix A),
 /// starting with either modality. Without an alignment a step uses one of the other two sequences.
 /// </para>
 /// <para>
@@ -316,7 +316,7 @@ public partial class SpiritLM<T> : TtsModelBase<T>, ICodecTts<T>
 
     /// <summary>Draws the next token among [TEXT] and the units, with the paper's temperature and top-p (Appendix D).</summary>
     internal int Draw(Tensor<T> logits, Random random) => SpeechTokenSampler<T>.Draw(Engine, logits, _options.VocabSize,
-        TextMarker, _options.VocabSize - TextMarker, _options.Temperature, _options.TopP, random);
+        new[] { (TextMarker, _options.VocabSize - TextMarker) }, _options.Temperature, _options.TopP, random);
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessAudio(Tensor<T> modelOutput) => DecodeFromTokens(modelOutput);
@@ -406,15 +406,15 @@ public partial class SpiritLM<T> : TtsModelBase<T>, ICodecTts<T>
         }
         if (units.Length == 0) throw new ArgumentException("The recording has no units.", nameof(sample));
         CheckUnits(units);
-        bool aligned = sample.WordLengths is not null && sample.Durations is not null;
+        bool aligned = sample.WordLengths is not null && sample.WordFrames is not null;
         if (aligned)
         {
             var words = sample.WordLengths ?? Array.Empty<int>();
-            var frames = sample.Durations ?? Array.Empty<int>();
+            var frames = sample.WordFrames ?? Array.Empty<int>();
             if (words.Length != frames.Length || words.Any(w => w < 0) || frames.Any(f => f < 0)
                 || words.Sum() != text.Length || frames.Sum() != units.Length)
                 throw new ArgumentException(
-                    "Interleaving needs one entry per word in WordLengths (text tokens, adding up to the tokens) and in Durations " +
+                    "Interleaving needs one entry per word in WordLengths (text tokens, adding up to the tokens) and in WordFrames " +
                     "(unit frames, adding up to the units).", nameof(sample));
         }
         int kind = random.Next(aligned ? 3 : 2);
@@ -422,7 +422,7 @@ public partial class SpiritLM<T> : TtsModelBase<T>, ICodecTts<T>
         {
             0 => SpeechSequence(units),
             1 => TextSequence(text),
-            _ => Interleave(text, sample.WordLengths ?? Array.Empty<int>(), units, sample.Durations ?? Array.Empty<int>(), random),
+            _ => Interleave(text, sample.WordLengths ?? Array.Empty<int>(), units, sample.WordFrames ?? Array.Empty<int>(), random),
         };
         if (ids.Count < 2) throw new ArgumentException("The sequence is too short to train on.", nameof(sample));
         return ids.Take(_options.MaxSequenceLength).ToArray();

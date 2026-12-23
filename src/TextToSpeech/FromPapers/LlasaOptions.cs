@@ -52,6 +52,14 @@ public class LlasaOptions : TtsModelOptions
         SamplingSeed = other.SamplingSeed;
         TrainingSteps = other.TrainingSteps;
         TextTokenizer = other.TextTokenizer;
+        TextStartId = other.TextStartId;
+        TextEndId = other.TextEndId;
+        SpeechStartId = other.SpeechStartId;
+        SpeechEndId = other.SpeechEndId;
+        SpeechTokenOffset = other.SpeechTokenOffset;
+        _vocabSize = other._vocabSize;
+        TextPrefixIds = other.TextPrefixIds is null ? null : (int[])other.TextPrefixIds.Clone();
+        SpeechPrefixIds = other.SpeechPrefixIds is null ? null : (int[])other.SpeechPrefixIds.Clone();
     }
 
     /// <summary>Gets or sets the size of the text tokenizer's vocabulary (Llama 3's 128,256 tokens; Llasa-1B's configuration
@@ -62,17 +70,54 @@ public class LlasaOptions : TtsModelOptions
     /// codes).</summary>
     public int SpeechCodebookSize { get; set; } = 65536;
 
-    /// <summary>Gets the whole vocabulary: the text tokens, then the four markers, then the speech codes. Setting it changes
-    /// <see cref="TextVocabularySize"/>.</summary>
-    /// <remarks>The markers are the model card's <c>TEXT_UNDERSTANDING_START</c>, <c>TEXT_UNDERSTANDING_END</c>,
-    /// <c>SPEECH_GENERATION_START</c> and <c>SPEECH_GENERATION_END</c>. Their place in the vocabulary is this library's own
-    /// choice; the released checkpoint orders its tokens differently and can't be loaded into this layout.</remarks>
-    [JsonIgnore]
+    /// <summary>Gets or sets the whole vocabulary. By default it is the text tokens, the four markers and the speech codes,
+    /// in that order; the released Llasa-1B has 193,800 tokens (eight markers, of which Llasa uses four).</summary>
     public override int VocabSize
     {
-        get => TextVocabularySize + MarkerCount + SpeechCodebookSize;
-        set => TextVocabularySize = value - MarkerCount - SpeechCodebookSize;
+        get => _vocabSize ?? TextVocabularySize + MarkerCount + SpeechCodebookSize;
+        set => _vocabSize = value;
     }
+
+    private int? _vocabSize;
+
+    /// <summary>Gets or sets the id of the marker that opens the text (the model card's <c>TEXT_UNDERSTANDING_START</c>;
+    /// 128,258 in the released Llasa-1B). Null puts it right after the text vocabulary, this library's own order.</summary>
+    public int? TextStartId { get; set; }
+
+    /// <summary>Gets or sets the id of the marker that closes the text (<c>TEXT_UNDERSTANDING_END</c>; 128,259 in the released
+    /// Llasa-1B). Null puts it after <see cref="TextStartId"/>'s default place.</summary>
+    public int? TextEndId { get; set; }
+
+    /// <summary>Gets or sets the id of the marker that opens the speech (<c>SPEECH_GENERATION_START</c>; 128,260 in the
+    /// released Llasa-1B). Null puts it after <see cref="TextEndId"/>'s default place.</summary>
+    public int? SpeechStartId { get; set; }
+
+    /// <summary>Gets or sets the id of the marker that ends the speech (<c>SPEECH_GENERATION_END</c>; 128,261 in the released
+    /// Llasa-1B). Null puts it after <see cref="SpeechStartId"/>'s default place.</summary>
+    public int? SpeechEndId { get; set; }
+
+    /// <summary>Gets or sets the id of speech code 0; code c is this id plus c (128,264 in the released Llasa-1B). Null puts
+    /// the codes right after the four markers' default places.</summary>
+    public int? SpeechTokenOffset { get; set; }
+
+    /// <summary>Gets or sets token ids put before the text's opening marker, in training and synthesis; null for none.</summary>
+    /// <remarks>The paper's sequence is the text and then the speech. The released checkpoint was prompted through Llama 3's
+    /// chat template (the model card: a user turn "Convert the text to speech:" with the marked text, then an assistant
+    /// turn that opens the speech); to use it, set this to the template's tokens before the text and
+    /// <see cref="SpeechPrefixIds"/> to those between the text and the speech marker, as the text tokenizer encodes them.</remarks>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public int[]? TextPrefixIds { get; set; }
+
+    /// <summary>Gets or sets token ids put between the text's closing marker and the speech's opening marker; null for none.
+    /// See <see cref="TextPrefixIds"/>.</summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public int[]? SpeechPrefixIds { get; set; }
+
+    internal int ResolvedTextStart => TextStartId ?? TextVocabularySize;
+    internal int ResolvedTextEnd => TextEndId ?? TextVocabularySize + 1;
+    internal int ResolvedSpeechStart => SpeechStartId ?? TextVocabularySize + 2;
+    internal int ResolvedSpeechEnd => SpeechEndId ?? TextVocabularySize + 3;
+    internal int ResolvedSpeechOffset => SpeechTokenOffset ?? TextVocabularySize + MarkerCount;
 
     /// <summary>Gets or sets the number of key-value heads of the grouped-query attention (Llama 3.2 1B: 8).</summary>
     public int KeyValueHeads { get; set; } = 8;
@@ -139,6 +184,7 @@ public class LlasaOptions : TtsModelOptions
             throw new ArgumentException($"{nameof(NumHeads)} ({NumHeads}) must divide by {nameof(KeyValueHeads)} ({KeyValueHeads}).");
         if ((long)TextVocabularySize + MarkerCount + SpeechCodebookSize > int.MaxValue)
             throw new ArgumentException("The vocabulary is too large.");
+        CheckLayout();
         if (DropoutRate != 0.0)
             throw new ArgumentException($"{nameof(DropoutRate)} must be 0: Llama has no dropout.");
         if (!(RmsEpsilon > 0) || double.IsInfinity(RmsEpsilon)) throw new ArgumentException($"{nameof(RmsEpsilon)} must be a positive number.");
@@ -149,6 +195,26 @@ public class LlasaOptions : TtsModelOptions
         if (!(TopP > 0 && TopP <= 1)) throw new ArgumentException($"{nameof(TopP)} must be above 0 and at most 1.");
         if (!(LearningRate > 0) || double.IsInfinity(LearningRate)) throw new ArgumentException($"{nameof(LearningRate)} must be a positive number.");
         if (!(WeightDecay >= 0) || double.IsInfinity(WeightDecay)) throw new ArgumentException($"{nameof(WeightDecay)} must be a finite number of at least 0.");
+    }
+
+    // Text tokens, markers and speech codes must each lie in the vocabulary and not overlap.
+    private void CheckLayout()
+    {
+        long offset = ResolvedSpeechOffset, end = offset + SpeechCodebookSize;
+        if (offset < 0 || end > VocabSize)
+            throw new ArgumentException($"The speech codes [{offset}, {end}) don't fit in the {VocabSize} tokens of {nameof(VocabSize)}.");
+        if (offset < TextVocabularySize)
+            throw new ArgumentException($"The speech codes start at {offset}, inside the {TextVocabularySize} text tokens.");
+        var markers = new[] { ResolvedTextStart, ResolvedTextEnd, ResolvedSpeechStart, ResolvedSpeechEnd };
+        if (markers.Distinct().Count() != markers.Length)
+            throw new ArgumentException("The four markers need four different ids.");
+        foreach (int id in (TextPrefixIds ?? Array.Empty<int>()).Concat(SpeechPrefixIds ?? Array.Empty<int>()))
+            if (id < 0 || id >= VocabSize || (id >= offset && id < end))
+                throw new ArgumentException($"Prompt token {id} must lie in the vocabulary ({VocabSize}) outside the speech codes.");
+        foreach (int id in markers)
+            if (id < TextVocabularySize || id >= VocabSize || (id >= offset && id < end))
+                throw new ArgumentException(
+                    $"Marker id {id} must lie in the vocabulary ({VocabSize}) outside the text tokens and the speech codes.");
     }
 
     private static void Positive(int value, string name)

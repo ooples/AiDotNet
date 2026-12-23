@@ -43,6 +43,12 @@ public sealed class TtsTrainingSample<T>
     /// </summary>
     public int[]? WordLengths { get; init; }
 
+    /// <summary>
+    /// Codec frames per word, in order, summing to the frames of <see cref="CodecTokens"/>, for models that interleave
+    /// text and speech at word boundaries (SPIRIT LM). Pairs with <see cref="WordLengths"/>, one entry per word in both.
+    /// </summary>
+    public int[]? WordFrames { get; init; }
+
     /// <summary>F0 per mel frame in Hz, 0 where unvoiced. Derived from <see cref="Audio"/> when absent.</summary>
     public Tensor<T>? Pitch { get; init; }
 

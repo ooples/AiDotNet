@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
@@ -107,5 +108,81 @@ public class LlasaPaperTests
         Assert.Equal(2, codes.Rank);
         Assert.Equal(1, codes.Shape[1]);
         Assert.Throws<InvalidOperationException>(() => model.DecodeFromTokens(codes));
+    }
+
+    [Fact]
+    public void Layout_TakesTheReleasedCheckpointsIds()
+    {
+        // Llasa-1B's published tokenizer configuration: 128,256 text tokens, eight markers, then the 65,536 codes.
+        var o = new LlasaOptions
+        {
+            VocabSize = 193800, TextStartId = 128258, TextEndId = 128259, SpeechStartId = 128260, SpeechEndId = 128261,
+            SpeechTokenOffset = 128264,
+        };
+        o.Validate();
+        Assert.Equal(128256, o.TextVocabularySize);
+        Assert.Equal(193800, new LlasaOptions(o).VocabSize);
+    }
+
+    [Fact]
+    public void Layout_IsUsedInSequencesAndDraws()
+    {
+        // Text 0..9, unused 10..11, markers 12..15, unused 16, codes 17..22, vocabulary 23.
+        var options = Small();
+        options.VocabSize = 23;
+        options.TextStartId = 12;
+        options.TextEndId = 13;
+        options.SpeechStartId = 14;
+        options.SpeechEndId = 15;
+        options.SpeechTokenOffset = 17;
+        options.TextPrefixIds = new[] { 1 };
+        options.SpeechPrefixIds = new[] { 2, 3 };
+        var model = Create(options);
+        var (ids, labels) = model.TrainingSequence(new[] { 7 }, new[] { 4 });
+        Assert.Equal(new[] { 1, 12, 7, 13, 2, 3, 14, 21, 15 }, ids);
+        Assert.Equal(new[] { -100, -100, -100, -100, -100, -100, -100, 21, 15 }, labels);
+        Assert.All(model.Generate(new[] { 7 }), c => Assert.InRange(c, 0, 5));
+    }
+
+    [Fact]
+    public void Validate_RejectsOverlappingIds()
+    {
+        var o = Small();
+        o.SpeechEndId = 15;   // the first code (10 + 4 = 14 … 19)
+        Assert.Throws<ArgumentException>(() => o.Validate());
+        o = Small();
+        o.TextStartId = 5;    // a text token
+        Assert.Throws<ArgumentException>(() => o.Validate());
+        o = Small();
+        o.SpeechEndId = o.TextEndId = 13;
+        Assert.Throws<ArgumentException>(() => o.Validate());
+    }
+
+    [Fact]
+    public void BestOfN_KeepsTheHighestScore()
+    {
+        var model = Create(Small());
+        // Score: the count of code 3, so the result has at least as many 3s as every candidate.
+        Func<int[], double> score = codes => codes.Count(c => c == 3);
+        var best = model.BestOfN(new[] { 3, 2 }, 6, score);
+        for (int k = 1; k <= 6; k++)
+            Assert.True(score(best) >= score(model.BestOfN(new[] { 3, 2 }, k, score)));
+    }
+
+    [Fact]
+    public void BeamSearch_ReturnsCodesOnly_WithAndWithoutTheHandOver()
+    {
+        var model = Create(Small());
+        Func<int[], double> score = codes => codes.Length == 0 ? double.NegativeInfinity : codes.Count(c => c == 3) / (double)codes.Length;
+        var searched = model.BeamSearch(new[] { 3, 2 }, score, beamWidth: 2, candidatesPerBeam: 3, tokensPerStep: 4, searchedCodes: null,
+            finalScore: score);
+        Assert.All(searched, c => Assert.InRange(c, 0, 5));
+        Assert.True(searched.Length <= 24 - 6);
+        var narrow = model.BeamSearch(new[] { 3, 2 }, score, beamWidth: 1, candidatesPerBeam: 1, tokensPerStep: 4, searchedCodes: null,
+            finalScore: score);
+        Assert.All(narrow, c => Assert.InRange(c, 0, 5));
+        var partial = model.BeamSearch(new[] { 3, 2 }, score, beamWidth: 2, candidatesPerBeam: 3, tokensPerStep: 4, searchedCodes: 4,
+            finalScore: codes => -codes.Length);
+        Assert.All(partial, c => Assert.InRange(c, 0, 5));
     }
 }

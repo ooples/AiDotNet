@@ -3113,6 +3113,8 @@ AiDotNet.TextToSpeech.TtsTrainingSample<T>.Durations.init -> void
 AiDotNet.TextToSpeech.TtsTrainingSample<T>.WordLengths.get -> int[]?
 AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.UpsampleScales.get -> int[]!
 AiDotNet.TextToSpeech.TtsTrainingSample<T>.WordLengths.init -> void
+AiDotNet.TextToSpeech.TtsTrainingSample<T>.WordFrames.get -> int[]?
+AiDotNet.TextToSpeech.TtsTrainingSample<T>.WordFrames.init -> void
 AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.UpsampleScales.set -> void
 AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.SequenceSamples.get -> int
 AiDotNet.TextToSpeech.TtsTrainingSample<T>.Pitch.init -> void
