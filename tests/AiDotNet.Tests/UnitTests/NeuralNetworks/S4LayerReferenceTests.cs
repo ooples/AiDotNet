@@ -2,9 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Layers.SSM;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -16,6 +22,7 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 /// S4Block's GELU and GLU output projection. Values from torch 2.15 in float64 (zero-order hold through
 /// torch.linalg.matrix_exp of the Van Loan block).
 /// </summary>
+[Collection("FusedTrainingSerial")]
 public class S4LayerReferenceTests
 {
     private sealed record S4Case(S4HippoMethod Measure, S4Discretization Discretization, int N, int H, int L, int Rank, bool LowRank,
@@ -410,5 +417,55 @@ public class S4LayerReferenceTests
         set.SetParameters(chosen);
         set.RandomSeed = 11;
         Assert.Equal(chosen.ToArray(), set.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(S4Discretization.Bilinear)]
+    [InlineData(S4Discretization.ZOH)]
+    public void TrainingWithCompilationOn_TakesTheOrdinaryStep_AndGivesItsLossesAndWeights(S4Discretization discretization)
+    {
+        var eager = Train(discretization, compiled: false);
+        var requested = Train(discretization, compiled: true);
+        Assert.False(requested.Compiled);
+        Assert.NotEqual(requested.Before, requested.After);
+        Assert.All(requested.Losses.Concat(requested.After), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.Equal(eager.Losses, requested.Losses);
+        Assert.Equal(eager.After, requested.After);
+    }
+
+    private static (double[] Before, double[] After, double[] Losses, bool Compiled) Train(S4Discretization discretization, bool compiled)
+    {
+        const int length = 8, width = 4, steps = 5;
+        var layer = new S4Layer<double>(length, width, 4, discretizationMethod: discretization, stateSpaceMaxLearningRate: 0.001);
+        var optimizer = new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01 });
+        using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputHeight: length, inputWidth: width, outputSize: length * width,
+            layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 }, optimizer, new MeanSquaredErrorLoss<double>());
+        Tensor<double> Wave(double shift) => new(
+            Enumerable.Range(0, 3 * length * width).Select(i => Math.Sin(0.37 * i + shift)).ToArray(), new[] { 3, length, width });
+        var input = Wave(0);
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+            network.Predict(input);
+            layer.SetParameters(new Vector<double>(
+                Enumerable.Range(0, (int)layer.ParameterCount).Select(i => 0.4 * Math.Sin(1.7 * i + 0.3)).ToArray()));
+            var before = layer.GetParameters().ToArray();
+            var losses = new double[steps];
+            for (int step = 0; step < steps; step++)
+            {
+                network.Train(input, Wave(0.7));
+                losses[step] = network.GetLastLoss();
+            }
+
+            return (before, layer.GetParameters().ToArray(), losses, network.FusedSession.IsCommitted);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
     }
 }
