@@ -1,7 +1,7 @@
 name: CI script tests
 
-# Tests of the scripts behind the PR title check, commitlint and the outdated-run sweep, whenever one of them or its
-# workflow changes. They need no build and take seconds, so they run hosted: this executes the pull request's own code,
+# Tests of the scripts behind the PR title check, commitlint, the outdated-run sweep and the required GPU results,
+# whenever one of them or its workflow changes. They need no build and take seconds, so they run hosted: this executes the pull request's own code,
 # which for a fork must never reach a self-hosted runner.
 on:
   pull_request:
@@ -10,11 +10,18 @@ on:
       - 'commitlint.config.mjs'
       - 'tools/TestImpact/Stop-OutdatedRuns.ps1'
       - 'tools/TestImpact/Resolve-CiValidationReuse.ps1'
+      - 'tools/TestImpact/Assert-CiGate.ps1'
+      - 'tools/TestImpact/Assert-RequiredGpuResults.ps1'
+      - 'tools/TestImpact/Test-RequiredGpuResults.ps1'
+      - 'tests/AiDotNet.Tests/Recovery/GpuRecoveryTests.cs'
+      - 'tests/AiDotNet.Tests/Concurrency/ThreadSafetyTests.cs'
+      - 'tests/AiDotNet.Tests/IntegrationTests/DistributedTraining/StreamingDistributedGpuResidentTests.cs'
       - '.github/workflows/cancel-outdated-runs.yml'
       - '.github/workflows/ci-script-tests.yml'
       - '.github/workflows/commitlint.yml'
       - '.github/workflows/commitlint-fix.yml'
       - '.github/workflows/pr-title-lint.yml'
+      - '.github/workflows/sonarcloud.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,8 +41,12 @@ jobs:
         with:
           sparse-checkout: |
             .github/scripts
+            .github/workflows
             tools/CommitLint
             tools/TestImpact
+            tests/AiDotNet.Tests/Recovery
+            tests/AiDotNet.Tests/Concurrency
+            tests/AiDotNet.Tests/IntegrationTests/DistributedTraining
           persist-credentials: false
 
       # The image commitlint.yml runs, so the tests use the commitlint version the check does. No network, read-only.
@@ -56,3 +67,9 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: ./tools/TestImpact/Resolve-CiValidationReuse.ps1 -SelfTest
+
+      # The test classes it reads are the inventory the verifier must require, so both have to change together.
+      - name: Required GPU results self-test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./tools/TestImpact/Test-RequiredGpuResults.ps1

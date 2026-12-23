@@ -13,15 +13,16 @@ $arguments = @{ Trx = "$temporary/results.trx"; BindingFile = "$temporary/bindin
 $testRoot = Join-Path $PSScriptRoot '../../tests/AiDotNet.Tests'
 # Inventory comes independently from the actual case declarations, not from the acceptance script.
 $identities = @()
-foreach ($relative in @('Recovery/GpuRecoveryTests.cs','Concurrency/ThreadSafetyTests.cs')) {
+foreach ($relative in @('Recovery/GpuRecoveryTests.cs','Concurrency/ThreadSafetyTests.cs',
+        'IntegrationTests/DistributedTraining/StreamingDistributedGpuResidentTests.cs')) {
     $source = Get-Content (Join-Path $testRoot $relative) -Raw
     $namespace = [regex]::Match($source, 'namespace ([A-Za-z.]+);').Groups[1].Value
-    $class = [regex]::Match($source, 'public class ([A-Za-z]+)').Groups[1].Value
-    foreach ($method in [regex]::Matches($source, '\[Fact(?:\([^\]]*\))?\]\s+public (?:async Task|void) ([A-Za-z0-9_]+)\(')) {
+    $class = [regex]::Match($source, 'public (?:sealed )?class ([A-Za-z]+)').Groups[1].Value
+    foreach ($method in [regex]::Matches($source, '\[Fact(?:\([^\]]*\))?\]\s+public (?:async Task|Task|void) ([A-Za-z0-9_]+)\(')) {
         $identities += "$namespace.$class.$($method.Groups[1].Value)"
     }
 }
-if ($identities.Count -ne 12) { throw 'Fixture source inventory changed; review GPU contract inventory.' }
+if ($identities.Count -ne 16) { throw 'Fixture source inventory changed; review GPU contract inventory.' }
 $count = 0
 function New-Fixture {
     foreach ($name in $files) { Set-Content -LiteralPath (Join-Path $temporary $name) -Value "fixture $name" }
@@ -34,7 +35,7 @@ function New-Fixture {
     $definitionsNode = $doc.DocumentElement.ChildNodes[1]
     $entriesNode = $doc.DocumentElement.ChildNodes[2]
     $counters = $doc.DocumentElement.LastChild.FirstChild
-    foreach ($key in @('total','executed','passed')) { $counters.SetAttribute($key, '12') }
+    foreach ($key in @('total','executed','passed')) { $counters.SetAttribute($key, [string]$identities.Count) }
     foreach ($key in @('failed','error','timeout','aborted','inconclusive','passedButRunAborted','notRunnable','notExecuted','disconnected','warning','completed','inProgress','pending')) { $counters.SetAttribute($key, '0') }
     foreach ($identity in $identities) {
         $id = [guid]::NewGuid().ToString(); $execution = [guid]::NewGuid().ToString()
