@@ -188,13 +188,21 @@ public class NetworkModelDoneTests
         evidence.RequireIdentical("clone", trained, Parameters(Model(clone)));
         evidence.RequireIdentical("clone", output, Predict(clone));
 
-        step(Model(result));
+        // A model save and a clone start fresh optimizers. Compare them at the same training step.
+        // The live optimizer already has moments from the builder. Continuing it requires a checkpoint.
         step(Model(loaded));
+        var restoredStep = Parameters(Model(loaded));
+        Assert.False(trained.SequenceEqual(restoredStep), "Training the loaded model changed no parameter.");
+        evidence.RequireIdentical("clone", trained, Parameters(Model(clone)));
+        evidence.RequireIdentical("saveLoad", trained, Parameters(Model(result)));
         step(Model(clone));
-        var after = Parameters(Model(result));
-        Assert.False(trained.SequenceEqual(after), "The extra training step changed no parameter.");
-        evidence.RequireIdentical("trainAfterLoad", after, Parameters(Model(loaded)));
-        evidence.RequireIdentical("trainAfterLoad", after, Parameters(Model(clone)));
+        evidence.RequireIdentical("trainAfterLoad", restoredStep, Parameters(Model(clone)));
+        evidence.RequireIdentical("trainAfterLoad", Predict(loaded), Predict(clone));
+        evidence.RequireIdentical("clone", trained, Parameters(Model(result)));
+        step(Model(result));
+        Assert.False(trained.SequenceEqual(Parameters(Model(result))), "Continuing the live optimizer changed no parameter.");
+        evidence.RequireIdentical("trainAfterLoad", restoredStep, Parameters(Model(loaded)));
+        evidence.RequireIdentical("trainAfterLoad", restoredStep, Parameters(Model(clone)));
         evidence.Complete();
     }
 

@@ -14,6 +14,17 @@ Console.WriteLine(result.GetModelMetadata().VerificationStatus);
 | `VerifiedAgainstPaperOnly` | Matches values derived by hand from the paper. |
 | `Approximation` | Our own approximation of a model whose details are not public. |
 
+## Model saves and training checkpoints
+
+The builder check compares weights and predictions after loading and cloning. It also verifies that
+training a restored copy leaves the other copies unchanged. The loaded model and the clone must
+produce identical updates when both start with fresh optimizer state.
+
+To resume an interrupted run, use a training path that supports checkpoints through
+`ConfigureCheckpointManager`. Exact continuation requires the optimizer, scheduler, random streams
+and input position used by that training path. The ordinary model file does not establish this.
+Treat model files as sensitive because they contain learned weights. Keep training checkpoints private.
+
 ## Where the status comes from
 
 Each model that is being verified has a record in `verification/`. The record says which points of the
