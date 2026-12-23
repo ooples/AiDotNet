@@ -31536,3 +31536,4 @@ AiDotNet.NeuralNetworks.Options.GRUOptions.Epsilon.get -> double
 AiDotNet.NeuralNetworks.Options.GRUOptions.Epsilon.set -> void
 AiDotNet.NeuralNetworks.Layers.BidirectionalLayer<T>.BidirectionalLayer(AiDotNet.NeuralNetworks.Layers.LayerBase<T>! innerLayer, bool mergeMode = true, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, AiDotNet.Tensors.Engines.IEngine? engine = null, bool concatenate = false) -> void
 AiDotNet.NeuralNetworks.Layers.BidirectionalLayer<T>.BidirectionalLayer(AiDotNet.NeuralNetworks.Layers.LayerBase<T>! innerLayer, bool mergeMode = true, AiDotNet.Interfaces.IVectorActivationFunction<T>? vectorActivationFunction = null, AiDotNet.Tensors.Engines.IEngine? engine = null, bool concatenate = false) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.GRUNeuralNetwork<T>.SupportsTraining.get -> bool

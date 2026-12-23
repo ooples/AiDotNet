@@ -103,6 +103,7 @@ public partial class LSTMNeuralNetwork<T> : GatedRecurrentNetworkBase<T>
     /// <para><b>For Beginners:</b> Only the architecture is required. The gates decide what the cell forgets, stores and
     /// shows; their activations rarely need changing.</para>
     /// </remarks>
+#pragma warning disable RS0022 // Only the two gated networks extend the shared base; this class itself stays open for extension.
     public LSTMNeuralNetwork(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -113,6 +114,7 @@ public partial class LSTMNeuralNetwork<T> : GatedRecurrentNetworkBase<T>
         IActivationFunction<T>? inputGateActivation = null,
         IActivationFunction<T>? cellGateActivation = null,
         IActivationFunction<T>? outputGateActivation = null)
+#pragma warning restore RS0022
         : base(architecture, lossFunction, (options ??= new LSTMOptions()).MaxGradNorm)
     {
         options.Validate();

@@ -958,9 +958,11 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// <see cref="LSTMLayer{T}(int, IActivationFunction{T}?, IActivationFunction{T}?)"/>
     /// overload for the rest of the contract.
     /// </summary>
+#pragma warning disable RS0027 // Its required vector activation keeps every call unambiguous.
     public LSTMLayer([LayerState] int hiddenSize,
         IVectorActivationFunction<T> vectorActivation,
         IVectorActivationFunction<T>? recurrentActivation = null)
+#pragma warning restore RS0027
         : base(new[] { -1, -1, -1 }, new[] { -1, -1, hiddenSize }, vectorActivation)
     {
         if (hiddenSize <= 0)

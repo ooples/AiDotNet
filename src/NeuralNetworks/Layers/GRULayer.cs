@@ -513,6 +513,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
     // The reset and update gates have one bias each, so their part of the stacked recurrent bias is zero.
     [Scratch]
+    [KeepsActivation("It holds zeros of the hidden size, not an activation.")]
     private Tensor<T>? _zeroGateBias;
 
     #endregion
@@ -558,6 +559,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// <param name="recurrentActivation">Gate activation (default sigmoid).</param>
     private readonly bool _resetAfter;
     private readonly bool _recurrentBias;
+
+    /// <summary>Whether two axes of input are <c>[batch, features]</c>, one step per sequence, instead of
+    /// <c>[time, features]</c>. Set by a network whose previous layer hands over one final state per sequence.</summary>
+    [Scratch]
+    internal bool ReadsOneStepPerSequence { get; set; }
 
     /// <summary>Whether the reset gate applies to the recurrent product (PyTorch / Keras reset_after=True).</summary>
     public bool ResetAfter => _resetAfter;
@@ -883,6 +889,9 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        if (ReadsOneStepPerSequence && input.Shape.Length is 1 or 2)
+            input = Engine.Reshape(input, input.Shape.Length == 1 ? [1, input.Shape[0]] : [input.Shape[0], 1, input.Shape[1]]);
+
         // Resolve _inputSize from input.Shape[^1] and allocate weights on first call.
         // Idempotent — gated by _isInitialized.
         EnsureInitializedFromInput(input);

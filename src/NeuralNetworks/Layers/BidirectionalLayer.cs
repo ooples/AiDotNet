@@ -133,6 +133,8 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     private readonly bool _mergeMode;
     private readonly bool _concatenate;
 
+    internal bool Concatenates => _concatenate;
+
     /// <summary>
     /// The computation engine (CPU or GPU) for vectorized operations.
     /// </summary>
@@ -188,12 +190,14 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// processes sequences in both directions.
     /// </para>
     /// </remarks>
+#pragma warning disable RS0026 // Both overloads shipped with optional parameters; the activation's type tells them apart.
     public BidirectionalLayer(
         LayerBase<T> innerLayer,
         bool mergeMode = true,
         IActivationFunction<T>? activationFunction = null,
         IEngine? engine = null,
         bool concatenate = false)
+#pragma warning restore RS0026
         : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode, concatenate), activationFunction ?? new ReLUActivation<T>())
     {
         _innerLayer = innerLayer;
@@ -241,12 +245,14 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// that consider the relationships between different outputs.
     /// </para>
     /// </remarks>
+#pragma warning disable RS0026 // Both overloads shipped with optional parameters; the activation's type tells them apart.
     public BidirectionalLayer(
         LayerBase<T> innerLayer,
         bool mergeMode = true,
         IVectorActivationFunction<T>? vectorActivationFunction = null,
         IEngine? engine = null,
         bool concatenate = false)
+#pragma warning restore RS0026
         : base(innerLayer.GetInputShape(), CalculateOutputShape(innerLayer.GetOutputShape(), mergeMode, concatenate), vectorActivationFunction ?? new IdentityActivation<T>())
     {
         _innerLayer = innerLayer;

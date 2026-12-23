@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
@@ -165,8 +166,30 @@ public class RecurrentNetworkReferenceTests
         Same(expected, loaded.Predict(Input(name)).ToArray(), "loaded");
     }
 
-    /// <summary>Files written by release 0.236.1, with the predictions that release made. Its networks began with an input
-    /// layer, gave one output per step and read a flat batch as one sequence; a loaded one keeps doing so.</summary>
+    // A batch gives each sequence the prediction it gets alone.
+    private static void EachSequenceStandsAlone(IFullModel<double, Tensor<double>, Tensor<double>> network, string name)
+    {
+        double[] Sequence(int which) => Enumerable.Range(0, 20).Select(i => Math.Sin((0.7 + (0.4 * which)) * i)).ToArray();
+        var together = network.Predict(new Tensor<double>(Sequence(0).Concat(Sequence(1)).Concat(Sequence(2)).ToArray(), new[] { 3, 5, 4 }));
+        Assert.Equal(3, together.Shape[0]);
+        var alone = Enumerable.Range(0, 3).SelectMany(which => network.Predict(new Tensor<double>(Sequence(which), new[] { 1, 5, 4 })).ToArray());
+        Same(alone.ToArray(), together.ToArray(), name + " in a batch");
+
+        // Training runs the batch the same way, and its gradient reaches the first recurrent layer.
+        var trained = Assert.IsAssignableFrom<NeuralNetworkBase<double>>(network.Clone());
+        var batch = new Tensor<double>(Sequence(0).Concat(Sequence(1)).Concat(Sequence(2)).ToArray(), new[] { 3, 5, 4 });
+        trained.SetTrainingMode(false);
+        Same(alone.ToArray(), trained.ForwardForTraining(batch).ToArray(), name + " in the training forward");
+        var target = new Tensor<double>(Enumerable.Range(0, together.Length).Select(i => i % 3 == 0 ? 1.0 : 0.0).ToArray(), together.Shape.ToArray());
+        double[] First() => trained.Layers.First(layer => layer.ParameterCount > 0).GetParameters().ToArray();
+        var before = First();
+        trained.Train(batch, target);
+        Assert.Contains(before.Zip(First(), (a, b) => Math.Abs(a - b)), change => change > 0);
+    }
+
+    /// <summary>Files written by release 0.236.1, with the predictions that release made. Its LSTM gave one output
+    /// per step, its GRU one per sequence, and both read a flat batch as one sequence; a loaded one keeps doing so. The
+    /// bidirectional and the deep GRU are compared on one sequence, because that release mixed the sequences of a batch.</summary>
     [Theory]
     [InlineData("lstm_flat")]
     [InlineData("lstm_classes")]
@@ -188,8 +211,11 @@ public class RecurrentNetworkReferenceTests
         foreach (var network in new IFullModel<double, Tensor<double>, Tensor<double>>[] { model, model.Clone() })
         {
             var output = network.Predict(input);
-            Assert.Equal(Get(saved, "output_shape").Select(value => (int)value).ToArray(), output.Shape.ToArray());
+            // The deep GRU of that release dropped the batch axis.
+            if (name != "gru_deep")
+                Assert.Equal(Get(saved, "output_shape").Select(value => (int)value).ToArray(), output.Shape.ToArray());
             Same(Values(Get(saved, "output")), output.ToArray(), name);
+            EachSequenceStandsAlone(network, name);
         }
     }
 

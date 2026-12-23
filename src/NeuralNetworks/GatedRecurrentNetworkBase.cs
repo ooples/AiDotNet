@@ -32,9 +32,10 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
 
     private protected abstract IEnumerable<ILayer<T>> CreateDefaultLayers();
 
-    /// <summary>Whether the layers take the input as given: the caller's own, or those of a file from before release 0.238.0,
-    /// whose generated networks began with an input layer.</summary>
-    private bool RunsAsWritten => Architecture.Layers is { Count: > 0 } || (Layers.Count > 0 && Layers[0] is InputLayer<T>);
+    /// <summary>Whether the layers take the input as given: the caller's own, or those of a file from before release 0.238.0.
+    /// Such a generated LSTM begins with an input layer; such a GRU has no recurrent bias or adds its two directions.</summary>
+    private bool RunsAsWritten => Architecture.Layers is { Count: > 0 } || (Layers.Count > 0
+        && Layers[0] is InputLayer<T> or GRULayer<T> { RecurrentBias: false } or BidirectionalLayer<T> { Concatenates: false });
 
     /// <summary>
     /// Whether the generated layers end in a softmax, so the output is a probability distribution.
@@ -67,13 +68,37 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
     /// <summary>
     /// Gives the generated layers the <c>[batch, time, features]</c> input they are built for.
     /// </summary>
-    private Tensor<T> AsSequences(Tensor<T> input) => RunsAsWritten ? input : input.Rank switch
+    private Tensor<T> AsSequences(Tensor<T> input)
     {
-        1 => Engine.Reshape(input, [1, 1, input.Shape[0]]),
-        2 when TakesSingleSteps => Engine.Reshape(input, [input.Shape[0], 1, input.Shape[1]]),
-        2 => Engine.Reshape(input, [1, input.Shape[0], input.Shape[1]]),
-        _ => input,
-    };
+        if (RunsAsWritten)
+        {
+            SeparateFinalStates();
+            return input;
+        }
+
+        return input.Rank switch
+        {
+            1 => Engine.Reshape(input, [1, 1, input.Shape[0]]),
+            2 when TakesSingleSteps => Engine.Reshape(input, [input.Shape[0], 1, input.Shape[1]]),
+            2 => Engine.Reshape(input, [1, input.Shape[0], input.Shape[1]]),
+            _ => input,
+        };
+    }
+
+    /// <summary>
+    /// The deep GRU of a file from before release 0.238.0 hands its second GRU one final state per sequence. Read as
+    /// <c>[time, features]</c> the sequences of a batch would run into each other, in prediction and in training.
+    /// </summary>
+    private void SeparateFinalStates()
+    {
+        if (Architecture.Layers is { Count: > 0 }) return;
+        GRULayer<T>? previous = null;
+        foreach (var gru in Layers.OfType<GRULayer<T>>())
+        {
+            if (previous is { ReturnsSequences: false }) gru.ReadsOneStepPerSequence = true;
+            previous = gru;
+        }
+    }
 
     /// <inheritdoc/>
     protected override Tensor<T> PrepareInputForTraining(Tensor<T> input) => AsSequences(input);

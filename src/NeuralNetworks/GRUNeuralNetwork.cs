@@ -98,6 +98,7 @@ public partial class GRUNeuralNetwork<T> : GatedRecurrentNetworkBase<T>
     /// </para>
     /// <para><b>For Beginners:</b> Only the architecture is required.</para>
     /// </remarks>
+#pragma warning disable RS0022 // Only the two gated networks extend the shared base; this class itself stays open for extension.
     public GRUNeuralNetwork(
         NeuralNetworkArchitecture<T> architecture,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
@@ -105,6 +106,7 @@ public partial class GRUNeuralNetwork<T> : GatedRecurrentNetworkBase<T>
         GRUOptions? options = null,
         IActivationFunction<T>? activation = null,
         IActivationFunction<T>? recurrentActivation = null)
+#pragma warning restore RS0022
         : base(architecture, lossFunction, (options ??= new GRUOptions()).MaxGradNorm)
     {
         options.Validate();
