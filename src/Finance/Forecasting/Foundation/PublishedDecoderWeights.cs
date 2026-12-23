@@ -3,11 +3,19 @@ using AiDotNet.ModelLoading;
 namespace AiDotNet.Finance.Forecasting.Foundation;
 
 /// <summary>
-/// The tensor names of the released Sundial and Kronos checkpoints, in the order of the layers' <c>ReferenceParameters</c>.
+/// The tensor names of the released checkpoints of the rotary decoders, in the order of the layers' <c>ReferenceParameters</c>.
 /// </summary>
 /// <remarks>PyTorch stores a projection as [outputs, inputs] and these layers as [inputs, outputs], so those are transposed.</remarks>
 internal static class PublishedDecoderWeights
 {
+    /// <summary>Refuses a source of released weights: these models cannot read one through their options yet.</summary>
+    public static void RefuseSource(ModelLoading.Pretrained.PretrainedSource? source, string model)
+    {
+        if (source is not null)
+            throw new NotSupportedException(
+                $"{model} cannot load released weights through Pretrained yet. Leave Pretrained null to start from random weights.");
+    }
+
     /// <summary>Position tables that the checkpoints carry and these models compute.</summary>
     public static bool IsBuffer(string name)
         => name.EndsWith("inv_freq", StringComparison.Ordinal) || name.StartsWith("tokenizer.bsq.", StringComparison.Ordinal);
@@ -16,6 +24,29 @@ internal static class PublishedDecoderWeights
     {
         foreach (var part in new[] { "hidden_layer", "output_layer", "residual_layer" })
             foreach (var entry in Linear("model.embed_layer." + part)) yield return entry;
+        foreach (var entry in PatchDecoder(layers)) yield return entry;
+        const string net = "flow_loss.net.";
+        foreach (var part in new[] { "time_embed.mlp.0", "time_embed.mlp.2", "cond_embed", "input_proj" })
+            foreach (var entry in Linear(net + part)) yield return entry;
+        for (int i = 0; i < flowBlocks; i++)
+            foreach (var part in new[] { "mlp.0", "mlp.2", "adaLN_modulation.1" })
+                foreach (var entry in Linear($"{net}res_blocks.{i}.{part}")) yield return entry;
+        foreach (var part in new[] { "linear", "adaLN_modulation.1" })
+            foreach (var entry in Linear(net + "final_layer." + part)) yield return entry;
+        for (int i = 0; i < flowBlocks; i++)
+        {
+            yield return ($"{net}res_blocks.{i}.in_ln.weight", false);
+            yield return ($"{net}res_blocks.{i}.in_ln.bias", false);
+        }
+    }
+
+    public static IEnumerable<(string Name, bool Transposed)> Timer(int layers, int heads)
+        => new[] { ("model.embed_layer.emb.weight", true) }.Concat(PatchDecoder(layers))
+            .Concat(Enumerable.Range(0, heads).Select(i => ($"lm_heads.{i}.weight", true)));
+
+    // The blocks and the final norm, which Sundial's checkpoint and Timer's name alike.
+    private static IEnumerable<(string Name, bool Transposed)> PatchDecoder(int layers)
+    {
         for (int i = 0; i < layers; i++)
         {
             string layer = $"model.layers.{i}.";
@@ -32,19 +63,6 @@ internal static class PublishedDecoderWeights
 
         yield return ("model.norm.weight", false);
         yield return ("model.norm.bias", false);
-        const string net = "flow_loss.net.";
-        foreach (var part in new[] { "time_embed.mlp.0", "time_embed.mlp.2", "cond_embed", "input_proj" })
-            foreach (var entry in Linear(net + part)) yield return entry;
-        for (int i = 0; i < flowBlocks; i++)
-            foreach (var part in new[] { "mlp.0", "mlp.2", "adaLN_modulation.1" })
-                foreach (var entry in Linear($"{net}res_blocks.{i}.{part}")) yield return entry;
-        foreach (var part in new[] { "linear", "adaLN_modulation.1" })
-            foreach (var entry in Linear(net + "final_layer." + part)) yield return entry;
-        for (int i = 0; i < flowBlocks; i++)
-        {
-            yield return ($"{net}res_blocks.{i}.in_ln.weight", false);
-            yield return ($"{net}res_blocks.{i}.in_ln.bias", false);
-        }
     }
 
     public static IEnumerable<(string Name, bool Transposed)> KronosTokenizer(int encoderBlocks, int decoderBlocks)

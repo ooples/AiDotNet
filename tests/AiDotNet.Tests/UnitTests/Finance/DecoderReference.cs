@@ -13,7 +13,7 @@ using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Finance;
 
-/// <summary>Loads the fixtures of tools/reference-data/{sundial,kronos}_reference.py into the models under test.</summary>
+/// <summary>Loads the fixtures of tools/reference-data's forecaster generators into the models under test.</summary>
 internal static class DecoderReference
 {
     public static JsonElement Fixture(string name)
@@ -55,6 +55,7 @@ internal static class DecoderReference
         SundialFlowNetworkLayer<double> network => network.ReferenceParameters(),
         RotaryDecoderBlockLayer<double> block => block.ReferenceParameters(),
         DecoderNormLayer<double> norm => norm.ReferenceParameters(),
+        DecoderProjectionLayer<double> projection => projection.ReferenceParameters(),
         KronosTokenizerLayer<double> tokenizer => tokenizer.ReferenceParameters(),
         KronosTokenEmbeddingLayer<double> embedding => embedding.ReferenceParameters(),
         KronosOutputLayer<double> output => output.ReferenceParameters(),

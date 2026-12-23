@@ -1,8 +1,7 @@
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Finance.Interfaces;
-using AiDotNet.Helpers;
+using AiDotNet.Finance.Base;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
@@ -10,69 +9,49 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
-using AiDotNet.Tensors.Helpers;
+using AiDotNet.Tensors.Engines.Autodiff;
 using Microsoft.ML.OnnxRuntime;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
-using AiDotNet.Finance.Base;
 namespace AiDotNet.Finance.Forecasting.Foundation;
 
 /// <summary>
-/// Timer (Generative Pre-Training for Time Series) implementation.
+/// Timer: a generative pre-trained transformer for time series (Liu et al. 2024).
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations (typically double or float).</typeparam>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// Timer is a generative pre-training approach for time series that uses
-/// autoregressive generation to learn rich temporal representations from
-/// diverse time series datasets, similar to GPT for language.
-/// </para>
-/// <para><b>For Beginners:</b> Timer brings GPT-style pre-training to time series:
-///
-/// <b>The Key Insight:</b>
-/// Just like GPT learns language by predicting the next token, Timer learns
-/// time series patterns by predicting future values. Pre-training on diverse
-/// datasets enables strong zero-shot transfer.
-///
-/// <b>How It Works:</b>
-/// 1. <b>Autoregressive Pre-training:</b> Learn to predict future from past
-/// 2. <b>Masked Modeling:</b> Learn to reconstruct masked portions
-/// 3. <b>Multi-scale Processing:</b> Handle different temporal granularities
-/// 4. <b>Fine-tuning:</b> Adapt to specific domains with minimal data
-///
-/// <b>Advantages:</b>
-/// - Strong zero-shot and few-shot performance
-/// - Generalizes across domains and frequencies
-/// - Efficient fine-tuning with minimal labeled data
-/// - Handles variable sequence lengths
+/// A decoder-only transformer reads the history in patches that do not overlap and predicts the values after every one of
+/// them. Training minimizes the squared error of all these predictions at once. A forecast is generated patch by patch: each
+/// predicted patch joins the history of the next step.
 /// </para>
 /// <para>
-/// <b>Timer-XL Enhancements (2024):</b>
-/// Timer-XL extends the original Timer with long-context support and a unified
-/// framework for multiple forecasting tasks. Key improvements:
-/// - Extended context length (up to 4096 time steps)
-/// - Unified multi-task forecasting framework
-/// - Improved long-horizon performance
-///
-/// <b>Reference:</b> Liu et al., "Timer: Generative Pre-Training of Time Series", 2024.
-/// https://arxiv.org/abs/2402.02368
-/// Timer-XL: "Timer-XL: Long-Context Transformers for Unified Time Series Forecasting", 2024.
+/// The network, its training loss and its generation follow the released model, thuml/timer-base-84m, whose sizes are the
+/// defaults of <see cref="TimerOptions{T}"/>. As in the released code, every step after the first normalizes the newest
+/// patches by their own mean and deviation; <see cref="TimerOptions{T}.RenormalizeWholeContext"/> normalizes everything
+/// together instead.
+/// </para>
+/// <para>
+/// Several series (<see cref="TimerOptions{T}.NumFeatures"/>) are forecast independently by the same network.
+/// </para>
+/// <para><b>For Beginners:</b> Timer works like a language model that writes numbers instead of words. It reads your series in
+/// pieces and writes the next piece, again and again, until the forecast has the length you asked for.
 /// </para>
 /// </remarks>
 /// <example>
 /// <code>
-/// // Create a Timer model for generative pre-training on time series
-/// // Uses autoregressive generation like GPT to learn rich temporal representations
 /// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.Regression,
-///     inputHeight: 512, inputWidth: 1, inputDepth: 1, outputSize: 24);
+///     inputSize: 192, outputSize: 24);
+/// var options = new TimerOptions&lt;double&gt;
+/// {
+///     ContextLength = 192, ForecastHorizon = 24, PatchLength = 24, OutputPatchLengths = new[] { 24 },
+///     HiddenDimension = 128, IntermediateSize = 256, NumLayers = 2, NumHeads = 4
+/// };
+/// var model = new Timer&lt;double&gt;(architecture, options);
 ///
-/// // Training mode with autoregressive and masked modeling objectives
-/// var model = new Timer&lt;double&gt;(architecture);
-///
-/// // ONNX inference mode with pre-trained model
-/// var onnxModel = new Timer&lt;double&gt;(architecture, "timer_base.onnx");
+/// var forecast = model.Forecast(history);
+/// var longer = model.AutoregressiveForecast(history, 96);
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Finance)]
@@ -84,218 +63,64 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Timer: Generative Pre-trained Transformers Are Large Time Series Models", "https://arxiv.org/abs/2402.02368", Year = 2024, Authors = "Yong Liu, Haoran Zhang, Chenyu Li, Xiangdong Huang, Jianmin Wang, Mingsheng Long")]
-public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
+public partial class Timer<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>
 {
-    #region Execution Mode
-
-    /// <summary>
-    /// Indicates whether the model is running in native mode (true) or ONNX mode (false).
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Timer supports two execution modes:
-    /// - Native mode: Train or fine-tune the model from scratch
-    /// - ONNX mode: Inference using pretrained ONNX model
-    /// </para>
-    /// </remarks>
-    private bool _useNativeMode;
-
-    #endregion
-
-
-    #region Native Mode Fields
-
-    /// <summary>
-    /// Reference to the patch embedding layer.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The patch embedding converts raw time series
-    /// patches into dense vector representations (tokens) for the transformer.
-    /// </para>
-    /// </remarks>
-    private DenseLayer<T>? _patchEmbedding;
-
-    /// <summary>
-    /// References to the transformer decoder layers.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> These GPT-style decoder layers use causal
-    /// self-attention to learn patterns from past to future.
-    /// </para>
-    /// </remarks>
-    private List<MultiHeadAttentionLayer<T>>? _transformerLayers;
-
-    /// <summary>
-    /// Reference to the generation head layer.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The generation head projects the transformer
-    /// output to forecast values (like the LM head in GPT).
-    /// </para>
-    /// </remarks>
-    private DenseLayer<T>? _generationHead;
-
-    #endregion
-
-    #region Shared Fields
-
-    /// <summary>
-    /// The optimizer used for training.
-    /// </summary>
+    private readonly bool _useNativeMode;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
-    /// <summary>
-    /// The loss function used for training.
-    /// </summary>
-    private readonly ILossFunction<T> _lossFunction;
+    // As given: null trains the published loss of every patch, anything else trains the forecast.
+    private readonly ILossFunction<T>? _lossFunction;
     private readonly TimerOptions<T> _options;
 
-    /// <summary>
-    /// Context length for the input sequence.
-    /// </summary>
-    private int _contextLength;
+    // Models saved before the released decoder was built do not have this entry, so they are refused on load.
+    [RequiredState]
+    private int _decoderLayoutVersion = 1;
 
-    /// <summary>
-    /// Forecast horizon for predictions.
-    /// </summary>
-    private int _forecastHorizon;
-
-    /// <summary>
-    /// Patch length for tokenization.
-    /// </summary>
-    private int _patchLength;
-
-    /// <summary>
-    /// Patch stride.
-    /// </summary>
-
-    /// <summary>
-    /// Hidden dimension size.
-    /// </summary>
-    private int _hiddenDimension;
-
-    /// <summary>
-    /// Number of transformer layers.
-    /// </summary>
-    private int _numLayers;
-
-    /// <summary>
-    /// Number of attention heads.
-    /// </summary>
-    private int _numHeads;
-
-    /// <summary>
-    /// Dropout rate.
-    /// </summary>
-    private double _dropout;
-
-    /// <summary>
-    /// Mask ratio for masked modeling.
-    /// </summary>
-    private double _maskRatio;
-
-    /// <summary>How many random masks were drawn.</summary>
     [Scratch]
     private int _maskDraws;
 
-    /// <summary>
-    /// Whether to use autoregressive decoding.
-    /// </summary>
-    private bool _useAutoregressiveDecoding;
-
-    /// <summary>
-    /// Temperature for sampling during generation.
-    /// </summary>
-
-    /// <summary>
-    /// Number of input features.
-    /// </summary>
-    private int _numFeatures;
-
-    /// <summary>
-    /// RevIN (reversible instance normalization, Kim et al. 2022) statistics.
-    /// Timer normalizes each input series before patch embedding and restores the
-    /// level on the output so distinct input scales produce distinct forecasts.
-    /// Keyed per instance (batch row).
-    /// </summary>
-    [Scratch]
-    private Vector<T> _revinMean = new Vector<T>(0);
-    [Scratch]
-    private Vector<T> _revinStd = new Vector<T>(0);
-
-    /// <summary>
-    /// Number of patches.
-    /// </summary>
-    private int _numPatches;
-
-    #endregion
-
-    #region IForecastingModel Properties
+    #region Properties
 
     /// <inheritdoc/>
-    public override int SequenceLength => _contextLength;
-
+    public override int SequenceLength => _options.ContextLength;
     /// <inheritdoc/>
-    public override int PredictionHorizon => _forecastHorizon;
-
+    public override int PredictionHorizon => _options.ForecastHorizon;
     /// <inheritdoc/>
-    public override int NumFeatures => _numFeatures;
-
+    public override int NumFeatures => _options.NumFeatures;
     /// <inheritdoc/>
-    public override int PatchSize => _patchLength;
-
+    public override int PatchSize => _options.PatchLength;
     /// <inheritdoc/>
-    public override int Stride => _patchLength;
-
+    public override int Stride => _options.PatchLength;
     /// <inheritdoc/>
     public override bool IsChannelIndependent => true;
-
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
-
-    /// <summary>
-    /// Gets the mask ratio for masked modeling.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The fraction of patches masked during pre-training.
-    /// </para>
-    /// </remarks>
-    public double MaskRatio => _maskRatio;
-
-    /// <summary>
-    /// Gets whether autoregressive decoding is used.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Autoregressive decoding generates one step at a time.
-    /// </para>
-    /// </remarks>
-    public bool UseAutoregressiveDecoding => _useAutoregressiveDecoding;
-
-
+    /// <summary>The share of values that <see cref="MaskedPretraining"/> hides.</summary>
+    public double MaskRatio => _options.MaskRatio;
     /// <inheritdoc/>
-    public override int MaxContextLength => _contextLength;
-
+    public override int MaxContextLength => _options.ContextLength;
     /// <inheritdoc/>
-    public override int MaxPredictionHorizon => _forecastHorizon;
+    public override int MaxPredictionHorizon => _options.ForecastHorizon;
+    /// <inheritdoc/>
+    public override bool SupportsTraining => _useNativeMode;
+
+    private protected override bool ForwardIsLayerChain => false;
+
+    // One output layer per length, after the decoder.
+    private int DecoderLayers => Layers.Count - _options.OutputPatchLengths.Length;
 
     #endregion
 
     #region Constructors
 
     /// <summary>
-    /// Initializes a new instance using an ONNX pretrained model.
+    /// Creates a Timer model that runs an ONNX file.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="options">Configuration options for Timer.</param>
-    /// <param name="optimizer">Optional optimizer.</param>
-    /// <param name="lossFunction">Optional custom loss function.</param>
-    /// <exception cref="ArgumentException">Thrown when onnxModelPath is null or empty.</exception>
-    /// <exception cref="FileNotFoundException">Thrown when ONNX model file doesn't exist.</exception>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Use this constructor to load a pretrained Timer model
-    /// for inference. The ONNX model contains all the weights learned during pre-training.
-    /// </para>
-    /// </remarks>
+    /// <param name="architecture">The architecture.</param>
+    /// <param name="onnxModelPath">The ONNX file.</param>
+    /// <param name="options">The options; the released model's when null.</param>
+    /// <param name="optimizer">Unused by an ONNX model.</param>
+    /// <param name="lossFunction">Unused by an ONNX model.</param>
     public Timer(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -309,57 +134,26 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
-        options ??= new TimerOptions<T>();
-        _options = options;
+        _options = Checked(options);
         Options = _options;
-
         _useNativeMode = false;
+        _lossFunction = lossFunction;
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
-
         _optimizer = optimizer ?? CreatePaperOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-
-        _contextLength = options.ContextLength;
-        _forecastHorizon = options.ForecastHorizon;
-        _patchLength = options.PatchLength;
-        _hiddenDimension = options.HiddenDimension;
-        _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
-        _dropout = options.DropoutRate;
-        _maskRatio = options.MaskRatio;
-        _useAutoregressiveDecoding = options.UseAutoregressiveDecoding;
-        _numFeatures = _options.NumFeatures;
-
-        if (_patchLength < 1)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length must be at least 1.");
-        if (_patchLength > _contextLength)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length cannot exceed context length.");
-        if (_maskRatio < 0 || _maskRatio >= 1)
-            throw new ArgumentOutOfRangeException(nameof(options.MaskRatio), "Mask ratio must be between 0 and 1.");
-
-        // Timer tokenizes the context into NON-OVERLAPPING patches (Liu et al.
-        // 2024 S3 single-series format), so the patch count matches the
-        // ReshapeLayer the layer helper builds: contextLength / patchLength.
-        _numPatches = _contextLength / _patchLength;
-
-        InitializeLayers();
     }
 
     /// <summary>
-    /// Initializes a new instance in native mode for training.
+    /// Creates a Timer model that can be trained.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="options">Configuration options for Timer.</param>
-    /// <param name="optimizer">Optional optimizer.</param>
-    /// <param name="lossFunction">Optional custom loss function.</param>
-    /// <exception cref="ArgumentNullException">Thrown when architecture is null.</exception>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Use this constructor to train Timer from scratch or
-    /// fine-tune on your specific data. Generative pre-training teaches the model to
-    /// predict future values from past values.
-    /// </para>
-    /// </remarks>
+    /// <param name="architecture">The architecture. Its <c>Layers</c>, when given, replace the patch embedding and the
+    /// transformer: they map patches <c>[batch, patches, PatchLength]</c> to states <c>[batch, patches, HiddenDimension]</c>.
+    /// Without the library's decoder blocks nothing can be remembered between steps, so every step reads and normalizes the
+    /// whole context.</param>
+    /// <param name="options">The options; the released model's when null.</param>
+    /// <param name="optimizer">The optimizer; AdamW with the options' rates when null.</param>
+    /// <param name="lossFunction">Null trains the published loss: the squared error after every patch. A loss given here is
+    /// minimized on the forecast instead.</param>
     public Timer(
         NeuralNetworkArchitecture<T> architecture,
         TimerOptions<T>? options = null,
@@ -367,143 +161,48 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
         ILossFunction<T>? lossFunction = null)
         : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
-        // Validate NumFeatures before any assignments to prevent invalid layer shapes.
-        options ??= new TimerOptions<T>();
-        if (options.NumFeatures <= 0)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(options),
-                options.NumFeatures,
-                "NumFeatures must be greater than 0. Timer requires at least one input feature.");
-        }
-
-        _options = options;
+        _options = Checked(options);
         Options = _options;
-
         _useNativeMode = true;
-
+        _lossFunction = lossFunction;
         _optimizer = optimizer ?? CreatePaperOptimizer();
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-
-        _contextLength = options.ContextLength;
-        _forecastHorizon = options.ForecastHorizon;
-        _patchLength = options.PatchLength;
-        _hiddenDimension = options.HiddenDimension;
-        _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
-        _dropout = options.DropoutRate;
-        _maskRatio = options.MaskRatio;
-        _useAutoregressiveDecoding = options.UseAutoregressiveDecoding;
-        _numFeatures = options.NumFeatures;
-
-        if (_patchLength < 1)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length must be at least 1.");
-        if (_patchLength > _contextLength)
-            throw new ArgumentOutOfRangeException(nameof(options.PatchLength), "Patch length cannot exceed context length.");
-        if (_maskRatio < 0 || _maskRatio >= 1)
-            throw new ArgumentOutOfRangeException(nameof(options.MaskRatio), "Mask ratio must be between 0 and 1.");
-
-        // Timer tokenizes the context into NON-OVERLAPPING patches (Liu et al.
-        // 2024 S3 single-series format), so the patch count matches the
-        // ReshapeLayer the layer helper builds: contextLength / patchLength.
-        _numPatches = _contextLength / _patchLength;
-
         InitializeLayers();
     }
 
-    #endregion
+    private static TimerOptions<T> Checked(TimerOptions<T>? options)
+    {
+        var copy = new TimerOptions<T>(options ?? new TimerOptions<T>());
+        copy.Validate();
+        PublishedDecoderWeights.RefuseSource(copy.Pretrained, "Timer");
+        return copy;
+    }
 
-    #region Initialization
-
-    /// <summary>
-    /// Initializes the model layers based on configuration.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This sets up the Timer architecture including
-    /// patch embedding, GPT-style decoder stack, and generation head.
-    /// </para>
-    /// </remarks>
+    /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (!_useNativeMode) return;
+        int width = _options.HiddenDimension;
+        if (Architecture.Layers is { Count: > 0 } custom)
         {
-            Layers.AddRange(Architecture.Layers);
-            ValidateCustomLayersWithOwnershipRollback(Layers);
+            Layers.AddRange(custom);
         }
-        else if (_useNativeMode)
+        else
         {
-            // One series per token stream: every variate is forecast by the same single-series decoder (S3).
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTimerLayers(
-                _contextLength, _forecastHorizon, numFeatures: 1,
-                _patchLength, _patchLength, _hiddenDimension, _numLayers, _numHeads, _dropout));
+            Layers.Add(new DecoderProjectionLayer<T>(_options.PatchLength, width));
+            for (int i = 0; i < _options.NumLayers; i++)
+                Layers.Add(new RotaryDecoderBlockLayer<T>(
+                    width, _options.NumHeads, _options.IntermediateSize, rootMeanSquareNorm: false,
+                    attentionDropout: _options.DropoutRate, residualDropout: 0.0, normalizeAfter: true));
+            Layers.Add(new DecoderNormLayer<T>(width));
+        }
 
-            ExtractLayerReferences();
-        }
+        foreach (int length in _options.OutputPatchLengths) Layers.Add(new DecoderProjectionLayer<T>(width, length));
     }
 
     /// <summary>
-    /// Extracts references to key layers for efficient access.
+    /// The published settings for training on a forecasting task: AdamW whose rate is multiplied by
+    /// <see cref="TimerOptions{T}.LearningRateDecay"/> after every epoch.
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> After creating all layers, we keep direct references
-    /// to important ones for quick access during computation.
-    /// </para>
-    /// </remarks>
-    private void ExtractLayerReferences()
-    {
-        _patchEmbedding = Layers.OfType<DenseLayer<T>>().FirstOrDefault();
-        _transformerLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
-        _generationHead = Layers.OfType<DenseLayer<T>>().LastOrDefault();
-    }
-
-    /// <summary>
-    /// Validates that custom layers meet Timer requirements.
-    /// </summary>
-    /// <param name="layers">The layers to validate.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When using custom layers, we ensure they include
-    /// the necessary components for the Timer architecture (transformer layers).
-    /// </para>
-    /// </remarks>
-    protected override void ValidateCustomLayers(List<ILayer<T>> layers)
-    {
-        base.ValidateCustomLayers(layers);
-
-        var attentionCount = layers.OfType<MultiHeadAttentionLayer<T>>().Count();
-        if (attentionCount < 1)
-        {
-            throw new ArgumentException(
-                "Timer requires at least one MultiHeadAttentionLayer for the transformer decoder.");
-        }
-    }
-
-    #endregion
-
-    #region NeuralNetworkBase Overrides
-
-    /// <inheritdoc/>
-    public override bool SupportsTraining => _useNativeMode;
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, Predict produces predictions from input data. This is the main inference step of the Timer architecture.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        return _useNativeMode ? Forward(input) : ForecastOnnx(input);
-    }
-
-    /// <summary>
-    /// Creates Timer's paper-specified downstream forecasting optimizer.
-    /// </summary>
-    /// <remarks>
-    /// Liu et al. use AdamW with an initial 3e-5 learning rate for forecasting and
-    /// an epoch-level exponential decay factor of 0.5. The one-step Train API has no
-    /// epoch boundary, so the scheduler advances only when an epoch-aware optimizer
-    /// workflow raises that boundary; repeated Train calls keep the current epoch rate.
-    /// </remarks>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer()
         => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
@@ -515,681 +214,384 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
                 UseAdaptiveBetas = false,
                 EnableGradientClipping = false,
                 LearningRateScheduler = new AiDotNet.LearningRateSchedulers.ExponentialLRScheduler(
-                    _options.LearningRate,
-                    _options.LearningRateDecay),
+                    _options.LearningRate, _options.LearningRateDecay),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerEpoch
             });
 
-    /// <summary>
-    /// Timer training-mode forward. The tape training flow would otherwise feed
-    /// the raw rank-1 context straight to the patch <c>ReshapeLayer</c> (which
-    /// needs a leading batch axis) and skip RevIN; routing through
-    /// <see cref="Forward"/> applies the same normalization, batch reshape,
-    /// horizon slice and denormalization as inference while keeping training
-    /// mode (dropout) active.
-    /// </summary>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
-    {
-        return Forward(input);
-    }
-
-    // UpdateParameters was an empty override, silently dropping every restore. The base
-    // distributes the vector over the declared enumeration.
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, GetModelMetadata performs a supporting step in the workflow. It keeps the Timer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            AdditionalInfo = new Dictionary<string, object>
+    /// <summary>Loads the released checkpoint, whose sizes the options must match.</summary>
+    internal void LoadPublishedWeights(ModelLoading.TorchTensorSource source)
+        => PublishedDecoderWeights.Load(source,
+            PublishedDecoderWeights.Timer(_options.NumLayers, _options.OutputPatchLengths.Length),
+            Layers.SelectMany(layer => layer switch
             {
-                { "NetworkType", "Timer" },
-                { "ContextLength", _contextLength },
-                { "ForecastHorizon", _forecastHorizon },
-                { "PatchLength", _patchLength },
-                { "HiddenDimension", _hiddenDimension },
-                { "NumLayers", _numLayers },
-                { "NumHeads", _numHeads },
-                { "MaskRatio", _maskRatio },
-                { "UseAutoregressiveDecoding", _useAutoregressiveDecoding },
-                { "UseNativeMode", _useNativeMode },
-                { "ParameterCount", GetParameterCount() }
-            },
-            ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
-        };
-    }
-
-    /// <summary>
-    /// Writes Timer-specific configuration during serialization.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Saves all the configuration needed to reconstruct this model.
-    /// </para>
-    /// </remarks>
-
-
-    /// <summary>
-    /// Reads Timer-specific configuration during deserialization.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Loads the configuration that was saved during serialization.
-    /// </para>
-    /// </remarks>
-
+                DecoderProjectionLayer<T> projection => projection.ReferenceParameters(),
+                RotaryDecoderBlockLayer<T> block => block.ReferenceParameters(),
+                DecoderNormLayer<T> norm => norm.ReferenceParameters(),
+                _ => throw new InvalidOperationException("A Timer with layers given by the caller cannot load the released checkpoint."),
+            }));
 
     #endregion
 
-    #region IForecastingModel Implementation
+    #region Forecasting
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, Forecast produces predictions from input data. This is the main inference step of the Timer architecture.
-    /// </para>
-    /// </remarks>
+    protected override Tensor<T> PredictCore(Tensor<T> input) => ForecastCore(input, null);
+
+    /// <inheritdoc/>
+    /// <remarks>The history may have any length of at least one patch, so only the number of series is fixed.</remarks>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => new(MinimumRank: 1, MinimumElementCount: 0, MaximumRank: 3, ExactAxisSizes: new[] { 0, 0, _options.NumFeatures });
+
+    /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
         RejectQuantiles(quantiles);
-        return _useNativeMode ? Forward(historicalData) : ForecastOnnx(historicalData);
+        return Forecast(historicalData, _options.ForecastHorizon);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, AutoregressiveForecast produces predictions from input data. This is the main inference step of the Timer architecture.
-    /// </para>
-    /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
-        // Autoregressive decoding only works in native mode (uses Forward directly)
-        if (_useAutoregressiveDecoding && _useNativeMode)
-        {
-            return AutoregressiveGenerate(input, steps);
-        }
-
-        // Fall back to standard multi-step forecasting (works in both modes)
-        var predictions = new List<Tensor<T>>();
-        var currentInput = input;
-
-        int stepsRemaining = steps;
-        while (stepsRemaining > 0)
-        {
-            var prediction = Forecast(currentInput, null);
-            predictions.Add(prediction);
-
-            int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining);
-            stepsRemaining -= stepsUsed;
-
-            if (stepsRemaining > 0)
-            {
-                currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed);
-            }
-        }
-
-        return ConcatenatePredictions(predictions, steps);
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (steps <= 0) throw new ArgumentOutOfRangeException(nameof(steps), steps, "The number of steps must be positive.");
+        return InInferenceMode(() => Forecast(input, steps));
     }
 
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, Evaluate performs a supporting step in the workflow. It keeps the Timer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    private Tensor<T> Forecast(Tensor<T> history, int horizon)
     {
-        var metrics = new Dictionary<string, T>();
+        if (!_useNativeMode)
+        {
+            if (horizon != _options.ForecastHorizon)
+                throw new NotSupportedException($"This ONNX Timer forecasts {_options.ForecastHorizon} steps.");
+            return ForecastOnnx(history);
+        }
 
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(predictions, actuals);
-
-        metrics["MSE"] = mse;
-        metrics["MAE"] = mae;
-        metrics["RMSE"] = NumOps.Sqrt(mse);
-
-        return metrics;
+        using var noGrad = new NoGradScope<T>();
+        // The caller's arena keeps every buffer until the call returns; generation makes many that are dead after one step.
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        return Generate(history, horizon);
     }
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, ApplyInstanceNormalization performs a supporting step in the workflow. It keeps the Timer architecture pipeline consistent.
-    /// </para>
-    /// </remarks>
-    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
 
     /// <summary>
-    /// RevIN reverse step: restores each instance's mean/std to the forecast so it
-    /// is expressed on the input's original scale (Kim et al. 2022). The forecast
-    /// rows align with the instances normalized in <see cref="ApplyInstanceNormalization"/>.
+    /// The forecast in the layout of the history: <c>[horizon]</c> or <c>[batch, horizon]</c>, with a last axis of
+    /// <c>NumFeatures</c> when the model reads several series.
     /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
+    private Tensor<T> Generate(Tensor<T> history, int horizon)
     {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean.Length != batch || forecast.Length % batch != 0)
-            return forecast;
+        var known = WholePatches(Rows(history, nameof(history)));
+        int rows = known.Shape[0], patch = _options.PatchLength;
+        var blocks = Layers.OfType<RotaryDecoderBlockLayer<T>>().ToArray();
+        bool cached = !_options.RenormalizeWholeContext && blocks.Length == _options.NumLayers && DecoderLayers == blocks.Length + 2;
+        var window = _options.ContextStride == 0
+            ? new StepWindow(int.MaxValue, 1)
+            : new StepWindow(_options.ContextLength / patch, _options.ContextStride / patch);
+        int total = known.Shape[1] / patch + (horizon - 1) / patch;
+        var session = new RotaryDecodeSession<T>(
+            blocks, _options.ContextStride == 0 ? total : Math.Min(total, _options.ContextLength / patch));
 
-        // Per-instance scale/shift as [batch, 1] constants that broadcast over the
-        // forecast's trailing dimension. The multiply/add go through the Engine so
-        // the forecast stays on the autodiff tape (a manual element fill would
-        // detach it and starve the forecast head of gradients).
-        var meanT = new Tensor<T>(new[] { batch, 1 });
-        var stdT = new Tensor<T>(new[] { batch, 1 });
-        _revinMean.AsSpan().Slice(0, batch).CopyTo(meanT.Data.Span);
-        _revinStd.AsSpan().Slice(0, batch).CopyTo(stdT.Data.Span);
+        var parts = new List<Tensor<T>>();
+        int read = 0;
+        for (int done = 0; done < horizon;)
+        {
+            int patches = known.Shape[1] / patch;
+            window.Advance(patches);
+            int first = cached && window.Continues ? read : window.Start;
+            read = patches;
+            var values = Engine.TensorNarrow(known, 1, first * patch, (patches - first) * patch).Contiguous();
+            // What a step reads is normalized by its own statistics, as in the released code.
+            var (mean, deviation) = Statistics(values);
+            var hidden = Patches(Normalize(values, mean, deviation));
+            if (cached)
+                hidden = Layers[DecoderLayers - 1].Forward(session.Run(Layers[0].Forward(hidden), window));
+            else
+                hidden = Encode(hidden);
 
-        bool reshaped = forecast.Rank != 2;
-        var work = reshaped ? Engine.Reshape(forecast, new[] { batch, forecast.Length / batch }) : forecast;
-        var scaled = Engine.TensorMultiply(work, stdT);
-        var shifted = Engine.TensorAdd(scaled, meanT);
-        return reshaped ? Engine.Reshape(shifted, forecast._shape) : shifted;
+            int head = HeadFor(horizon - done);
+            int steps = Math.Min(_options.OutputPatchLengths[head], horizon - done);
+            var last = Engine.TensorNarrow(hidden, 1, hidden.Shape[1] - 1, 1).Contiguous();
+            var predicted = Engine.Reshape(
+                Layers[DecoderLayers + head].Forward(last), new[] { rows, _options.OutputPatchLengths[head] });
+            if (steps < predicted.Shape[1]) predicted = Engine.TensorNarrow(predicted, 1, 0, steps).Contiguous();
+            predicted = Engine.TensorAdd(Engine.TensorMultiply(predicted, deviation), mean);
+            parts.Add(predicted);
+            done += steps;
+            if (done < horizon) known = Engine.TensorConcatenate(new[] { known, predicted }, 1);
+        }
+
+        return InHistoryLayout(parts.Count == 1 ? parts[0] : Engine.TensorConcatenate(parts.ToArray(), 1), history);
+    }
+
+    // The longest output that still fits, or the shortest one, cut, when none does.
+    private int HeadFor(int remaining)
+    {
+        int head = 0;
+        while (head + 1 < _options.OutputPatchLengths.Length && _options.OutputPatchLengths[head + 1] <= remaining) head++;
+        return head;
+    }
+
+    // Without a batch axis: [length], [length, 1] and, for several series, [length, NumFeatures].
+    private bool IsSingle(Tensor<T> input)
+        => input.Rank == 1 || (input.Rank == 2 && (_options.NumFeatures > 1 || input.Shape[1] == 1));
+
+    /// <summary>One row per series: <c>[batch * NumFeatures, length]</c>.</summary>
+    private Tensor<T> Rows(Tensor<T> input, string name)
+    {
+        int features = _options.NumFeatures;
+        bool fits = input.Length > 0 && input.Rank switch
+        {
+            1 => features == 1,
+            2 => features == 1 || input.Shape[1] == features,
+            3 => input.Shape[2] == features,
+            _ => false,
+        };
+        if (!fits)
+            throw new ArgumentException(
+                $"Timer reads [length, {features}] or [batch, length, {features}], and [length] or [batch, length] for one series; "
+                + $"got [{string.Join(", ", input.Shape.ToArray())}].", name);
+        int batch = IsSingle(input) ? 1 : input.Shape[0], length = input.Length / batch / features;
+        if (features == 1) return Engine.Reshape(input.Contiguous(), new[] { batch, length });
+        var bySeries = Engine.TensorPermute(Engine.Reshape(input.Contiguous(), new[] { batch, length, features }), new[] { 0, 2, 1 });
+        return Engine.Reshape(bySeries.Contiguous(), new[] { batch * features, length });
+    }
+
+    private Tensor<T> InHistoryLayout(Tensor<T> rows, Tensor<T> history)
+    {
+        int features = _options.NumFeatures, steps = rows.Shape[1], batch = rows.Shape[0] / features;
+        bool single = IsSingle(history);
+        if (features == 1) return single ? Engine.Reshape(rows, new[] { steps }) : rows;
+        var byStep = Engine.TensorPermute(Engine.Reshape(rows, new[] { batch, features, steps }), new[] { 0, 2, 1 }).Contiguous();
+        return single ? Engine.Reshape(byStep, new[] { steps, features }) : byStep;
+    }
+
+    /// <summary>The newest values that fill whole patches within the context length.</summary>
+    private Tensor<T> WholePatches(Tensor<T> rows)
+    {
+        int length = rows.Shape[1], patch = _options.PatchLength;
+        int kept = Math.Min(length, _options.ContextLength) / patch * patch;
+        if (kept == 0)
+            throw new ArgumentException($"Timer needs a history of at least one patch of {patch} values; got {length}.");
+        return kept == length ? rows : Engine.TensorNarrow(rows, 1, length - kept, kept).Contiguous();
+    }
+
+    private Tensor<T> Patches(Tensor<T> rows)
+        => Engine.Reshape(rows, new[] { rows.Shape[0], rows.Shape[1] / _options.PatchLength, _options.PatchLength });
+
+    /// <summary>The decoder's state at every patch of normalized values, <c>[rows, patches, HiddenDimension]</c>.</summary>
+    internal Tensor<T> Encode(Tensor<T> patches)
+    {
+        var hidden = patches;
+        for (int i = 0; i < DecoderLayers; i++) hidden = Layers[i].Forward(hidden);
+        return hidden;
+    }
+
+    /// <summary>
+    /// Mean and sample standard deviation of each row, constants for the gradient. A constant row, which the released code
+    /// would divide by zero, has the deviation 1.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Replaces the zero deviations of a few rows; the reductions run on the engine.")]
+    private (Tensor<T> Mean, Tensor<T> Deviation) Statistics(Tensor<T> rows)
+    {
+        using var noGrad = new NoGradScope<T>();
+        int count = rows.Shape[1];
+        var mean = Engine.ReduceMean(rows, new[] { 1 }, true);
+        var variance = Engine.ReduceMean(Engine.TensorSquare(Engine.TensorSubtract(rows, mean)), new[] { 1 }, true);
+        var deviation = Engine.TensorSqrt(
+            Engine.TensorMultiplyScalar(variance, NumOps.FromDouble(count / (double)Math.Max(count - 1, 1)))).Clone();
+        var values = deviation.AsWritableSpan();
+        for (int i = 0; i < values.Length; i++)
+            if (NumOps.Equals(values[i], NumOps.Zero)) values[i] = NumOps.One;
+        return (mean, deviation);
+    }
+
+    private Tensor<T> Normalize(Tensor<T> rows, Tensor<T> mean, Tensor<T> deviation)
+        => Engine.TensorDivide(Engine.TensorSubtract(rows, mean), deviation);
+
+    #endregion
+
+    #region Training
+
+    /// <summary>
+    /// The forecast with gradients. A loss given to the constructor trains it; the published training uses the loss of every
+    /// patch instead.
+    /// </summary>
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        return Generate(input, _options.ForecastHorizon);
+    }
+
+    /// <summary>
+    /// The published loss: every patch predicts the values after it. History and target form one series, normalized by the
+    /// history as when forecasting.
+    /// </summary>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
+    {
+        // A loss of the caller's choosing trains the forecast through the standard step.
+        if (_lossFunction is not null) return null;
+        return new[] { new Training.TrainingObjective<T>(PatchBatch(input, expectedOutput), PatchLoss) };
+    }
+
+    private Tensor<T>[] PatchBatch(Tensor<T> input, Tensor<T> target)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        using var noGrad = new NoGradScope<T>();
+        var history = WholePatches(Rows(input, nameof(input)));
+        // A single series may come with a target of any shape that has its values.
+        var future = _options.NumFeatures == 1 && history.Shape[0] == 1 && target.Length > 0
+            ? Engine.Reshape(target.Contiguous(), new[] { 1, target.Length })
+            : Rows(target, nameof(target));
+        if (future.Shape[0] != history.Shape[0])
+            throw new ArgumentException(
+                $"The target holds {future.Shape[0]} series and the history {history.Shape[0]}.", nameof(target));
+        var (mean, deviation) = Statistics(history);
+        return PatchBatch(Normalize(Engine.TensorConcatenate(new[] { history, future }, 1), mean, deviation));
+    }
+
+    /// <summary>
+    /// The data of one step from normalized series <c>[rows, length]</c>: the patches that have a value after them, then for
+    /// each output length the values after every patch and the weight of each, 0 past the end of the series.
+    /// </summary>
+    internal Tensor<T>[] PatchBatch(Tensor<T> known)
+    {
+        using var noGrad = new NoGradScope<T>();
+        int rows = known.Shape[0], length = known.Shape[1], patch = _options.PatchLength;
+        int patches = (length - 1) / patch;
+        int longest = _options.OutputPatchLengths[_options.OutputPatchLengths.Length - 1];
+        var extended = Engine.TensorConcatenate(new[] { known, new Tensor<T>(new[] { rows, longest }) }, 1);
+        var data = new List<Tensor<T>> { Patches(Engine.TensorNarrow(known, 1, 0, patches * patch).Contiguous()) };
+        foreach (int output in _options.OutputPatchLengths)
+        {
+            var positions = Enumerable.Range(1, patches).SelectMany(i => Enumerable.Range(i * patch, output)).ToArray();
+            double share = 1.0 / (rows * (double)positions.Count(position => position < length));
+            var index = new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions));
+            data.Add(Engine.Reshape(Engine.TensorIndexSelect(extended, index, 1), new[] { rows, patches, output }));
+            var weights = new Tensor<T>(new[] { 1, patches, output }, new Vector<T>(positions
+                .Select(position => NumOps.FromDouble(position < length ? share : 0.0)).ToArray()));
+            data.Add(Engine.TensorTile(weights, new[] { rows, 1, 1 }));
+        }
+
+        return data.ToArray();
+    }
+
+    /// <summary>The mean squared error of every output length, averaged over the lengths.</summary>
+    internal Tensor<T> PatchLoss(IReadOnlyList<Tensor<T>> data)
+    {
+        var hidden = Encode(data[0]);
+        int heads = _options.OutputPatchLengths.Length;
+        Tensor<T>? sum = null;
+        for (int head = 0; head < heads; head++)
+        {
+            var error = Engine.TensorSubtract(Layers[DecoderLayers + head].Forward(hidden), data[1 + 2 * head]);
+            var weighted = Engine.TensorMultiply(Engine.TensorSquare(error), data[2 + 2 * head]);
+            var loss = Engine.ReduceSum(weighted, new[] { 0, 1, 2 }, false);
+            sum = sum is null ? loss : Engine.TensorAdd(sum, loss);
+        }
+
+        if (sum is null) throw new InvalidOperationException("Timer has no output layer.");
+        return heads == 1 ? sum : Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / heads));
+    }
+
+    /// <summary>Predicting later values from earlier ones is a supervised task, whichever loss trains it.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <summary>The values after the history are the target as given.</summary>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>The loss that training minimizes, without dropout.</summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => InInferenceMode(() =>
+        {
+            using var noGrad = new NoGradScope<T>();
+            return _lossFunction is { } chosen
+                ? chosen.ComputeLoss(ForwardNativeForTraining(input), target)
+                : PatchLoss(PatchBatch(input, target))[0];
+        });
+
+    /// <summary>
+    /// The forecast from a history with hidden values.
+    /// </summary>
+    /// <param name="input">The history.</param>
+    /// <param name="mask">1 for a value to keep and 0 for one to hide, in the shape of the history. When null, a random
+    /// <see cref="TimerOptions{T}.MaskRatio"/> of the values is hidden, differently at every call.</param>
+    /// <returns>The forecast, in the layout of <c>Predict</c>.</returns>
+    public Tensor<T> MaskedPretraining(Tensor<T> input, Tensor<T>? mask = null)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (!_useNativeMode) throw new InvalidOperationException("Masked pre-training needs a native model, not an ONNX file.");
+        if (mask is not null && mask.Length != input.Length)
+            throw new ArgumentException($"The mask has {mask.Length} values and the input {input.Length}.", nameof(mask));
+        var keep = mask is null ? RandomMask(input) : Engine.Reshape(mask.Contiguous(), input.Shape.ToArray());
+        return ForwardNativeForTraining(Engine.TensorMultiply(input.Contiguous(), keep));
+    }
+
+    private Tensor<T> RandomMask(Tensor<T> input)
+    {
+        // With a seed the masks are reproducible but still differ from call to call.
+        var random = _options.Seed is int seed
+            ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
+            : RandomHelper.CreateSecureRandom();
+        return new Tensor<T>(input.Shape.ToArray(), new Vector<T>(Enumerable.Range(0, input.Length)
+            .Select(_ => random.NextDouble() >= _options.MaskRatio ? NumOps.One : NumOps.Zero).ToArray()));
+    }
+
+    #endregion
+
+    #region Metadata and metrics
+
+    /// <inheritdoc/>
+    public override ModelMetadata<T> GetModelMetadata() => new()
+    {
+        AdditionalInfo = new Dictionary<string, object>
+        {
+            { "NetworkType", "Timer" },
+            { "ContextLength", _options.ContextLength },
+            { "ForecastHorizon", _options.ForecastHorizon },
+            { "PatchLength", _options.PatchLength },
+            { "OutputPatchLengths", string.Join(",", _options.OutputPatchLengths) },
+            { "HiddenDimension", _options.HiddenDimension },
+            { "IntermediateSize", _options.IntermediateSize },
+            { "NumLayers", _options.NumLayers },
+            { "NumHeads", _options.NumHeads },
+            { "NumFeatures", _options.NumFeatures },
+            { "UseNativeMode", _useNativeMode },
+            { "ParameterCount", ParameterCount }
+        },
+        ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
+    };
+
+    /// <inheritdoc/>
+    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    {
+        var (mse, mae, _) = MeanSquaredAndAbsoluteError(predictions, actuals);
+        return new Dictionary<string, T> { ["MSE"] = mse, ["MAE"] = mae, ["RMSE"] = NumOps.Sqrt(mse) };
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In the Timer model, GetFinancialMetrics calculates evaluation metrics. This summarizes how the Timer architecture is performing.
-    /// </para>
-    /// </remarks>
+    /// <remarks>Each series less its mean, divided by its sample standard deviation, as a forecast normalizes it.</remarks>
+    public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        var rows = Rows(input, nameof(input));
+        var (mean, deviation) = Statistics(rows);
+        return Engine.Reshape(InHistoryLayout(Normalize(rows, mean, deviation), input), input.Shape.ToArray());
+    }
+
+    /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
     {
         T lastLoss = LastLoss is not null ? LastLoss : NumOps.Zero;
-
         return new Dictionary<string, T>
         {
-            ["ContextLength"] = NumOps.FromDouble(_contextLength),
-            ["ForecastHorizon"] = NumOps.FromDouble(_forecastHorizon),
-            ["PatchLength"] = NumOps.FromDouble(_patchLength),
-            ["NumPatches"] = NumOps.FromDouble(_numPatches),
-            ["HiddenDimension"] = NumOps.FromDouble(_hiddenDimension),
-            ["MaskRatio"] = NumOps.FromDouble(_maskRatio),
+            ["ContextLength"] = NumOps.FromDouble(_options.ContextLength),
+            ["ForecastHorizon"] = NumOps.FromDouble(_options.ForecastHorizon),
+            ["PatchLength"] = NumOps.FromDouble(_options.PatchLength),
+            ["HiddenDimension"] = NumOps.FromDouble(_options.HiddenDimension),
+            ["NumLayers"] = NumOps.FromDouble(_options.NumLayers),
+            ["MaskRatio"] = NumOps.FromDouble(_options.MaskRatio),
             ["LastLoss"] = lastLoss
         };
     }
 
     #endregion
-
-    #region Forward/Backward Pass
-
-    /// <summary>
-    /// Performs the forward pass through the network.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <returns>Output tensor with forecast values.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The forward pass:
-    /// 1. Embeds input patches into tokens
-    /// 2. Processes through GPT-style decoder layers
-    /// 3. Projects to forecast values
-    /// </para>
-    /// </remarks>
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Mirrors <see cref="Forward"/>'s preprocessing so the captured activations match the
-    /// real forward pass: a bare rank-1 context is RevIN-normalized and given a leading batch
-    /// axis before it reaches the patch <c>ReshapeLayer</c> (which would otherwise misread the
-    /// context vector as a multi-row batch and fail to reshape into patches).
-    /// </remarks>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        if (!_useNativeMode)
-            return base.GetNamedLayerActivations(input);
-
-        var activations = new Dictionary<string, Tensor<T>>();
-
-        var current = ApplyInstanceNormalization(input);
-        if (current.Rank == 1)
-            current = current.Reshape(new[] { 1, current.Length });
-
-        for (int i = 0; i < Layers.Count; i++)
-        {
-            current = Layers[i].Forward(current);
-            activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
-        }
-
-        return activations;
-    }
-
-    private Tensor<T> Forward(Tensor<T> input)
-    {
-        // RevIN forward: normalize the context so the decoder sees a zero-mean
-        // unit-std series, then restore the level after the head so distinct
-        // input scales produce distinct forecasts (Kim et al. 2022).
-        var series = SqueezeUnivariateFeatureAxis(input);
-
-        // The patch ReshapeLayer needs a leading batch axis; a bare rank-1
-        // context [contextLength] would be misread as a contextLength-row batch.
-        bool addedBatchDim = false;
-        if (series.Rank == 1)
-        {
-            series = series.Reshape(new[] { 1, series.Length });
-            addedBatchDim = true;
-        }
-
-        // Channel independence (the S3 format, Liu et al. 2024 Sec. 3): a multivariate context [batch, steps, variates]
-        // is forecast as batch * variates single series by the one decoder, then reassembled. Each series is normalized
-        // on its own, so its forecast comes back on its own scale.
-        int batchSize = series.Shape[0];
-        int variates = series.Rank == 3 ? series.Shape[2] : 1;
-        if (series.Rank == 3)
-        {
-            series = Engine.Reshape(Engine.TensorPermute(series, new[] { 0, 2, 1 }).Contiguous(),
-                new[] { batchSize * variates, series.Shape[1] });
-        }
-
-        var current = ApplyInstanceNormalization(series);
-
-        // Generative forecasting (Liu et al. 2024, Sec. 3): the decoder's head at patch i predicts patch i + 1, so only the
-        // last patch's prediction is future. Generate it, slide it into the context window, and repeat until the horizon
-        // is covered. Taking the last forecastHorizon values of one pass instead returned in-sample predictions as the
-        // forecast whenever the horizon exceeded a patch, and the end rather than the start of the next patch when it
-        // was shorter. Every step is tape-connected, so training sees the same rollout.
-        int timeAxis = current.Rank - 1;
-        int contextLength = current.Shape[timeAxis];
-        var generated = new List<Tensor<T>>();
-        int produced = 0;
-        while (produced < _forecastHorizon)
-        {
-            var step = current;
-            foreach (var layer in Layers)
-            {
-                step = layer.Forward(step);
-            }
-
-            int total = step.Shape[step.Rank - 1];
-            var nextPatch = Engine.TensorNarrow(step, step.Rank - 1, total - _patchLength, _patchLength);
-            generated.Add(nextPatch);
-            produced += _patchLength;
-
-            if (produced < _forecastHorizon)
-            {
-                // A context of exactly one patch is replaced by the patch it predicted.
-                current = contextLength == _patchLength
-                    ? nextPatch
-                    : Engine.Concat(new[] { Engine.TensorNarrow(current, timeAxis, _patchLength, contextLength - _patchLength), nextPatch }, timeAxis);
-            }
-        }
-
-        current = generated.Count == 1 ? generated[0] : Engine.Concat(generated.ToArray(), timeAxis);
-        if (produced > _forecastHorizon)
-        {
-            current = Engine.TensorNarrow(current, timeAxis, 0, _forecastHorizon);
-        }
-
-        // RevIN reverse: restore the input's per-instance level/scale.
-        current = DenormalizeForecast(current);
-
-        if (input.Rank == 3 && input.Shape[2] > 1)
-        {
-            current = Engine.TensorPermute(
-                Engine.Reshape(current, new[] { batchSize, variates, _forecastHorizon }), new[] { 0, 2, 1 }).Contiguous();
-        }
-
-        if (addedBatchDim && current.Rank == 2 && current.Shape[0] == 1)
-            current = Engine.Reshape(current, new[] { current.Shape[1] });
-
-        return current;
-    }
-
-    /// <summary>
-    /// Performs ONNX-based inference for forecasting.
-    /// </summary>
-    /// <param name="input">Input tensor with historical data.</param>
-    /// <returns>Forecast tensor with predictions.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> ONNX mode uses the pretrained model for fast inference.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ForecastOnnx(Tensor<T> input)
-    {
-        if (OnnxSession is null)
-        {
-            throw new InvalidOperationException("ONNX session not initialized.");
-        }
-
-        var inputData = new float[input.Length];
-        NumOps.ToFloatSpan(input.Data.Span.Slice(0, input.Length), inputData.AsSpan(0, input.Length));
-
-        var onnxInput = new OnnxTensors.DenseTensor<float>(inputData, input._shape);
-        var inputMeta = OnnxSession.InputMetadata;
-        string inputName = inputMeta.Keys.First();
-
-        var inputs = new List<NamedOnnxValue>
-        {
-            NamedOnnxValue.CreateFromTensor(inputName, onnxInput)
-        };
-
-        using var results = OnnxSession.Run(inputs);
-        var outputTensor = results.First().AsTensor<float>();
-
-        var outputShape = outputTensor.Dimensions.ToArray();
-        var outputData = new T[outputTensor.Length];
-        NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, (int)outputTensor.Length), outputData.AsSpan(0, (int)outputTensor.Length));
-
-        return new Tensor<T>(outputShape, new Vector<T>(outputData));
-    }
-
-    #endregion
-
-    #region Model-Specific Processing
-
-    /// <summary>
-    /// Performs autoregressive generation step by step.
-    /// </summary>
-    /// <param name="input">Input tensor with historical data.</param>
-    /// <param name="steps">Number of steps to generate.</param>
-    /// <returns>Generated forecast tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Like GPT generating text token by token, Timer
-    /// can generate time series values one step at a time. Each generated value
-    /// becomes input for predicting the next value.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> AutoregressiveGenerate(Tensor<T> input, int steps)
-    {
-        // Normalize input to 3D [1, seqLen, features] for Forward pass
-        Tensor<T> normalizedInput;
-        int seqLen;
-        int features;
-
-        if (input.Shape.Length == 1)
-        {
-            // 1D input [seqLen] - reshape to [1, seqLen, 1]
-            seqLen = input.Shape[0];
-            features = 1;
-            normalizedInput = input.Reshape(new[] { 1, seqLen, features });
-        }
-        else if (input.Shape.Length == 2)
-        {
-            // 2D input [batch, seqLen] or [seqLen, features]
-            if (input.Shape[0] == 1)
-            {
-                // [1, seqLen] - reshape to [1, seqLen, 1]
-                seqLen = input.Shape[1];
-                features = 1;
-                normalizedInput = input.Reshape(new[] { 1, seqLen, features });
-            }
-            else
-            {
-                // [seqLen, features] - reshape to [1, seqLen, features]
-                seqLen = input.Shape[0];
-                features = input.Shape[1];
-                normalizedInput = input.Reshape(new[] { 1, seqLen, features });
-            }
-        }
-        else if (input.Shape.Length == 3 && input.Shape[0] == 1)
-        {
-            // Already 3D [1, seqLen, features]
-            seqLen = input.Shape[1];
-            features = input.Shape[2];
-            normalizedInput = input;
-        }
-        else
-        {
-            throw new InvalidOperationException(
-                $"Autoregressive generation currently supports a single univariate series with shape [context_length], " +
-                $"[1, context_length], [context_length, features], or [1, context_length, features]. " +
-                $"Got input shape [{string.Join(", ", input._shape)}].");
-        }
-
-        // Validate that normalized input sequence length matches _contextLength
-        // The shifting loop uses _contextLength to index into currentInput.Data.Span
-        int actualSeqLength = normalizedInput.Shape[1];
-        if (actualSeqLength != _contextLength)
-        {
-            // Handle mismatch: pad/truncate to _contextLength or throw
-            if (actualSeqLength < _contextLength)
-            {
-                // Pad with zeros at the beginning
-                var paddedInput = new Tensor<T>(new[] { 1, _contextLength, features });
-                int offset = _contextLength - actualSeqLength;
-                for (int t = 0; t < actualSeqLength; t++)
-                {
-                    for (int f = 0; f < features; f++)
-                    {
-                        paddedInput.Data.Span[(offset + t) * features + f] = normalizedInput.Data.Span[t * features + f];
-                    }
-                }
-                normalizedInput = paddedInput;
-                seqLen = _contextLength;
-            }
-            else
-            {
-                // Truncate to last _contextLength elements
-                var truncatedInput = new Tensor<T>(new[] { 1, _contextLength, features });
-                int offset = actualSeqLength - _contextLength;
-                for (int t = 0; t < _contextLength; t++)
-                {
-                    for (int f = 0; f < features; f++)
-                    {
-                        truncatedInput.Data.Span[t * features + f] = normalizedInput.Data.Span[(offset + t) * features + f];
-                    }
-                }
-                normalizedInput = truncatedInput;
-                seqLen = _contextLength;
-            }
-        }
-
-        var result = new Tensor<T>(new[] { 1, steps, 1 });
-        var currentInput = normalizedInput;
-
-        for (int step = 0; step < steps; step++)
-        {
-            // Get next value prediction - pass 3D input to Forward
-            var prediction = Forward(currentInput);
-
-            // Timer decodes greedily: the next value is the prediction itself (no sampling).
-            T nextValue = prediction.Data.Span[0];
-
-            result.Data.Span[step] = nextValue;
-
-            // Shift input and append generated value - currentInput is [1, seqLen, features]
-            if (step < steps - 1)
-            {
-                var shifted = new Tensor<T>(currentInput._shape);
-                int actualSeqLen = currentInput.Shape[1];
-                int actualFeatures = currentInput.Shape[2];
-
-                // Shift along time dimension: copy data from t+1 to t
-                for (int t = 0; t < actualSeqLen - 1; t++)
-                {
-                    for (int f = 0; f < actualFeatures; f++)
-                    {
-                        int srcIdx = (t + 1) * actualFeatures + f;
-                        int dstIdx = t * actualFeatures + f;
-                        shifted.Data.Span[dstIdx] = currentInput.Data.Span[srcIdx];
-                    }
-                }
-
-                // Append generated value at the last time step (first feature)
-                int lastTimeIdx = (actualSeqLen - 1) * actualFeatures;
-                shifted.Data.Span[lastTimeIdx] = nextValue;
-
-                // Zero out remaining features at last time step (if any)
-                for (int f = 1; f < actualFeatures; f++)
-                {
-                    shifted.Data.Span[lastTimeIdx + f] = NumOps.Zero;
-                }
-
-                currentInput = shifted;
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Performs masked modeling pre-training step.
-    /// </summary>
-    /// <param name="input">Input tensor.</param>
-    /// <param name="mask">Mask tensor indicating which patches to mask.</param>
-    /// <returns>Reconstructed tensor with masked patches predicted.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Masked modeling is one of Timer's pre-training objectives.
-    /// Some patches are hidden (masked) and the model learns to predict them from
-    /// the visible patches. This helps learn bidirectional context.
-    /// </para>
-    /// </remarks>
-    public Tensor<T> MaskedPretraining(Tensor<T> input, Tensor<T>? mask = null)
-    {
-        if (!_useNativeMode)
-            throw new InvalidOperationException("Masked pre-training is only supported in native mode.");
-
-        // Generate random mask if not provided
-        if (mask is null)
-        {
-            mask = GenerateRandomMask(input);
-        }
-
-        // Apply mask to input
-        var maskedInput = new Tensor<T>(input._shape);
-        for (int i = 0; i < input.Length; i++)
-        {
-            var maskVal = i < mask.Length ? NumOps.ToDouble(mask.Data.Span[i]) : 1.0;
-            maskedInput.Data.Span[i] = maskVal > 0.5 ? input.Data.Span[i] : NumOps.Zero;
-        }
-
-        // Forward pass through the network
-        return Forward(maskedInput);
-    }
-
-    /// <summary>
-    /// Generates a random mask tensor for masked pre-training.
-    /// </summary>
-    /// <param name="input">Input tensor to generate mask for.</param>
-    /// <returns>Mask tensor with 1 for visible and 0 for masked positions.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Creates a random mask where a fraction (mask ratio)
-    /// of positions are set to 0 (masked) and the rest to 1 (visible).
-    /// </para>
-    /// </remarks>
-    private Tensor<T> GenerateRandomMask(Tensor<T> input)
-    {
-        var mask = new Tensor<T>(input._shape);
-        // With a seed the masks are reproducible but still differ from call to call.
-        var rand = _options.Seed is int seed
-            ? RandomHelper.CreateSeededRandom(unchecked(seed + _maskDraws++))
-            : RandomHelper.CreateSecureRandom();
-
-        for (int i = 0; i < input.Length; i++)
-        {
-            mask.Data.Span[i] = rand.NextDouble() > _maskRatio
-                ? NumOps.FromDouble(1.0)
-                : NumOps.FromDouble(0.0);
-        }
-
-        return mask;
-    }
-
-    /// <summary>
-    /// Shifts input tensor by appending predictions.
-    /// </summary>
-    /// <param name="input">Original input tensor.</param>
-    /// <param name="predictions">Predictions to append.</param>
-    /// <param name="stepsUsed">Number of prediction steps to use.</param>
-    /// <returns>Shifted input tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> For multi-step forecasting, we need to update
-    /// the input with predictions so we can forecast further.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
-    {
-        // Guard: ShiftInputWithPredictions currently supports single univariate series only
-        if (input.Shape.Length != 1 || _numFeatures != 1)
-        {
-            throw new InvalidOperationException(
-                $"ShiftInputWithPredictions currently supports a single univariate series with shape [context_length]. " +
-                $"Got input shape [{string.Join(", ", input._shape)}] with numFeatures={_numFeatures}.");
-        }
-
-        // Validate input length matches expected _contextLength
-        if (input.Length != _contextLength)
-        {
-            throw new InvalidOperationException(
-                $"ShiftInputWithPredictions: input length ({input.Length}) does not match expected " +
-                $"context length ({_contextLength}). Ensure input tensor has shape [_contextLength].");
-        }
-
-        var result = new Tensor<T>(input._shape);
-        int contextLen = _contextLength;
-        int steps = Math.Min(stepsUsed, contextLen);
-
-        // Shift old values left
-        for (int i = 0; i < contextLen - steps; i++)
-        {
-            result.Data.Span[i] = input.Data.Span[i + steps];
-        }
-
-        // Append predictions
-        for (int i = 0; i < steps && i < predictions.Length; i++)
-        {
-            result.Data.Span[contextLen - steps + i] = predictions.Data.Span[i];
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Concatenates multiple prediction tensors into a single tensor.
-    /// </summary>
-    /// <param name="predictions">List of prediction tensors.</param>
-    /// <param name="totalSteps">Total number of steps to include.</param>
-    /// <returns>Concatenated predictions tensor.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> When doing forecasting in chunks, we combine
-    /// all predictions into one final result.
-    /// </para>
-    /// </remarks>
-    protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
-    {
-        var result = new Tensor<T>(new[] { 1, totalSteps, 1 });
-        int position = 0;
-
-        foreach (var pred in predictions)
-        {
-            int toCopy = Math.Min(pred.Length, totalSteps - position);
-            if (toCopy > 0)
-            {
-                pred.Data.Span.Slice(0, toCopy).CopyTo(result.Data.Span.Slice(position, toCopy));
-            }
-            position += toCopy;
-        }
-
-        return result;
-    }
-
-    #endregion
-
-    #region IDisposable
-
-    /// <summary>
-    /// Releases resources used by the model.
-    /// </summary>
-    /// <param name="disposing">True if called from Dispose method.</param>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This ensures proper cleanup of resources,
-    /// especially the ONNX session which uses native memory.
-    /// </para>
-    /// </remarks>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            OnnxSession?.Dispose();
-        }
-        base.Dispose(disposing);
-    }
-
-    #endregion
 }
-
-

@@ -1,210 +1,215 @@
-using System;
+using AiDotNet.ModelLoading.Pretrained;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for Timer (Generative Pre-Training for Time Series).
+/// Configuration options for Timer, a decoder-only transformer that generates a series patch by patch.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations (typically double or float).</typeparam>
 /// <remarks>
 /// <para>
-/// Timer is a generative pre-training approach for time series that uses
-/// autoregressive generation combined with masked modeling to learn rich
-/// temporal representations from diverse time series datasets.
+/// Timer reads a series in patches that do not overlap and predicts the patch after each of them, as a language model
+/// predicts the next word. The defaults are the released 84M-parameter model, thuml/timer-base-84m.
 /// </para>
-/// <para><b>For Beginners:</b> Timer brings GPT-style pre-training to time series:
-///
-/// <b>The Key Insight:</b>
-/// Just like GPT learns language by predicting the next token, Timer learns
-/// time series patterns by predicting future values. Pre-training on diverse
-/// datasets enables strong zero-shot transfer.
-///
-/// <b>How It Works:</b>
-/// 1. <b>Autoregressive Pre-training:</b> Learn to predict future from past
-/// 2. <b>Masked Modeling:</b> Learn to reconstruct masked portions
-/// 3. <b>Multi-scale Processing:</b> Handle different temporal granularities
-/// 4. <b>Fine-tuning:</b> Adapt to specific domains with minimal data
-///
-/// <b>Architecture:</b>
-/// - Patch-based tokenization (like PatchTST)
-/// - GPT-style decoder transformer
-/// - Autoregressive generation head
-/// - Optional masked modeling objective
-///
-/// <b>Advantages:</b>
-/// - Strong zero-shot and few-shot performance
-/// - Generalizes across domains and frequencies
-/// - Efficient fine-tuning with minimal labeled data
-/// - Handles variable sequence lengths
+/// <para><b>For Beginners:</b> A patch is a short piece of the series, 96 values by default. Timer reads the past patches,
+/// writes the next one, reads that too, and goes on until the forecast is long enough. For a model of your own, set smaller
+/// dimensions: the published ones take a large data set and a long time to train.
 /// </para>
 /// <para>
-/// <b>Reference:</b> Liu et al., "Timer: Generative Pre-Training of Time Series", 2024.
+/// <b>Reference:</b> Liu et al., "Timer: Generative Pre-trained Transformers Are Large Time Series Models", 2024.
 /// https://arxiv.org/abs/2402.02368
 /// </para>
 /// </remarks>
 public class TimerOptions<T> : TimeSeriesFoundationModelOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="TimerOptions{T}"/> class with default values.
+    /// Initializes the options with the released model's settings.
     /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Creates a default Timer configuration for
-    /// generative time series pre-training and forecasting.
-    /// </para>
-    /// </remarks>
     public TimerOptions()
     {
-        DropoutRate = 0.1;
     }
 
     /// <summary>
-    /// Initializes a new instance by copying from another instance.
+    /// Initializes the options by copying another instance.
     /// </summary>
-    /// <param name="other">The options instance to copy from.</param>
-    /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
+    /// <param name="other">The options to copy.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public TimerOptions(TimerOptions<T> other) : base(other)
     {
+        if (other is null) throw new ArgumentNullException(nameof(other));
         NumFeatures = other.NumFeatures;
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        ContextLength = other.ContextLength;
-        ForecastHorizon = other.ForecastHorizon;
-        PatchLength = other.PatchLength;
-        HiddenDimension = other.HiddenDimension;
-        NumLayers = other.NumLayers;
-        NumHeads = other.NumHeads;
-        MaskRatio = other.MaskRatio;
-        UseAutoregressiveDecoding = other.UseAutoregressiveDecoding;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         LearningRateDecay = other.LearningRateDecay;
+        ContextLength = other.ContextLength;
+        ContextStride = other.ContextStride;
+        RenormalizeWholeContext = other.RenormalizeWholeContext;
+        ForecastHorizon = other.ForecastHorizon;
+        PatchLength = other.PatchLength;
+        OutputPatchLengths = (int[])other.OutputPatchLengths.Clone();
+        HiddenDimension = other.HiddenDimension;
+        IntermediateSize = other.IntermediateSize;
+        NumLayers = other.NumLayers;
+        NumHeads = other.NumHeads;
+        MaskRatio = other.MaskRatio;
+        Pretrained = other.Pretrained;
     }
 
     /// <summary>
-    /// Gets or sets the number of input features (variables) per time step.
+    /// Gets or sets the number of series read together.
     /// </summary>
-    /// <value>The number of features, defaulting to 1 (a univariate series).</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How many values the model reads at each time step: 1 for a single series, more when
-    /// several related series are forecast together.</para>
-    /// </remarks>
+    /// <value>Defaults to 1. Each series is forecast on its own by the same network, as published.</value>
     public int NumFeatures { get; set; } = 1;
 
-    /// <summary>Gets or sets the AdamW learning rate for downstream forecasting.</summary>
-    /// <value>The optimizer step size, defaulting to <c>3e-5</c>.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> This controls how far AdamW moves the parameters on each
-    /// update. The Timer downstream-forecasting recipe uses <c>3e-5</c>.</para>
-    /// </remarks>
+    /// <summary>
+    /// Gets or sets the AdamW learning rate.
+    /// </summary>
+    /// <value>Defaults to 3e-5, the published rate for training on a forecasting task.</value>
     public double LearningRate { get; set; } = 3e-5;
 
-    /// <summary>Gets or sets the decoupled weight-decay coefficient.</summary>
-    /// <value>The AdamW weight-decay coefficient, defaulting to <c>0.01</c>.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Weight decay gently discourages unnecessarily large
-    /// weights while the model is fine-tuned.</para>
-    /// </remarks>
+    /// <summary>
+    /// Gets or sets AdamW's weight decay.
+    /// </summary>
+    /// <value>Defaults to 0.01.</value>
     public double WeightDecay { get; set; } = 0.01;
 
-    /// <summary>Gets or sets the paper's per-epoch exponential learning-rate decay.</summary>
-    /// <value>The per-epoch multiplier, defaulting to <c>0.5</c>.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> At an epoch boundary the learning rate is multiplied by
-    /// this value, matching Timer's downstream-forecasting recipe.</para>
-    /// </remarks>
+    /// <summary>
+    /// Gets or sets the factor the learning rate is multiplied by after every epoch.
+    /// </summary>
+    /// <value>Defaults to 0.5, as published for training on a forecasting task.</value>
     public double LearningRateDecay { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the context length (input sequence length).
+    /// Gets or sets the most values of the history the model reads.
     /// </summary>
-    /// <value>The context length, defaulting to 512.</value>
+    /// <value>Defaults to 2880, thirty of the released model's patches.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many past time steps the model can look at.
-    /// Longer context allows learning longer-range patterns.
-    /// </para>
+    /// <para><b>For Beginners:</b> A longer history is cut to its newest values. The model reads whole patches, so a few of the
+    /// oldest values are also left out when the length is not a multiple of <see cref="PatchLength"/>.</para>
     /// </remarks>
-    public int ContextLength { get; set; } = 512;
+    public int ContextLength { get; set; } = 2880;
 
     /// <summary>
-    /// Gets or sets the forecast horizon (prediction length).
+    /// Gets or sets how many of the oldest values are dropped at once when history and forecast together pass
+    /// <see cref="ContextLength"/>.
     /// </summary>
-    /// <value>The forecast horizon, defaulting to 96.</value>
+    /// <value>Defaults to 0: nothing is dropped and the model keeps reading everything, as the released code does. Otherwise a
+    /// multiple of <see cref="PatchLength"/> below <see cref="ContextLength"/>.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How far into the future to predict.
-    /// Can be overridden at inference time for flexible forecasting.
-    /// </para>
+    /// <para><b>For Beginners:</b> Matters for long forecasts only. Every drop makes the model read its shortened history
+    /// again, so dropping more at once is faster and dropping less keeps more of the history.</para>
     /// </remarks>
+    public int ContextStride { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether every step normalizes history and forecast together.
+    /// </summary>
+    /// <value>Defaults to false, the released behaviour.</value>
+    /// <remarks>
+    /// <para>
+    /// The released code normalizes what each step reads. It remembers the earlier patches, so after the first step it reads
+    /// the newest patches only, and normalizes them by their own mean and deviation. When true, every step reads and
+    /// normalizes the whole context again. The first patch of a forecast is the same either way; later ones differ.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave it off to get the forecasts of the published model. Turned on, all patches share one
+    /// scale, so a change of level between patches stays visible to the model, but long forecasts are slower.</para>
+    /// </remarks>
+    public bool RenormalizeWholeContext { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of values to forecast.
+    /// </summary>
+    /// <value>Defaults to 96.</value>
     public int ForecastHorizon { get; set; } = 96;
 
     /// <summary>
-    /// Gets or sets the patch length for tokenization.
+    /// Gets or sets the number of values in a patch.
     /// </summary>
-    /// <value>The patch length, defaulting to 16.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Time series is divided into patches (like words in text).
-    /// Each patch becomes a "token" that Timer processes.
-    /// </para>
-    /// </remarks>
-    public int PatchLength { get; set; } = 16;
+    /// <value>Defaults to 96, as released.</value>
+    public int PatchLength { get; set; } = 96;
 
     /// <summary>
-    /// Gets or sets the hidden dimension size.
+    /// Gets or sets how many values each output head predicts after a patch.
     /// </summary>
-    /// <value>The hidden dimension, defaulting to 768.</value>
+    /// <value>Defaults to one head of 96 values, as released. Multiples of <see cref="PatchLength"/>, ascending.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> The internal representation size.
-    /// Larger dimensions can capture more complex patterns but require more memory.
-    /// </para>
+    /// <para><b>For Beginners:</b> With several heads the model learns to predict all these lengths, and a forecast takes the
+    /// longest one that still fits, so it needs fewer steps.</para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 768;
+    public int[] OutputPatchLengths { get; set; } = { 96 };
 
     /// <summary>
-    /// Gets or sets the number of transformer layers.
+    /// Gets or sets the model width.
     /// </summary>
-    /// <value>The number of layers, defaulting to 12.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> How deep the transformer stack is.
-    /// Deeper models can learn more abstract representations.
-    /// </para>
-    /// </remarks>
-    public int NumLayers { get; set; } = 12;
+    /// <value>Defaults to 1024, as released.</value>
+    public int HiddenDimension { get; set; } = 1024;
+
+    /// <summary>
+    /// Gets or sets the inner width of the feed-forward networks.
+    /// </summary>
+    /// <value>Defaults to 2048, as released.</value>
+    public int IntermediateSize { get; set; } = 2048;
+
+    /// <summary>
+    /// Gets or sets the number of decoder blocks.
+    /// </summary>
+    /// <value>Defaults to 8, as released.</value>
+    public int NumLayers { get; set; } = 8;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
-    /// <value>The number of heads, defaulting to 12.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Multi-head attention allows the model to attend to
-    /// different patterns simultaneously.
-    /// </para>
-    /// </remarks>
-    public int NumHeads { get; set; } = 12;
+    /// <value>Defaults to 8, as released. <see cref="HiddenDimension"/> divided by it must be a whole, even number.</value>
+    public int NumHeads { get; set; } = 8;
 
     /// <summary>
-    /// Gets or sets the mask ratio for masked modeling pre-training.
+    /// Gets or sets the share of values hidden by <c>Timer.MaskedPretraining</c>.
     /// </summary>
-    /// <value>The mask ratio, defaulting to 0.4.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> During pre-training, this fraction of patches
-    /// is masked and the model learns to reconstruct them. Higher values make
-    /// the task harder but can lead to better representations.
-    /// </para>
-    /// </remarks>
+    /// <value>Defaults to 0.4.</value>
     public double MaskRatio { get; set; } = 0.4;
 
     /// <summary>
-    /// Gets or sets whether to use autoregressive decoding during generation.
+    /// Gets or sets the released weights to start from.
     /// </summary>
-    /// <value>True to use autoregressive decoding; false for parallel decoding. Default: true.</value>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Autoregressive decoding generates one step at a time,
-    /// using each prediction as input for the next. Parallel decoding generates all
-    /// steps at once (faster but potentially less accurate for long horizons).
-    /// </para>
-    /// </remarks>
-    public bool UseAutoregressiveDecoding { get; set; } = true;
+    /// <value>Defaults to null: random weights.</value>
+    public PretrainedSource? Pretrained { get; set; }
+
+    /// <inheritdoc/>
+    public override void Validate()
+    {
+        base.Validate();
+        RequirePositive(NumFeatures, nameof(NumFeatures));
+        RequirePositive(ContextLength, nameof(ContextLength));
+        RequirePositive(ForecastHorizon, nameof(ForecastHorizon));
+        RequirePositive(PatchLength, nameof(PatchLength));
+        RequirePositive(HiddenDimension, nameof(HiddenDimension));
+        RequirePositive(IntermediateSize, nameof(IntermediateSize));
+        RequirePositive(NumLayers, nameof(NumLayers));
+        RequirePositive(NumHeads, nameof(NumHeads));
+        if (PatchLength > ContextLength)
+            throw new ArgumentOutOfRangeException(
+                nameof(PatchLength), PatchLength, $"A patch cannot be longer than the context of {ContextLength} values.");
+        if (HiddenDimension % NumHeads != 0 || HiddenDimension / NumHeads % 2 != 0)
+            throw new ArgumentException(
+                $"HiddenDimension ({HiddenDimension}) divided by NumHeads ({NumHeads}) must be a whole, even number.", nameof(NumHeads));
+        if (ContextStride < 0 || ContextStride % PatchLength != 0 || (ContextStride > 0 && ContextStride >= ContextLength))
+            throw new ArgumentOutOfRangeException(
+                nameof(ContextStride), ContextStride,
+                $"The stride must be 0 or a multiple of the patch length ({PatchLength}) below the context length ({ContextLength}).");
+        if (OutputPatchLengths is null || OutputPatchLengths.Length == 0)
+            throw new ArgumentException("Timer needs at least one output length.", nameof(OutputPatchLengths));
+        for (int i = 0; i < OutputPatchLengths.Length; i++)
+            if (OutputPatchLengths[i] <= 0 || OutputPatchLengths[i] % PatchLength != 0
+                || (i > 0 && OutputPatchLengths[i] <= OutputPatchLengths[i - 1]))
+                throw new ArgumentException(
+                    $"The output lengths must be ascending multiples of the patch length ({PatchLength}); got {string.Join(", ", OutputPatchLengths)}.",
+                    nameof(OutputPatchLengths));
+        if (double.IsNaN(MaskRatio) || MaskRatio < 0 || MaskRatio >= 1)
+            throw new ArgumentOutOfRangeException(nameof(MaskRatio), MaskRatio, "The mask ratio must be in [0, 1).");
+    }
+
+    private static void RequirePositive(int value, string name)
+    {
+        if (value <= 0) throw new ArgumentOutOfRangeException(name, value, $"{name} must be positive.");
+    }
 }

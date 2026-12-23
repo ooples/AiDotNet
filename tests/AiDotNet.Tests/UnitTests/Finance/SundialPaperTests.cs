@@ -173,13 +173,22 @@ public class SundialPaperTests
         Assert.InRange(covered / 10000.0, 0.76, 0.84);
     }
 
-    // The published training on independent normal values: the trained 80 percent interval covers new values about as often as
-    // it says. An untrained network predicts nearly one value, so its interval covers almost nothing.
-    [Fact(Timeout = 600000)]
-    public async Task TrainedIntervals_CoverNewValues()
+    // The published training on independent normal values, whose best network is known: E[value | x, t] = t x / (t^2 + (1-t)^2)
+    // on the normalized scale. A network that predicts velocities then covers new values about as often as its 80 percent
+    // interval says. The released sampler for a network that predicts values moves along (prediction - starting noise), which
+    // is not the flow's velocity; with the best network its paths end at 0.464 times their noise after 20 steps, so its
+    // interval covers 45 percent; UseExactFlowVelocity repairs that without other training. An untrained one predicts
+    // nearly one value and covers almost nothing.
+    [Theory(Timeout = 600000)]
+    [InlineData(FlowPredictionTarget.Velocity, false, 0.65, 0.92)]
+    [InlineData(FlowPredictionTarget.Sample, true, 0.65, 0.92)]
+    [InlineData(FlowPredictionTarget.Sample, false, 0.35, 0.55)]
+    public async Task TrainedIntervals_CoverNewValues(FlowPredictionTarget target, bool exactVelocity, double low, double high)
     {
         await Task.Yield();
         var options = Small();
+        options.FlowPrediction = target;
+        options.UseExactFlowVelocity = exactVelocity;
         options.NumSamples = 100;
         options.NumSamplingSteps = 20;
         var model = new Sundial<double>(Architecture(32, 4), options, Adam(3e-3));
@@ -206,8 +215,9 @@ public class SundialPaperTests
         double untrained = Coverage();
         for (int step = 0; step < 500; step++) model.Train(Draw(16, 32), Draw(16, 4));
         double trained = Coverage();
-        Assert.True(untrained < 0.5, $"untrained coverage {untrained}");
-        Assert.InRange(trained, 0.65, 0.92);
+        // Untrained velocities are nearly zero, so those paths are the noise itself, which this data happens to match.
+        if (target == FlowPredictionTarget.Sample) Assert.True(untrained < 0.2, $"untrained coverage {untrained}");
+        Assert.InRange(trained, low, high);
     }
 
     [Theory(Timeout = 120000)]
@@ -281,6 +291,8 @@ public class SundialPaperTests
                 20, (index, _) => Task.FromResult((Row(history, index, 32), Row(future, index, 4))), batchSize: 5, prefetchCount: 1, numWorkers: 1))
             : builder.ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(history, future));
         var result = await builder.BuildAsync();
+        // In memory the optimizer drives the training; it must take the published loss, not that of the forecast.
+        if (!streaming) Assert.True(optimizer.ModelOwnStepCount > 0, optimizer.LastModelStepDeclineReason);
         var forecast = result.Predict(history);
         Assert.Equal(new[] { 20, 4 }, forecast.Shape.ToArray());
         Assert.All(forecast.ToArray(), value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));

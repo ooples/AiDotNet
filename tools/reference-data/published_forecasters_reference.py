@@ -1,12 +1,14 @@
-"""Forecasts of the released Sundial and Kronos checkpoints by the authors' code, in float64 on synthetic series.
+"""Forecasts of the released Sundial, Kronos and Timer checkpoints by the authors' code, in float64 on synthetic series.
 
 The fixture holds only the forecasts: the series, the calendar and Sundial's noise follow formulas that
 testconsole/PublishedForecasterCheck.cs repeats, and the weights stay outside the repository. Kronos runs with top-k = 1, so
-its forecast needs no random draws; one of its cases has a full context, which drops a candle at every step.
+its forecast needs no random draws; one of its cases has a full context, which drops a candle at every step. Timer forecasts
+three patches, with the cache of the released generate and without it.
 
 Weights (Hugging Face, commit): thuml/sundial-base-128m 3212e42, NeoQuasar/Kronos-base 2b55474, NeoQuasar/Kronos-mini f4e6869,
-NeoQuasar/Kronos-Tokenizer-base 0e01173, NeoQuasar/Kronos-Tokenizer-2k 26966d0. Put config.json and model.safetensors of each
-in sundial, kronos-base, kronos-mini, kronos-tokenizer-base and kronos-tokenizer-2k under --weights.
+NeoQuasar/Kronos-Tokenizer-base 0e01173, NeoQuasar/Kronos-Tokenizer-2k 26966d0, thuml/timer-base-84m 70077a7. Put config.json
+and model.safetensors of each in sundial, kronos-base, kronos-mini, kronos-tokenizer-base, kronos-tokenizer-2k and timer under
+--weights.
 Default: verify; --write: regenerate tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/published_forecasters.json.
 """
 import argparse
@@ -22,6 +24,7 @@ from safetensors.torch import load_file
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _attention import attention  # noqa: E402
 from _fixture import fixture_path, load, write_json  # noqa: E402
+from _official import double_precision, package  # noqa: E402
 from sundial_reference import official  # noqa: E402
 
 FIXTURE = "tests/AiDotNet.Tests/UnitTests/Finance/ReferenceData/published_forecasters.json"
@@ -66,6 +69,21 @@ def sundial(directory, weights):
     return np.median(generated.detach().numpy()[0], axis=0).tolist()
 
 
+def timer(directory, weights):
+    state = {k: v.double() for k, v in load_file(os.path.join(weights, "model.safetensors")).items()}
+    configuration, modeling = package("official_timer", directory, "configuration_timer", "modeling_timer")
+    with double_precision():
+        with open(os.path.join(weights, "config.json"), encoding="utf-8") as handle:
+            settings = json.load(handle)
+        config = configuration.TimerConfig(**{k: v for k, v in settings.items() if k != "torch_dtype"})
+        config._attn_implementation = "eager"
+        model = modeling.TimerForPrediction(config)
+        model.load_state_dict(state, strict=True)
+        model.double().eval()
+        history = torch.tensor([[series(t) for t in range(2880)]])
+        return [model.generate(history, max_new_tokens=288, use_cache=cached).reshape(-1).tolist() for cached in (True, False)]
+
+
 def kronos(directory, weights, case):
     if directory not in sys.path:
         sys.path.insert(0, directory)
@@ -97,6 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sundial", required=True, help="directory with the official Sundial files")
     parser.add_argument("--kronos", required=True, help="a checkout of shiyu-coder/Kronos")
+    parser.add_argument("--timer", required=True, help="directory with the released Timer files")
     parser.add_argument("--weights", required=True)
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
@@ -104,8 +123,10 @@ def main():
     torch.set_default_dtype(torch.float64)
     data = {"sundial": sundial(os.path.abspath(args.sundial), os.path.join(args.weights, "sundial")),
             "kronos": [dict(zip(("forecaster", "tokenizer", "context", "history", "horizon"), case),
-                            forecast=kronos(os.path.abspath(args.kronos), args.weights, case)) for case in KRONOS]}
-    if not all(np.isfinite(values).all() for values in [data["sundial"], *(case["forecast"] for case in data["kronos"])]):
+                            forecast=kronos(os.path.abspath(args.kronos), args.weights, case)) for case in KRONOS],
+            "timer": timer(os.path.abspath(args.timer), os.path.join(args.weights, "timer"))}
+    if not all(np.isfinite(values).all()
+               for values in [data["sundial"], *data["timer"], *(case["forecast"] for case in data["kronos"])]):
         raise SystemExit("a reference forecast is not finite")
     if args.write:
         write_json(fixture_path(FIXTURE), data)
@@ -113,6 +134,7 @@ def main():
         return
     committed = load(FIXTURE)
     np.testing.assert_allclose(data["sundial"], committed["sundial"], rtol=1e-7)
+    np.testing.assert_allclose(data["timer"], committed["timer"], rtol=1e-7)
     for new, old in zip(data["kronos"], committed["kronos"]):
         np.testing.assert_allclose(new["forecast"], old["forecast"], rtol=1e-7)
     print("published forecasts match")

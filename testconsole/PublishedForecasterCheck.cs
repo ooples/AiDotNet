@@ -10,7 +10,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNetTestConsole;
 
 /// <summary>
-/// Loads the released Sundial and Kronos checkpoints and compares their forecasts with the authors' code
+/// Loads the released Sundial, Kronos and Timer checkpoints and compares their forecasts with the authors' code
 /// (tools/reference-data/published_forecasters_reference.py, which also names the checkpoints and the folder layout).
 /// </summary>
 /// <remarks>
@@ -36,6 +36,9 @@ internal static class PublishedForecasterCheck
         string weights = args[at + 1];
         using var reference = JsonDocument.Parse(File.ReadAllText(args[at + 2]));
         bool matches = CheckSundial(Path.Combine(weights, "sundial"), Values(reference.RootElement.GetProperty("sundial")));
+        var timer = reference.RootElement.GetProperty("timer");
+        matches &= CheckTimer(Path.Combine(weights, "timer"), wholeContext: false, Values(timer[0]));
+        matches &= CheckTimer(Path.Combine(weights, "timer"), wholeContext: true, Values(timer[1]));
         foreach (var item in reference.RootElement.GetProperty("kronos").EnumerateArray())
             matches &= CheckKronos(weights, item);
         TimeStrides(weights);
@@ -60,8 +63,7 @@ internal static class PublishedForecasterCheck
             file.RequireAllUsed("Sundial", PublishedDecoderWeights.IsBuffer);
         }
 
-        var series = new Tensor<double>(new[] { 2880 });
-        for (int t = 0; t < 2880; t++) series[t] = 20.0 + 3.0 * Math.Sin(0.13 * t) + 1.5 * Math.Cos(0.031 * t) + 0.002 * t;
+        var series = Series();
         var noise = new Tensor<double>(new[] { 4, 720 });
         for (int s = 0; s < 4; s++)
         for (int i = 0; i < 720; i++)
@@ -70,6 +72,30 @@ internal static class PublishedForecasterCheck
         var clock = Stopwatch.StartNew();
         var forecast = model.Sample(series, 96, null, () => noise).ToArray();
         return Report("Sundial base", expected, forecast, clock.Elapsed);
+    }
+
+    private static Tensor<double> Series()
+    {
+        var series = new Tensor<double>(new[] { 2880 });
+        for (int t = 0; t < 2880; t++) series[t] = 20.0 + 3.0 * Math.Sin(0.13 * t) + 1.5 * Math.Cos(0.031 * t) + 0.002 * t;
+        return series;
+    }
+
+    private static bool CheckTimer(string directory, bool wholeContext, double[] expected)
+    {
+        var model = new Timer<double>(Architecture(2880, 288), new TimerOptions<double>
+        {
+            ForecastHorizon = 288, RenormalizeWholeContext = wholeContext,
+        });
+        using (var file = Open(directory))
+        {
+            model.LoadPublishedWeights(file);
+            file.RequireAllUsed("Timer", PublishedDecoderWeights.IsBuffer);
+        }
+
+        var clock = Stopwatch.StartNew();
+        var forecast = model.Forecast(Series()).ToArray();
+        return Report($"Timer base, whole context normalized: {wholeContext}", expected, forecast, clock.Elapsed);
     }
 
     private static bool CheckKronos(string weights, JsonElement item)

@@ -64,6 +64,7 @@ public class SundialOptions<T> : TimeSeriesFoundationModelOptions
         FlowLossDimension = other.FlowLossDimension;
         FlowBatchMultiplier = other.FlowBatchMultiplier;
         FlowPrediction = other.FlowPrediction;
+        UseExactFlowVelocity = other.UseExactFlowVelocity;
         UseStepWeights = other.UseStepWeights;
     }
 
@@ -221,6 +222,33 @@ public class SundialOptions<T> : TimeSeriesFoundationModelOptions
     /// starting noise while sampling.
     /// </remarks>
     public FlowPredictionTarget FlowPrediction { get; set; } = FlowPredictionTarget.Sample;
+
+    /// <summary>
+    /// Gets or sets whether sampling follows the exact velocity of the flow instead of the released code's.
+    /// </summary>
+    /// <value>Defaults to false, the released sampler.</value>
+    /// <remarks>
+    /// <para>
+    /// A network that predicts the forecast itself (<see cref="FlowPredictionTarget.Sample"/>) gives the velocity
+    /// (prediction - current value) / (1 - time). The released sampler uses prediction - starting noise instead, which makes
+    /// the sampled paths too alike: its prediction intervals are too narrow. Calculated for the ideal case of independent
+    /// normal values and a perfect network, its 80 percent interval covers 45 percent of new values at 20 steps and 46
+    /// percent at 50; with the exact velocity it covers 77 and 79 percent.
+    /// </para>
+    /// <para>
+    /// The released weights show the same on real series (24 windows of the 7 columns of each data set, 50 steps): the 80
+    /// percent interval covers 47 percent of the true values on both ETTh1 and ETTm1, and 77 and 75 percent with the exact
+    /// velocity. The mean absolute error stays within 0.002, and the quantile loss falls from 0.164 to 0.152 and from 0.182
+    /// to 0.169.
+    /// </para>
+    /// <para>
+    /// Set this to true for the exact velocity. It works with the released weights, needs no retraining, and changes nothing
+    /// when the network predicts velocities.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on when you need the forecast ranges to be honest about uncertainty; leave it off
+    /// to get the same numbers as the published model.</para>
+    /// </remarks>
+    public bool UseExactFlowVelocity { get; set; }
 
     /// <summary>
     /// Gets or sets whether the training loss weights the k-th predicted step by 1 / k.

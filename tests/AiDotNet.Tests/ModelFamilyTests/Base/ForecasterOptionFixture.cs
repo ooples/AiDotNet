@@ -20,7 +20,6 @@ internal static class ForecasterOptionFixture
     /// <summary>A probe of its own control group, or empty for an option the standard probe reaches.</summary>
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
         => IsPretraining(network, option) || UsesPaperSchedule(network, option)
-            || network is Timer<T> && option == "UseAutoregressiveDecoding"
             || network is CCDM<T> && option is "ContrastiveTemperature" or "NumNegatives"
             || network is UniTS<T> && option == "NumClasses"
             || network is TimeGPT<T> && option is "FineTuningSteps" or "FineTuningLearningRate"
@@ -82,12 +81,6 @@ internal static class ForecasterOptionFixture
     /// <summary>The output that reads the option, or null for the standard observation.</summary>
     internal static long? Observe<T>(INeuralNetworkModel<T> network, string option)
     {
-        if (network is Timer<T> decoder && option == "UseAutoregressiveDecoding")
-        {
-            decoder.SetTrainingMode(false);
-            return Fingerprint(decoder.AutoregressiveForecast(Series<T>(decoder.SequenceLength), 2 * decoder.PredictionHorizon));
-        }
-
         if (network is MOMENT<T> && option == "MaskRatio")
         {
             network.SetTrainingMode(false);

@@ -132,12 +132,15 @@ internal sealed class RotaryTables<T>
         return engine.TensorAdd(engine.TensorMultiply(x, cos), engine.TensorMultiply(turned, sin));
     }
 
-    /// <summary>The causal mask of the first <paramref name="steps"/> positions.</summary>
-    public Tensor<T> MaskOf(int steps)
+    /// <summary>
+    /// The causal mask of <paramref name="steps"/> positions that follow <paramref name="first"/> earlier ones,
+    /// <c>[1, steps, first + steps]</c>.
+    /// </summary>
+    public Tensor<T> MaskOf(int steps, int first = 0)
     {
         if (steps == Length) return CausalMask;
         var engine = AiDotNetEngine.Current;
-        return engine.TensorNarrow(engine.TensorNarrow(CausalMask, 1, 0, steps), 2, 0, steps).Contiguous();
+        return engine.TensorNarrow(engine.TensorNarrow(CausalMask, 1, first, steps), 2, 0, first + steps).Contiguous();
     }
 }
 
@@ -260,17 +263,15 @@ internal sealed partial class RotaryAttentionLayer<T> : LayerBase<T>
     }
 
     /// <summary>
-    /// Causal rotary self-attention of the positions that follow the cached ones: all of them into an empty cache, then one at
-    /// a time. The result equals the last rows of <see cref="Attend"/> over the whole sequence.
+    /// Causal rotary self-attention of the positions that follow the cached ones. The result equals the last rows of
+    /// <see cref="Attend"/> over the whole sequence.
     /// </summary>
     internal Tensor<T> Continue(Tensor<T> input, RotaryTables<T> tables, AttentionCache<T> cache)
     {
         int first = cache.Length, length = input.Shape[1];
-        if (first > 0 && length != 1)
-            throw new ArgumentException("A filled attention cache continues by one position at a time.", nameof(input));
         Remember(input, tables, cache);
-        // One new position may read everything before it, so only the first call needs the mask.
-        return Read(input, cache.Keys, cache.Values, tables, first, length > 1 ? tables.MaskOf(length) : null);
+        // One new position may read everything before it, so it needs no mask.
+        return Read(input, cache.Keys, cache.Values, tables, first, length > 1 ? tables.MaskOf(length, first) : null);
     }
 
     /// <summary>Adds the keys and values of <paramref name="context"/> to the cache; no rotation when the tables are null.</summary>
@@ -341,11 +342,11 @@ internal sealed partial class RotaryAttentionLayer<T> : LayerBase<T>
 }
 
 /// <summary>
-/// A pre-norm decoder block: causal rotary attention, then a gated SiLU feed-forward network, each with a residual.
+/// A decoder block: causal rotary attention, then a gated SiLU feed-forward network, each with a residual.
 /// </summary>
 /// <remarks>
-/// Sundial normalizes with LayerNorm and Kronos with RMSNorm, both with epsilon 1e-5. The feed-forward projections have no
-/// bias in either model.
+/// Sundial and Timer normalize with LayerNorm and Kronos with RMSNorm, all with epsilon 1e-5: before each sublayer in Sundial
+/// and Kronos, and after its residual in Timer. The feed-forward projections have no bias in any of them.
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
 [LayerCategory(LayerCategory.Attention)]
@@ -363,6 +364,7 @@ internal sealed partial class RotaryDecoderBlockLayer<T> : LayerBase<T>
     private readonly bool _rootMeanSquareNorm;
     private readonly double _attentionDropout;
     private readonly double _residualDropout;
+    private readonly bool _normalizeAfter;
 
     [TrainableParameter(Role = PersistentTensorRole.NormalizationParams)]
     private Tensor<T> _attentionNormScale;
@@ -391,13 +393,15 @@ internal sealed partial class RotaryDecoderBlockLayer<T> : LayerBase<T>
     /// <param name="rootMeanSquareNorm">Kronos' block: RMSNorm and a biased attention output. False is Sundial's block.</param>
     /// <param name="attentionDropout">Dropout on the attention weights.</param>
     /// <param name="residualDropout">Dropout on the output of both sublayers.</param>
+    /// <param name="normalizeAfter">Timer's block: normalizes each residual sum instead of each sublayer's input.</param>
     public RotaryDecoderBlockLayer(
         [LayerState] int modelDimension,
         [LayerState] int numHeads,
         [LayerState] int feedForwardDimension,
         [LayerState] bool rootMeanSquareNorm,
         [LayerState] double attentionDropout,
-        [LayerState] double residualDropout)
+        [LayerState] double residualDropout,
+        [LayerState] bool normalizeAfter = false)
         : base(new[] { -1, modelDimension }, new[] { -1, modelDimension })
     {
         if (feedForwardDimension <= 0) throw new ArgumentOutOfRangeException(nameof(feedForwardDimension));
@@ -408,6 +412,7 @@ internal sealed partial class RotaryDecoderBlockLayer<T> : LayerBase<T>
         _rootMeanSquareNorm = rootMeanSquareNorm;
         _attentionDropout = attentionDropout;
         _residualDropout = residualDropout;
+        _normalizeAfter = normalizeAfter;
 
         _attentionNormScale = DecoderOps<T>.Constant(new[] { modelDimension }, 1.0);
         _feedForwardNormScale = DecoderOps<T>.Constant(new[] { modelDimension }, 1.0);
@@ -461,12 +466,21 @@ internal sealed partial class RotaryDecoderBlockLayer<T> : LayerBase<T>
 
     private Tensor<T> Run(Tensor<T> input, Func<Tensor<T>, Tensor<T>> attend)
     {
+        if (_normalizeAfter)
+        {
+            var attended = Normalize(Engine.TensorAdd(input, attend(input)), _attentionNormScale, 0);
+            return Normalize(Engine.TensorAdd(attended, FeedForward(attended)), _feedForwardNormScale, 1);
+        }
+
         var hidden = Engine.TensorAdd(input, attend(Normalize(input, _attentionNormScale, 0)));
-        var normalized = Normalize(hidden, _feedForwardNormScale, 1);
+        return Engine.TensorAdd(hidden, FeedForward(Normalize(hidden, _feedForwardNormScale, 1)));
+    }
+
+    private Tensor<T> FeedForward(Tensor<T> x)
+    {
         var gated = Engine.TensorMultiply(
-            Engine.Swish(DecoderOps<T>.Linear(normalized, _gateWeights, null)),
-            DecoderOps<T>.Linear(normalized, _upWeights, null));
-        return Engine.TensorAdd(hidden, _feedForwardDropoutLayer.Forward(DecoderOps<T>.Linear(gated, _downWeights, null)));
+            Engine.Swish(DecoderOps<T>.Linear(x, _gateWeights, null)), DecoderOps<T>.Linear(x, _upWeights, null));
+        return _feedForwardDropoutLayer.Forward(DecoderOps<T>.Linear(gated, _downWeights, null));
     }
 
     public override void ResetState()
@@ -533,4 +547,59 @@ internal sealed partial class DecoderNormLayer<T> : LayerBase<T>
 
     /// <summary>The scale, then the shift.</summary>
     internal IEnumerable<Tensor<T>> ReferenceParameters() => new[] { _scale, _shift };
+}
+
+/// <summary>A linear projection of the last axis without a bias, as Timer embeds its patches and reads out its forecasts.</summary>
+/// <typeparam name="T">The numeric type.</typeparam>
+[LayerCategory(LayerCategory.Dense)]
+[LayerTask(LayerTask.Projection)]
+[LayerProperty(IsTrainable = true, ChangesShape = true, TestInputShape = "2, 5, 8", TestConstructorArgs = "8, 6")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[AutoParameters]
+internal sealed partial class DecoderProjectionLayer<T> : LayerBase<T>, IShapeContract
+{
+    /// <inheritdoc />
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank) => inputRank == 3
+        ? new[]
+        {
+            new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+            new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
+            new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_outputs)),
+        }
+        : null;
+
+    private readonly int _inputs;
+    private readonly int _outputs;
+
+    [TrainableParameter(Role = PersistentTensorRole.Weights)]
+    private Tensor<T> _weights;
+
+    public override bool SupportsTraining => true;
+
+    protected override bool ParametersAreConstructionSized => true;
+
+    public DecoderProjectionLayer([LayerState] int inputs, [LayerState] int outputs)
+        : base(new[] { -1, inputs }, new[] { -1, outputs })
+    {
+        if (inputs <= 0) throw new ArgumentOutOfRangeException(nameof(inputs));
+        if (outputs <= 0) throw new ArgumentOutOfRangeException(nameof(outputs));
+        _inputs = inputs;
+        _outputs = outputs;
+        _weights = new Tensor<T>(new[] { inputs, outputs });
+        SeededNoiseTensors.WriteStandardNormal(_weights.AsWritableSpan(), Random, 0.02);
+    }
+
+    protected override Tensor<T> ForwardTraced(Tensor<T> input)
+    {
+        if (input.Shape[input.Rank - 1] != _inputs)
+            throw new ArgumentException($"This projection reads {_inputs} values, not {input.Shape[input.Rank - 1]}.", nameof(input));
+        return DecoderOps<T>.Linear(input, _weights, null);
+    }
+
+    public override void ResetState()
+    {
+    }
+
+    internal IEnumerable<Tensor<T>> ReferenceParameters() => new[] { _weights };
 }

@@ -30490,6 +30490,8 @@ AiDotNet.Models.Options.SundialOptions<T>.FlowBatchMultiplier.get -> int
 AiDotNet.Models.Options.SundialOptions<T>.FlowBatchMultiplier.set -> void
 AiDotNet.Models.Options.SundialOptions<T>.FlowPrediction.get -> AiDotNet.Enums.FlowPredictionTarget
 AiDotNet.Models.Options.SundialOptions<T>.FlowPrediction.set -> void
+AiDotNet.Models.Options.SundialOptions<T>.UseExactFlowVelocity.get -> bool
+AiDotNet.Models.Options.SundialOptions<T>.UseExactFlowVelocity.set -> void
 AiDotNet.Models.Options.SundialOptions<T>.UseStepWeights.get -> bool
 AiDotNet.Models.Options.SundialOptions<T>.UseStepWeights.set -> void
 AiDotNet.Models.Options.KronosOptions<T>.NumSamples.get -> int
@@ -30592,3 +30594,31 @@ AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.get -> int[]!
 AiDotNet.Models.Options.TimeGradOptions<T>.LagsSeq.set -> void
 AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.get -> AiDotNet.Enums.FoundationModelSize?
 AiDotNet.Models.Options.TimesFMOptions<T>.ModelSize.set -> void
+*REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.UseAutoregressiveDecoding.get -> bool
+*REMOVED*AiDotNet.Models.Options.TimerOptions<T>.UseAutoregressiveDecoding.get -> bool
+*REMOVED*AiDotNet.Models.Options.TimerOptions<T>.UseAutoregressiveDecoding.set -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ConcatenatePredictions(System.Collections.Generic.List<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! predictions, int totalSteps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ForecastOnnx(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ShiftInputWithPredictions(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, int stepsUsed) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTimerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int contextLength = 512, int forecastHorizon = 96, int numFeatures = 1, int patchLength = 16, int patchStride = 8, int hiddenDim = 768, int numLayers = 12, int numHeads = 12, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTimerLayers(int contextLength = 512, int forecastHorizon = 96, int numFeatures = 1, int patchLength = 16, int patchStride = 8, int hiddenDim = 768, int numLayers = 12, int numHeads = 12, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.TimerOptions<T>.ContextStride.get -> int
+AiDotNet.Models.Options.TimerOptions<T>.ContextStride.set -> void
+AiDotNet.Models.Options.TimerOptions<T>.IntermediateSize.get -> int
+AiDotNet.Models.Options.TimerOptions<T>.IntermediateSize.set -> void
+AiDotNet.Models.Options.TimerOptions<T>.OutputPatchLengths.get -> int[]!
+AiDotNet.Models.Options.TimerOptions<T>.OutputPatchLengths.set -> void
+AiDotNet.Models.Options.TimerOptions<T>.Pretrained.get -> AiDotNet.ModelLoading.Pretrained.PretrainedSource?
+AiDotNet.Models.Options.TimerOptions<T>.Pretrained.set -> void
+AiDotNet.Models.Options.TimerOptions<T>.RenormalizeWholeContext.get -> bool
+AiDotNet.Models.Options.TimerOptions<T>.RenormalizeWholeContext.set -> void
+override AiDotNet.Models.Options.TimerOptions<T>.Validate() -> void
+override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint

@@ -310,7 +310,7 @@ public class KronosPaperTests
     private static Kronos<double> Trained(Func<double> draw)
     {
         const int stage = 400;
-        var model = new Kronos<double>(Architecture(32, 4, 1), new KronosOptions<double>
+        var model = new Kronos<double>(Architecture(40, 4, 1), new KronosOptions<double>
         {
             ContextLength = 40, ForecastHorizon = 4, NumCandlestickFeatures = 1, CoarseBits = 3, FineBits = 3,
             TokenizerHiddenDimension = 16, TokenizerIntermediateSize = 32, TokenizerNumHeads = 2, TokenizerEncoderLayers = 1,

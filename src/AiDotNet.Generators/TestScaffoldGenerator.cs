@@ -130,24 +130,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         "EmuEdit",
     };
 
-    /// <summary>
-    /// Foundation-scale forecasting models built, like <see cref="FoundationScaleVisionLanguageModels"/>, with
-    /// generated test-scale options.
-    /// </summary>
-    /// <remarks>
-    /// Timer is GPT-2 small at paper scale (768 hidden, 12 layers, 12 heads, 512-step context): 85M parameters and
-    /// 9-12 s per training step on a CPU. Its option-sensitivity check rebuilds and trains it once per candidate, so
-    /// a single option ran past the 300 s budget on CI.
-    /// </remarks>
-    private static readonly System.Collections.Generic.HashSet<string> FoundationScaleForecastingModels =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
-    {
-        "Timer",
-    };
-
     /// <summary>Whether a model's generated fixture is built with generated test-scale options.</summary>
     private static bool BuildsWithTestScaleOptions(string className)
-        => FoundationScaleVisionLanguageModels.Contains(className) || FoundationScaleForecastingModels.Contains(className);
+        => FoundationScaleVisionLanguageModels.Contains(className);
 
     // Formerly a list of diffusion variants with non-standard UNet input
     // channels — they're now handled paper-faithfully by
@@ -1252,11 +1237,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // training-mode loss read 0.760, 0.792, 0.997, 0.582 ... 1.166 over twelve steps - one draw per fresh mask -
             // while the evaluation loss at the same weights fell 0.3263, 0.3243, 0.3224 ... 0.3194. Same remedy as above.
             { "MarbleNet", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
-
-            // Timer's training forward drops out (0.1) and masks a fresh random 40% of its patches every step, so
-            // GetLastLoss is one draw per mask: at test scale it read 0.374 after step 1 and 0.439 after step 20.
-            // Judge the same trained parameters in evaluation mode; the strict 1% decrease and 20 updates remain.
-            { "Timer", new WarmupIterationOverride(deterministicMemorizationLoss: true) },
 
             // NaturalSpeech: the same shape, over a LONGER warm-up, and on every repeated-training
             // probe rather than just one. Measured evaluation loss on a fixed pair, from untrained:
@@ -9759,6 +9739,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ForecastHorizon = 8, PredictionLength = 8, PatchLength = 8, HiddenDimension = 32, " +
                     "NumLayers = 2, NumHeads = 4, IntermediateSize = 64, FlowLossDepth = 1, " +
                     "NumSamples = 3, NumSamplingSteps = 2, DropoutRate = 0.0, Seed = 42 })";
+            }
+            else if (model.ClassName == "Timer" && model.TypeParameterCount == 1)
+            {
+                // The released size has 84 million parameters. This is the same network, loss and generation at a size the
+                // generated tests can train; the horizon of two patches makes a forecast take two steps.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 64, outputSize: 8), " +
+                    "new AiDotNet.Models.Options.TimerOptions<double> { ContextLength = 64, " +
+                    "ForecastHorizon = 8, PatchLength = 4, OutputPatchLengths = new[] { 4 }, HiddenDimension = 32, " +
+                    "IntermediateSize = 64, NumLayers = 2, NumHeads = 4, Seed = 42 })";
             }
             else if (model.ClassName == "TimeGPT" && model.TypeParameterCount == 1)
             {
@@ -18974,7 +18966,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // [B, ForecastHorizon], not the default [1, 1]).
             bool usesReducedChronosBoltFixture = model.ClassName == "ChronosBolt";
             bool usesReducedChronosFixture = model.ClassName == "Chronos";
-            bool usesReducedSundialFixture = model.ClassName == "Sundial";
+            bool usesReducedSundialFixture = model.ClassName is "Sundial" or "Timer";
             // LLMTime shares TimeGPT's reduced geometry exactly (ContextLength 64 / ForecastHorizon 8
             // in its constructorExpr), so it takes the same ctx/output-shape pair. Without this the
             // fixture kept feeding the paper-scale 512-element context into a 64-context model and
@@ -19048,7 +19040,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // training loop (which spirals to NaN or 1e6+ within two steps).
             sb.AppendLine("    protected override double MoreDataTolerance => 0.5;");
             // The memorization-task invariant defaults to 100 train steps. At
-            // paper scale (e.g. Timer at HiddenDim=768 / NumLayers=12 ≈ 85 M
+            // paper scale (a foundation model of 85 M
             // params takes multiple seconds per step) 100 steps overflow the
             // 180 s xUnit per-test timeout. Use 20 steps: enough to clear the
             // first-step Adam warm-up overshoot (the moment estimates settle
@@ -23195,9 +23187,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // (see EmitGeneratedTestClass) to fix ParameterCount lazy-resolution + MoreData stability;
             // keep the InputShape context in lockstep with that reduced ContextLength.
             "Kronos" => 32,
-            // Timer is built with generated test-scale options (FoundationScaleForecastingModels), which bound its
-            // 512-step paper context to 32; the architecture's input size has to state the same length.
-            "Timer" => 32,
+            "Timer" => 2880,
             "YingLong" => 1024,
             // TimeGrad is built at CI scale (ContextLength = 24) by its constructor special-case.
             "TimeGrad" => 24,

@@ -395,7 +395,12 @@ public partial class Sundial<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         {
             var time = DecoderOps<T>.Constant(new[] { rows, 1 }, (double)step / steps);
             var predicted = network.Evaluate(state, time, condition);
-            var velocity = predictsSample ? Engine.TensorSubtract(predicted, start) : predicted;
+            // On the straight line to the predicted end, the direction from here is (end - state) / (1 - time). The released
+            // sampler keeps (end - start), which is the same only while the predicted end does not move.
+            var velocity = !predictsSample ? predicted
+                : _options.UseExactFlowVelocity
+                    ? Engine.TensorMultiplyScalar(Engine.TensorSubtract(predicted, state), NumOps.FromDouble((double)steps / (steps - step)))
+                    : Engine.TensorSubtract(predicted, start);
             state = Engine.TensorAdd(state, Engine.TensorMultiplyScalar(velocity, NumOps.FromDouble(1.0 / steps)));
         }
 

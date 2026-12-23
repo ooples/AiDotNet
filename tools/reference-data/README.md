@@ -51,7 +51,7 @@ that produce those values, so you can check them yourself or regenerate them.
 | `time_moe_reference.py` | `UnitTests/Finance/ReferenceData/time_moe_reference.json` | Maple728/TimeMoE-50M's `modeling_time_moe.py` and generation mixin at 446753ee48 (pass their directory with `--time-moe`; needs transformers 4.40.1) |
 | `lag_llama_reference.py` | `UnitTests/Finance/ReferenceData/lag_llama_reference.json` | time-series-foundation-models/lag-llama at df7531a (pass a checkout with `--lag-llama`; needs gluonts 0.14.4, lightning, scipy and pandas) |
 | `timesfm_reference.py` | `UnitTests/Finance/ReferenceData/timesfm_reference.json` | google-research/timesfm at ea457bd, both TimesFM 2.5 and the archived 1.0/2.0 (pass a checkout with `--timesfm`) |
-| `published_forecasters_reference.py` | `UnitTests/Finance/ReferenceData/published_forecasters.json` | the Sundial and Kronos code above with the released Hugging Face weights (pass `--sundial`, `--kronos` and `--weights`); check it with `dotnet run --project testconsole -- published-forecasters <weights> <json>` |
+| `published_forecasters_reference.py` | `UnitTests/Finance/ReferenceData/published_forecasters.json` | the Sundial, Kronos and Timer code above with the released Hugging Face weights (pass `--sundial`, `--kronos`, `--timer` and `--weights`); check it with `dotnet run --project testconsole -- published-forecasters <weights> <json>` |
 
 ## Set up
 
