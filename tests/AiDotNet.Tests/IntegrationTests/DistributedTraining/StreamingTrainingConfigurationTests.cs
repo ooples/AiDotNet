@@ -964,8 +964,6 @@ public sealed partial class StreamingTrainingConfigurationTests
         searchSpace.AddContinuous("learning_rate", 1e-4, 1e-2);
         return option switch
         {
-            nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureTrainingGroups) =>
-                builder.ConfigureTrainingGroups(new[] { new[] { 0, 1 }, new[] { 2, 3 } }),
             nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureFederatedLearning) =>
                 builder.ConfigureFederatedLearning(new FederatedLearningOptions()),
             nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureContinualLearning) =>
@@ -988,7 +986,6 @@ public sealed partial class StreamingTrainingConfigurationTests
 
     public static IEnumerable<object[]> WholeSetOptions()
     {
-        yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureTrainingGroups) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureFederatedLearning) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureContinualLearning) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureSelfSupervisedLearning) };

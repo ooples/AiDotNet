@@ -8,8 +8,6 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.ThreeD;
@@ -24,6 +22,10 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 /// voxel-based scene representations. It discretizes 3D environments into voxel grids with
 /// semantic features, enabling language-guided spatial reasoning about object locations,
 /// room layouts, and navigation instructions in indoor environments.
+/// </para>
+/// <para>
+/// The published language model is not implemented yet: training, <c>Predict</c> and <c>EncodeImage</c> run a generic
+/// vision-language layer stack, and the methods that would give this model's answer throw <see cref="NotSupportedException"/>.
 /// </para>
 /// <para><b>References:</b>
 /// <list type="bullet"><item>Paper: "Scene-LLM: Extending Language Model for 3D Visual Understanding and Reasoning (Various, 2024)"</item></list></para>
@@ -41,8 +43,6 @@ namespace AiDotNet.VisionLanguage.ThreeD;
 ///     inputHeight: 224, inputWidth: 224, inputDepth: 3, outputSize: 512);
 ///
 /// var model = new SceneLLM&lt;double&gt;(architecture, new SceneLLMOptions());
-/// var pointCloud = Tensor&lt;double&gt;.CreateRandom(2048, 6);   // [points, XYZ + RGB]
-/// Tensor&lt;double&gt; answer = model.GenerateFrom3D(pointCloud, "What objects are on the table?");
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.Vision)]
@@ -75,7 +75,6 @@ public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
     private readonly SceneLLMOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _encoderLayerEnd;
@@ -100,7 +99,6 @@ public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -121,7 +119,6 @@ public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -151,175 +148,19 @@ public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         return L2Normalize(c);
     }
 
-    /// <summary>
-    /// Generates from 2D image using SceneLLM's hybrid scene representation.
-    /// Per the paper (2024), SceneLLM uses coarse voxelization and fine-grained
-    /// octree encoding for scene understanding. For a single 2D image, the vision
-    /// encoder extracts spatial features which are fused with text instruction
-    /// tokens via cross-attention before the LLM decoder generates the response.
-    /// </summary>
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">In native mode, because this model's published language model is not
+    /// implemented; in ONNX mode when a prompt is given, because the graph receives only the image.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
-        var p = PreprocessImage(image);
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(p);
-        var encoderOut = p;
-        for (int i = 0; i < _encoderLayerEnd; i++)
-            encoderOut = Layers[i].Forward(encoderOut);
-
-        // Embed the prompt tokens and append them to the visual token sequence
-        Tensor<T> fusedInput;
-        if (prompt is not null)
-        {
-            var promptTokens = TokenizeText(prompt);
-            fusedInput = FusePromptTokens(encoderOut, promptTokens);
-        }
-        else
-        {
-            fusedInput = encoderOut;
-        }
-
-        var output = fusedInput;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
+        return RunAnswerGraph(image, prompt);
     }
 
-    /// <summary>
-    /// Processes 3D point cloud using SceneLLM's hybrid scene representation.
-    /// Per the paper (2024), SceneLLM handles large indoor scenes (up to 32K
-    /// points) using a hybrid approach: (1) coarse voxelization at VoxelResolution
-    /// to capture global scene structure, (2) fine-grained ego-centric octree
-    /// encoding for regions near the query focus, (3) hierarchical aggregation
-    /// where coarse features provide context and fine features provide detail.
-    /// This enables efficient processing of room-scale and building-scale 3D
-    /// scenes without losing detail in areas relevant to the query.
-    /// </summary>
-    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt)
-    {
-        ThrowIfDisposed();
-        if (IsOnnxMode && OnnxModel is not null)
-            return OnnxModel.Run(pointCloud);
-
-        int totalValues = pointCloud.Length;
-        int channels = _options.PointChannels;
-        int numPoints = Math.Min(totalValues / Math.Max(1, channels), _options.MaxPoints);
-        if (numPoints == 0)
-            numPoints = Math.Min(totalValues, _options.MaxPoints);
-        int voxelRes = _options.VoxelResolution;
-        int encoderDim = _options.PointEncoderDim;
-
-        var engine = Engine;
-        // Points p < numPoints with p * channels + 2 < totalValues are read (the scan stops at the
-        // first point that is not).
-        int readPoints = ReadablePointCount(numPoints, channels, totalValues);
-        int totalVoxels = voxelRes * voxelRes * voxelRes;
-        int maxTrackedVoxels = Math.Min(totalVoxels, 4096);
-        if (maxTrackedVoxels < 0)
-            throw new OverflowException("The voxel resolution gives a negative number of tracked voxels.");
-
-        Tensor<T> sceneTokens;
-        if (readPoints == 0)
-        {
-            sceneTokens = new Tensor<T>([encoderDim]);
-        }
-        else
-        {
-            if (maxTrackedVoxels == 0)
-                throw new DivideByZeroException("Points cannot be assigned to zero tracked voxels.");
-            var pointFeatures = FoldedPointChannels(pointCloud, readPoints, channels, encoderDim);
-            if (encoderDim == 0)
-            {
-                sceneTokens = new Tensor<T>([0]);
-            }
-            else
-            {
-                // Step 1: Compute scene bounding box for voxelization (NaN coordinates never move a bound;
-                // the bounds start at double.MaxValue / double.MinValue).
-                var coords = PointCoordinates(pointCloud, readPoints, channels);
-                var isNan = engine.TensorIsNan(coords);
-                T highestStart = NumOps.FromDouble(double.MinValue);
-                T lowestStart = NumOps.FromDouble(double.MaxValue);
-                var lowest = engine.TensorMin(
-                    engine.TensorNegate(engine.ReduceMax(
-                        engine.TensorNegate(engine.TensorWhere(isNan, Tensor<T>.CreateDefault([readPoints, 3], lowestStart), coords)),
-                        [0], true)),
-                    lowestStart);
-                var highest = engine.TensorMax(
-                    engine.ReduceMax(engine.TensorWhere(isNan, Tensor<T>.CreateDefault([readPoints, 3], highestStart), coords), [0], true),
-                    highestStart);
-                var range = engine.TensorAddScalar(engine.TensorSubtract(highest, lowest), NumOps.FromDouble(1e-8));
-
-                // Step 2: Coarse voxelization - global scene structure:
-                // v = min(res - 1, (int)((x - min) / range * res)) per axis,
-                // voxel = (vx res^2 + vy res + vz) % maxTrackedVoxels.
-                var cells = engine.TensorMin(
-                    engine.TensorTrunc(engine.TensorMultiplyScalar(
-                        engine.TensorDivide(
-                            engine.TensorSubtract(coords, engine.TensorBroadcastTo(lowest, [readPoints, 3])),
-                            engine.TensorBroadcastTo(range, [readPoints, 3])),
-                        NumOps.FromDouble(voxelRes))).Cast<int>(),
-                    voxelRes - 1);
-                var linear = engine.TensorAdd(
-                    engine.TensorAdd(
-                        engine.TensorMultiplyScalar(engine.TensorSlice(cells, [0, 0], [readPoints, 1]), voxelRes * voxelRes),
-                        engine.TensorMultiplyScalar(engine.TensorSlice(cells, [0, 1], [readPoints, 1]), voxelRes)),
-                    engine.TensorSlice(cells, [0, 2], [readPoints, 1])).Reshape([readPoints]);
-                var voxelIds = engine.TensorRemainder(linear, Tensor<int>.CreateDefault([readPoints], maxTrackedVoxels));
-
-                // Normalize voxel features
-                var voxelCounts = engine.TensorBinCount(voxelIds, maxTrackedVoxels).Cast<T>().Reshape([maxTrackedVoxels, 1]);
-                var countsWide = engine.TensorBroadcastTo(voxelCounts, [maxTrackedVoxels, encoderDim]);
-                var voxelSums = engine.ScatterAdd(
-                    pointFeatures,
-                    engine.TensorBroadcastTo(voxelIds.Reshape([readPoints, 1]), [readPoints, encoderDim]),
-                    0,
-                    maxTrackedVoxels);
-                var voxelFeatures = engine.TensorDivide(voxelSums, engine.TensorMax(countsWide, NumOps.One));
-
-                // Step 3: Fine-grained octree encoding for ego-centric region
-                // Focus on the scene centroid as the ego-center
-                var center = engine.TensorDivideScalar(engine.TensorAdd(lowest, highest), NumOps.FromDouble(2.0));
-                var offset = engine.TensorSubtract(coords, engine.TensorBroadcastTo(center, [readPoints, 3]));
-                // Distance from ego-center → octree level weight
-                var dist = engine.TensorSqrt(engine.ReduceSum(engine.TensorMultiply(offset, offset), [1], false));
-                var weight = engine.TensorExp(engine.TensorMultiplyScalar(dist, NumOps.FromDouble(-2.0))); // Exponential falloff
-                var fineWeight = engine.TensorBroadcastTo(engine.ReduceSum(weight, [0], false), [encoderDim]);
-                var fineSum = engine.TensorMatMul(weight.Reshape([1, readPoints]), pointFeatures).Reshape([encoderDim]);
-                var fineFeatures = engine.TensorWhere(
-                    engine.TensorGreaterThan(fineWeight, NumOps.FromDouble(1e-8)),
-                    engine.TensorDivide(fineSum, fineWeight),
-                    fineSum);
-
-                // Step 4: Hierarchical aggregation (coarse + fine): the point-count weighted mean of the
-                // occupied voxels (the total weight is the number of read points).
-                var weighted = engine.TensorWhere(
-                    engine.TensorGreaterThan(countsWide, NumOps.Zero),
-                    engine.TensorMultiply(voxelFeatures, countsWide),
-                    new Tensor<T>([maxTrackedVoxels, encoderDim]));
-                var coarseAgg = engine.TensorDivideScalar(engine.ReduceSum(weighted, [0], false), NumOps.FromDouble(readPoints));
-
-                // Combine: coarse (global context) + fine (local detail)
-                sceneTokens = engine.TensorAdd(
-                    engine.TensorMultiplyScalar(coarseAgg, NumOps.FromDouble(0.4)),
-                    engine.TensorMultiplyScalar(fineFeatures, NumOps.FromDouble(0.6)));
-            }
-        }
-
-        // Step 5: Process through encoder and LLM decoder
-        var encoded = sceneTokens;
-        for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
-            encoded = Layers[i].Forward(encoded);
-
-        encoded = PromptGated(encoded, TokenizeText(prompt));
-
-        var output = encoded;
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-
-        return output;
-    }
+    /// <inheritdoc />
+    /// <exception cref="NotSupportedException">Always, until the published architecture is implemented.</exception>
+    public Tensor<T> GenerateFrom3D(Tensor<T> pointCloud, string prompt) =>
+        throw NotImplementedToPaper(nameof(GenerateFrom3D));
 
     protected override void InitializeLayers()
     {
@@ -355,14 +196,6 @@ public partial class SceneLLM<T> : VisionLanguageModelBase<T>, IThreeDVisionLang
         _encoderLayerEnd = _options.NumVisionLayers * lpb + 4;
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        return TokenIdsToTensor(encoding.TokenIds, seqLen);
-    }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)

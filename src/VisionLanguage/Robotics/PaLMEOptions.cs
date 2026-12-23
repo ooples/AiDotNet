@@ -40,7 +40,6 @@ public class PaLMEOptions : VisionLanguageActionOptions
         ActionDimension = other.ActionDimension;
         LanguageModelName = other.LanguageModelName;
         PredictionHorizon = other.PredictionHorizon;
-        ObservationHistory = other.ObservationHistory;
         TotalParameters = other.TotalParameters;
         WeightOffloadOptions = other.WeightOffloadOptions;
     }
