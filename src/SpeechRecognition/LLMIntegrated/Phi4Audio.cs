@@ -287,6 +287,11 @@ public partial class Phi4Audio<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
     }
 
     /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _network is not null;
+
+    /// <inheritdoc />
     /// <remarks>The encoder and projector for <see cref="Phi4AudioTrainingStage.EncoderAlignment"/>; the projector and the
     /// speech LoRA for <see cref="Phi4AudioTrainingStage.ProjectorAndLora"/>; otherwise every parameter.</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
