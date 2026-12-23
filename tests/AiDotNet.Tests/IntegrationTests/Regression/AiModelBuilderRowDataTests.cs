@@ -268,7 +268,7 @@ public class AiModelBuilderRowDataTests
 
         // The first feature is the row number.
         var parts = new[] { train, validation, test }
-            .Select(part => part.Features.GetColumn(0).Select(row => (int)row).ToArray()).ToArray();
+            .Select(part => Enumerable.Range(0, part.Features.Rows).Select(i => (int)part.Features[i, 0]).ToArray()).ToArray();
         Assert.Equal(Enumerable.Range(0, Rows), parts.SelectMany(rows => rows).OrderBy(row => row));
         Assert.Equal(8, parts.Sum(rows => rows.Select(row => groups[row]).Distinct().Count()));
         Assert.True(parts[0].Length > 0, "No training rows.");
@@ -295,6 +295,7 @@ public class AiModelBuilderRowDataTests
         Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y)));
         Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, rowData)));
         Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, null)));
+        Assert.Equal(3, ParametersOf(builder => builder.BuildAsync(x, y, default)));
         Assert.Equal(4, ParametersOf(builder => builder.BuildAsync(x, y, cancellationToken: token, rowData: null)));
     }
 
