@@ -255,45 +255,83 @@ public class LayerLearningRateGroupTests
         for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-12, expected[i] + 1e-12);
     }
 
+    /// <summary>A dense layer whose bias has a rate limit of its own, inside the layer's parameter vector.</summary>
+    private sealed class CappedBiasLayer(int size)
+        : DenseLayer<double>(size, (IActivationFunction<double>)new IdentityActivation<double>())
+    {
+        internal override IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates
+        {
+            get
+            {
+                var tensors = GetTrainableParameters();
+                if (tensors.Count == 0) return null; // not sized yet
+                int bias = tensors[tensors.Count - 1].Length;
+                return [((int)ParameterCount - bias, bias, Rate / 10)];
+            }
+        }
+    }
+
+    // Trains one layer on a [3, 8, 4] batch and returns its parameters before and after.
+    private static (double[] Before, double[] After, bool Compiled) TrainLayer(LayerBase<double> layer, string optimizer, bool compiled, int steps)
+    {
+        const int length = 8, width = 4;
+        var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
+            inputHeight: length, inputWidth: width, outputSize: length * width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
+            Optimizer<double>(optimizer, null), new MeanSquaredErrorLoss<double>());
+        var x = Wave(3, length, width);
+        var saved = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+            network.Predict(x);
+            layer.SetParameters(new Vector<double>(
+                Enumerable.Range(0, (int)layer.ParameterCount).Select(i => 0.4 * Math.Sin(1.7 * i + 0.3)).ToArray()));
+            var before = layer.GetParameters().ToArray();
+            for (int step = 0; step < steps; step++) network.Train(x, Wave(3, length, width, 0.7));
+            return (before, layer.GetParameters().ToArray(), network.FusedSession.IsCommitted);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(saved);
+        }
+    }
+
     [Theory]
     [InlineData("sgd")]
     [InlineData("adam")]
-    public void An_S4_layer_with_capped_state_space_parameters_trains_compiled_as_it_does_eager(string optimizer)
+    public void A_limit_on_part_of_a_layers_parameters_holds_compiled_as_it_does_eager(string optimizer)
     {
-        const int length = 8, width = 4, steps = 12;
-        double[]? initial = null;
-        double[] Run(bool compiled)
+        var eager = TrainLayer(new CappedBiasLayer(4), optimizer, compiled: false, steps: 12);
+        var compiled = TrainLayer(new CappedBiasLayer(4), optimizer, compiled: true, steps: 12);
+        Assert.False(eager.Compiled);
+        Assert.True(compiled.Compiled);
+        for (int i = 0; i < eager.After.Length; i++) Assert.InRange(compiled.After[i], eager.After[i] - 1e-9, eager.After[i] + 1e-9);
+
+        // One step from the same weights: the bias moves a tenth as far as without the limit, the weights just as far.
+        var free = TrainLayer(new DenseLayer<double>(4, (IActivationFunction<double>)new IdentityActivation<double>()), optimizer, compiled: true, steps: 1);
+        var limited = TrainLayer(new CappedBiasLayer(4), optimizer, compiled: true, steps: 1);
+        Assert.Equal(free.Before, limited.Before);
+        for (int i = 0; i < free.After.Length; i++)
         {
-            var layer = new S4Layer<double>(length, width, 4, stateSpaceMaxLearningRate: Rate / 10);
-            var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
-                InputType.TwoDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple,
-                inputHeight: length, inputWidth: width, outputSize: length * width, layers: new List<ILayer<double>> { layer }) { RandomSeed = 7 },
-                Optimizer<double>(optimizer, null), new MeanSquaredErrorLoss<double>());
-            var x = Wave(3, length, width);
-            var saved = TensorCodecOptions.Current;
-            try
-            {
-                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
-                network.Predict(x);
-                // The layer draws its initial weights at random, so the second run starts from the first one's.
-                if (initial is null) initial = layer.GetParameters().ToArray();
-                else layer.SetParameters(new Vector<double>(initial));
-                for (int step = 0; step < steps; step++) network.Train(x, Wave(3, length, width, 0.7));
-                Assert.NotEqual(initial, layer.GetParameters().ToArray());
-            }
-            finally
-            {
-                TensorCodecOptions.SetCurrent(saved);
-            }
-
-            Assert.True(network.FusedSession.IsCommitted == compiled, "the step took the other path: " + network.LastFusedGateMissReason);
-            return layer.GetParameters().ToArray();
+            double move = free.After[i] - free.Before[i];
+            Assert.NotEqual(0.0, move);
+            Assert.Equal(i < free.After.Length - 4 ? move : move / 10, limited.After[i] - limited.Before[i], 12);
         }
+    }
 
-        var expected = Run(compiled: false);
-        var actual = Run(compiled: true);
-        Assert.All(expected, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
-        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-9, expected[i] + 1e-9);
+    [Theory]
+    [InlineData(S4Discretization.Bilinear)]
+    [InlineData(S4Discretization.ZOH)]
+    public void An_S4_layer_trains_on_the_ordinary_step_when_compilation_is_on(S4Discretization discretization)
+    {
+        S4Layer<double> Layer() => new(8, 4, 4, discretizationMethod: discretization, stateSpaceMaxLearningRate: Rate / 10);
+        var eager = TrainLayer(Layer(), "adam", compiled: false, steps: 5);
+        var requested = TrainLayer(Layer(), "adam", compiled: true, steps: 5);
+        Assert.False(requested.Compiled);
+        Assert.NotEqual(requested.Before, requested.After);
+        Assert.All(requested.After, value => Assert.False(double.IsNaN(value) || double.IsInfinity(value)));
+        Assert.Equal(eager.After, requested.After);
     }
 
     [Theory]

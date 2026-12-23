@@ -448,7 +448,7 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         return Engine.Reshape(output, (int[])input._shape.Clone());
     }
 
-    // On the CPU the kernel and the convolution are single tape entries. Other engines and compiled plans need engine operations.
+    // On the CPU the kernel and the convolution are single tape entries. Other engines and traces need engine operations.
     private bool UsesCpuOperations => Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
 
     // Zero-padding both sides to a power of two of at least 2L - 1 keeps the circular convolution of the transform from
@@ -625,6 +625,18 @@ public partial class S4Layer<T> : LayerBase<T>, IShapeContract
         for (int s = 0; s < squarings; s++) result = Engine.BatchMatMul(result, result);
         return result;
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A plan cannot replay the kernel. The bilinear rule solves a linear system, which runs outside the trace, so the plan
+    /// would read an operand that was never computed and train on NaN. The zero-order hold chooses its number of squarings
+    /// from the parameters' values on the host.
+    /// </remarks>
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "S4Layer discretizes its state space on the host, which a compiled plan cannot replay.";
+
+    /// <inheritdoc/>
+    internal override string? CompiledInferenceGraphBreakReason => CompiledTrainingGraphBreakReason;
 
     /// <inheritdoc/>
     internal override IReadOnlyList<(int Offset, int Length, double MaxLearningRate)>? OwnParameterMaxLearningRates
