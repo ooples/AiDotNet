@@ -27,26 +27,16 @@ virtual AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.RequiresRetainedGenerat
 override AiDotNet.TextToSpeech.Vocoders.UnivNet<T>.RequiresRetainedGeneration.get -> bool
 *REMOVED*override AiDotNet.MetaLearning.MetaLearnerBase<T, TInput, TOutput>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
 *REMOVED*override AiDotNet.TimeSeries.ARIMAXModel<T>.ApplyParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
-override AiDotNet.TextToSpeech.Vocoders.VocosOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.VocosOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.Vocos<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
-override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.WaveNetOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.HiFiGAN<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
-override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.WaveRNNOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.WaveRNN<T>.TrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
 override AiDotNet.TextToSpeech.Vocoders.WaveRNN<T>.EvaluationAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
-override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.DiffWaveOptions.HopSize.set -> void
-override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HiddenDim.get -> int
-override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HiddenDim.set -> void
 override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HopSize.get -> int
 override AiDotNet.TextToSpeech.Vocoders.PriorGradOptions.HopSize.set -> void
 override AiDotNet.TextToSpeech.Vocoders.PriorGrad<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
@@ -6453,7 +6443,6 @@ override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.TrainingObjective(AiDotNet.T
 override AiDotNet.TextToSpeech.StyleEmotion.StyleTTS<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.Synthesize(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mel, System.Random! random) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.Vocoders.WaveGlow<T>.CreatePaperOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
-AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleChannelDivisor.get -> int
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.NoiseDim.get -> int
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.NoiseDim.set -> void
 AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.ChannelSize.get -> int
@@ -30829,3 +30818,614 @@ AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureForecastSamplin
 *REMOVED*AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.CrossValidationError.get -> System.Exception?
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.get -> AiDotNet.Models.Options.ForecastSamplingOptions?
 AiDotNet.Configuration.YamlModelConfig.ForecastSampling.set -> void
+override AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.NumDiffusionSteps.get -> int
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.NumDiffusionSteps.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.ResblockKernelSizes.get -> int[]!
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.ResblockKernelSizes.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleInitialChannels.get -> int
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleInitialChannels.set -> void
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleRates.get -> int[]!
+*REMOVED*AiDotNet.TextToSpeech.Vocoders.VocoderOptions.UpsampleRates.set -> void
+override AiDotNet.TextToSpeech.Vocoders.BigVGAN<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.FreGrad<T>.RecordingPair(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.GanVocoderBase<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+override AiDotNet.TextToSpeech.Vocoders.ISTFTNet<T>.RecordingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random! random) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Mel, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Audio)
+override AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN<T>.DiscriminatorStepFirst.get -> bool
+override AiDotNet.TextToSpeech.Vocoders.SegmentVocoderBase<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.get -> double
+AiDotNet.TextToSpeech.Vocoders.APNet2Options.ResolutionAdversarialWeight.set -> void
+AiDotNet.TextToSpeech.Vocoders.APNetOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.APNetOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.SnakeBeta.get -> bool
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.SnakeBeta.set -> void
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.BigVGANOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterPrior.get -> bool
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterPrior.set -> void
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterSubBands.get -> bool
+AiDotNet.TextToSpeech.Vocoders.FreGradOptions.FilterSubBands.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.HiFiGANOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.ResblockKernelSizes.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ISTFTNetOptions.ResblockKernelSizes.set -> void
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.ResidualOutputKernelSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.MelGANOptions.ResidualOutputKernelSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleInitialChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleInitialChannels.set -> void
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.UpsampleChannelDivisor.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.ResidualOutputKernelSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.MultiBandMelGANOptions.ResidualOutputKernelSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.ParallelWaveGANOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.ParallelWaveGANOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.Vocoders.UnivNetOptions.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.SampleRate.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.SampleRate.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.MelChannels.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.MelChannels.set -> void
+virtual AiDotNet.TextToSpeech.Vocoders.VocoderOptions.HopSize.get -> int
+virtual AiDotNet.TextToSpeech.Vocoders.VocoderOptions.HopSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.FftSize.get -> int
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.FftSize.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.LearningRate.get -> double
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.LearningRate.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.WeightDecay.get -> double
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.WeightDecay.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.OnnxOptions.get -> AiDotNet.Onnx.OnnxModelOptions!
+AiDotNet.TextToSpeech.Vocoders.VocoderOptions.OnnxOptions.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.MultiBandResolutionDiscriminators.get -> bool
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.MultiBandResolutionDiscriminators.set -> void
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.AverageFeatureLayers.get -> bool
+AiDotNet.TextToSpeech.Vocoders.VocosOptions.AverageFeatureLayers.set -> void
+*REMOVED*abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.PerformCrossValidation(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, System.Collections.Generic.IEnumerable<(int[]! trainIndices, int[]! validationIndices)>! folds, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.PerformCrossValidation(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, System.Collections.Generic.IEnumerable<(int[]! trainIndices, int[]! validationIndices)>! folds, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.ClassWeights.get -> double[]?
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.ClassWeights.set -> void
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.UseClassWeights.get -> bool
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.UseClassWeights.set -> void
+*REMOVED*override AiDotNet.CrossValidators.GroupKFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.GroupKFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.KFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.KFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.LeaveOneOutCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.LeaveOneOutCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.MonteCarloValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.MonteCarloValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.NestedCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.NestedCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.PurgedWalkForwardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.PurgedWalkForwardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.StandardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.StandardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.TimeSeriesCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.TimeSeriesCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*virtual AiDotNet.Classification.ClassifierBase<T>.ComputeClassWeights(AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> double[]!
+virtual AiDotNet.Classification.ClassifierBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Classification.ClassifierBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Classification.ClassifierBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.RegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.RegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.RegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.NonLinearRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>.SupportsSampleWeights.get -> bool
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.None = 0 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.Balanced = 1 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.Custom = 2 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Interfaces.IClassWeightOptions
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeightMode.set -> void
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeights.set -> void
+AiDotNet.Interfaces.IClassWeightOptions.Validate() -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.TrainingRowData() -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.SampleWeights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.SampleWeights.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.InitialScores.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.InitialScores.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.QueryGroups.get -> int[]?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.QueryGroups.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelLowerBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelLowerBounds.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelUpperBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelUpperBounds.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationFeatures.get -> TInput?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationFeatures.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationLabels.get -> TOutput?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationLabels.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.set -> void
+AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>
+AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IInputOutputDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+virtual AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.StatefulDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+override AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.InMemoryDataLoader(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+override AiDotNet.Regression.MultipleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultipleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.MultivariateRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultivariateRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.SimpleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.SimpleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.PolynomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PolynomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.RidgeRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.RidgeRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.set -> void
+override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
+*REMOVED*override AiDotNet.VisionLanguage.Foundational.METER<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.VisionLanguage.Foundational.METER<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.VisionLanguage.Foundational.METER<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.VisionLanguage.Foundational.METER<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.VisionLanguage.Foundational.METER<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.VisionLanguage.Foundational.METER<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Foundational.METER<T>.ForwardGpu(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Foundational.METER<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.VisionLanguage.Foundational.METER<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Classification.AudioSep<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Classification.AudioSep<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetGeneratedNestedNetworkLayerViews() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>?>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*override AiDotNet.Audio.Effects.AudioSuperResolution<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMin.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMin.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.get -> int
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.set -> void
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.set -> void
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.get -> int[]!
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.set -> void
+AiDotNet.Audio.Classification.AudioSep<T>.Separate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mixture, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! query) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.AudioSep<T>.TrainSeparation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mixtures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! queries, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sounds) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.SetQuery(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? query) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.SetEventQueries(System.Collections.Generic.IReadOnlyList<string!>! labels, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! embeddings) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.AudioSepOptions.WarmupSteps.get -> int
+AiDotNet.Audio.Classification.AudioSepOptions.WarmupSteps.set -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Speaker.PyAnnote<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Speaker.PyAnnote<T>.SetEmbedder(AiDotNet.Interfaces.ISpeakerEmbeddingExtractor<T>? embedder) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumSeparationLayers.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumSeparationLayers.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.SeparationDim.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.SeparationDim.set -> void
+*REMOVED*AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSize.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.NeuralFPOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Fingerprinting.NeuralFPOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.NumOnsetLayers.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.NumOnsetLayers.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.OnsetHiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.OnsetHiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.NumLayers.get -> int
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.NumLayers.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumAttentionLayers.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumAttentionLayers.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.DisableFusedOptimizerStep.get -> bool
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.DisableFusedOptimizerStep.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.get -> double
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.set -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.ResetState() -> void
+override AiDotNet.Audio.Effects.DemucsNoise<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ResetState() -> void
+override AiDotNet.Audio.Enhancement.MPSENet<T>.ResetState() -> void
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.PredictEager(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandDepths.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandKernels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.BandStrides.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.get -> int[]!
+AiDotNet.Audio.SourceSeparation.SCNetOptions.Channels.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.CompressionFactor.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.ConvKernelSize.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LowBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.LstmExpansion.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.MidBandRatio.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.get -> int
+AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDualPathLayers.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.SCNetOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BSRoFormerOptions(AiDotNet.Audio.SourceSeparation.BSRoFormerOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.HeadDim.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.HeadDim.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumMaskHiddenLayers.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumMaskHiddenLayers.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossWindowSizes.get -> int[]!
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossWindowSizes.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossHopLength.get -> int
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.LossHopLength.set -> void
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandWidths.get -> int[]!
+AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandWidths.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MelBandRoFormerOptions(AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.HeadDim.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.HeadDim.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.NumMaskHiddenLayers.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.NumMaskHiddenLayers.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossWindowSizes.get -> int[]!
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossWindowSizes.set -> void
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossHopLength.get -> int
+AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.LossHopLength.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandSplitRNNOptions(AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions! other) -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.AudioChannels.get -> int
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.AudioChannels.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandWidths.get -> int[]?
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.BandWidths.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.BandWidths.get -> int[]?
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.BandWidths.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.MaskHiddenDim.get -> int
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.MaskHiddenDim.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.SegmentOverlap.set -> void
+override AiDotNet.Audio.SourceSeparation.BSRoFormer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.BSRoFormer<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.SourceSeparation.MelBandRoFormer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.MelBandRoFormer<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SourceSeparation.BandSplitRNN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.CMGANOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.PowerLawCompressionExponent.set -> void
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.Enhancement.MPSENetOptions.SegmentSeconds.set -> void
+override AiDotNet.Audio.Enhancement.CMGAN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.MPSENet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FRCRN<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Enhancement.TFGridNet<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.Enhancement.TFGridNetOptions.AttentionDim.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.AttentionDim.set -> void
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowSize.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowSize.set -> void
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowStride.get -> int
+AiDotNet.Audio.Enhancement.TFGridNetOptions.WindowStride.set -> void
+override AiDotNet.Audio.Effects.DemucsNoise<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Effects.DemucsNoise<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Effects.DemucsNoiseOptions.Resample.get -> int
+AiDotNet.Audio.Effects.DemucsNoiseOptions.Resample.set -> void
+override AiDotNet.Audio.SourceSeparation.HTDemucs<T>.SizesLayersFromOptions.get -> bool
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualCompression.get -> int
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualCompression.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualDepth.get -> int
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.ResidualDepth.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.DecoderResidualBranches.get -> bool
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.DecoderResidualBranches.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.get -> double
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentSeconds.set -> void
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.SourceSeparation.HTDemucsOptions.SegmentOverlap.set -> void
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.FullSubNetPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.AttentionKernelSizes.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.LookAheadFrames.set -> void
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.get -> int
+AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.TrainingBandGroups.set -> void
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Enhancement.SpikingFullSubNet<T>.ConsumeAuxiliaryTapeLoss() -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>?
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandEdges.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandFilterFrames.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.get -> int[]!
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.BandGroupSizes.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.FullBandInputSize.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.MagnitudeExponent.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.get -> int
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.NumNeighborFrequencies.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.get -> bool
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.ShareGateWeights.set -> void
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.get -> double
+AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.set -> void
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.LSTMHiddenSize.get -> int
+*REMOVED*AiDotNet.Audio.Effects.DemucsNoiseOptions.LSTMHiddenSize.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.BandSplitRNNEnhancerOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FRCRNOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.FRCRNOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.TimeConstant.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.TimeConstant.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.TFGridNetOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandEmbeddingDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.BandEmbeddingDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BSRoFormerOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumBands.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumBands.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumSequenceRnnLayers.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.NumSequenceRnnLayers.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.HTDemucsOptions.NumFreqBins.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.HTDemucsOptions.NumFreqBins.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.BandEmbeddingDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.MelBandRoFormerOptions.BandEmbeddingDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.FeedForwardDim.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.FeedForwardDim.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumClusters.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumClusters.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDecoderBlocks.get -> int
+*REMOVED*AiDotNet.Audio.SourceSeparation.SCNetOptions.NumDecoderBlocks.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.SubBandWidth.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.FullSubNetPlusOptions.SubBandWidth.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.Variant.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DecoderKernelSize.get -> int
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DecoderKernelSize.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DiscriminatorLearningRate.get -> double
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.DiscriminatorLearningRate.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.EncoderChannels.get -> int[]!
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.EncoderChannels.set -> void
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.UseDiscriminator.get -> bool
+*REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.UseDiscriminator.set -> void
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.get -> double
+*REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.set -> void
+override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.ResetState() -> void
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.get -> int
+AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.set -> void
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.MusicAnalysis.BasicPitch<T>.OnOptimizerStepEnded(bool succeeded) -> void
+override AiDotNet.Audio.Classification.FDYSED<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.FDYSED<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.FDYSED<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.FDYSEDOptions.AttentionTemperature.get -> double
+AiDotNet.Audio.Classification.FDYSEDOptions.AttentionTemperature.set -> void
+AiDotNet.Audio.Classification.FDYSEDOptions.MedianFilterFrames.get -> int
+AiDotNet.Audio.Classification.FDYSEDOptions.MedianFilterFrames.set -> void
+AiDotNet.Audio.Classification.FDYSEDOptions.NumTimePoolings.get -> int
+AiDotNet.Audio.Classification.FDYSEDOptions.NumTimePoolings.set -> void
+override AiDotNet.Audio.Classification.HTSAT<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.HTSAT<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.HTSAT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.HTSATOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.Classification.HTSATOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.Classification.HTSATOptions.TimeMaskWidth.get -> int
+AiDotNet.Audio.Classification.HTSATOptions.TimeMaskWidth.set -> void
+override AiDotNet.Audio.Classification.BEATs<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.BEATs<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.BEATs<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.BEATsOptions.LayerDropRate.get -> double
+AiDotNet.Audio.Classification.BEATsOptions.LayerDropRate.set -> void
+AiDotNet.Audio.Classification.BEATsOptions.LayerGradientDecay.get -> double
+AiDotNet.Audio.Classification.BEATsOptions.LayerGradientDecay.set -> void
+AiDotNet.Audio.Classification.BEATsOptions.PatchEmbeddingDim.get -> int
+AiDotNet.Audio.Classification.BEATsOptions.PatchEmbeddingDim.set -> void
+override AiDotNet.Audio.Classification.EAT<T>.SizesLayersFromOptions.get -> bool
+override AiDotNet.Audio.Classification.EAT<T>.OutputFeatureWidth.get -> int
+override AiDotNet.Audio.Classification.EAT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.EATOptions.DropPathRate.get -> double
+AiDotNet.Audio.Classification.EATOptions.DropPathRate.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read, int audioEncoderLayers = 4, bool decoder = true) -> void
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expected) -> bool
+override AiDotNet.Audio.Foundations.Data2Vec2<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+AiDotNet.Audio.Foundations.Data2Vec2Options.ConvStrides.get -> int[]!
+AiDotNet.Audio.Foundations.Data2Vec2Options.ConvStrides.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderDim.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderDim.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderKernelSize.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.DecoderKernelSize.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMADecaySteps.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMADecaySteps.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMAEndDecay.get -> double
+AiDotNet.Audio.Foundations.Data2Vec2Options.EMAEndDecay.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.LayerDropRate.get -> double
+AiDotNet.Audio.Foundations.Data2Vec2Options.LayerDropRate.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.MaskedCopies.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.MaskedCopies.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.NormalizeWaveform.get -> bool
+AiDotNet.Audio.Foundations.Data2Vec2Options.NormalizeWaveform.set -> void
+AiDotNet.Audio.Foundations.Data2Vec2Options.NumDecoderLayers.get -> int
+AiDotNet.Audio.Foundations.Data2Vec2Options.NumDecoderLayers.set -> void
+AiDotNet.Audio.Classification.PANNs<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.Classification.PANNsOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.get -> int
+AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.EmbeddingDim.get -> int
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.EmbeddingDim.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.CodebookSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.CodebookSize.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.MaskProbability.get -> double
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.MaskProbability.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.MinMaskSpanLength.get -> int
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.MinMaskSpanLength.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.TokenizerIterations.get -> int
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.TokenizerIterations.set -> void
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.WarmUpSteps.get -> int
+*REMOVED*AiDotNet.Audio.Classification.BEATsOptions.WarmUpSteps.set -> void
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.EmaDecay.get -> double
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.EmaDecay.set -> void
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.MaskRatio.get -> double
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.MaskRatio.set -> void
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.MinMaskSpanLength.get -> int
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.MinMaskSpanLength.set -> void
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.WarmUpSteps.get -> int
+*REMOVED*AiDotNet.Audio.Classification.EATOptions.WarmUpSteps.set -> void
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.FDYKernelHiddenSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.FDYKernelHiddenSize.set -> void
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.MeanTeacherWeight.get -> double
+*REMOVED*AiDotNet.Audio.Classification.FDYSEDOptions.MeanTeacherWeight.set -> void
+*REMOVED*AiDotNet.Audio.Classification.HTSATOptions.AttentionDropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Classification.HTSATOptions.AttentionDropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Classification.HTSATOptions.WarmUpSteps.get -> int
+*REMOVED*AiDotNet.Audio.Classification.HTSATOptions.WarmUpSteps.set -> void
+*REMOVED*AiDotNet.Audio.Classification.PANNsOptions.LabelSmoothing.get -> double
+*REMOVED*AiDotNet.Audio.Classification.PANNsOptions.LabelSmoothing.set -> void
+*REMOVED*AiDotNet.Audio.Classification.PANNsOptions.WarmUpSteps.get -> int
+*REMOVED*AiDotNet.Audio.Classification.PANNsOptions.WarmUpSteps.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.BasicPitchOptions.NumOutputHeads.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.BasicPitchOptions.NumOutputHeads.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
+*REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void

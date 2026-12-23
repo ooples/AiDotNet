@@ -451,9 +451,10 @@ internal sealed class Sam2Runtime<T>
     }
 
     /// <summary>One training step (the caller sets training mode) on examples (frames and their masks, see
-    /// <see cref="Example"/>), minimizing their mean loss; returns it.</summary>
+    /// <see cref="Example"/>), minimizing their mean loss; returns it. <paramref name="configured"/> replaces the recipe's
+    /// optimizer.</summary>
     public T Train(IReadOnlyList<(Tensor<T> Input, Tensor<T> Target)> examples, Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>> onGradients,
-        bool bank = false)
+        bool bank = false, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? configured = null)
     {
         if (examples.Count == 0) throw new ArgumentException("No training examples.", nameof(examples));
         Sam2VideoTraining<T> trainer;
@@ -466,7 +467,8 @@ internal sealed class Sam2Runtime<T>
             trainer = Trainer(bank);
             prepared = examples.Select(e => Example(e.Input, e.Target)).ToList();
             plans = prepared.Select(e => trainer.Draw(e.Masks, TrainingRandom)).ToList();
-            (parameters, optimizer) = TrainingState();
+            (parameters, optimizer) = configured is null
+                ? TrainingState() : (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), configured);
         }
         Network.TrainingRandom = TrainingRandom;
         Tensor<T> Objective()

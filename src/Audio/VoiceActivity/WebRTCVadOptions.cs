@@ -27,20 +27,17 @@ public class WebRTCVadOptions : ModelOptions
     public int SampleRate { get; set; } = 16000;
 
     /// <summary>Gets or sets the frame duration in milliseconds (10, 20, or 30).</summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only 10, 20 and 30 ms are valid, and the generic probe tries neighboring numbers. "
+        + "WebRTCVadPaperTests.Decisions_AreThoseOfTheOriginalCode checks all three.")]
     public int FrameDurationMs { get; set; } = 30;
 
     #endregion
 
     #region Architecture
 
-    /// <summary>Gets or sets the hidden dimension.</summary>
-    public int HiddenDim { get; set; } = 64;
-
-    /// <summary>Gets or sets the number of encoder layers.</summary>
-    public int NumLayers { get; set; } = 3;
-
     /// <summary>Gets or sets the aggressiveness mode (0-3, higher = more aggressive filtering).</summary>
-    public int AggressivenessMode { get; set; } = 1;
+    [AiDotNet.Attributes.PaperDefault(0, Source = "WebRTC common_audio/vad/vad_core.c: kDefaultMode = 0.")]
+    public int AggressivenessMode { get; set; } = 0;
 
     /// <summary>Gets or sets the detection threshold.</summary>
     public double Threshold { get; set; } = 0.5;
@@ -50,9 +47,6 @@ public class WebRTCVadOptions : ModelOptions
 
     /// <summary>Gets or sets the minimum silence duration in milliseconds.</summary>
     public int MinSilenceDurationMs { get; set; } = 100;
-
-    /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.1;
 
     #endregion
 
