@@ -671,8 +671,8 @@ public class SegmentationForwardReferenceTests
             AssertMatches(expected[i].GetProperty("class_logits"), predictions[i].ClassLogits, $"prediction {i} class logits", stride);
             AssertMatches(expected[i].GetProperty("mask_logits"), Spatial(predictions[i].MaskLogits, predictions[i].Height, predictions[i].Width),
                 $"prediction {i} mask logits", stride);
-            var features = predictions[i].PixelFeatures ?? throw new InvalidOperationException("No pixel features.");
-            AssertMatches(expected[i].GetProperty("pixel_feature"), Spatial(features, predictions[i].Height, predictions[i].Width),
+            var pixelFeatures = predictions[i].PixelFeatures ?? throw new InvalidOperationException("No pixel features.");
+            AssertMatches(expected[i].GetProperty("pixel_feature"), Spatial(pixelFeatures, predictions[i].Height, predictions[i].Width),
                 $"prediction {i} pixel features", stride);
         }
     }
