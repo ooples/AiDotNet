@@ -10,6 +10,36 @@ using AiDotNet.Tensors.Helpers;
 namespace AiDotNet.Finance.Forecasting.Transformers;
 
 /// <summary>
+/// What a <see cref="FedformerNetwork{T}"/> is built from, saved with it: the network's part of <see cref="FEDformerOptions{T}"/>.
+/// </summary>
+internal sealed class FedformerConfig
+{
+    public int SequenceLength { get; set; }
+    public int LabelLength { get; set; }
+    public int PredictionHorizon { get; set; }
+    public int NumFeatures { get; set; }
+    public int NumCovariates { get; set; }
+    public int ModelDimension { get; set; }
+    public int NumHeads { get; set; }
+    public int FeedForwardDimension { get; set; }
+    public int NumEncoderLayers { get; set; }
+    public int NumDecoderLayers { get; set; }
+    public FrequencyAttentionType AttentionType { get; set; }
+    public int NumModes { get; set; }
+    public FourierModeSelection ModeSelection { get; set; }
+    public int ModeSelectionSeed { get; set; }
+    public FrequencyCrossActivation CrossActivation { get; set; }
+    public MultiwaveletBasis WaveletBasis { get; set; }
+    public int WaveletOrder { get; set; }
+    public int WaveletChannels { get; set; }
+    public int WaveletCrossChannels { get; set; }
+    public int WaveletModes { get; set; }
+    public int WaveletSkippedLevels { get; set; }
+    public ActivationFunction FeedForwardActivation { get; set; }
+    public double Dropout { get; set; }
+}
+
+/// <summary>
 /// FEDformer as the official MAZiqing/FEDformer code builds it (Zhou et al., ICML 2022), as one layer from a window
 /// [B, SequenceLength, F] to the forecast [B, PredictionHorizon, F]. With covariates the input is
 /// [B, SequenceLength + PredictionHorizon, F + C]; the variables' values in the steps to forecast are not read.
@@ -37,7 +67,8 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
-    private readonly FEDformerOptions<T> _options;
+    private readonly FedformerConfig _config;
+    private readonly int[] _movingAverageKernels;
     private readonly int _sequenceLength;
     private readonly int _labelLength;
     private readonly int _predictionHorizon;
@@ -62,23 +93,24 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     private Tensor<T> _projectionWeight;
     private Tensor<T> _projectionBias;
 
-    internal FedformerNetwork(FEDformerOptions<T> options)
+    /// <param name="config">The sizes and choices of the network, already checked by the options they come from.</param>
+    /// <param name="movingAverageKernels">The windows of the decomposition's moving averages.</param>
+    internal FedformerNetwork([LayerState] FedformerConfig config, [LayerState] int[] movingAverageKernels)
         : base(
-            new[] { options.SequenceLength + (options.NumCovariates > 0 ? options.PredictionHorizon : 0), options.NumFeatures + options.NumCovariates },
-            new[] { options.PredictionHorizon, options.NumFeatures })
+            new[] { config.SequenceLength + (config.NumCovariates > 0 ? config.PredictionHorizon : 0), config.NumFeatures + config.NumCovariates },
+            new[] { config.PredictionHorizon, config.NumFeatures })
     {
-        var errors = options.Validate();
-        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors), nameof(options));
-        _options = new FEDformerOptions<T>(options);
-        _sequenceLength = options.SequenceLength;
-        _labelLength = options.LabelLength;
-        _predictionHorizon = options.PredictionHorizon;
-        _features = options.NumFeatures;
-        _covariates = options.NumCovariates;
-        _modelDimension = options.ModelDimension;
-        _feedForward = options.FeedForwardDimension;
-        _heads = options.NumHeads;
-        _dropout = options.Dropout;
+        _config = config;
+        _movingAverageKernels = (int[])movingAverageKernels.Clone();
+        _sequenceLength = config.SequenceLength;
+        _labelLength = config.LabelLength;
+        _predictionHorizon = config.PredictionHorizon;
+        _features = config.NumFeatures;
+        _covariates = config.NumCovariates;
+        _modelDimension = config.ModelDimension;
+        _feedForward = config.FeedForwardDimension;
+        _heads = config.NumHeads;
+        _dropout = config.Dropout;
 
         int d = _modelDimension;
         _decomposition = new Decomposition(this);
@@ -91,9 +123,9 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         }
 
         Correlation encoderBlock, decoderBlock, crossBlock;
-        if (options.AttentionType == FrequencyAttentionType.Wavelet)
+        if (config.AttentionType == FrequencyAttentionType.Wavelet)
         {
-            var filters = new MultiwaveletFilters(options.WaveletBasis, options.WaveletOrder);
+            var filters = new MultiwaveletFilters(config.WaveletBasis, config.WaveletOrder);
             encoderBlock = new WaveletSelfCorrelation(this, filters);
             decoderBlock = new WaveletSelfCorrelation(this, filters);
             crossBlock = new WaveletCrossCorrelation(this, filters);
@@ -103,7 +135,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
             // The modes in the reference's order: encoder, decoder self-attention, then the cross-attention's queries and
             // keys, from one seeded generator, so a rebuilt network reads the same frequencies.
             int decoderLength = _labelLength + _predictionHorizon;
-            var random = RandomHelper.CreateSeededRandom(options.ModeSelectionSeed);
+            var random = RandomHelper.CreateSeededRandom(config.ModeSelectionSeed);
             var encoderModes = SelectModes(_sequenceLength, random);
             var decoderModes = SelectModes(decoderLength, random);
             var crossQueryModes = SelectModes(decoderLength, random);
@@ -114,9 +146,9 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         }
 
         _correlations.AddRange(new[] { encoderBlock, decoderBlock, crossBlock });
-        for (int i = 0; i < options.NumEncoderLayers; i++) _encoder.Add(new EncoderBlock(this, encoderBlock));
+        for (int i = 0; i < config.NumEncoderLayers; i++) _encoder.Add(new EncoderBlock(this, encoderBlock));
         _encoderNorm = (Ones(d), new Tensor<T>(new[] { d }));
-        for (int i = 0; i < options.NumDecoderLayers; i++) _decoder.Add(new DecoderBlock(this, decoderBlock, crossBlock));
+        for (int i = 0; i < config.NumDecoderLayers; i++) _decoder.Add(new DecoderBlock(this, decoderBlock, crossBlock));
         _decoderNorm = (Ones(d), new Tensor<T>(new[] { d }));
         _projectionWeight = Uniform(new[] { _features, d }, d);
         _projectionBias = Uniform(new[] { _features }, d);
@@ -177,7 +209,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         try
         {
             LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(RandomSeed.Value));
-            var seeded = new FedformerNetwork<T>(_options);
+            var seeded = new FedformerNetwork<T>(_config, _movingAverageKernels);
             var theirs = seeded.InitializedTensors();
 
             // Checked in full before anything is written: a partial copy would leave half-seeded weights, which is
@@ -315,8 +347,8 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     // lowest.
     private int[] SelectModes(int length, Random random)
     {
-        int count = Math.Min(_options.NumModes, length / 2);
-        if (_options.ModeSelection == FourierModeSelection.Lowest) return Enumerable.Range(0, count).ToArray();
+        int count = Math.Min(_config.NumModes, length / 2);
+        if (_config.ModeSelection == FourierModeSelection.Lowest) return Enumerable.Range(0, count).ToArray();
         var all = Enumerable.Range(0, length / 2).ToArray();
         for (int i = all.Length - 1; i > 0; i--)
         {
@@ -408,7 +440,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     }
 
     // The feed-forward's activation: ReLU, or F.gelu's exact form, 0.5 x (1 + erf(x / sqrt 2)).
-    private Tensor<T> Activate(Tensor<T> x) => _options.FeedForwardActivation == ActivationFunction.ReLU ? Engine.ReLU(x) : Engine.TensorMultiply(Engine.TensorMultiplyScalar(x, Ops.FromDouble(0.5)),
+    private Tensor<T> Activate(Tensor<T> x) => _config.FeedForwardActivation == ActivationFunction.ReLU ? Engine.ReLU(x) : Engine.TensorMultiply(Engine.TensorMultiplyScalar(x, Ops.FromDouble(0.5)),
         Engine.TensorAddScalar(Engine.TensorErf(Engine.TensorMultiplyScalar(x, Ops.FromDouble(1.0 / Math.Sqrt(2.0)))), Ops.One));
 
     // A bias-free 1x1 Conv1d ([out, in, 1] weight) over [B, L, in].
@@ -491,7 +523,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         internal Decomposition(FedformerNetwork<T> owner)
         {
             _owner = owner;
-            _kernels = owner._options.MovingAverageKernels;
+            _kernels = owner._movingAverageKernels;
             // With one window size the softmax is always 1, so the reference's map has no effect and is left out.
             if (_kernels.Length < 2) return;
             _weight = Uniform(new[] { _kernels.Length, 1 }, 1);
@@ -602,7 +634,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
     {
         var swap = new[] { 0, 2, 1 };
         var (ar, ai) = ComplexBatchMatMul(Engine.TensorPermute(qr, swap), Engine.TensorPermute(qi, swap), kr, ki);
-        if (_options.CrossActivation == FrequencyCrossActivation.Softmax)
+        if (_config.CrossActivation == FrequencyCrossActivation.Softmax)
         {
             // A real attention: the softmax over the keys' modes of |Q^T K|. The slope of |z| at 0 is taken as 0, as torch does.
             var square = Engine.TensorAdd(Engine.TensorMultiply(ar, ar), Engine.TensorMultiply(ai, ai));
@@ -740,7 +772,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         protected WaveletCorrelation(FedformerNetwork<T> owner, MultiwaveletFilters filters, int channels)
         {
             Owner = owner;
-            Order = owner._options.WaveletOrder;
+            Order = owner._config.WaveletOrder;
             Channels = channels;
             _toDetail = AsTensor(filters.ToDetail);
             _toSmooth = AsTensor(filters.ToSmooth);
@@ -813,7 +845,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         private Tensor<T> _coarseBias;
 
         internal WaveletSelfCorrelation(FedformerNetwork<T> owner, MultiwaveletFilters filters)
-            : base(owner, filters, owner._options.WaveletChannels)
+            : base(owner, filters, owner._config.WaveletChannels)
         {
             int d = owner._modelDimension, width = Channels * Order;
             _inWeight = Uniform(new[] { width, d }, d);
@@ -822,7 +854,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
             _outBias = Uniform(new[] { d }, width);
             _kernels = new (Tensor<T>, Tensor<T>)[3];
             for (int i = 0; i < _kernels.Length; i++)
-                _kernels[i] = ComplexUniform(new[] { width, width, owner._options.WaveletModes }, 1.0 / ((double)width * width));
+                _kernels[i] = ComplexUniform(new[] { width, width, owner._config.WaveletModes }, 1.0 / ((double)width * width));
             _coarseWeight = Uniform(new[] { Order, Order }, Order);
             _coarseBias = Uniform(new[] { Order }, Order);
         }
@@ -862,7 +894,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         {
             int length = values.Shape[1];
             var x = Coefficients(Owner.Linear(values, _inWeight, _inBias));
-            int levels = Math.Max(0, Levels(length) - Owner._options.WaveletSkippedLevels);
+            int levels = Math.Max(0, Levels(length) - Owner._config.WaveletSkippedLevels);
             var details = new Tensor<T>[levels];
             var corrections = new Tensor<T>[levels];
             for (int i = 0; i < levels; i++)
@@ -882,7 +914,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         private Tensor<T> LowModes(Tensor<T> x, (Tensor<T> Real, Tensor<T> Imaginary) kernel)
         {
             int batch = x.Shape[0], length = x.Shape[1], width = Channels * Order;
-            int modes = Math.Min(Owner._options.WaveletModes, length / 2 + 1);
+            int modes = Math.Min(Owner._config.WaveletModes, length / 2 + 1);
             var bins = Enumerable.Range(0, modes).ToArray();
             var series = Engine.Reshape(
                 Engine.TensorPermute(Engine.Reshape(x, new[] { batch, length, width }), new[] { 0, 2, 1 }), new[] { batch * width, length });
@@ -915,7 +947,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         private Tensor<T> _outBias;
 
         internal WaveletCrossCorrelation(FedformerNetwork<T> owner, MultiwaveletFilters filters)
-            : base(owner, filters, owner._options.WaveletCrossChannels)
+            : base(owner, filters, owner._config.WaveletCrossChannels)
         {
             int d = owner._modelDimension, width = Channels * Order;
             _keyWeight = Uniform(new[] { width, d }, d);
@@ -979,7 +1011,7 @@ internal sealed partial class FedformerNetwork<T> : LayerBase<T>, IShapeContract
         private Tensor<T> Attend(Tensor<T> queries, Tensor<T> keys)
         {
             int batch = queries.Shape[0], length = queries.Shape[1];
-            int modes = Math.Min(length / 2, Owner._options.NumModes);
+            int modes = Math.Min(length / 2, Owner._config.NumModes);
             if (modes == 0) return new Tensor<T>(queries.Shape.ToArray());
             var bins = Enumerable.Range(0, modes).ToArray();
             var shape = new[] { batch * Order, Channels, modes };

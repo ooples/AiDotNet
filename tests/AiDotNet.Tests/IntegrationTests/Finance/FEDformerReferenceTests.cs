@@ -204,12 +204,13 @@ public class FEDformerReferenceTests
     {
         await Task.Yield();
         const int sequence = 16, label = 8, horizon = 4, features = 3, batch = 2;
-        FedformerNetwork<double> Build() => new(new FEDformerOptions<double>
+        var options = new FEDformerOptions<double>
         {
             SequenceLength = sequence, LabelLength = label, PredictionHorizon = horizon, NumFeatures = features,
             ModelDimension = 8, NumHeads = 2, FeedForwardDimension = 16, NumEncoderLayers = 1, NumDecoderLayers = 1,
             NumModes = 4, ModeSelection = FourierModeSelection.Lowest, MovingAverageKernels = new[] { 5 }, Dropout = 0.3,
-        }) { RandomSeed = 11 };
+        };
+        FedformerNetwork<double> Build() => new(options.NetworkConfig(), options.MovingAverageKernels) { RandomSeed = 11 };
         var fusedNetwork = Build();
         var eagerNetwork = Build();
         var warm = new Tensor<double>(new[] { batch, sequence, features });

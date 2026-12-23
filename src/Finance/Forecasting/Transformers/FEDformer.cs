@@ -336,7 +336,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         try
         {
             LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(InitializationSeed));
-            _network = new FedformerNetwork<T>(_options);
+            _network = new FedformerNetwork<T>(_options.NetworkConfig(), _options.MovingAverageKernels);
         }
         finally
         {

@@ -348,6 +348,39 @@ public class FEDformerOptions<T> : ModelOptions
 
     #region Validation
 
+    /// <summary>The settings the network is built from; throws when they do not fit together.</summary>
+    internal AiDotNet.Finance.Forecasting.Transformers.FedformerConfig NetworkConfig()
+    {
+        var errors = Validate();
+        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors));
+        return new AiDotNet.Finance.Forecasting.Transformers.FedformerConfig
+        {
+            SequenceLength = SequenceLength,
+            LabelLength = LabelLength,
+            PredictionHorizon = PredictionHorizon,
+            NumFeatures = NumFeatures,
+            NumCovariates = NumCovariates,
+            ModelDimension = ModelDimension,
+            NumHeads = NumHeads,
+            FeedForwardDimension = FeedForwardDimension,
+            NumEncoderLayers = NumEncoderLayers,
+            NumDecoderLayers = NumDecoderLayers,
+            AttentionType = AttentionType,
+            NumModes = NumModes,
+            ModeSelection = ModeSelection,
+            ModeSelectionSeed = ModeSelectionSeed,
+            CrossActivation = CrossActivation,
+            WaveletBasis = WaveletBasis,
+            WaveletOrder = WaveletOrder,
+            WaveletChannels = WaveletChannels,
+            WaveletCrossChannels = WaveletCrossChannels,
+            WaveletModes = WaveletModes,
+            WaveletSkippedLevels = WaveletSkippedLevels,
+            FeedForwardActivation = FeedForwardActivation,
+            Dropout = Dropout,
+        };
+    }
+
     /// <summary>
     /// Validates the options and returns any validation errors.
     /// </summary>

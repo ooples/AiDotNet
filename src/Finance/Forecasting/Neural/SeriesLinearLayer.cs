@@ -13,8 +13,10 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [LayerCategory(LayerCategory.Dense)]
 [LayerTask(LayerTask.Projection)]
 [LayerProperty(IsTrainable = true, TestInputShape = "2, 3, 6", TestConstructorArgs = "3, 6, 4, true")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-internal sealed partial class SeriesLinearLayer<T> : LayerBase<T>
+internal sealed partial class SeriesLinearLayer<T> : LayerBase<T>, IShapeContract
 {
     private readonly int _series;
     private readonly int _inputSteps;
@@ -69,6 +71,19 @@ internal sealed partial class SeriesLinearLayer<T> : LayerBase<T>
 
         Fill(_weights, start == LinearForecasterInitialization.Average);
         Fill(_biases, false);
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+    {
+        var kept = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Same(TensorAxis.Channels));
+        var mapped = new OutputAxisContract(TensorAxis.Time, AxisRelation.Fixed(_outputSteps));
+        return inputRank switch
+        {
+            2 => new[] { kept, mapped },
+            3 => new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), kept, mapped },
+            _ => null,
+        };
     }
 
     protected override Tensor<T> ForwardTraced(Tensor<T> input)

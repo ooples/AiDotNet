@@ -14,8 +14,10 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [LayerCategory(LayerCategory.Embedding)]
 [LayerTask(LayerTask.SequenceModeling)]
 [LayerProperty(IsTrainable = true, TestInputShape = "2, 6, 5", TestConstructorArgs = "3, 2, 8")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Input)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, BatchOptional = true, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-internal sealed partial class TimesNetEmbeddingLayer<T> : LayerBase<T>
+internal sealed partial class TimesNetEmbeddingLayer<T> : LayerBase<T>, IShapeContract
 {
     private const int Kernel = 3;
 
@@ -65,6 +67,19 @@ internal sealed partial class TimesNetEmbeddingLayer<T> : LayerBase<T>
         var values = new double[shape[0] * shape[1]];
         for (int i = 0; i < values.Length; i++) values[i] = next();
         return new Tensor<double>(values, shape).Cast<T>();
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
+    {
+        var kept = new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time));
+        var mapped = new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_modelDimension));
+        return inputRank switch
+        {
+            2 => new[] { kept, mapped },
+            3 => new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), kept, mapped },
+            _ => null,
+        };
     }
 
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
