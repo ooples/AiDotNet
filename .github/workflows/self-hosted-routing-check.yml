@@ -31,14 +31,8 @@ jobs:
           SELF_HOSTED_RUNNER_TOKEN: ${{ secrets.SELF_HOSTED_RUNNER_TOKEN }}
         run: |
           . ./tools/TestImpact/CiWorkloadKinds.ps1
-          $runners = Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN
+          $runners = Get-SelfHostedRunners -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN -OwnRunner ([string] $env:RUNNER_NAME)
           $plan = Get-SelfHostedShardPlan -Config $env:SELF_HOSTED_RUNNERS -Runners $runners
-          if ($plan.Count -gt 0) {
-            # Reported, not subtracted: this check proves the path works even while the runner is busy.
-            $pending = Get-SelfHostedPendingJobCounts -Repository $env:GITHUB_REPOSITORY -Token $env:SELF_HOSTED_RUNNER_TOKEN `
-                -Labels @($plan.Label, $plan.HeavyLabel)
-            foreach ($label in $pending.Keys) { Write-Host "Jobs already waiting for or running on '$label': $($pending[$label])" }
-          }
           Write-Host "Self-hosted routing: $($plan.Count) shard(s), up to $($plan.HeavyCount) heavy. $($plan.Reason)"
           # 40 ordinary and 4 heavy sample shards: capacity is filled, heavy ones first, the rest stays hosted.
           $shards = @(1..40 | ForEach-Object { [pscustomobject]@{ name = "Shard $_" } }) +
