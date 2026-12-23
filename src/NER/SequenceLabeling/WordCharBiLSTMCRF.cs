@@ -71,6 +71,9 @@ namespace AiDotNet.NER.SequenceLabeling;
                         + "weaker than this model's AdamW default.")]
 public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
 {
+    // Lample et al. 2016, Section 5.1: "a gradient clipping of 5.0". Network and optimizer both clip; the smaller norm wins.
+    private const double PaperGradientNorm = 5.0;
+
     private readonly BiLSTMCRFOptions _options;
     // Not readonly: deserialization rebuilds the encoder from the persisted vocabularies so a
     // round-tripped model maps tokens/characters back to the same embedding-row ids.
@@ -97,7 +100,7 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
         NerTextEncoder encoder,
         BiLSTMCRFOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, maxGradNorm: PaperGradientNorm)
     {
         _encoder = encoder ?? throw new ArgumentNullException(nameof(encoder));
         _options = options ?? new BiLSTMCRFOptions();
@@ -109,7 +112,8 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
+                InitialLearningRate = _options.LearningRate,
+                MaxGradientNorm = PaperGradientNorm
             });
 
         NumLabels = _options.NumLabels;

@@ -52,7 +52,8 @@ def run(model, case, data):
         for parameter in model.parameters():
             if parameter.grad is not None:
                 parameter -= RATE * parameter.grad
-    return {"logits": flat(before), "loss": float(loss.detach()), "logits_after_step": flat(forward(model, case, data))}
+    return {"logits": before.reshape(-1).tolist(), "loss": float(loss.detach()),
+            "logits_after_step": forward(model, case, data).detach().reshape(-1).tolist()}
 
 
 def main():

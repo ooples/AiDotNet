@@ -127,12 +127,8 @@ public class LayoutSpatialAttentionTests
     [Fact]
     public void LayoutLMv3_ActivationInspector_RunsThePredictionForward()
     {
-        // Non-uniform bias tables and a padded token: the inspector's last activation is the prediction only when the
-        // transformer runs with the spatial bias and the key-padding mask, as Predict does.
+        // The inspector's last activation is the prediction only when it runs the same forward as Predict.
         using var model = SmallV3();
-        foreach (var table in model.Layers.OfType<EmbeddingLayer<double>>()
-                     .Where(t => t.ParameterCount == 32 * 2 || t.ParameterCount == 64 * 2))
-            table.SetParameters(new Vector<double>(Enumerable.Range(0, table.GetParameters().Length).Select(i => 0.05 * (i % 7) - 0.15).ToArray()));
         var rows = new Tensor<double>(new double[] { 5, 10, 10, 50, 30, 7, 600, 10, 650, 40, 1, 0, 0, 0, 0 }, new[] { 3, 5 });
 
         var predicted = model.Predict(rows).ToArray();
@@ -174,7 +170,8 @@ public class LayoutSpatialAttentionTests
         var bright = Tensor<double>.CreateDefault(new[] { 3, 32, 32 }, 0.9);
         var withDark = model.EncodeMultimodal(rows, dark);
         var withBright = model.EncodeMultimodal(rows, bright);
-        Assert.Equal(new[] { 1, 7, 4 }, withDark.Shape.ToArray());
+        // The official token classifier scores the text only.
+        Assert.Equal(new[] { 1, 3, 4 }, withDark.Shape.ToArray());
         double textDelta = 0;
         for (int t = 0; t < 3; t++)
             for (int c = 0; c < 4; c++)

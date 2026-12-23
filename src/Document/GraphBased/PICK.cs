@@ -139,7 +139,7 @@ public partial class PICK<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         IOCRModel<T>? ocr = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 0.0)
     {
         _options = options ?? new PICKOptions();
         Options = _options;
@@ -162,8 +162,9 @@ public partial class PICK<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
         _numGcnLayers = _options.NumGcnLayers;
         _numHeads = _options.NumHeads;
         _vocabSize = _options.VocabSize;
+        // The official training code (MIT, config.json and trainer.py): Adam with AMSGrad, gradients not clipped.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4 });
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4, UseAMSGrad = true, EnableGradientClipping = false });
 
         ImageSize = _options.ImageSize;
         MaxSequenceLength = _options.MaxSequenceLength;
@@ -189,7 +190,7 @@ public partial class PICK<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         IOCRModel<T>? ocr = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 0.0)
     {
         _options = options ?? new PICKOptions();
         _options.Validate();
@@ -201,8 +202,9 @@ public partial class PICK<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
         _numGcnLayers = _options.NumGcnLayers;
         _numHeads = _options.NumHeads;
         _vocabSize = _options.VocabSize;
+        // The official training code (MIT, config.json and trainer.py): Adam with AMSGrad, gradients not clipped.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4 });
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4, UseAMSGrad = true, EnableGradientClipping = false });
 
         ImageSize = _options.ImageSize;
         MaxSequenceLength = _options.MaxSequenceLength;

@@ -1,27 +1,28 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Attributes;
+using AiDotNet.Document.LayoutAware;
 
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the LiLT document model.
+/// Sizes, task and training settings of <see cref="LiLT{T}"/>. The defaults are the published <c>lilt-roberta-en-base</c>
+/// (MIT licence) with FUNSD's seven classes.
 /// </summary>
-public class LiLTOptions : DocumentNeuralNetworkOptions
+/// <remarks>
+/// <para><b>For Beginners:</b> Usually only <see cref="LayoutDocumentOptions.Task"/>, the number of classes and
+/// <see cref="LayoutDocumentOptions.PretrainedModelPath"/> need a value. For documents in other languages, set
+/// <see cref="TextBackbone"/> to <c>infoxlm-base</c>.</para>
+/// </remarks>
+[PaperDefault(nameof(MaxSequenceLength), 512, Source = "Wang et al. 2022, Sec. 3.1: maximum sequence length N = 512")]
+[PaperDefault(nameof(LearningRate), 2e-5, Source = "Wang et al. 2022, Sec. 3.1: learning rate 2e-5")]
+[PaperDefault(nameof(NumHeads), 12, Source = "Wang et al. 2022, Sec. 3.1: 12 attention heads")]
+[PaperDefault(nameof(ChannelShrinkRatio), 4, Source = "Wang et al. 2022, Sec. 3.1: the layout stream has hidden size 192, a quarter of the text stream's 768")]
+public class LiLTOptions : LayoutDocumentOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="LiLTOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    private string _textBackbone = "roberta-base";
+    private int? _coordinateSize;
+    private int? _shapeSize;
+
+    /// <summary>Creates the options of lilt-roberta-en-base.</summary>
     public LiLTOptions()
     {
         NumClasses = 7;
@@ -29,40 +30,53 @@ public class LiLTOptions : DocumentNeuralNetworkOptions
         HiddenDim = 768;
         NumLayers = 12;
         NumHeads = 12;
-        VocabSize = 30522;
-        TextBackbone = "bert-base";
+        PaddingTokenId = 1;
+        LayerNormEpsilon = 1e-5;
+        LearningRate = 2e-5;
+        TextBackbone = "roberta-base";
     }
 
-
     /// <summary>
-    /// Gets or sets the text backbone.
+    /// The text model whose vocabulary the text stream reads: <c>roberta-base</c> (default) for English, or
+    /// <c>infoxlm-base</c> / <c>xlm-roberta-base</c> for many languages.
     /// </summary>
-    public string TextBackbone { get; set; }
+    /// <remarks>Setting it also sets <see cref="DocumentNeuralNetworkOptions.VocabSize"/>; set that afterwards for another
+    /// vocabulary of the same kind.</remarks>
+    /// <exception cref="ArgumentException">The name is not one of these.</exception>
+    public string TextBackbone
+    {
+        get => _textBackbone;
+        set
+        {
+            VocabSize = value switch
+            {
+                "roberta-base" => 50265,
+                "infoxlm-base" or "xlm-roberta-base" => 250002,
+                _ => throw new ArgumentException($"Unknown text backbone '{value}': use roberta-base, infoxlm-base or xlm-roberta-base.", nameof(value)),
+            };
+            _textBackbone = value;
+        }
+    }
 
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
+    /// <summary>How many times narrower the layout stream is than the text stream (default 4).</summary>
+    public int ChannelShrinkRatio { get; set; } = 4;
+
+    /// <summary>Width of each embedding of a box's left, top, right and bottom (default: a sixth of the hidden width, 128 in
+    /// Base).</summary>
+    public int CoordinateSize { get => _coordinateSize ?? (HiddenDim + 3) / 6; set => _coordinateSize = value; }
+
+    /// <summary>Width of the embeddings of a box's height and width (default: half of what the coordinates leave, 128 in Base).</summary>
+    public int ShapeSize { get => _shapeSize ?? (HiddenDim - (4 * CoordinateSize)) / 2; set => _shapeSize = value; }
+
+    /// <summary>Throws if a value does not describe a network.</summary>
+    /// <exception cref="ArgumentException">A size is not positive, or sizes contradict each other.</exception>
     public void Validate()
     {
-        ValidateCore();
+        Require(ChannelShrinkRatio, nameof(ChannelShrinkRatio));
+        Require(CoordinateSize, nameof(CoordinateSize));
+        Require(ShapeSize, nameof(ShapeSize));
+        ValidateLayout();
     }
 
-    /// <summary>
-    /// Gets or sets whether token input whose last axis is 5 is packed layout rows
-    /// <c>(tokenId, x0, y0, x1, y1)</c>: <c>[seq, 5]</c> or <c>[batch, seq, 5]</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The shape cannot tell these apart from a batch of five-token sequences (<c>[batch, 5]</c>) or from a page
-    /// image five pixels wide (<c>[channels, height, 5]</c>), so the representation is stated here. When
-    /// <c>true</c> (the default, the layout family's packed-row convention), such input is split into token IDs
-    /// and boxes. When <c>false</c>, rank-1/2 input is always token IDs and rank-3 input is always a page image.
-    /// </para>
-    /// <para><b>For Beginners:</b> Leave this on if you pass each word as one row of its token ID and its four box
-    /// coordinates. Turn it off if you pass plain token IDs and a sequence may be exactly five tokens long.</para>
-    /// </remarks>
-    public bool PackedLayoutRows { get; set; } = true;
+    private protected override int ReservedPositions => PaddingTokenId + 1;
 }

@@ -11602,7 +11602,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 16, outputSize: 4), " +
-                    "options: new AiDotNet.Document.Options.LayoutLMOptions { NumClasses = 4, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100 }" + ")";
+                    "options: new AiDotNet.Document.Options.LayoutLMOptions { NumClasses = 4, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100, LearningRate = 1e-3 }" + ")";
             }
             else if (model.ClassName == "LayoutLMv2" && model.TypeParameterCount == 1)
             {
@@ -11669,21 +11669,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 16, outputSize: 4), " +
-                    "options: new AiDotNet.Document.Options.LiLTOptions { NumClasses = 4, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100 }" + ")";
+                    "options: new AiDotNet.Document.Options.LiLTOptions { NumClasses = 4, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100, LearningRate = 1e-3 }" + ")";
             }
             else if (model.ClassName == "LayoutLMv3" && model.TypeParameterCount == 1)
             {
                 // AiDotNet.Document.LayoutAware.LayoutLMv3 (Huang et al. 2022) native default is BERT-base
                 // scale — 768-wide, 12 transformer layers, vocab 50265, 224px ViT patch embedding. Each CPU
                 // training iteration is multiple seconds so the heavier invariants time out. Build the
-                // IDENTICAL unified text-image architecture (word embeddings + ViT patch embeddings -> shared
-                // multimodal transformer, run via the modality-robust RunModalityForward) at CI-smoke
-                // width/depth/vocab. Token-ID InputShape [16] is emitted by the token-based document branch.
+                // IDENTICAL unified text-image architecture at CI-smoke width/depth/vocab. The paper fine-tunes at 1e-5
+                // from pretrained weights with fixed relative-position scores; a fresh network trains all of it, faster. Token-ID InputShape [16] is emitted by the token-based document branch.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
                     "inputSize: 16, outputSize: 4), " +
-                    "options: new AiDotNet.Document.Options.LayoutLMv3Options { NumClasses = 4, ImageSize = 32, PatchSize = 16, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100 }" + ")";
+                    "options: new AiDotNet.Document.Options.LayoutLMv3Options { NumClasses = 4, ImageSize = 32, PatchSize = 16, MaxSequenceLength = 64, HiddenDim = 64, NumLayers = 2, NumHeads = 4, VocabSize = 100, LearningRate = 1e-3, TrainAttentionBias = true }" + ")";
             }
             else if (model.ClassName == "Wav2Vec2Model" && model.TypeParameterCount == 1)
             {

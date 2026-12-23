@@ -127,6 +127,8 @@ internal sealed partial class BertTextEncoderLayer<T> : LayerBase<T>, IShapeCont
     /// <inheritdoc />
     protected override void OnRandomSeedAssigned()
     {
+        // Inside a seed scope the base constructor assigns the seed; this constructor then draws from it.
+        if (_network is null) return;
         var drawn = _network.TableWeights();
         if (TryBeginSeededReinitialization(drawn, out var random))
         {

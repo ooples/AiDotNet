@@ -1,27 +1,23 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Attributes;
+using AiDotNet.Document.LayoutAware;
 
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the LayoutLM document model.
+/// Sizes, task and training settings of <see cref="LayoutLM{T}"/>. The defaults are the published
+/// <c>layoutlm-base-uncased</c> (MIT licence) with FUNSD's seven classes.
 /// </summary>
-public class LayoutLMOptions : DocumentNeuralNetworkOptions
+/// <remarks>
+/// <para><b>For Beginners:</b> Usually only <see cref="LayoutDocumentOptions.Task"/>, the number of classes and
+/// <see cref="LayoutDocumentOptions.PretrainedModelPath"/> need a value.</para>
+/// </remarks>
+[PaperDefault(nameof(NumLayers), 12, Source = "Xu et al. 2020, Sec. 3.4: a 12-layer Transformer")]
+[PaperDefault(nameof(HiddenDim), 768, Source = "Xu et al. 2020, Sec. 3.4: 768 hidden sizes")]
+[PaperDefault(nameof(NumHeads), 12, Source = "Xu et al. 2020, Sec. 3.4: 12 attention heads")]
+[PaperDefault(nameof(LearningRate), 5e-5, Source = "Xu et al. 2020, Sec. 3.5, Form Understanding: a learning rate of 5e-5")]
+public class LayoutLMOptions : LayoutDocumentOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="LayoutLMOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates the options of layoutlm-base-uncased.</summary>
     public LayoutLMOptions()
     {
         NumClasses = 7;
@@ -30,39 +26,19 @@ public class LayoutLMOptions : DocumentNeuralNetworkOptions
         NumLayers = 12;
         NumHeads = 12;
         VocabSize = 30522;
-        MaxPosition2D = 1024;
+        PaddingTokenId = 0;
+        LayerNormEpsilon = 1e-12;
+        LearningRate = 5e-5;
     }
 
+    /// <summary>Rows of the segment table (default 2, BERT's). Every token is in segment 0, as in the official code.</summary>
+    public int TypeVocabSize { get; set; } = 2;
 
-    /// <summary>
-    /// Gets or sets the max position2 d.
-    /// </summary>
-    public int MaxPosition2D { get; set; }
-
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
+    /// <summary>Throws if a value does not describe a network.</summary>
+    /// <exception cref="ArgumentException">A size is not positive, or sizes contradict each other.</exception>
     public void Validate()
     {
-        ValidateCore();
+        Require(TypeVocabSize, nameof(TypeVocabSize));
+        ValidateLayout();
     }
-
-    /// <summary>
-    /// Gets or sets whether token input whose last axis is 5 is packed layout rows
-    /// <c>(tokenId, x0, y0, x1, y1)</c>: <c>[seq, 5]</c> or <c>[batch, seq, 5]</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The shape cannot tell these apart from a batch of five-token sequences (<c>[batch, 5]</c>) or from a page
-    /// image five pixels wide (<c>[channels, height, 5]</c>), so the representation is stated here. When
-    /// <c>true</c> (the default, the layout family's packed-row convention), such input is split into token IDs
-    /// and boxes. When <c>false</c>, rank-1/2 input is always token IDs and rank-3 input is always a page image.
-    /// </para>
-    /// <para><b>For Beginners:</b> Leave this on if you pass each word as one row of its token ID and its four box
-    /// coordinates. Turn it off if you pass plain token IDs and a sequence may be exactly five tokens long.</para>
-    /// </remarks>
-    public bool PackedLayoutRows { get; set; } = true;
 }

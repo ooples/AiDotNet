@@ -305,7 +305,12 @@ internal sealed class BertNetwork<T>
 
     /// <summary>The Transformer layers alone, for a caller that builds the sequence and the attention bias
     /// <c>[B * Heads, S, S]</c> itself (LayoutLMv3 joins text and image patches).</summary>
-    internal Tensor<T> Attend(Tensor<T> x, Tensor<T>? bias) => RunLayers(x, bias, null, null);
+    /// <param name="x">The sequence <c>[B, S, Hidden]</c>.</param>
+    /// <param name="bias">Added to every layer's scores, or null.</param>
+    /// <param name="extraScores">Given a layer's index and its scaled scores <c>[B * Heads, S, S]</c> without the bias, returns
+    /// scores to add to them (LiLT's layout stream); null adds none.</param>
+    internal Tensor<T> Attend(Tensor<T> x, Tensor<T>? bias, Func<int, Tensor<T>, Tensor<T>>? extraScores = null) =>
+        RunLayers(x, bias, null, null, extraScores);
 
     /// <summary>The lowest score of <typeparamref name="T"/> where <paramref name="hidden"/> <c>[B, K]</c> is 1, for every
     /// head and each of <paramref name="queries"/> queries: <c>[B * Heads, queries, K]</c>.</summary>
@@ -339,18 +344,7 @@ internal sealed class BertNetwork<T>
         {
             if (c.PaddingId is int pad)
                 hidden = _engine.TensorEquals(_engine.TensorRound(_engine.Reshape(ids, new[] { b, l })), NumOps.FromDouble(pad));
-            if (PositionEmbeddings is not null)
-            {
-                Tensor<T> each;
-                if (c.PositionsFollowPadding && hidden is not null && c.PaddingId is int padding)
-                {
-                    var ones = Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One);
-                    var counted = _engine.TensorCumSum(_engine.TensorSubtract(ones, hidden), 1);
-                    each = _engine.TensorAddScalar(_engine.TensorMultiply(counted, _engine.TensorSubtract(ones, hidden)), NumOps.FromDouble(padding));
-                }
-                else each = _engine.TensorTile(_engine.Reshape(_engine.TensorArange<T>(0, l), new[] { 1, l }), new[] { b, 1 });
-                positionIds = _engine.Reshape(each, new[] { b * l });
-            }
+            if (PositionEmbeddings is not null) positionIds = PositionIds(hidden, b, l);
             if (hidden is not null && c.DisentangledAttention)
                 visible = _engine.TensorTile(_engine.Reshape(_engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One), hidden),
                     new[] { b, l, 1 }), new[] { 1, 1, w });
@@ -368,13 +362,35 @@ internal sealed class BertNetwork<T>
         return (x, hidden);
     }
 
-    private Tensor<T> RunLayers(Tensor<T> x, Tensor<T>? bias, IReadOnlyList<(Tensor<T> Key, Tensor<T> Value)>? prefix, int? layerCount)
+    /// <summary>The position ids <c>[B * L]</c> of a batch whose padding is 1 in <paramref name="hidden"/> <c>[B, L]</c>
+    /// (null without padding).</summary>
+    internal Tensor<T> PositionIds(Tensor<T>? hidden, int b, int l)
+    {
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            Tensor<T> each;
+            if (Configuration.PositionsFollowPadding && hidden is not null && Configuration.PaddingId is int padding)
+            {
+                var real = _engine.TensorSubtract(Tensor<T>.CreateDefault(new[] { b, l }, NumOps.One), hidden);
+                each = _engine.TensorAddScalar(_engine.TensorMultiply(_engine.TensorCumSum(real, 1), real), NumOps.FromDouble(padding));
+            }
+            else each = _engine.TensorTile(_engine.Reshape(_engine.TensorArange<T>(0, l), new[] { 1, l }), new[] { b, 1 });
+            return _engine.Reshape(each, new[] { b * l });
+        }
+    }
+
+    private Tensor<T> RunLayers(Tensor<T> x, Tensor<T>? bias, IReadOnlyList<(Tensor<T> Key, Tensor<T> Value)>? prefix, int? layerCount,
+        Func<int, Tensor<T>, Tensor<T>>? extraScores = null)
     {
         int l = x.Shape[1];
         int run = layerCount ?? Layers.Count;
         if (run < 0 || run > Layers.Count) throw new ArgumentOutOfRangeException(nameof(layerCount));
         var relative = RelativeEmbeddings is null || run == 0 ? null : RelativePositions(RelativeEmbeddings, l);
-        for (int i = 0; i < run; i++) x = Run(Layers[i], x, bias, prefix?[i], relative);
+        for (int i = 0; i < run; i++)
+        {
+            int index = i;
+            x = Run(Layers[i], x, bias, prefix?[i], relative, extraScores is null ? null : scores => extraScores(index, scores));
+        }
         return x;
     }
 
@@ -457,7 +473,8 @@ internal sealed class BertNetwork<T>
         return mask;
     }
 
-    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T>? bias, (Tensor<T> Key, Tensor<T> Value)? prefix, Relative? relative)
+    private Tensor<T> Run(Layer layer, Tensor<T> x, Tensor<T>? bias, (Tensor<T> Key, Tensor<T> Value)? prefix, Relative? relative,
+        Func<Tensor<T>, Tensor<T>>? extraScores = null)
     {
         var c = Configuration;
         int b = x.Shape[0], l = x.Shape[1], hd = c.Hidden / c.Heads;
@@ -484,6 +501,7 @@ internal sealed class BertNetwork<T>
         if (relative is not null) scores = _engine.TensorAdd(scores, PositionScores(layer, relative, q, k));
         // DeBERTa adds three scores and scales by sqrt(3d) instead of sqrt(d).
         scores = _engine.TensorMultiplyScalar(scores, NumOps.FromDouble(1.0 / Math.Sqrt(relative is null ? hd : 3 * hd)));
+        if (extraScores is not null) scores = _engine.TensorAdd(scores, extraScores(scores));
         if (bias is not null) scores = _engine.TensorAdd(scores, bias);
         var probabilities = Drop(layer.AttentionDropout, _engine.Softmax(scores, axis: 2));
         var context = _engine.Reshape(_engine.TensorPermute(_engine.Reshape(_engine.BatchMatMul(probabilities, v), new[] { b, c.Heads, l, hd }),

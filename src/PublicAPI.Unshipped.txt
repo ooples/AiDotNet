@@ -29743,21 +29743,14 @@ override AiDotNet.ReinforcementLearning.Agents.Planning.PrioritizedSweepingAgent
 override AiDotNet.ReinforcementLearning.Agents.EligibilityTraces.QLambdaAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.ReinforcementLearning.Agents.DynamicProgramming.ValueIterationAgent<T>.StoreExperience(AiDotNet.Tensors.LinearAlgebra.Vector<T>! state, AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward, AiDotNet.Tensors.LinearAlgebra.Vector<T>! nextState, bool terminated, bool truncated) -> void
 override AiDotNet.MetaLearning.Algorithms.NTMAlgorithm<T, TInput, TOutput>.ConvertToVector(TOutput output) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
-AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.get -> bool
-AiDotNet.Document.Options.LayoutLMOptions.PackedLayoutRows.set -> void
 AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.get -> bool
 AiDotNet.Document.Options.LayoutLMv2Options.PackedLayoutRows.set -> void
-AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.get -> bool
-AiDotNet.Document.Options.LayoutLMv3Options.PackedLayoutRows.set -> void
 AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.get -> bool
 AiDotNet.Document.Options.LayoutXLMOptions.PackedLayoutRows.set -> void
-AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.get -> bool
-AiDotNet.Document.Options.LiLTOptions.PackedLayoutRows.set -> void
 override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.Generate(int[]! shape, int numInferenceSteps = 50, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Diffusion.TextToImage.StableCascadeModel<T>.GenerateAsync(int[]! shape, int numInferenceSteps = 50, int? seed = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>
 override AiDotNet.Diffusion.Schedulers.FlowMatchingScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
 override AiDotNet.Document.PixelToSequence.Donut<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
-override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.AddNoise(AiDotNet.Tensors.LinearAlgebra.Vector<T>! originalSample, AiDotNet.Tensors.LinearAlgebra.Vector<T>! noise, int timestep) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
 override AiDotNet.Diffusion.Schedulers.ConsistencyModelScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T
 override AiDotNet.Diffusion.Schedulers.EDMDPMSolverMultistepScheduler<T>.LoadState(System.Collections.Generic.Dictionary<string!, object!>! state) -> void
@@ -30302,3 +30295,121 @@ override AiDotNet.NER.TransformerBased.TransformerNERBase<T>.OutputAxesFor(int i
 *REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 *REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.Document.PixelToSequence.MATCHA<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Confidence.get -> T
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Confidence.init -> void
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.DocumentWordLabel() -> void
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Index.get -> int
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Index.init -> void
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Label.get -> int
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Label.init -> void
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Word.get -> string!
+AiDotNet.Document.LayoutAware.DocumentWordLabel<T>.Word.init -> void
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.AnswerQuestion(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? documentImage, string! question, System.Collections.Generic.IReadOnlyList<string!>! words, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! boxes, int maxAnswerTokens = 15) -> AiDotNet.Document.DocumentQAResult<T>!
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.EncodeWords(System.Collections.Generic.IReadOnlyList<string!>! words, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! boxes, string? question = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.LabelWords(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? documentImage, System.Collections.Generic.IReadOnlyList<string!>! words, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! boxes) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Document.LayoutAware.DocumentWordLabel<T>!>!
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.LayoutDocumentModelBase(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction, double maxGradNorm) -> void
+AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.Task.get -> AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.LayoutAware.LayoutDocumentTask.PageClassification = 2 -> AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.LayoutAware.LayoutDocumentTask.QuestionAnswering = 1 -> AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.LayoutAware.LayoutDocumentTask.TokenClassification = 0 -> AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.LayoutAware.LayoutLMv3<T>.PackPage(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rows, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! documentImages) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Document.Options.LayoutDocumentOptions
+AiDotNet.Document.Options.LayoutDocumentOptions.AttentionDropoutRate.get -> double
+AiDotNet.Document.Options.LayoutDocumentOptions.AttentionDropoutRate.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.ClassifierDropoutRate.get -> double
+AiDotNet.Document.Options.LayoutDocumentOptions.ClassifierDropoutRate.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.DropoutRate.get -> double
+AiDotNet.Document.Options.LayoutDocumentOptions.DropoutRate.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.IntermediateDim.get -> int
+AiDotNet.Document.Options.LayoutDocumentOptions.IntermediateDim.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.LayerNormEpsilon.get -> double
+AiDotNet.Document.Options.LayoutDocumentOptions.LayerNormEpsilon.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.LayoutDocumentOptions() -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.LearningRate.get -> double
+AiDotNet.Document.Options.LayoutDocumentOptions.LearningRate.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.MaxBoxPositionEmbeddings.get -> int
+AiDotNet.Document.Options.LayoutDocumentOptions.MaxBoxPositionEmbeddings.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.MaxPositionEmbeddings.get -> int
+AiDotNet.Document.Options.LayoutDocumentOptions.MaxPositionEmbeddings.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.PackedLayoutRows.get -> bool
+AiDotNet.Document.Options.LayoutDocumentOptions.PackedLayoutRows.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.PaddingTokenId.get -> int
+AiDotNet.Document.Options.LayoutDocumentOptions.PaddingTokenId.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.PretrainedModelPath.get -> string?
+AiDotNet.Document.Options.LayoutDocumentOptions.PretrainedModelPath.set -> void
+AiDotNet.Document.Options.LayoutDocumentOptions.Task.get -> AiDotNet.Document.LayoutAware.LayoutDocumentTask
+AiDotNet.Document.Options.LayoutDocumentOptions.Task.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.CoordinateSize.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.CoordinateSize.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.MaxRelativeBoxDistance.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.MaxRelativeBoxDistance.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.MaxRelativePosition.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.MaxRelativePosition.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.RelativeBoxBuckets.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.RelativeBoxBuckets.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.RelativePositionBuckets.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.RelativePositionBuckets.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.ShapeSize.get -> int
+AiDotNet.Document.Options.LayoutLMv3Options.ShapeSize.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.TrainAttentionBias.get -> bool
+AiDotNet.Document.Options.LayoutLMv3Options.TrainAttentionBias.set -> void
+AiDotNet.Document.Options.LayoutLMv3Options.TwoLayerTokenHead.get -> bool?
+AiDotNet.Document.Options.LayoutLMv3Options.TwoLayerTokenHead.set -> void
+AiDotNet.Document.Options.LiLTOptions.ChannelShrinkRatio.get -> int
+AiDotNet.Document.Options.LiLTOptions.ChannelShrinkRatio.set -> void
+AiDotNet.Document.Options.LiLTOptions.CoordinateSize.get -> int
+AiDotNet.Document.Options.LiLTOptions.CoordinateSize.set -> void
+AiDotNet.Document.Options.LiLTOptions.ShapeSize.get -> int
+AiDotNet.Document.Options.LiLTOptions.ShapeSize.set -> void
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.RequiresOCR.get -> bool
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.SupportedDocumentTypes.get -> AiDotNet.Document.DocumentType
+override AiDotNet.Document.LayoutAware.LayoutDocumentModelBase<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.RequiresOCR.get -> bool
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.SupportedDocumentTypes.get -> AiDotNet.Document.DocumentType
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLMv3<T>.SupportsParameterMutation.get -> bool
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.RequiresOCR.get -> bool
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.SupportedDocumentTypes.get -> AiDotNet.Document.DocumentType
+*REMOVED*override AiDotNet.Document.LayoutAware.LiLT<T>.SupportsParameterMutation.get -> bool
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLayoutLMv3Layers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 50265, int imageSize = 224, int patchSize = 16, int numClasses = 17) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLiLTLayers(int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 30522, int numClasses = 7, int maxPosition2D = 1024, int channelShrinkRatio = 4) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*virtual AiDotNet.NER.TransformerBased.TransformerNERBase<T>.CreateDefaultLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*AiDotNet.Document.Options.LayoutLMOptions.MaxPosition2D.get -> int
+*REMOVED*AiDotNet.Document.Options.LayoutLMOptions.MaxPosition2D.set -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.Dispose(bool disposing) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.RequiresOCR.get -> bool
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.SupportedDocumentTypes.get -> AiDotNet.Document.DocumentType
+*REMOVED*override AiDotNet.Document.LayoutAware.LayoutLM<T>.SupportsParameterMutation.get -> bool
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultLayoutLMLayers(int hiddenDim = 768, int numLayers = 12, int numHeads = 12, int vocabSize = 30522, int maxSequenceLength = 512, int numClasses = 7, int patchSize = 16, int maxPosition2D = 1024) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Document.Options.LayoutLMOptions.TypeVocabSize.get -> int
+AiDotNet.Document.Options.LayoutLMOptions.TypeVocabSize.set -> void

@@ -1,61 +1,58 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.ActivationFunctions;
+using AiDotNet.Attributes;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
-using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
+using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
-using Microsoft.ML.OnnxRuntime;
 using AiDotNet.Validation;
-using OnnxTensors = Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace AiDotNet.Document.LayoutAware;
 
 /// <summary>
-/// LayoutLMv3 neural network for document understanding with unified text and image pre-training.
+/// LayoutLMv3 (Huang et al. 2022): one Transformer that reads a page's words, their boxes and the page image together.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// LayoutLMv3 is the third generation of the LayoutLM series from Microsoft Research,
-/// featuring unified multimodal pre-training with masked image modeling and masked language
-/// modeling on the same architecture.
+/// <see cref="LayoutDocumentOptions.Task"/> chooses the head, as in the paper's experiments: a class for every token (FUNSD, CORD),
+/// the start and end of an answer (DocVQA), or a class for the page (RVL-CDIP).
+/// </para>
+/// <para>What <c>Predict</c> and <c>Train</c> take as input:</para>
+/// <list type="bullet">
+/// <item><c>[B, L, 5]</c> or <c>[L, 5]</c>: token rows (id, left, top, right, bottom), from <see cref="LayoutDocumentModelBase{T}.EncodeWords"/>;</item>
+/// <item><c>[B, L]</c> or <c>[L]</c>: token ids without boxes;</item>
+/// <item><c>[B, C, H, W]</c> or <c>[C, H, W]</c>: page images without text;</item>
+/// <item><c>[B, 5L + CSS]</c>: text and image in one tensor, from <see cref="PackPage"/>.</item>
+/// </list>
+/// <para>
+/// What they give or expect: class scores <c>[B, L, classes]</c> with one class id per token as target (-100 where a token is
+/// not counted); start and end scores <c>[B, 2, S]</c> with the two positions as target; or page scores <c>[B, classes]</c>
+/// with one class id as target.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> LayoutLMv3 understands documents by learning from:
-/// 1. The text content (what the words say)
-/// 2. The visual appearance (what the document looks like)
-/// 3. The layout structure (where elements are positioned)
-///
-/// This makes it excellent for:
-/// - Extracting information from forms and receipts
-/// - Understanding document structure
-/// - Answering questions about document content
-/// - Classifying document types
-///
-/// Example usage (ONNX mode - for inference with pre-trained models):
+/// <b>For Beginners:</b> An OCR engine first finds the words of a scanned page and where they are. This model then says what
+/// each word is (a name, a total, a heading), or finds the words that answer a question:
 /// <code>
-/// var model = new LayoutLMv3&lt;float&gt;(architecture, "model.onnx", tokenizer);
-/// var layout = model.DetectLayout(documentImage);
-/// </code>
-///
-/// Example usage (Native mode - for training):
-/// <code>
-/// var model = new LayoutLMv3&lt;float&gt;(architecture);
-/// model.Train(trainingData, labels);
+/// var options = new LayoutLMv3Options { PretrainedModelPath = "folder-with-a-checkpoint" };
+/// var model = new LayoutLMv3&lt;float&gt;(architecture, options);
+/// var labels = model.LabelWords(pageImage, words, boxes);
 /// </code>
 /// </para>
 /// <para>
-/// <b>Reference:</b> "LayoutLMv3: Pre-training for Document AI with Unified Text and Image Masking"
+/// The network follows the paper and Hugging Face's Apache-2.0 implementation. Microsoft's published weights are under
+/// CC BY-NC-SA 4.0: they may not be used commercially. This library neither contains nor downloads them.
+/// </para>
+/// <para>
+/// <b>Reference:</b> "LayoutLMv3: Pre-training for Document AI with Unified Text and Image Masking",
 /// https://arxiv.org/abs/2204.08387
 /// </para>
 /// </remarks>
@@ -75,44 +72,36 @@ namespace AiDotNet.Document.LayoutAware;
                         + "5e-5 with 10% for LARGE -- and the 1e-5 at batch 16 elsewhere in the paper is "
                         + "the FUNSD fine-tuning setting. Recorded but not routed, since a reference "
                         + "batch size with no rate to scale would rescale the library default instead.")]
-public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>, IDocumentQA<T>
+public partial class LayoutLMv3<T> : LayoutDocumentModelBase<T>, ILayoutDetector<T>, IDocumentQA<T>
 {
     private readonly LayoutLMv3Options _options;
-
-    #region Fields
-
     private readonly bool _useNativeMode;
-    private readonly InferenceSession? _onnxSession;
-    private readonly ITokenizer _tokenizer;
+    private readonly ITokenizer? _tokenizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly int _hiddenDim;
-    private readonly int _numLayers;
-    private readonly int _numHeads;
-    private readonly int _vocabSize;
-    private readonly int _numClasses;
-    private readonly int _patchSize;
-
-    // Native mode layers
-    private readonly List<ILayer<T>> _textEmbeddingLayers = [];
-    private readonly List<ILayer<T>> _imageEmbeddingLayers = [];
-    private readonly List<ILayer<T>> _transformerLayers = [];
-    private readonly List<ILayer<T>> _classificationLayers = [];
-
-    // The spatial-aware attention's 1-D, x and y bucket tables (empty for a custom stack without them).
-    private readonly List<EmbeddingLayer<T>> _spatialBiasTables = [];
-
-    #endregion
-
-    #region Properties
-
-    /// <inheritdoc/>
-    public override DocumentType SupportedDocumentTypes => DocumentType.All;
-
-    /// <inheritdoc/>
-    public override bool RequiresOCR => true;
 
     /// <inheritdoc/>
     public int ExpectedImageSize => ImageSize;
+
+    /// <inheritdoc/>
+    private protected override LayoutDocumentOptions LayoutSettings => _options;
+
+    /// <inheritdoc/>
+    private protected override bool RunsLayers => _useNativeMode;
+
+    /// <inheritdoc/>
+    private protected override string CheckpointPrefix => "layoutlmv3.";
+
+    /// <inheritdoc/>
+    private protected override bool TwoLayerHead => _options.Task != LayoutDocumentTask.TokenClassification || _options.UsesTwoLayerHead;
+
+    /// <inheritdoc/>
+    private protected override ITokenizer? TextTokenizer => _tokenizer;
+
+    /// <inheritdoc/>
+    private protected override int QuestionSeparators => 2;
+
+    /// <inheritdoc/>
+    private protected override double[] SeparatorBox => new double[4];
 
     /// <inheritdoc/>
     public IReadOnlyList<LayoutElementType> SupportedElementTypes { get; } =
@@ -122,34 +111,19 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         LayoutElementType.List,
         LayoutElementType.Table,
         LayoutElementType.Figure,
-        LayoutElementType.Caption,
-        LayoutElementType.Header,
-        LayoutElementType.Footer,
-        LayoutElementType.PageNumber,
-        LayoutElementType.FormField
     ];
 
-    #endregion
-
-    #region Constructors
-
     /// <summary>
-    /// Creates a LayoutLMv3 model using a pre-trained ONNX model for inference.
+    /// Creates a LayoutLMv3 that runs an exported ONNX graph.
     /// </summary>
     /// <param name="architecture">The neural network architecture.</param>
-    /// <param name="onnxModelPath">Path to the ONNX model file.</param>
-    /// <param name="tokenizer">Tokenizer for text processing.</param>
-    /// <param name="numClasses">Number of output classes for classification tasks.</param>
-    /// <param name="imageSize">Expected input image size (default: 224).</param>
-    /// <param name="maxSequenceLength">Maximum sequence length (default: 512).</param>
-    /// <param name="hiddenDim">Hidden dimension size (default: 768).</param>
-    /// <param name="numLayers">Number of transformer layers (default: 12).</param>
-    /// <param name="numHeads">Number of attention heads (default: 12).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 50265 for RoBERTa).</param>
-    /// <param name="optimizer">Optimizer for training (optional, Adam used if null).</param>
-    /// <param name="lossFunction">Loss function (optional, CrossEntropy used if null).</param>
-    /// <exception cref="ArgumentNullException">Thrown if onnxModelPath or tokenizer is null.</exception>
-    /// <exception cref="FileNotFoundException">Thrown if the ONNX model file doesn't exist.</exception>
+    /// <param name="onnxModelPath">Path to the ONNX file, with the inputs <c>input_ids</c>, <c>bbox</c>, <c>attention_mask</c>
+    /// and <c>pixel_values</c> as Hugging Face exports them.</param>
+    /// <param name="tokenizer">The tokenizer the graph was trained with.</param>
+    /// <param name="options">Sizes and task of the exported model.</param>
+    /// <param name="optimizer">Not used by an ONNX graph, which does not train.</param>
+    /// <param name="lossFunction">The loss reported by the model (cross-entropy if null).</param>
+    /// <exception cref="FileNotFoundException">The ONNX file doesn't exist.</exception>
     public LayoutLMv3(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -157,637 +131,237 @@ public partial class LayoutLMv3<T> : DocumentNeuralNetworkBase<T>, ILayoutDetect
         LayoutLMv3Options? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ?? new LayoutLMv3Options()).MaxGradNorm)
     {
         _options = options ?? new LayoutLMv3Options();
         Options = _options;
-
-        if (string.IsNullOrWhiteSpace(onnxModelPath))
-            throw new ArgumentNullException(nameof(onnxModelPath));
-
-        if (!File.Exists(onnxModelPath))
-            throw new FileNotFoundException($"ONNX model file not found: {onnxModelPath}", onnxModelPath);
-
+        if (string.IsNullOrWhiteSpace(onnxModelPath)) throw new ArgumentNullException(nameof(onnxModelPath));
+        if (!File.Exists(onnxModelPath)) throw new FileNotFoundException($"ONNX model file not found: {onnxModelPath}", onnxModelPath);
         Guard.NotNull(tokenizer);
+        // Validated after the path checks, so a missing file is reported as one.
+        _options.Validate();
         _tokenizer = tokenizer;
         _useNativeMode = false;
-        // Validated after the path checks so a missing model file reports itself
-        // as FileNotFoundException rather than being pre-empted by the options.
-        _options.Validate();
-
-        _numClasses = _options.NumClasses;
-        _hiddenDim = _options.HiddenDim;
-        _numLayers = _options.NumLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _patchSize = 16; // Default patch size for LayoutLMv3
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-
-        Guard.Positive(_options.ImageSize, nameof(_options.ImageSize));
         ImageSize = _options.ImageSize;
         MaxSequenceLength = _options.MaxSequenceLength;
-
-        _onnxSession = new InferenceSession(onnxModelPath);
-
-        InitializeLayers();
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        OnnxModel = new OnnxModel<T>(onnxModelPath);
     }
 
     /// <summary>
-    /// Creates a LayoutLMv3 model using native layers for training and inference.
+    /// Creates a LayoutLMv3 that trains and predicts with this library's layers.
     /// </summary>
-    /// <param name="architecture">The neural network architecture.</param>
-    /// <param name="tokenizer">Tokenizer for text processing (optional, default created if null).</param>
-    /// <param name="numClasses">Number of output classes for classification tasks.</param>
-    /// <param name="imageSize">Expected input image size (default: 224 from paper).</param>
-    /// <param name="patchSize">Vision transformer patch size (default: 16 from paper).</param>
-    /// <param name="maxSequenceLength">Maximum sequence length (default: 512).</param>
-    /// <param name="hiddenDim">Hidden dimension size (default: 768 for LayoutLMv3-Base).</param>
-    /// <param name="numLayers">Number of transformer layers (default: 12 for Base).</param>
-    /// <param name="numHeads">Number of attention heads (default: 12 for Base).</param>
-    /// <param name="vocabSize">Vocabulary size (default: 50265 for RoBERTa).</param>
-    /// <param name="optimizer">Optimizer for training (optional, Adam used if null).</param>
-    /// <param name="lossFunction">Loss function (optional, CrossEntropy used if null).</param>
-    /// <remarks>
-    /// <para>
-    /// <b>Default Configuration (LayoutLMv3-Base from ICCV 2022 paper):</b>
-    /// - Hidden dimension: 768
-    /// - Transformer layers: 12
-    /// - Attention heads: 12
-    /// - Image size: 224×224
-    /// - Patch size: 16
-    /// - Max sequence length: 512
-    /// </para>
-    /// </remarks>
+    /// <param name="architecture">The neural network architecture. Its <c>Layers</c>, when given, replace the whole network.</param>
+    /// <param name="options">Sizes, task and pretrained folder; the defaults are LayoutLMv3-Base.</param>
+    /// <param name="tokenizer">The tokenizer of the text. If null, the one in <see cref="LayoutDocumentOptions.PretrainedModelPath"/>;
+    /// without either, the model takes token ids only.</param>
+    /// <param name="optimizer">The optimizer (Adam at <see cref="LayoutDocumentOptions.LearningRate"/> if null).</param>
+    /// <param name="lossFunction">The loss (cross-entropy if null).</param>
     public LayoutLMv3(
         NeuralNetworkArchitecture<T> architecture,
         LayoutLMv3Options? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ?? new LayoutLMv3Options()).MaxGradNorm)
     {
         _options = options ?? new LayoutLMv3Options();
         _options.Validate();
         Options = _options;
-
         _useNativeMode = true;
-        _numClasses = _options.NumClasses;
-        _hiddenDim = _options.HiddenDim;
-        _numLayers = _options.NumLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _patchSize = _options.PatchSize;
-
-        Guard.Positive(_options.ImageSize, nameof(_options.ImageSize));
         ImageSize = _options.ImageSize;
         MaxSequenceLength = _options.MaxSequenceLength;
-
-        _tokenizer = tokenizer ?? LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.RoBERTa);
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-
+        string? pretrained = CheckpointFolder(_options);
+        _tokenizer = tokenizer ?? (pretrained is null ? null : AutoTokenizer.FromPretrained(pretrained));
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
         InitializeLayers();
+        if (pretrained is not null) LoadPretrained(pretrained);
     }
 
-    #endregion
-
-    #region Initialization
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() =>
+        PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = _options.MaxGradNorm > 0 ? _options.MaxGradNorm : 1.0,
+            }));
 
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        // In ONNX mode, layers are handled by ONNX runtime
-        if (!_useNativeMode)
-        {
-            return;
-        }
-
-        // Check if user provided custom layers
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (!_useNativeMode) return;
+        if (Architecture.Layers is { Count: > 0 })
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
-            PopulateLayerGroups();
             return;
         }
-
-        // Use LayerHelper to create default LayoutLMv3 layers
-        Layers.AddRange(LayerHelper<T>.CreateDefaultLayoutLMv3Layers(
-            Architecture,
-            hiddenDim: _hiddenDim,
-            numLayers: _numLayers,
-            numHeads: _numHeads,
-            vocabSize: _vocabSize,
-            imageSize: ImageSize,
-            patchSize: _patchSize,
-            numClasses: _numClasses));
-        PopulateLayerGroups();
+        Layers.AddRange(CreateDefaultLayers());
     }
 
-    private void PopulateLayerGroups()
+    private IEnumerable<ILayer<T>> CreateDefaultLayers()
     {
-        _textEmbeddingLayers.Clear();
-        _imageEmbeddingLayers.Clear();
-        _transformerLayers.Clear();
-        _spatialBiasTables.Clear();
-
-        bool reachedHead = false;
-        ILayer<T>? previous = null;
-        foreach (var layer in Layers)
-        {
-            if (IsClassificationHeadLayer(layer))
-            {
-                reachedHead = true;
-            }
-
-            if (reachedHead)
-            {
-                continue;
-            }
-
-            if (_transformerLayers.Count == 0 && _imageEmbeddingLayers.Count > 0 && _spatialBiasTables.Count < 3
-                && layer is EmbeddingLayer<T> table)
-            {
-                // The bucket tables follow the patch embedding (see CreateDefaultLayoutLMv3Layers).
-                _spatialBiasTables.Add(table);
-            }
-            else if (_imageEmbeddingLayers.Count == 0 && _transformerLayers.Count == 0
-                && (layer is LayoutEmbeddingLayer<T> or EmbeddingLayer<T>
-                    || (layer is LayerNormalizationLayer<T> && previous is not null && _textEmbeddingLayers.Contains(previous))))
-            {
-                // The text embedding and the LayerNorm that closes it.
-                _textEmbeddingLayers.Add(layer);
-            }
-            else if (layer is PatchEmbeddingLayer<T>)
-            {
-                _imageEmbeddingLayers.Add(layer);
-            }
-            else
-            {
-                _transformerLayers.Add(layer);
-            }
-
-            previous = layer;
-        }
+        var o = _options;
+        yield return new LayoutLMv3EncoderLayer<T>(o.VocabSize, o.MaxPositionEmbeddings, o.MaxBoxPositionEmbeddings, o.CoordinateSize,
+            o.ShapeSize, o.HiddenDim, o.IntermediateDim, o.NumLayers, o.NumHeads, o.PaddingTokenId, o.ImageSize, o.PatchSize, 3,
+            o.RelativePositionBuckets, o.MaxRelativePosition, o.RelativeBoxBuckets, o.MaxRelativeBoxDistance, o.LayerNormEpsilon,
+            o.DropoutRate, o.AttentionDropoutRate, o.TrainAttentionBias);
+        // The official token classifier drops out before its head, and the two-layer head has dropout of its own.
+        if (o.Task == LayoutDocumentTask.TokenClassification && TwoLayerHead && o.DropoutRate > 0) yield return new DropoutLayer<T>(o.DropoutRate);
+        foreach (var layer in CreateHead(dropoutFirst: true)) yield return layer;
     }
 
-    private static bool IsClassificationHeadLayer(ILayer<T> layer)
-    {
-        return layer is DenseLayer<T>;
-    }
-
-    #endregion
-
-    #region ILayoutDetector Implementation
-
-    /// <inheritdoc/>
-    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage)
-    {
-        return DetectLayout(documentImage, 0.5);
-    }
-
-    /// <inheritdoc/>
-    /// <exception cref="NotSupportedException">Always: this network predicts no boxes.</exception>
-    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage, double confidenceThreshold)
-    {
-        throw RegionsNotLocated(nameof(LayoutLMv3<T>));
-    }
-
-    #endregion
-
-    #region IDocumentQA Implementation
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question)
-    {
-        return AnswerQuestion(documentImage, question, 64, 0.0);
-    }
-
-    /// <inheritdoc/>
-    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
-    {
-        throw QuestionsNotRead(nameof(LayoutLMv3<T>));
-    }
-
-    /// <inheritdoc/>
-    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions)
-    {
-        ValidateImageShape(documentImage);
-
-        foreach (var question in questions)
-        {
-            yield return AnswerQuestion(documentImage, question);
-        }
-    }
-
-    /// <inheritdoc/>
-    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
-    {
-        var results = new Dictionary<string, DocumentQAResult<T>>();
-
-        foreach (var field in fieldPrompts)
-        {
-            var question = $"What is the {field}?";
-            results[field] = AnswerQuestion(documentImage, question);
-        }
-
-        return results;
-    }
-
-    #endregion
-
-    #region IDocumentModel Implementation
-
-    /// <inheritdoc/>
-    public Tensor<T> EncodeDocument(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-
-        var input = PreprocessDocument(documentImage);
-
-        if (_useNativeMode)
-        {
-            // Run through embedding and transformer layers only (not classification head)
-            var output = input;
-            if (_textEmbeddingLayers.Count == 0
-                && _imageEmbeddingLayers.Count == 0
-                && _transformerLayers.Count == 0)
-            {
-                foreach (var layer in Layers)
-                {
-                    if (IsClassificationHeadLayer(layer))
-                    {
-                        break;
-                    }
-                    output = layer.Forward(output);
-                }
-                return output;
-            }
-
-            foreach (var layer in _textEmbeddingLayers) output = layer.Forward(output);
-            foreach (var layer in _imageEmbeddingLayers) output = layer.Forward(output);
-            foreach (var layer in _transformerLayers) output = layer.Forward(output);
-            return output;
-        }
-        else
-        {
-            return RunOnnxInference(input);
-        }
-    }
-
-    /// <inheritdoc/>
-    public void ValidateInputShape(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-    }
-
-    /// <inheritdoc/>
-    public string GetModelSummary()
-    {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("LayoutLMv3 Model Summary");
-        sb.AppendLine("========================");
-        sb.AppendLine($"Mode: {(_useNativeMode ? "Native (Trainable)" : "ONNX (Inference)")}");
-        sb.AppendLine($"Hidden Dimension: {_hiddenDim}");
-        sb.AppendLine($"Number of Layers: {_numLayers}");
-        sb.AppendLine($"Number of Attention Heads: {_numHeads}");
-        sb.AppendLine($"Vocabulary Size: {_vocabSize}");
-        sb.AppendLine($"Max Sequence Length: {MaxSequenceLength}");
-        sb.AppendLine($"Image Size: {ImageSize}x{ImageSize}");
-        sb.AppendLine($"Number of Classes: {_numClasses}");
-        sb.AppendLine($"Total Layers: {Layers.Count}");
-        sb.AppendLine($"Supported Document Types: {SupportedDocumentTypes}");
-        sb.AppendLine($"Requires OCR: {RequiresOCR}");
-        return sb.ToString();
-    }
-
-    #endregion
-
-    #region Preprocessing
+    #region Input
 
     /// <summary>
-    /// Applies LayoutLMv3's preprocessing: resize to the image size, then mean 0.5 / std 0.5 normalization.
+    /// Joins token rows and page images into one tensor <c>[B, 5L + CSS]</c> that <c>Predict</c>, <c>Train</c> and a data
+    /// loader take as one sample per row.
     /// </summary>
-    /// <remarks>
-    /// LayoutLMv3 (Huang et al. 2022) encodes 16x16 image patches; its released image processor normalizes every
-    /// channel with mean 0.5 and std 0.5 (IMAGENET_STANDARD_MEAN/STD), not with ImageNet statistics.
-    /// </remarks>
+    /// <param name="rows">Token rows <c>[B, L, 5]</c>; shorter pages end in rows with <see cref="LayoutDocumentOptions.PaddingTokenId"/>.</param>
+    /// <param name="documentImages">Raw page images <c>[B, 3, H, W]</c> with values from 0 to 1; they are resized and normalized here.</param>
+    public Tensor<T> PackPage(Tensor<T> rows, Tensor<T> documentImages)
+    {
+        if (rows is null) throw new ArgumentNullException(nameof(rows));
+        if (documentImages is null) throw new ArgumentNullException(nameof(documentImages));
+        ValidateImageShape(documentImages);
+        if (rows.Rank == 2) rows = Engine.Reshape(rows, new[] { 1, rows.Shape[0], rows.Shape[1] });
+        if (rows.Rank != 3 || rows.Shape[2] != LayoutLMv3EncoderLayer<T>.RowWidth)
+            throw new ArgumentException($"Expected token rows [B, L, 5]; got [{string.Join(", ", rows.Shape.ToArray())}].", nameof(rows));
+        var image = EnsureBatchDimension(PreprocessDocument(EnsureBatchDimension(documentImages)));
+        int batch = rows.Shape[0];
+        if (image.Shape[0] != batch)
+            throw new ArgumentException($"There are {batch} pages of text and {image.Shape[0]} images.", nameof(documentImages));
+        var packed = Engine.TensorConcatenate(new[]
+        {
+            Engine.Reshape(rows, new[] { batch, rows.Length / batch }), Engine.Reshape(image, new[] { batch, image.Length / batch }),
+        }, 1);
+        if (!IsPackedPage(packed.Shape.ToArray()))
+            throw new ArgumentException($"A page of {packed.Shape[1]} values can't be told from {MaxSequenceLength} token ids: use an ImageSize whose image has more values than MaxSequenceLength.", nameof(rows));
+        return packed;
+    }
+
+    // Token ids never number more than MaxSequenceLength; a packed page has at least the image's values.
+    private bool IsPackedPage(int[] shape) => shape.Length == 2 && shape[1] > MaxSequenceLength && shape[1] >= 3 * ImageSize * ImageSize;
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> Prepare(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if ((_useNativeMode && Encoder is null) || !IsPackedPage(input.Shape.ToArray())) return base.Prepare(input);
+        int batch = input.Shape[0], values = input.Shape[1] - (3 * ImageSize * ImageSize);
+        if (values % 5 != 0) throw new ArgumentException($"A packed page has 5L + {3 * ImageSize * ImageSize} values; got {input.Shape[1]}.", nameof(input));
+        if (values > 0) CheckRows(Engine.Reshape(Engine.TensorSlice(input, new[] { 0, 0 }, new[] { batch, values }), new[] { batch, values / 5, 5 }));
+        return input;
+    }
+
+    /// <inheritdoc/>
+    public void ValidateInputShape(Tensor<T> documentImage) => ValidateImageShape(documentImage);
+
+    /// <inheritdoc/>
     protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
     {
         var image = EnsureBatchDimension(rawImage);
-
-        // Resize to the model's expected ImageSize if needed (bilinear, half-pixel centres as in torch).
         if (image.Shape[2] != ImageSize || image.Shape[3] != ImageSize)
-        {
             image = Engine.Interpolate(image, new[] { ImageSize, ImageSize }, InterpolateMode.Bilinear, alignCorners: false);
-        }
-
         // LayoutLMv3's image processor normalizes every channel with mean 0.5 and std 0.5.
         return DocumentTensorOps.NormalizeChannels(Engine, image, DocumentTensorOps.HalfStatistics, DocumentTensorOps.HalfStatistics);
     }
 
-    /// <summary>
-    /// Applies LayoutLMv3's industry-standard postprocessing: softmax for classification outputs.
-    /// </summary>
-    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput)
+    #endregion
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> RunGraph(Tensor<T> prepared)
     {
-        // Apply softmax for classification outputs
-        return ApplySoftmax(modelOutput);
+        if (!IsPackedPage(prepared.Shape.ToArray()))
+            throw new ArgumentException("The exported graph reads text and image together: pass a page from PackPage.", nameof(prepared));
+        int batch = prepared.Shape[0], pixels = 3 * ImageSize * ImageSize, tokens = (prepared.Shape[1] - pixels) / 5;
+        var inputs = GraphInputs(Engine.Reshape(Engine.TensorSlice(prepared, new[] { 0, 0 }, new[] { batch, 5 * tokens }), new[] { batch, tokens, 5 }));
+        inputs["pixel_values"] = Engine.Reshape(Engine.TensorSlice(prepared, new[] { 0, 5 * tokens }, new[] { batch, pixels }),
+            new[] { batch, 3, ImageSize, ImageSize });
+        return GraphScores(inputs);
     }
 
-    private Tensor<T> ApplySoftmax(Tensor<T> input)
-    {
-        return Engine.Softmax(input, -1);
-    }
+    #region Pages
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> ScoreRows(Tensor<T> rows, Tensor<T>? documentImage) =>
+        documentImage is null ? Predict(rows) : EncodeMultimodal(rows, documentImage);
+
+    /// <summary>
+    /// The model's scores for token rows and a raw page image read together, as in the paper (Section 2.1).
+    /// </summary>
+    /// <param name="textRows">Token rows <c>[B, L, 5]</c> or <c>[L, 5]</c>.</param>
+    /// <param name="documentImage">Raw page images <c>[B, 3, H, W]</c> or <c>[3, H, W]</c>.</param>
+    public Tensor<T> EncodeMultimodal(Tensor<T> textRows, Tensor<T> documentImage) => Predict(PackPage(textRows, documentImage));
+
+    /// <summary>
+    /// The encoder's hidden states <c>[B, S, hidden]</c> for any input <c>Predict</c> takes: the tokens, then the image's [CLS]
+    /// and patches.
+    /// </summary>
+    public Tensor<T> EncodeDocument(Tensor<T> documentImage) => HiddenStates(documentImage);
+
+    /// <inheritdoc/>
+    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage) => DetectLayout(documentImage, 0.5);
+
+    /// <inheritdoc/>
+    /// <remarks>The paper detects regions with a Cascade R-CNN on this encoder's image features; this class has no
+    /// such detector.</remarks>
+    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage, double confidenceThreshold) => throw RegionsNotLocated("LayoutLMv3");
+
+    /// <inheritdoc/>
+    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question) => throw WordsNeeded("LayoutLMv3");
+
+    /// <inheritdoc/>
+    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0) =>
+        throw WordsNeeded("LayoutLMv3");
+
+    /// <inheritdoc/>
+    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions) => throw WordsNeeded("LayoutLMv3");
+
+    /// <inheritdoc/>
+    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts) =>
+        throw WordsNeeded("LayoutLMv3");
 
     #endregion
 
-    #region Serialization
-
     /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
+    public string GetModelSummary()
     {
-        return new ModelMetadata<T>
-        {
-            Name = "LayoutLMv3",
-            Description = "LayoutLMv3 document understanding model with unified text and image pre-training",
-            FeatureCount = _hiddenDim,
-            Complexity = _numLayers,
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "hidden_dim", _hiddenDim },
-                { "num_layers", _numLayers },
-                { "num_heads", _numHeads },
-                { "vocab_size", _vocabSize },
-                { "max_seq_length", MaxSequenceLength },
-                { "image_size", ImageSize },
-                { "patch_size", _patchSize },
-                { "num_classes", _numClasses },
-                { "use_native_mode", _useNativeMode }
-            },
-            ModelDataProvider = () => SafeSerialize()
-        };
+        var o = _options;
+        return string.Join(Environment.NewLine,
+            "=== LayoutLMv3 ===",
+            $"Mode: {(_useNativeMode ? "native" : "ONNX")}",
+            $"Task: {o.Task}",
+            $"Encoder: {o.NumLayers} layers, {o.NumHeads} heads, width {o.HiddenDim}, feed-forward {o.IntermediateDim}",
+            $"Text: {o.VocabSize} ids, up to {o.MaxSequenceLength} tokens",
+            $"Image: {o.ImageSize} x {o.ImageSize} in patches of {o.PatchSize}",
+            $"Parameters: {(_useNativeMode ? ParameterCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : "in the ONNX graph")}");
     }
 
     /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
-
-    #endregion
-
-    #region NeuralNetworkBase Implementation
-
-    /// <summary>
-    /// Deferred to the first forward. The base walk treats <see cref="Layers"/> as one chain, and the spatial-bias
-    /// bucket tables are graph roots there, so it handed their <c>[.., numHeads]</c> output to the next layer and
-    /// sized every lazy transformer layer to <c>numHeads</c> instead of the hidden width (an image-shaped
-    /// architecture reaches them; "Input embedding dimension (16) does not match weight dimension (2)"). The tables
-    /// are read by the attention, not run on the sequence, so only the modality routing in
-    /// <see cref="RunModalityForward"/> sees the real shapes.
-    /// </summary>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (_spatialBiasTables.Count == 0) base.ResolveLazyLayerShapes();
-    }
-
-    /// <summary>
-    /// Overrides Forward to handle LayoutLMv3's multimodal architecture.
-    /// Image input is routed through image embedding (skipping text embedding),
-    /// then through transformer layers and classification head.
-    /// </summary>
-    protected override Tensor<T> Forward(Tensor<T> input)
-        => RunModalityForward(input);
-
-    // Modality-robust routing (LayoutLMv3, Huang et al. 2022): a token-ID input [Rank <= 2, or packed [batch, seq, 5] rows] runs the
-    // word-embedding stream while a document image [Rank >= 3] runs the ViT patch-embedding stream; both
-    // then flow through the shared multimodal transformer and classification head. The previous Forward
-    // ALWAYS ran the image (patch) embedding regardless of modality, so a token input hit
-    // "PatchEmbeddingLayer requires rank-3/rank-4 input; got rank 1" and never exercised the text stream.
-    private Tensor<T> RunModalityForward(Tensor<T> input)
-    {
-        // The layer groups are transient state populated at construction, NOT by the clone/deserialize
-        // path (base DeepCopy reconstructs Layers as NEW layer objects but never re-runs
-        // PopulateLayerGroups). A cloned model's groups would otherwise hold STALE references to the
-        // source model's layers: the reference-equality exclusion below then fails to exclude the
-        // clone's patch embedding, and the head loop runs it on a rank-2 transformer output ("got rank
-        // 2"). Repopulate from the current Layers whenever they are present so the routing tracks the
-        // live layer objects across Clone() and load-from-bytes.
-        if (Layers.Count > 0)
-            PopulateLayerGroups();
-
-        // Fallback to sequential processing if groups still not populated (no Layers yet).
-        if (_imageEmbeddingLayers.Count == 0 && _textEmbeddingLayers.Count == 0 && _transformerLayers.Count == 0)
-            return base.Forward(input);
-
-        // Route the input through the embedding stream that matches its modality.
-        // A token input (ids, or packed (id, x0, y0, x1, y1) rows when PackedLayoutRows is set) runs the text stream;
-        // a page image runs the patch stream.
-        bool tokenInput = IsTokenSequenceInput(input);
-        Tensor<T>? textRows = tokenInput ? AsTokenGrid(input) : null;
-        Tensor<T>? image = tokenInput ? null : input;
-        var output = RunSharedEncoder(textRows, image);
-
-        // Classification head: every layer not in an embedding/transformer group.
-        var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
-        foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
-        foreach (var l in _transformerLayers) excludedLayers.Add(l);
-        foreach (var l in _spatialBiasTables) excludedLayers.Add(l);
-
-        foreach (var layer in Layers.Where(l => !excludedLayers.Contains(l)))
-            output = layer.Forward(output);
-
-        return output;
-    }
-
-    /// <summary>
-    /// The text stream, the image stream, or both concatenated (text tokens, then image patches: the paper's single
-    /// multimodal sequence), through the shared transformer with the spatial-aware attention bias and the text's
-    /// key-padding mask.
-    /// </summary>
-    private Tensor<T> RunSharedEncoder(Tensor<T>? textRows, Tensor<T>? image,
-        Action<ILayer<T>, Tensor<T>>? onLayerOutput = null)
-    {
-        Tensor<T>? text = null;
-        if (textRows is not null)
-        {
-            text = textRows;
-            foreach (var layer in _textEmbeddingLayers)
-            {
-                text = layer.Forward(text);
-                onLayerOutput?.Invoke(layer, text);
-            }
-        }
-
-        Tensor<T>? visual = null;
-        if (image is not null)
-        {
-            visual = image;
-            foreach (var layer in _imageEmbeddingLayers)
-            {
-                visual = layer.Forward(visual);
-                onLayerOutput?.Invoke(layer, visual);
-            }
-        }
-
-        Tensor<T> output;
-        if (text is not null && visual is not null)
-            output = Engine.TensorConcatenate([Batched(text), Batched(visual)], axis: 1);
-        else
-            output = text ?? visual ?? throw new ArgumentException("LayoutLMv3 needs text rows or a document image.");
-
-        var (bias, keyMask) = SpatialBiasAndMask(textRows, text, image, visual, output);
-        return LayoutSpatialAttentionBias.RunLayers(_transformerLayers, output, bias, keyMask, onLayerOutput);
-    }
-
-    private Tensor<T> Batched(Tensor<T> sequence) =>
-        sequence.Rank == 3 ? sequence : Engine.Reshape(sequence, new[] { 1, sequence.Shape[0], sequence.Shape[1] });
-
-    /// <summary>
-    /// The spatial-aware attention bias of the joint sequence (text tokens, then patches) and its key-padding mask
-    /// (RoBERTa's pad id 1; null when nothing is padded). As in transformers LayoutLMv3, the 1-D term reads each
-    /// token's position (0.. within its modality), the 2-D terms the left and bottom edges (<c>bbox[..., 0]</c>,
-    /// <c>bbox[..., 3]</c>), patches take their grid cell's box on the 0-1000 page, and the bias is divided by
-    /// sqrt(head dim) like the scores it is added to.
-    /// </summary>
-    private (Tensor<T>? Bias, Tensor<T>? KeyMask) SpatialBiasAndMask(Tensor<T>? textRows, Tensor<T>? text,
-        Tensor<T>? image, Tensor<T>? visual, Tensor<T> joint)
-    {
-        if (_spatialBiasTables.Count != 3) return (null, null);
-        int textLength = text is null ? 0 : text.Shape[text.Rank - 2];
-        int visualLength = joint.Shape[joint.Rank - 2] - textLength;
-        int gridH = 0, gridW = 0;
-        if (image is not null && visual is not null && image.Rank >= 3 && _patchSize > 0)
-        {
-            gridH = image.Shape[image.Rank - 2] / _patchSize;
-            gridW = image.Shape[image.Rank - 1] / _patchSize;
-        }
-
-        double scale = 1.0 / Math.Sqrt(Math.Max(1, _hiddenDim / Math.Max(1, _numHeads)));
-        var (bias, keyMask) = LayoutSpatialAttentionBias.ForJointSequence(Engine, _spatialBiasTables.ToArray(), textRows,
-            joint.Rank == 3 ? joint.Shape[0] : 1, textLength, visualLength, gridH, gridW, PadTokenId, scale);
-        return (bias, keyMask);
-    }
-
-    /// <summary>LayoutLMv3's (RoBERTa's) pad token id.</summary>
-    private const int PadTokenId = 1;
-
-    /// <summary>
-    /// Encodes text rows and a document image together: the text tokens (packed <c>(id, x0, y0, x1, y1)</c> rows or
-    /// bare ids) and the image's patches as one sequence through the shared transformer, as LayoutLMv3 does
-    /// (Huang et al. 2022, Sec. 2.1), then the head. Returns one output per text token and per patch.
-    /// </summary>
-    public Tensor<T> EncodeMultimodal(Tensor<T> textRows, Tensor<T> documentImage)
-    {
-        if (textRows is null) throw new ArgumentNullException(nameof(textRows));
-        if (documentImage is null) throw new ArgumentNullException(nameof(documentImage));
-        if (!_useNativeMode) throw new NotSupportedException("Multimodal encoding runs on the native network.");
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        if (Layers.Count > 0) PopulateLayerGroups();
-        var output = RunSharedEncoder(textRows, PreprocessDocument(documentImage));
-        var excluded = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
-        foreach (var l in _textEmbeddingLayers) excluded.Add(l);
-        foreach (var l in _transformerLayers) excluded.Add(l);
-        foreach (var l in _spatialBiasTables) excluded.Add(l);
-        foreach (var layer in Layers.Where(l => !excluded.Contains(l)))
-            output = layer.Forward(output);
-        return output;
-    }
+    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => Engine.Softmax(modelOutput, -1);
 
     /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _useNativeMode ? RunModalityForward(input) : base.ForwardForTraining(input);
-
-    /// <inheritdoc/>
-    /// <remarks>
-    /// Diagnostic counterpart of <see cref="RunModalityForward"/>: the base walk sends a token-only input
-    /// into the rank-3-only patch embedding and throws before recording anything. Record only the layers
-    /// that fire for the supplied modality.
-    /// </remarks>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
+    public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        if (input is null)
-            throw new ArgumentNullException(nameof(input));
-
-        // Repopulate the transient layer groups from the current Layers so routing tracks the live
-        // layer objects across Clone()/load-from-bytes (see RunModalityForward remarks).
-        if (Layers.Count > 0)
-            PopulateLayerGroups();
-
-        if (!_useNativeMode
-            || (_imageEmbeddingLayers.Count == 0 && _textEmbeddingLayers.Count == 0 && _transformerLayers.Count == 0))
-            return base.GetNamedLayerActivations(input);
-
-        var activations = new Dictionary<string, Tensor<T>>();
-        int idx = 0;
-        void Record(ILayer<T> layer, Tensor<T> layerOutput) =>
-            activations[$"Layer_{idx++}_{layer.GetType().Name}"] = layerOutput.Clone();
-
-        // The same shared-encoder path as Forward, so the transformer runs with the spatial bias and the padding mask.
-        bool tokenInput = IsTokenSequenceInput(input);
-        var output = RunSharedEncoder(tokenInput ? AsTokenGrid(input) : null, tokenInput ? null : input, Record);
-
-        var excludedLayers = new HashSet<ILayer<T>>(_imageEmbeddingLayers);
-        foreach (var l in _textEmbeddingLayers) excludedLayers.Add(l);
-        foreach (var l in _transformerLayers) excludedLayers.Add(l);
-        foreach (var l in _spatialBiasTables) excludedLayers.Add(l);
-
-        foreach (var layer in Layers.Where(l => !excludedLayers.Contains(l)))
+        Name = "LayoutLMv3",
+        Description = "LayoutLMv3 document understanding model with unified text and image pre-training",
+        FeatureCount = _options.HiddenDim,
+        Complexity = _options.NumLayers,
+        AdditionalInfo = new Dictionary<string, object>
         {
-            output = layer.Forward(output);
-            Record(layer, output);
-        }
-        return activations;
-    }
-
-    /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
-
-    /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        var preprocessed = PreprocessDocument(input);
-
-        if (_useNativeMode)
-        {
-            return Forward(preprocessed);
-        }
-        else
-        {
-            return RunOnnxInference(preprocessed);
-        }
-    }
-
-    // UpdateParameters applied a GRADIENT STEP, but its one-argument form is the value setter and every caller passes values -- the override corrupted the model. Removed under AIDN082.
-
-
-    /// <summary>
-    /// Parameters cannot be written while the model is backed by a loaded ONNX graph: the weights
-    /// belong to that graph, not to this instance.
-    /// </summary>
-    /// <remarks>
-    /// Replaces a hand-written throw that used to sit inside UpdateParameters. The base checks this
-    /// on every mutating entry point rather than the one member the throw happened to guard, and
-    /// reading -- ParameterCount and GetParameters -- stays available either way.
-    /// </remarks>
-    protected override bool SupportsParameterMutation => _useNativeMode;
-
-    #endregion
-
-    #region Disposal
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _onnxSession?.Dispose();
-        }
-        base.Dispose(disposing);
-    }
-
-    #endregion
+            { "task", _options.Task.ToString() },
+            { "hidden_dim", _options.HiddenDim },
+            { "num_layers", _options.NumLayers },
+            { "num_heads", _options.NumHeads },
+            { "vocab_size", _options.VocabSize },
+            { "max_seq_length", MaxSequenceLength },
+            { "image_size", ImageSize },
+            { "patch_size", _options.PatchSize },
+            { "num_classes", _options.NumClasses },
+            { "use_native_mode", _useNativeMode },
+        },
+        ModelDataProvider = () => SafeSerialize(),
+    };
 }

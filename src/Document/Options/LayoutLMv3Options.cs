@@ -1,30 +1,33 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Document.LayoutAware;
+using AiDotNet.Attributes;
 
 namespace AiDotNet.Document.Options;
 
 /// <summary>
-/// Configuration options for the LayoutLMv3 document model.
+/// Sizes, task and training settings of <see cref="LayoutLMv3{T}"/>. The defaults are LayoutLMv3-Base fine-tuned on FUNSD.
 /// </summary>
-public class LayoutLMv3Options : DocumentNeuralNetworkOptions
+/// <remarks>
+/// <para><b>For Beginners:</b> Usually only <see cref="LayoutDocumentOptions.Task"/>, the number of classes and
+/// <see cref="LayoutDocumentOptions.PretrainedModelPath"/> need a value. Microsoft's published checkpoints are under CC BY-NC-SA 4.0, which rules out
+/// commercial use.</para>
+/// </remarks>
+[PaperDefault(nameof(NumLayers), 12, Source = "Huang et al. 2022, Sec. 3.1: LayoutLMv3-Base has 12 layers")]
+[PaperDefault(nameof(NumHeads), 12, Source = "Huang et al. 2022, Sec. 3.1: 12-head self-attention")]
+[PaperDefault(nameof(HiddenDim), 768, Source = "Huang et al. 2022, Sec. 3.1: hidden size D = 768")]
+[PaperDefault(nameof(IntermediateDim), 3072, Source = "Huang et al. 2022, Sec. 3.1: 3,072 intermediate size")]
+[PaperDefault(nameof(MaxSequenceLength), 512, Source = "Huang et al. 2022, Sec. 3.1: maximum sequence length L = 512")]
+[PaperDefault(nameof(ImageSize), 224, Source = "Huang et al. 2022, Sec. 3.1: C x H x W = 3 x 224 x 224")]
+[PaperDefault(nameof(PatchSize), 16, Source = "Huang et al. 2022, Sec. 3.1: P = 16")]
+[PaperDefault(nameof(LearningRate), 1e-5, Source = "Huang et al. 2022, Sec. 3.3: fine-tuned on FUNSD with a learning rate of 1e-5")]
+public class LayoutLMv3Options : LayoutDocumentOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="LayoutLMv3Options"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    private int? _coordinateSize;
+    private int? _shapeSize;
+
+    /// <summary>Creates the options of LayoutLMv3-Base with FUNSD's seven classes.</summary>
     public LayoutLMv3Options()
     {
-        NumClasses = 17;
+        NumClasses = 7;
         ImageSize = 224;
         MaxSequenceLength = 512;
         HiddenDim = 768;
@@ -32,37 +35,52 @@ public class LayoutLMv3Options : DocumentNeuralNetworkOptions
         NumHeads = 12;
         VocabSize = 50265;
         PatchSize = 16;
+        PaddingTokenId = 1;
+        LayerNormEpsilon = 1e-5;
+        LearningRate = 1e-5;   // The paper's for FUNSD.
     }
 
+    /// <summary>Width of each embedding of a box's left, top, right and bottom (default: a sixth of the hidden width, 128 in Base and
+    /// 171 in Large).</summary>
+    public int CoordinateSize { get => _coordinateSize ?? (HiddenDim + 3) / 6; set => _coordinateSize = value; }
 
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
+    /// <summary>Width of the embeddings of a box's height and width (default: half of what the coordinates leave, 128 in Base and 170
+    /// in Large).</summary>
+    public int ShapeSize { get => _shapeSize ?? (HiddenDim - (4 * CoordinateSize)) / 2; set => _shapeSize = value; }
+
+    /// <summary>Buckets that relative token positions share (default 32).</summary>
+    public int RelativePositionBuckets { get; set; } = 32;
+
+    /// <summary>Distance from which relative positions share the last bucket (default 128).</summary>
+    public int MaxRelativePosition { get; set; } = 128;
+
+    /// <summary>Buckets that relative box coordinates share (default 64).</summary>
+    public int RelativeBoxBuckets { get; set; } = 64;
+
+    /// <summary>Distance from which relative box coordinates share the last bucket (default 256).</summary>
+    public int MaxRelativeBoxDistance { get; set; } = 256;
+
+    /// <summary>Whether training changes the scores of relative positions and boxes (default false: Hugging Face's code keeps them as
+    /// loaded).</summary>
+    /// <remarks>Set it when training from random weights, where fixed scores are random too.</remarks>
+    public bool TrainAttentionBias { get; set; }
+
+    /// <summary>Whether the token classifier has a hidden tanh layer. Null (default) follows the official rule: from 10 classes on. The
+    /// other tasks always have it.</summary>
+    public bool? TwoLayerTokenHead { get; set; }
+
+    private protected override int ReservedPositions => PaddingTokenId + 1;
+
+    internal bool UsesTwoLayerHead => TwoLayerTokenHead ?? NumClasses >= 10;
+
+    /// <summary>Throws if a value does not describe a network.</summary>
+    /// <exception cref="ArgumentException">A size is not positive, or sizes contradict each other.</exception>
     public void Validate()
     {
-        // This model renders the page as an image, so it needs a size. The family base
-        // cannot require this: 15 of the 29 document models work from text and layout
-        // coordinates and have no image at all.
         Require(ImageSize, nameof(ImageSize));
-        ValidateCore();
+        Require(PatchSize, nameof(PatchSize));
+        Require(CoordinateSize, nameof(CoordinateSize));
+        Require(ShapeSize, nameof(ShapeSize));
+        ValidateLayout();
     }
-
-    /// <summary>
-    /// Gets or sets whether token input whose last axis is 5 is packed layout rows
-    /// <c>(tokenId, x0, y0, x1, y1)</c>: <c>[seq, 5]</c> or <c>[batch, seq, 5]</c>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The shape cannot tell these apart from a batch of five-token sequences (<c>[batch, 5]</c>) or from a page
-    /// image five pixels wide (<c>[channels, height, 5]</c>), so the representation is stated here. When
-    /// <c>true</c> (the default, the layout family's packed-row convention), such input is split into token IDs
-    /// and boxes. When <c>false</c>, rank-1/2 input is always token IDs and rank-3 input is always a page image.
-    /// </para>
-    /// <para><b>For Beginners:</b> Leave this on if you pass each word as one row of its token ID and its four box
-    /// coordinates. Turn it off if you pass plain token IDs and a sequence may be exactly five tokens long.</para>
-    /// </remarks>
-    public bool PackedLayoutRows { get; set; } = true;
 }

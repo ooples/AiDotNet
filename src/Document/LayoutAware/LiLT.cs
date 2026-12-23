@@ -1,60 +1,58 @@
-﻿using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Attributes;
 using AiDotNet.Document.Interfaces;
 using AiDotNet.Document.Options;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Models.Options;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Algorithms;
 using AiDotNet.Tokenization.HuggingFace;
 using AiDotNet.Tokenization.Interfaces;
-using AiDotNet.Tokenization.Models;
-using Microsoft.ML.OnnxRuntime;
 using AiDotNet.Validation;
 
 namespace AiDotNet.Document.LayoutAware;
 
 /// <summary>
-/// LiLT (Language-Independent Layout Transformer) for document understanding.
+/// LiLT (Wang et al. 2022): a text Transformer and a narrow layout Transformer side by side, each adding the other's attention
+/// scores to its own.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// LiLT separates the text and layout modalities during pre-training, enabling
-/// the layout model to be combined with ANY pre-trained text model at fine-tuning
-/// time, providing true language independence.
+/// Because the layout stream is separate, it was trained once and can be paired with the text model of any language. The model
+/// reads words and their boxes, not the page image.
+/// </para>
+/// <para>What <c>Predict</c> and <c>Train</c> take as input:</para>
+/// <list type="bullet">
+/// <item><c>[B, L, 5]</c> or <c>[L, 5]</c>: token rows (id, left, top, right, bottom), from <see cref="LayoutDocumentModelBase{T}.EncodeWords"/>;</item>
+/// <item><c>[B, L]</c> or <c>[L]</c>: token ids without boxes.</item>
+/// </list>
+/// <para>
+/// What they give or expect: class scores <c>[B, L, classes]</c> with one class id per token as target (-100 where a token is
+/// not counted); start and end scores <c>[B, 2, L]</c> with the two positions as target; or page scores <c>[B, classes]</c>
+/// with one class id as target. <see cref="LayoutDocumentOptions.Task"/> chooses.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> LiLT is designed for maximum flexibility:
-/// 1. Layout understanding is learned separately from text
-/// 2. Can plug in ANY language model (BERT, RoBERTa, XLM-R, etc.)
-/// 3. Supports any language without retraining the layout part
-///
-/// Key features:
-/// - BiACM (Bi-directional Attention Complementation Mechanism)
-/// - Separate text and layout streams
-/// - Works with any pre-trained text encoder
-/// - Language-agnostic layout understanding
-///
-/// Example usage:
+/// <b>For Beginners:</b> An OCR engine first finds the words of a scanned page and where they are. This model then says what
+/// each word is, or finds the words that answer a question:
 /// <code>
-/// var model = new LiLT&lt;float&gt;(architecture);
-/// var result = model.DetectLayout(documentImage);
+/// var options = new LiLTOptions { PretrainedModelPath = "folder-with-a-checkpoint" };
+/// var model = new LiLT&lt;float&gt;(architecture, options);
+/// var labels = model.LabelWords(null, words, boxes);
 /// </code>
 /// </para>
+/// <para>The network follows the paper and Hugging Face's Apache-2.0 implementation; the published weights are under the MIT
+/// licence.</para>
 /// <para>
-/// <b>Reference:</b> "LiLT: A Simple yet Effective Language-Independent Layout Transformer" (ACL 2022)
-/// https://arxiv.org/abs/2202.13669
+/// <b>Reference:</b> "LiLT: A Simple yet Effective Language-Independent Layout Transformer for Structured Document
+/// Understanding", https://arxiv.org/abs/2202.13669
 /// </para>
 /// </remarks>
-[ModelDomain(ModelDomain.Vision)]
 [ModelDomain(ModelDomain.Language)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelCategory(ModelCategory.Transformer)]
@@ -68,51 +66,40 @@ namespace AiDotNet.Document.LayoutAware;
                 Source = "Wang et al. 2022, Sec. 4.1: LiLT BASE is pre-trained with Adam at a learning "
                         + "rate of 2e-5, a weight decay of 1e-2 and betas (0.9, 0.999), at a batch size "
                         + "of 96 for 5 epochs.")]
-public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>, IDocumentQA<T>
+public partial class LiLT<T> : LayoutDocumentModelBase<T>, ILayoutDetector<T>, IDocumentQA<T>
 {
     private readonly LiLTOptions _options;
-
-    #region Fields
-
-    private bool _useNativeMode;
-    private readonly InferenceSession? _onnxSession;
-    private readonly ITokenizer _tokenizer;
+    private readonly bool _useNativeMode;
+    private readonly ITokenizer? _tokenizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private int _hiddenDim;
-    private int _numLayers;
-    private int _numHeads;
-    private int _vocabSize;
-    private int _numClasses;
-    private string _textBackbone;
-
-    // Native mode layers - separate streams
-    private readonly List<ILayer<T>> _textEncoderLayers = [];
-    private readonly List<ILayer<T>> _layoutEncoderLayers = [];
-    private readonly List<ILayer<T>> _biACMLayers = [];
-    private readonly List<ILayer<T>> _outputLayers = [];
-
-    // Learnable embeddings
-    // The text-position, layout-position and spatial coordinate tables used to be model fields
-    // here. They are now inside the two LayoutEmbeddingLayers at the front of the stack, where the
-    // forward pass reads them -- see LayerHelper.CreateDefaultLiLTLayers.
-
-    #endregion
-
-    #region Properties
-
-    /// <inheritdoc/>
-    public override DocumentType SupportedDocumentTypes => DocumentType.All;
-
-    /// <inheritdoc/>
-    public override bool RequiresOCR => true;
 
     /// <inheritdoc/>
     public int ExpectedImageSize => ImageSize;
 
-    /// <summary>
-    /// Gets the text backbone model name.
-    /// </summary>
-    public string TextBackbone => _textBackbone;
+    /// <inheritdoc/>
+    private protected override LayoutDocumentOptions LayoutSettings => _options;
+
+    /// <inheritdoc/>
+    private protected override bool RunsLayers => _useNativeMode;
+
+    /// <inheritdoc/>
+    private protected override string CheckpointPrefix => "lilt.";
+
+    /// <inheritdoc/>
+    private protected override bool TwoLayerHead => _options.Task == LayoutDocumentTask.PageClassification;
+
+    /// <inheritdoc/>
+    private protected override ITokenizer? TextTokenizer => _tokenizer;
+
+    /// <inheritdoc/>
+    private protected override int QuestionSeparators => 2;
+
+    /// <inheritdoc/>
+    // The published English checkpoint's tokenizer gives the closing token an empty box, the multilingual one the far corner.
+    private protected override double[] SeparatorBox => _options.TextBackbone == "roberta-base" ? new double[4] : base.SeparatorBox;
+
+    /// <summary>The text model whose vocabulary the text stream reads.</summary>
+    public string TextBackbone => _options.TextBackbone;
 
     /// <inheritdoc/>
     public IReadOnlyList<LayoutElementType> SupportedElementTypes { get; } =
@@ -122,19 +109,19 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
         LayoutElementType.List,
         LayoutElementType.Table,
         LayoutElementType.Figure,
-        LayoutElementType.Caption,
-        LayoutElementType.Header,
-        LayoutElementType.Footer,
-        LayoutElementType.FormField
     ];
 
-    #endregion
-
-    #region Constructors
-
     /// <summary>
-    /// Creates a LiLT model using a pre-trained ONNX model for inference.
+    /// Creates a LiLT that runs an exported ONNX graph.
     /// </summary>
+    /// <param name="architecture">The neural network architecture.</param>
+    /// <param name="onnxModelPath">Path to the ONNX file, with the inputs <c>input_ids</c>, <c>bbox</c> and <c>attention_mask</c> as
+    /// Hugging Face exports them.</param>
+    /// <param name="tokenizer">The tokenizer the graph was trained with.</param>
+    /// <param name="options">Sizes and task of the exported model.</param>
+    /// <param name="optimizer">Not used by an ONNX graph, which does not train.</param>
+    /// <param name="lossFunction">The loss reported by the model (cross-entropy if null).</param>
+    /// <exception cref="FileNotFoundException">The ONNX file doesn't exist.</exception>
     public LiLT(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
@@ -142,576 +129,177 @@ public partial class LiLT<T> : DocumentNeuralNetworkBase<T>, ILayoutDetector<T>,
         LiLTOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ?? new LiLTOptions()).MaxGradNorm)
     {
         _options = options ?? new LiLTOptions();
         Options = _options;
-
-        if (string.IsNullOrWhiteSpace(onnxModelPath))
-            throw new ArgumentNullException(nameof(onnxModelPath));
-        if (!File.Exists(onnxModelPath))
-            throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}", onnxModelPath);
-
+        if (string.IsNullOrWhiteSpace(onnxModelPath)) throw new ArgumentNullException(nameof(onnxModelPath));
+        if (!File.Exists(onnxModelPath)) throw new FileNotFoundException($"ONNX model file not found: {onnxModelPath}", onnxModelPath);
         Guard.NotNull(tokenizer);
+        // Validated after the path checks, so a missing file is reported as one.
+        _options.Validate();
         _tokenizer = tokenizer;
         _useNativeMode = false;
-        // Validated after the path checks so a missing model file reports itself
-        // as FileNotFoundException rather than being pre-empted by the options.
-        _options.Validate();
-
-        _numClasses = _options.NumClasses;
-        _hiddenDim = _options.HiddenDim;
-        _numLayers = _options.NumLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _textBackbone = _options.TextBackbone;
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4 });
-
         MaxSequenceLength = _options.MaxSequenceLength;
-
-        _onnxSession = new InferenceSession(onnxModelPath);
-
-        InitializeLayers();
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        OnnxModel = new OnnxModel<T>(onnxModelPath);
     }
 
     /// <summary>
-    /// Creates a LiLT model using native layers for training and inference.
+    /// Creates a LiLT that trains and predicts with this library's layers.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>Default Configuration (LiLT-Base from ACL 2022):</b>
-    /// - Text encoder: Pluggable (default: BERT-base)
-    /// - Layout encoder: Separate transformer
-    /// - BiACM: Bi-directional attention between streams
-    /// - Hidden dimension: 768
-    /// - Layers: 12, Heads: 12
-    /// </para>
-    /// </remarks>
+    /// <param name="architecture">The neural network architecture. Its <c>Layers</c>, when given, replace the whole network.</param>
+    /// <param name="options">Sizes, task and pretrained folder; the defaults are lilt-roberta-en-base.</param>
+    /// <param name="tokenizer">The tokenizer of the text. If null, the one in <see cref="LayoutDocumentOptions.PretrainedModelPath"/>;
+    /// without either, the model takes token ids only.</param>
+    /// <param name="optimizer">The optimizer (Adam at <see cref="LayoutDocumentOptions.LearningRate"/> if null).</param>
+    /// <param name="lossFunction">The loss (cross-entropy if null).</param>
     public LiLT(
         NeuralNetworkArchitecture<T> architecture,
         LiLTOptions? options = null,
         ITokenizer? tokenizer = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture: architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ?? new LiLTOptions()).MaxGradNorm)
     {
         _options = options ?? new LiLTOptions();
         _options.Validate();
         Options = _options;
-
         _useNativeMode = true;
-        _numClasses = _options.NumClasses;
-        _hiddenDim = _options.HiddenDim;
-        _numLayers = _options.NumLayers;
-        _numHeads = _options.NumHeads;
-        _vocabSize = _options.VocabSize;
-        _textBackbone = _options.TextBackbone;
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 1e-4 });
-
         MaxSequenceLength = _options.MaxSequenceLength;
-
-        _tokenizer = tokenizer ?? CreateTokenizerForBackbone(_options.TextBackbone, _options.VocabSize);
-
+        string? pretrained = CheckpointFolder(_options);
+        _tokenizer = tokenizer ?? (pretrained is null ? null : AutoTokenizer.FromPretrained(pretrained));
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
         InitializeLayers();
+        if (pretrained is not null) LoadPretrained(pretrained);
     }
 
-    #endregion
-
-    #region Initialization
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer() =>
+        PaperOptimizerFactory.VerifyHandBuilt(this, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = _options.MaxGradNorm > 0 ? _options.MaxGradNorm : 1.0,
+            }));
 
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (!_useNativeMode)
-        {
-            return;
-        }
-
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        if (!_useNativeMode) return;
+        if (Architecture.Layers is { Count: > 0 })
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayers(Layers);
             return;
         }
-
-        Layers.AddRange(LayerHelper<T>.CreateDefaultLiLTLayers(
-            hiddenDim: _hiddenDim,
-            numLayers: _numLayers,
-            numHeads: _numHeads,
-            vocabSize: _vocabSize,
-            numClasses: _numClasses,
-            maxPosition2D: 1024));
+        Layers.AddRange(CreateDefaultLayers());
     }
 
-    private static ITokenizer CreateTokenizerForBackbone(string textBackbone, int vocabSize)
+    private IEnumerable<ILayer<T>> CreateDefaultLayers()
     {
-        if (string.IsNullOrWhiteSpace(textBackbone))
-        {
-            return LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.OPT);
-        }
-
-        if (TryParseBackbone(textBackbone, out var backbone))
-        {
-            return LanguageModelTokenizerFactory.CreateForBackbone(backbone);
-        }
-
-        string normalized = NormalizeTextBackbone(textBackbone);
-        try
-        {
-            return AutoTokenizer.FromPretrained(normalized);
-        }
-        catch (Exception)
-        {
-            return WordPieceTokenizer.Train(GetDefaultTokenizerCorpus(), vocabSize, SpecialTokens.Bert());
-        }
+        var o = _options;
+        yield return new LiltEncoderLayer<T>(o.VocabSize, o.MaxPositionEmbeddings, o.MaxBoxPositionEmbeddings, o.CoordinateSize,
+            o.ShapeSize, o.HiddenDim, o.IntermediateDim, o.NumLayers, o.NumHeads, o.PaddingTokenId, o.ChannelShrinkRatio,
+            o.LayerNormEpsilon, o.DropoutRate, o.AttentionDropoutRate);
+        foreach (var layer in CreateHead(dropoutFirst: o.Task != LayoutDocumentTask.QuestionAnswering)) yield return layer;
     }
 
-    private static bool TryParseBackbone(string textBackbone, out LanguageModelBackbone backbone)
+    /// <inheritdoc/>
+    public void ValidateInputShape(Tensor<T> documentImage) => ValidateImageShape(documentImage);
+
+    /// <inheritdoc/>
+    protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage) => throw new NotSupportedException(
+        "LiLT reads words and their boxes, not page images: pass token rows from EncodeWords.");
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> RunGraph(Tensor<T> prepared) => GraphScores(GraphInputs(
+        prepared.Rank == 3 ? prepared : Engine.Reshape(prepared, new[] { 1, prepared.Shape[0], prepared.Shape[1] })));
+
+    #region Pages
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> ScoreRows(Tensor<T> rows, Tensor<T>? documentImage) => Predict(rows);
+
+    /// <summary>The model's scores for token ids and their boxes.</summary>
+    /// <param name="textTokens">Token ids <c>[L]</c> or <c>[B, L]</c>.</param>
+    /// <param name="layoutBoxes">Boxes <c>[L, 4]</c> or <c>[B, L, 4]</c> on the 0 to 1000 grid; null gives every token an empty
+    /// box.</param>
+    public Tensor<T> EncodeDualStream(Tensor<T> textTokens, Tensor<T>? layoutBoxes)
     {
-        return Enum.TryParse(textBackbone, true, out backbone);
+        if (textTokens is null) throw new ArgumentNullException(nameof(textTokens));
+        int[] shape = textTokens.Shape.ToArray(), boxShape = shape.Append(4).ToArray();
+        layoutBoxes ??= new Tensor<T>(boxShape);
+        if (!layoutBoxes.Shape.ToArray().SequenceEqual(boxShape))
+            throw new ArgumentException($"Expected boxes [{string.Join(", ", boxShape)}]; got [{string.Join(", ", layoutBoxes.Shape.ToArray())}].", nameof(layoutBoxes));
+        var rows = Engine.TensorConcatenate(new[] { Engine.Reshape(textTokens, shape.Append(1).ToArray()), layoutBoxes }, shape.Length);
+        CheckRows(rows);
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Forward(rows);
     }
 
-    private static string NormalizeTextBackbone(string textBackbone)
-    {
-        if (string.Equals(textBackbone, "bert-base", StringComparison.OrdinalIgnoreCase))
-        {
-            return "bert-base-uncased";
-        }
+    /// <summary>The text stream's hidden states <c>[B, L, hidden]</c> for any input <c>Predict</c> takes.</summary>
+    public Tensor<T> EncodeDocument(Tensor<T> documentImage) => HiddenStates(documentImage);
 
-        if (string.Equals(textBackbone, "bert-large", StringComparison.OrdinalIgnoreCase))
-        {
-            return "bert-large-uncased";
-        }
+    /// <inheritdoc/>
+    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage) => DetectLayout(documentImage, 0.5);
 
-        return textBackbone;
-    }
+    /// <inheritdoc/>
+    /// <remarks>LiLT labels words; it was not built to find regions.</remarks>
+    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage, double confidenceThreshold) => throw RegionsNotLocated("LiLT");
 
-    private static IEnumerable<string> GetDefaultTokenizerCorpus()
-    {
-        return new[]
-        {
-            "a photo of a document",
-            "invoice total amount",
-            "table row column header",
-            "page number and date",
-            "signature and stamp",
-            "summary section",
-            "this is a test",
-            "layout understanding",
-            "document classification"
-        };
-    }
+    /// <inheritdoc/>
+    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question) => throw WordsNeeded("LiLT");
+
+    /// <inheritdoc/>
+    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0) =>
+        throw WordsNeeded("LiLT");
+
+    /// <inheritdoc/>
+    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions) => throw WordsNeeded("LiLT");
+
+    /// <inheritdoc/>
+    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts) =>
+        throw WordsNeeded("LiLT");
 
     #endregion
-
-    #region ILayoutDetector Implementation
-
-    /// <inheritdoc/>
-    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage)
-    {
-        return DetectLayout(documentImage, 0.5);
-    }
-
-    /// <inheritdoc/>
-    /// <exception cref="NotSupportedException">Always: this network predicts no boxes.</exception>
-    public DocumentLayoutResult<T> DetectLayout(Tensor<T> documentImage, double confidenceThreshold)
-    {
-        throw RegionsNotLocated(nameof(LiLT<T>));
-    }
-
-    #endregion
-
-    #region IDocumentQA Implementation
-
-    /// <inheritdoc/>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question)
-    {
-        return AnswerQuestion(documentImage, question, 64, 0.0);
-    }
-
-    /// <inheritdoc/>
-    /// <exception cref="NotSupportedException">Always: this network has no input for the question.</exception>
-    public DocumentQAResult<T> AnswerQuestion(Tensor<T> documentImage, string question, int maxAnswerLength, double temperature = 0.0)
-    {
-        throw QuestionsNotRead(nameof(LiLT<T>));
-    }
-
-    /// <inheritdoc/>
-    public IEnumerable<DocumentQAResult<T>> AnswerQuestions(Tensor<T> documentImage, IEnumerable<string> questions)
-    {
-        foreach (var q in questions)
-            yield return AnswerQuestion(documentImage, q);
-    }
-
-    /// <inheritdoc/>
-    public Dictionary<string, DocumentQAResult<T>> ExtractFields(Tensor<T> documentImage, IEnumerable<string> fieldPrompts)
-    {
-        var results = new Dictionary<string, DocumentQAResult<T>>();
-        foreach (var field in fieldPrompts)
-            results[field] = AnswerQuestion(documentImage, $"What is the {field}?");
-        return results;
-    }
-
-    #endregion
-
-    #region IDocumentModel Implementation
-
-    /// <inheritdoc/>
-    public Tensor<T> EncodeDocument(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-        var preprocessed = PreprocessDocument(documentImage);
-        return _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-    }
-
-    /// <inheritdoc/>
-    public void ValidateInputShape(Tensor<T> documentImage)
-    {
-        ValidateImageShape(documentImage);
-    }
 
     /// <inheritdoc/>
     public string GetModelSummary()
     {
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine("LiLT Model Summary");
-        sb.AppendLine("==================");
-        sb.AppendLine($"Mode: {(_useNativeMode ? "Native (Trainable)" : "ONNX (Inference)")}");
-        sb.AppendLine($"Architecture: Dual-stream with BiACM");
-        sb.AppendLine($"Text Backbone: {_textBackbone}");
-        sb.AppendLine($"Hidden Dimension: {_hiddenDim}");
-        sb.AppendLine($"Number of Layers: {_numLayers}");
-        sb.AppendLine($"Attention Heads: {_numHeads}");
-        sb.AppendLine($"Max Sequence Length: {MaxSequenceLength}");
-        sb.AppendLine($"Number of Classes: {_numClasses}");
-        sb.AppendLine($"Language Independent: Yes");
-        sb.AppendLine($"Total Layers: {Layers.Count}");
-        return sb.ToString();
+        var o = _options;
+        return string.Join(Environment.NewLine,
+            "=== LiLT ===",
+            $"Mode: {(_useNativeMode ? "native" : "ONNX")}",
+            $"Task: {o.Task}",
+            $"Encoder: {o.NumLayers} layers, {o.NumHeads} heads, width {o.HiddenDim}, feed-forward {o.IntermediateDim}",
+            $"Text: {o.VocabSize} ids, up to {o.MaxSequenceLength} tokens",
+            $"Layout stream: width {o.HiddenDim / o.ChannelShrinkRatio}",
+            $"Parameters: {(_useNativeMode ? ParameterCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : "in the ONNX graph")}");
     }
-
-    #endregion
-
-    #region Preprocessing
-
-    /// <summary>
-    /// Applies LiLT's industry-standard preprocessing: ImageNet normalization.
-    /// </summary>
-    /// <remarks>
-    /// LiLT (Language-independent Layout Transformer) uses ImageNet normalization with mean=[0.485, 0.456, 0.406] and std=[0.229, 0.224, 0.225].
-    /// </remarks>
-    protected override Tensor<T> ApplyDefaultPreprocessing(Tensor<T> rawImage)
-        => DocumentTensorOps.NormalizeChannels(Engine, EnsureBatchDimension(rawImage),
-            DocumentTensorOps.ImageNetMean, DocumentTensorOps.ImageNetStd);
-
-    /// <summary>
-    /// Applies LiLT's industry-standard postprocessing: pass-through (layout-aware outputs are already final).
-    /// </summary>
-    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => modelOutput;
-
-    #endregion
-
-    #region Serialization
 
     /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            Name = "LiLT",
-            Description = "LiLT for language-independent layout understanding (ACL 2022)",
-            FeatureCount = _hiddenDim,
-            Complexity = _numLayers,
-            AdditionalInfo = new Dictionary<string, object>
-            {
-                { "hidden_dim", _hiddenDim },
-                { "num_layers", _numLayers },
-                { "num_heads", _numHeads },
-                { "vocab_size", _vocabSize },
-                { "max_sequence_length", MaxSequenceLength },
-                { "num_classes", _numClasses },
-                { "text_backbone", _textBackbone },
-                { "use_native_mode", _useNativeMode }
-            },
-            ModelDataProvider = () => SafeSerialize()
-        };
-    }
-
-    #endregion
-
-    #region NeuralNetworkBase Implementation
+    protected override Tensor<T> ApplyDefaultPostprocessing(Tensor<T> modelOutput) => Engine.Softmax(modelOutput, -1);
 
     /// <inheritdoc/>
-    private protected override bool AcceptsPackedLayoutRows => _options.PackedLayoutRows;
-
-    /// <inheritdoc/>
-    protected override Tensor<T> PredictCore(Tensor<T> input)
+    public override ModelMetadata<T> GetModelMetadata() => new()
     {
-        var preprocessed = PreprocessDocument(input);
-        return _useNativeMode ? Forward(preprocessed) : RunOnnxInference(preprocessed);
-    }
-
-    // ── Faithful LiLT dual-stream forward with BiACM (Wang et al. 2022, §3.2) ──────────────────────────
-    // Layer layout from CreateDefaultLiLTLayers: [0] = text LayoutEmbeddingLayer (word + learned 1D position,
-    // no layout terms), [1] = LiltLayoutEmbeddingLayer (the reference coordinate tables + LayerNorm), then
-    // numLayers blocks of 16 layers:
-    //   text:   [q, k, v, o, attnLN, ffn1, ffn2, ffnLN]   width hidden
-    //   layout: [q, k, v, o, attnLN, ffn1, ffn2, ffnLN]   width hidden / channel_shrink_ratio (reference LiltLayer)
-    // and finally [Dropout, Dense(head)] on the text flow.
-    private const int LiLTPrefixLayers = 2;
-    private const int LiLTBlockLayers = 16;
-    private const int LiLTChannelShrinkRatio = 4;
-    private int HeadDim => _hiddenDim / _numHeads;
-    private int LayoutDim => _hiddenDim / LiLTChannelShrinkRatio;
-    private int LayoutHeadDim => LayoutDim / _numHeads;
-
-    // BiACM is LiLT's contribution: the two flows SHARE attention scores (reference LiltSelfAttention). Each
-    // flow's raw scores are scaled by its own head width. The text flow uses text + layout, and the layout
-    // flow uses layout + DETACH(text), as the paper describes: the reusable text encoder is not perturbed
-    // by the layout branch's gradient.
-    private Tensor<T> RunDualStream(Tensor<T> textTokens, Tensor<T>? layoutBoxes)
-    {
-        var text = Layers[0].Forward(textTokens);
-
-        // No boxes means text-only operation (graceful degradation the reference model lacks). BiACM then
-        // reduces to a standard text self-attention transformer.
-        Tensor<T>? layout = layoutBoxes is null ? null : Layers[1].Forward(layoutBoxes);
-
-        int numBlocks = (Layers.Count - LiLTPrefixLayers - 2) / LiLTBlockLayers;
-        for (int b = 0; b < numBlocks; b++)
-            (text, layout) = BiACMBlock(text, layout, LiLTPrefixLayers + b * LiLTBlockLayers);
-
-        // The classification head reads the TEXT flow (reference LiltForTokenClassification).
-        int headStart = LiLTPrefixLayers + numBlocks * LiLTBlockLayers;
-        var output = text;
-        for (int i = headStart; i < Layers.Count; i++)
-            output = Layers[i].Forward(output);
-        return output;
-    }
-
-    private (Tensor<T> text, Tensor<T>? layout) BiACMBlock(Tensor<T> text, Tensor<T>? layout, int baseIdx)
-    {
-        // Text and layout flows are [seq, width] or [batch, seq, width]; heads fold into the batch axis
-        // so a batched packed [batch, seq, 5] input attends within each document only.
-        int batch = text.Rank == 3 ? text.Shape[0] : 1;
-        int seqT = text.Shape[text.Rank - 2];
-        var st = Scores(Layers[baseIdx].Forward(text), Layers[baseIdx + 1].Forward(text), batch, seqT, HeadDim);
-        var vt = SplitHeads(Layers[baseIdx + 2].Forward(text), batch, seqT, HeadDim);
-
-        Tensor<T>? sl = null, vl = null;
-        int seqL = 0, lb = baseIdx + 8;
-        if (layout is not null)
+        Name = "LiLT",
+        Description = "LiLT for language-independent layout understanding (ACL 2022)",
+        FeatureCount = _options.HiddenDim,
+        Complexity = _options.NumLayers,
+        AdditionalInfo = new Dictionary<string, object>
         {
-            seqL = layout.Shape[layout.Rank - 2];
-            sl = Scores(Layers[lb].Forward(layout), Layers[lb + 1].Forward(layout), batch, seqL, LayoutHeadDim);
-            vl = SplitHeads(Layers[lb + 2].Forward(layout), batch, seqL, LayoutHeadDim);
-        }
-
-        // BiACM needs token-aligned flows (one box per token) so the [heads, seq, seq] score matrices are
-        // addable, which is the paper's assumption. With mismatched lengths the flows run independently.
-        bool coupled = sl is not null && seqL == seqT;
-        var textScores = sl is not null && seqL == seqT ? Engine.TensorAdd(st, sl) : st;
-        var textContext = Layers[baseIdx + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(textScores, axis: -1), vt), text.Shape.ToArray(), _hiddenDim));
-        text = Layers[baseIdx + 4].Forward(Engine.TensorAdd(text, textContext));
-        text = Layers[baseIdx + 7].Forward(Engine.TensorAdd(text, Layers[baseIdx + 6].Forward(Layers[baseIdx + 5].Forward(text))));
-
-        if (layout is not null && sl is not null && vl is not null)
-        {
-            var layoutScores = coupled ? Engine.TensorAdd(sl, Engine.StopGradient(st)) : sl;
-            var layoutContext = Layers[lb + 3].Forward(MergeHeads(Engine.BatchMatMul(Engine.Softmax(layoutScores, axis: -1), vl), layout.Shape.ToArray(), LayoutDim));
-            layout = Layers[lb + 4].Forward(Engine.TensorAdd(layout, layoutContext));
-            layout = Layers[lb + 7].Forward(Engine.TensorAdd(layout, Layers[lb + 6].Forward(Layers[lb + 5].Forward(layout))));
-        }
-        return (text, layout);
-    }
-
-    // Scaled per-head scores q k^T / sqrt(headDim), [batch*heads, seq, seq], from already-projected q and k.
-    private Tensor<T> Scores(Tensor<T> query, Tensor<T> key, int batch, int seq, int headDim)
-    {
-        var q = SplitHeads(query, batch, seq, headDim);
-        var k = SplitHeads(key, batch, seq, headDim);
-        return Engine.TensorMultiplyScalar(Engine.BatchMatMul(q, Engine.TensorPermute(k, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
-    }
-
-    // [seq, width] or [batch, seq, width] -> [batch*heads, seq, headDim].
-    private Tensor<T> SplitHeads(Tensor<T> x, int batch, int seq, int headDim)
-        => Engine.Reshape(
-            Engine.TensorPermute(Engine.Reshape(x, new[] { batch, seq, _numHeads, headDim }), new[] { 0, 2, 1, 3 }),
-            new[] { batch * _numHeads, seq, headDim });
-
-    // [batch*heads, seq, headDim] -> the flow's own layout (flowShape with its last axis = width).
-    private Tensor<T> MergeHeads(Tensor<T> x, int[] flowShape, int width)
-    {
-        int seq = flowShape[flowShape.Length - 2];
-        int batch = flowShape.Length == 3 ? flowShape[0] : 1;
-        var merged = Engine.TensorPermute(Engine.Reshape(x, new[] { batch, _numHeads, seq, width / _numHeads }), new[] { 0, 2, 1, 3 });
-        var outShape = (int[])flowShape.Clone();
-        outShape[outShape.Length - 1] = width;
-        return Engine.Reshape(merged, outShape);
-    }
-
-    /// <summary>
-    /// Full dual-stream fusion entry (industry-standard LiLT): encodes text token IDs AND their layout
-    /// bounding boxes through the coupled BiACM transformer. <paramref name="layoutBoxes"/> is the
-    /// per-token box feature tensor the layout Dense consumes; pass null for text-only operation.
-    /// </summary>
-    public Tensor<T> EncodeDualStream(Tensor<T> textTokens, Tensor<T>? layoutBoxes)
-    {
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return RunDualStream(textTokens, layoutBoxes);
-    }
-
-    // LiLT is a text + layout model: a rank-1/2 token-ID input drives the BiACM dual-stream (text-only
-    // when no boxes accompany it). A higher-rank input (e.g. a raw image handed to Predict) isn't LiLT's
-    // modality, so defer to the base sequential walk rather than forcing it through the token path.
-    /// <inheritdoc/>
-    protected override Tensor<T> Forward(Tensor<T> input)
-        => RouteDualStream(input, trainingPath: false);
-
-    /// <inheritdoc/>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => RouteDualStream(input, trainingPath: true);
-
-    /// <summary>
-    /// Sends an input through the BiACM dual stream, unpacking bounding boxes when they are present.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Both forwards used to pass <c>null</c> for boxes. The layout stream was therefore unreachable
-    /// from <c>Predict</c> and from <c>Train</c> alike -- LiLT could only ever run, and only ever
-    /// learn, as a plain text transformer, which is the one thing the paper is not about. The only
-    /// entry point that accepted boxes, <see cref="EncodeDualStream"/>, opens a <c>NoGradScope</c>
-    /// and so could never train the layout side either.
-    /// </para>
-    /// <para>
-    /// A packed <c>[seq, 5]</c> row -- <c>(tokenId, x0, y0, x1, y1)</c>, the convention the rest of
-    /// this family uses -- is split here and both halves reach the streams, on the training path as
-    /// well as the inference one. A bare token sequence still runs text-only, so callers with no OCR
-    /// boxes are unaffected. A higher-rank input is not LiLT's modality and defers to the base walk.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Reports per-stage activations by running LiLT's actual dual stream.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The base implementation walks <c>Layers</c> as a chain, feeding each layer the previous one's
-    /// output. LiLT is not a chain: <c>Layers[0]</c> embeds text, <c>Layers[1..2]</c> embed layout
-    /// from bounding boxes, and the blocks after them consume BOTH. Walking it linearly handed the
-    /// layout embedding a text activation, which the old <c>Dense(box-&gt;hidden)</c> silently accepted
-    /// and multiplied -- so the reported "activations" were arithmetic on mismatched tensors that
-    /// corresponded to nothing the model computes. The coordinate lookup that replaced the Dense
-    /// rejects it outright, which is the correct response to being handed the wrong stream.
-    /// </para>
-    /// <para>
-    /// Running the real dual stream reports what the model actually produces, and names the two
-    /// streams so a caller can tell them apart.
-    /// </para>
-    /// </remarks>
-    public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
-    {
-        if (!_useNativeMode || input.Rank > 2)
-        {
-            return base.GetNamedLayerActivations(input);
-        }
-
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-
-        Tensor<T> tokens = AsTokenGrid(input);
-        Tensor<T>? boxes = null;
-        if (TrySplitPackedLayout(input, out var splitTokens, out var splitBoxes))
-        {
-            tokens = splitTokens;
-            boxes = splitBoxes;
-        }
-
-        var activations = new Dictionary<string, Tensor<T>>
-        {
-            ["text_embedding"] = Layers[0].Forward(tokens),
-        };
-
-        if (boxes is not null)
-        {
-            activations["layout_embedding"] = Layers[1].Forward(boxes);
-        }
-
-        activations["output"] = RunDualStream(tokens, boxes);
-        return activations;
-    }
-
-
-    private Tensor<T> RouteDualStream(Tensor<T> input, bool trainingPath)
-    {
-        if (_useNativeMode && TrySplitPackedLayout(input, out var tokens, out var boxes))
-        {
-            return RunDualStream(tokens, boxes);
-        }
-
-        if (_useNativeMode && input.Rank <= 2)
-        {
-            return RunDualStream(AsTokenGrid(input), null);
-        }
-
-        return trainingPath ? base.ForwardForTraining(input) : base.Forward(input);
-    }
-
-    /// <summary>
-    /// Splits a packed <c>[seq, 5]</c> or <c>[batch, seq, 5]</c> tensor into token IDs and the
-    /// <c>[.., 4]</c> box tensor the layout stream consumes. False when the input is not packed.
-    /// </summary>
-    private bool TrySplitPackedLayout(Tensor<T> input, out Tensor<T> tokens, out Tensor<T>? boxes)
-    {
-        tokens = input;
-        boxes = null;
-
-        int rank = input.Rank;
-        if (!AcceptsPackedLayoutRows || rank < 2
-            || input.Shape[rank - 1] != NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth)
-            return false;
-
-        int width = NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.PackedRowWidth;
-        int rows = input.Length / width;
-        var leading = input.Shape.ToArray().Take(rank - 1).ToArray();
-        var packed = Engine.Reshape(input, new[] { rows, width });
-        // The token IDs keep an explicit trailing singleton ([.., seq, 1]): a bare [batch, 5] grid would be
-        // read as packed rows again by the text embedding, and a bare [batch, 1] would lose its sequence axis.
-        tokens = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 0 }, new[] { rows, 1 }),
-            leading.Concat(new[] { 1 }).ToArray()).Clone();
-        boxes = Engine.Reshape(Engine.TensorSlice(packed, new[] { 0, 1 }, new[] { rows, LayoutBoxWidth }),
-            leading.Concat(new[] { LayoutBoxWidth }).ToArray()).Clone();
-        return true;
-    }
-
-    /// <summary>Coordinates per box: x0, y0, x1, y1.</summary>
-    private const int LayoutBoxWidth = 4;
-
-    // UpdateParameters applied a GRADIENT STEP, but its one-argument form is the value setter and every caller passes values -- the override corrupted the model. Removed under AIDN082.
-
-
-    /// <summary>
-    /// Parameters cannot be written while the model is backed by a loaded ONNX graph: the weights
-    /// belong to that graph, not to this instance.
-    /// </summary>
-    /// <remarks>
-    /// Replaces a hand-written throw that used to sit inside UpdateParameters. The base checks this
-    /// on every mutating entry point rather than the one member the throw happened to guard, and
-    /// reading -- ParameterCount and GetParameters -- stays available either way.
-    /// </remarks>
-    protected override bool SupportsParameterMutation => _useNativeMode;
-    #endregion
-
-    #region Disposal
-
-    /// <inheritdoc/>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            _onnxSession?.Dispose();
-        base.Dispose(disposing);
-    }
-
-    #endregion
+            { "task", _options.Task.ToString() },
+            { "hidden_dim", _options.HiddenDim },
+            { "num_layers", _options.NumLayers },
+            { "num_heads", _options.NumHeads },
+            { "vocab_size", _options.VocabSize },
+            { "max_seq_length", MaxSequenceLength },
+            { "text_backbone", _options.TextBackbone },
+            { "num_classes", _options.NumClasses },
+            { "use_native_mode", _useNativeMode },
+        },
+        ModelDataProvider = () => SafeSerialize(),
+    };
 }

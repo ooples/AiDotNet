@@ -148,7 +148,7 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
         // map plus 0.3 x Dice on the shrunk kernels inside the predicted text region. PSENetLoss applies the
         // sigmoid itself, so PredictCore keeps returning raw logits. The previous default (BCE with logits),
         // documented here as the paper's objective, was not.
-        : base(architecture, lossFunction ?? new PSENetLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PSENetLoss<T>(), 0.0)
     {
         _options = options ?? new PSENetOptions();
         Options = _options;
@@ -171,7 +171,8 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
+                InitialLearningRate = _options.LearningRate,
+                EnableGradientClipping = false // As in the official train.py (Apache-2.0).
             });
 
         ImageSize = _options.ImageSize;
@@ -202,7 +203,7 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
         // map plus 0.3 x Dice on the shrunk kernels inside the predicted text region. PSENetLoss applies the
         // sigmoid itself, so PredictCore keeps returning raw logits. The previous default (BCE with logits),
         // documented here as the paper's objective, was not.
-        : base(architecture, lossFunction ?? new PSENetLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new PSENetLoss<T>(), 0.0)
     {
         _options = options ?? new PSENetOptions();
         Options = _options;
@@ -214,7 +215,8 @@ public partial class PSENet<T> : DocumentNeuralNetworkBase<T>, ITextDetector<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
+                InitialLearningRate = _options.LearningRate,
+                EnableGradientClipping = false // As in the official train.py (Apache-2.0).
             });
 
         ImageSize = _options.ImageSize;
