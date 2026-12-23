@@ -282,7 +282,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         var timeBins = TimeBinsOf(times);
         var eventCodes = roundedEvents.ToVector();
 
-        await Task.Run(() => FitNetwork(x, timeBins, eventCodes)).ConfigureAwait(false);
+        await ParallelProcessingHelper.Run(() => FitNetwork(x, timeBins, eventCodes)).ConfigureAwait(false);
 
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
@@ -300,7 +300,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictExpectedTime(input)).ConfigureAwait(false);
+        return await ParallelProcessingHelper.Run(() => PredictExpectedTime(input)).ConfigureAwait(false);
     }
 
     /// <summary>

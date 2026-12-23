@@ -199,7 +199,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <inheritdoc/>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        var (lambdas, pis) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
+        var (lambdas, pis) = await ParallelProcessingHelper.Run(() => ComputePredictions(input)).ConfigureAwait(false);
         // Expected value = (1 - π) * λ
         return Engine.Multiply(OneMinus(pis), lambdas);
     }
@@ -211,7 +211,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <returns>Vector of zero-inflation probabilities.</returns>
     public async Task<Vector<T>> PredictZeroProbabilityAsync(Matrix<T> input)
     {
-        var (_, pis) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
+        var (_, pis) = await ParallelProcessingHelper.Run(() => ComputePredictions(input)).ConfigureAwait(false);
         return pis;
     }
 
@@ -222,7 +222,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <returns>Vector of conditional count expectations.</returns>
     public async Task<Vector<T>> PredictConditionalCountAsync(Matrix<T> input)
     {
-        var (lambdas, _) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
+        var (lambdas, _) = await ParallelProcessingHelper.Run(() => ComputePredictions(input)).ConfigureAwait(false);
         return lambdas;
     }
 
@@ -234,7 +234,7 @@ public partial class ZeroInflatedRegression<T> : AsyncDecisionTreeRegressionBase
     /// <returns>Matrix where [i,k] is P(Y_i = k).</returns>
     public async Task<Matrix<T>> PredictPMFAsync(Matrix<T> input, int maxCount = 20)
     {
-        var (lambdas, pis) = await Task.Run(() => ComputePredictions(input)).ConfigureAwait(false);
+        var (lambdas, pis) = await ParallelProcessingHelper.Run(() => ComputePredictions(input)).ConfigureAwait(false);
         int rows = input.Rows;
         int columns = maxCount + 1;
         if (rows == 0 || columns <= 0)
