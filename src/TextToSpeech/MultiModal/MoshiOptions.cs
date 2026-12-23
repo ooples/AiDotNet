@@ -66,7 +66,6 @@ public class MoshiOptions : TtsModelOptions
         MelChannels = 0;
         HopSize = 0;
         FftSize = 0;
-        MaxMelLength = 0;
         HiddenDim = 4096;
         NumHeads = 32;
         VocabSize = 32000;

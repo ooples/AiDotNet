@@ -32,7 +32,7 @@ public class AlignVoiceFlowOptimizerTests
         HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, FilterChannels = 32, PrenetDropout = 0,
         DropoutRate = 0, DurationPredictorFilterChannels = 16, FlowDim = 8, MelChannels = 8,
         SegmentFrames = 12, NumFlowSteps = 3, LearningRate = rate, WeightDecay = decay,
-        MaxMelLength = 32, MaxTextLength = 16,
+        MaxTextLength = 16,
     };
 
     private static VoiceFlow<double> Flow(double rate, double decay) => new(Architecture(), FlowOptions(rate, decay));

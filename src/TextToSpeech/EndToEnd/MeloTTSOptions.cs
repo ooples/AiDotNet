@@ -19,6 +19,8 @@ public class MeloTTSOptions : EndToEndTtsOptions
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
+        FilterChannels = other.FilterChannels;
+        InterChannels = other.InterChannels;
         Language = other.Language;
         WindowSize = other.WindowSize;
         SegmentSize = other.SegmentSize;
@@ -186,4 +188,10 @@ public class MeloTTSOptions : EndToEndTtsOptions
 
     /// <summary>The seed of training's and synthesis's random draws (0).</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the flow's latent channels.</summary>
+    public int InterChannels { get; set; } = 192;
+
+    /// <summary>Gets or sets the feed-forward channels of the text encoder's blocks.</summary>
+    public int FilterChannels { get; set; } = 768;
 }

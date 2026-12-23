@@ -55,6 +55,7 @@ public class E3TTSOptions : EndToEndTtsOptions
     public E3TTSOptions(E3TTSOptions other) : base(other)
     {
         Validation.Guard.NotNull(other);
+        NumDiffusionSteps = other.NumDiffusionSteps;
         BertVocabularySize = other.BertVocabularySize;
         BertHiddenDim = other.BertHiddenDim;
         BertLayers = other.BertLayers;
@@ -214,4 +215,7 @@ public class E3TTSOptions : EndToEndTtsOptions
         if (SpeakerCount <= 0 || DefaultSpeakerId < 0 || DefaultSpeakerId >= SpeakerCount)
             throw new ArgumentException("The default speaker id must address the speaker table.");
     }
+
+    /// <summary>Gets or sets the diffusion steps of training and sampling.</summary>
+    public int NumDiffusionSteps { get; set; } = 50;
 }

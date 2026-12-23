@@ -250,7 +250,7 @@ public partial class AdaSpeech<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
             LayerHelper<T>.CreateDefaultAdaSpeechDecoderLayers(
                 hidden, hidden, _options.MelChannels, _options.NumDecoderLayers, _options.NumHeads,
                 _options.FftFilterSize, _options.FftKernelSizes[0], _options.FftKernelSizes[1], _options.DropoutRate,
-                _options.MaxMelLength, _options.VariancePredictorFilterSize, _options.VariancePredictorKernelSize,
+                InitialMelPositions, _options.VariancePredictorFilterSize, _options.VariancePredictorKernelSize,
                 _options.VariancePredictorDropout, _options.NumPitchBins, _options.PitchMinHz, _options.PitchMaxHz,
                 _options.NumEnergyBins, _options.FftSize, _options.UsePitchPredictor, _options.UseEnergyPredictor));
 

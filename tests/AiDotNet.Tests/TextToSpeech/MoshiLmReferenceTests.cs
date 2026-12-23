@@ -331,15 +331,12 @@ public class MoshiLmReferenceTests
     [InlineData("FftSize", -1)]
     [InlineData("FftSize", 1)]
     [InlineData("FftSize", 1024)]
-    [InlineData("MaxMelLength", -1)]
-    [InlineData("MaxMelLength", 1)]
-    [InlineData("MaxMelLength", 2048)]
     public void NativeCodecTasks_RejectNonzeroMelFrontendSettings(string option, int value)
     {
         foreach (bool recognizer in new[] { false, true })
         {
             var options = TinyCodecOptions();
-            options.MelChannels = 0; options.HopSize = 0; options.FftSize = 0; options.MaxMelLength = 0;
+            options.MelChannels = 0; options.HopSize = 0; options.FftSize = 0;
             typeof(MoshiOptions).GetProperty(option)!.SetValue(options, value);
             var architecture = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(
                 AiDotNet.Enums.InputType.OneDimensional, AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);

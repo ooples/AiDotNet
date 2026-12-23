@@ -19,6 +19,7 @@ public class TacotronOptions : AcousticModelOptions
     public TacotronOptions(TacotronOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        OutputsPerStep = other.OutputsPerStep;
         EmbeddingDim = other.EmbeddingDim;
         PrenetSizes = (int[])other.PrenetSizes.Clone();
         PrenetDropout = other.PrenetDropout;
@@ -89,4 +90,7 @@ public class TacotronOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the power the predicted magnitudes are raised to before Griffin–Lim (1.2).</summary>
     public double GriffinLimPower { get; set; } = 1.2;
+
+    /// <summary>Gets or sets the mel frames one decoder step makes (the reduction factor).</summary>
+    public int OutputsPerStep { get; set; } = 1;
 }

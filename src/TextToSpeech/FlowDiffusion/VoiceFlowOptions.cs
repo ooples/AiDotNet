@@ -28,6 +28,7 @@ public class VoiceFlowOptions : EndToEndTtsOptions
     public VoiceFlowOptions(VoiceFlowOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        FilterChannels = other.FilterChannels;
         FlowDim = other.FlowDim;
         DecoderDimMultipliers = (int[])other.DecoderDimMultipliers.Clone();
         TimePositionScale = other.TimePositionScale;
@@ -99,4 +100,7 @@ public class VoiceFlowOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the inference noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the feed-forward channels of the text encoder's blocks.</summary>
+    public int FilterChannels { get; set; } = 768;
 }

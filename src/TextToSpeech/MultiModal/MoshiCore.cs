@@ -54,8 +54,8 @@ internal sealed class MoshiCore<T>
     {
         if (o.DropoutRate != 0)
             throw new ArgumentException("Moshi's released streaming transformers use zero dropout; configure codec quantizer dropout with MimiQuantizerDropout.", nameof(o.DropoutRate));
-        if (o.MelChannels != 0 || o.HopSize != 0 || o.FftSize != 0 || o.MaxMelLength != 0)
-            throw new ArgumentException("Moshi uses Mimi waveform codes, not a mel frontend; MelChannels, HopSize, FftSize and MaxMelLength must be zero.");
+        if (o.MelChannels != 0 || o.HopSize != 0 || o.FftSize != 0)
+            throw new ArgumentException("Moshi uses Mimi waveform codes, not a mel frontend; MelChannels, HopSize and FftSize must be zero.");
         if (o.MaxTextLength <= 0)
             throw new ArgumentException("The input text token limit must be positive.", nameof(o.MaxTextLength));
         if (o.HiddenDim <= 0 || o.NumHeads <= 0 || o.HiddenDim % o.NumHeads != 0 || o.DepthDim % o.DepthHeads != 0)

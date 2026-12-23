@@ -55,7 +55,6 @@ public class VevoOptions : TtsModelOptions
         WeightDecay = 0.01;
         DropoutRate = 0.0;
         // The released autoregressive MaxLength budget determines the generated codec/mel length.
-        MaxMelLength = 0;
     }
 
     // ---------------------------------------------------------------- text

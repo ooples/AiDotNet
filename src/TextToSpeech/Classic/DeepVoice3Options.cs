@@ -26,6 +26,7 @@ public class DeepVoice3Options : AcousticModelOptions
     public DeepVoice3Options(DeepVoice3Options other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        OutputsPerStep = other.OutputsPerStep;
         ConvKernelSize = other.ConvKernelSize;
         EmbeddingDim = other.EmbeddingDim;
         EncoderChannels = other.EncoderChannels;
@@ -131,6 +132,9 @@ public class DeepVoice3Options : AcousticModelOptions
 
     /// <summary>Gets or sets the fewest decoder steps before the done prediction may stop decoding (10).</summary>
     public int MinDecoderSteps { get; set; } = 10;
+
+    /// <summary>Gets or sets the mel frames one decoder step makes (the reduction factor).</summary>
+    public int OutputsPerStep { get; set; } = 1;
 }
 
 /// <summary>Preserves native dimensions in archives written before the shared width aliases were connected.</summary>

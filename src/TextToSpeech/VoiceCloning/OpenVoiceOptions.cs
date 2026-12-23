@@ -17,6 +17,7 @@ public class OpenVoiceOptions : EndToEndTtsOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        InterChannels = other.InterChannels;
         SpeakerEmbeddingDim = other.SpeakerEmbeddingDim;
         NumToneColorLayers = other.NumToneColorLayers;
         MinReferenceDurationSec = other.MinReferenceDurationSec;
@@ -91,4 +92,7 @@ public class OpenVoiceOptions : EndToEndTtsOptions
     }
     /// <summary>Auxiliary IPA prior, waveform reconstruction and adversarial training configuration.</summary>
     public OpenVoiceTrainingOptions Training { get; set; } = new();
+
+    /// <summary>Gets or sets the flow's latent channels.</summary>
+    public int InterChannels { get; set; } = 192;
 }

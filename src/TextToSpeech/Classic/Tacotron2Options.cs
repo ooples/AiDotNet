@@ -15,6 +15,10 @@ public class Tacotron2Options : AcousticModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        OutputsPerStep = other.OutputsPerStep;
+        PostnetLayers = other.PostnetLayers;
+        PostnetDim = other.PostnetDim;
+        MaxMelLength = other.MaxMelLength;
         PrenetDim = other.PrenetDim;
         AttentionRnnDim = other.AttentionRnnDim;
         DecoderRnnDim = other.DecoderRnnDim;
@@ -88,4 +92,16 @@ public class Tacotron2Options : AcousticModelOptions
 
     /// <summary>Gets or sets the seed of the inference pre-net dropout, so the same text synthesizes the same output.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the mel frames after which the decoder stops when its stop token has not.</summary>
+    public int MaxMelLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the post-net's channels.</summary>
+    public int PostnetDim { get; set; } = 512;
+
+    /// <summary>Gets or sets the number of post-net convolutions.</summary>
+    public int PostnetLayers { get; set; } = 5;
+
+    /// <summary>Gets or sets the mel frames one decoder step makes (the reduction factor).</summary>
+    public int OutputsPerStep { get; set; } = 1;
 }

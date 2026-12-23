@@ -64,6 +64,8 @@ public abstract class VitsModelOptions : EndToEndTtsOptions
     protected VitsModelOptions(VitsModelOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        FilterChannels = other.FilterChannels;
+        InterChannels = other.InterChannels;
         Beta1 = other.Beta1;
         Beta2 = other.Beta2;
         Epsilon = other.Epsilon;
@@ -226,4 +228,10 @@ public abstract class VitsModelOptions : EndToEndTtsOptions
 
     /// <summary>Gets or sets the seed of the training draws and the synthesis noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the flow's latent channels.</summary>
+    public int InterChannels { get; set; } = 192;
+
+    /// <summary>Gets or sets the feed-forward channels of the text encoder's blocks.</summary>
+    public int FilterChannels { get; set; } = 768;
 }

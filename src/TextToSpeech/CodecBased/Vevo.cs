@@ -122,8 +122,6 @@ public partial class Vevo<T> : TtsModelBase<T>
         var o = _options;
         if (o.DropoutRate != 0)
             throw new ArgumentException("The released Vevo transformers use zero dropout; frozen HuBERT always runs in inference mode.", nameof(o.DropoutRate));
-        if (o.MaxMelLength != 0)
-            throw new ArgumentException("Vevo uses the autoregressive MaxLength token budget; the separate generic MaxMelLength must be zero.", nameof(o.MaxMelLength));
         if (o.MaxTextLength <= 0)
             throw new ArgumentException("The input phone limit must be positive.", nameof(o.MaxTextLength));
         if (o.HiddenDim % o.FlowHeads != 0) throw new ArgumentException("HiddenDim must divide by FlowHeads.");

@@ -292,4 +292,7 @@ public class SpeechT5Options : TtsModelOptions
 
     /// <summary>HiFi-GAN's residual block dilations (1, 3, 5 each).</summary>
     public int[][] VocoderResBlockDilations { get; set; } = { new[] { 1, 3, 5 }, new[] { 1, 3, 5 }, new[] { 1, 3, 5 } };
+
+    /// <summary>Gets or sets the longest speech in decoder steps: the size of its position table.</summary>
+    public int MaxMelLength { get; set; } = 2048;
 }

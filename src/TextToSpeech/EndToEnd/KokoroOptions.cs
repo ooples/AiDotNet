@@ -15,6 +15,7 @@ public class KokoroOptions : EndToEndTtsOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        FilterChannels = other.FilterChannels;
         StyleDim = other.StyleDim;
         Speed = other.Speed;
         SynthesisSeed = other.SynthesisSeed;
@@ -48,4 +49,7 @@ public class KokoroOptions : EndToEndTtsOptions
     public int? SynthesisSeed { get; set; }
     /// <summary>Explicitly opts into the repository's approximate English frontend. Faithful raw text processing uses the official Misaki frontend through TextPhonemizer.</summary>
     public bool UseNativeEnglishFallback { get; set; }
+
+    /// <summary>Gets or sets the feed-forward channels of the text encoder's blocks.</summary>
+    public int FilterChannels { get; set; } = 768;
 }

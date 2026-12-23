@@ -207,7 +207,7 @@ public partial class AlignTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITraining
 
     private IEnumerable<ILayer<T>> AlignTTSDecoderLayers(int kernel)
     {
-        yield return new PositionalEncodingLayer<T>(_options.MaxMelLength, _options.HiddenDim);
+        yield return new PositionalEncodingLayer<T>(InitialMelPositions, _options.HiddenDim);
         for (int i = 0; i < _options.NumDecoderLayers; i++)
             yield return new FeedForwardTransformerBlock<T>(_options.HiddenDim, _options.NumHeads, _options.FftFilterSize,
                 kernel, kernel, _options.DropoutRate);

@@ -301,4 +301,7 @@ public class GLM4VoiceOptions : TtsModelOptions
 
     /// <summary>Gradient clipping (§4.2.2: 1.0).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the longest answer in mel frames.</summary>
+    public int MaxMelLength { get; set; } = 2048;
 }

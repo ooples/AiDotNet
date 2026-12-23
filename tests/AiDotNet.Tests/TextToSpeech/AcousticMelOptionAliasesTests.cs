@@ -36,7 +36,6 @@ public class AcousticMelOptionAliasesTests
         options.NumEncoderLayers = options.NumDecoderLayers = 1;
         options.MelChannels = 8;
         options.MaxTextLength = 32;
-        options.MaxMelLength = 64;
         return options;
     }
 

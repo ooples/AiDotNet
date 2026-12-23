@@ -26,6 +26,8 @@ public class TransformerTTSOptions : AcousticModelOptions
     public TransformerTTSOptions(TransformerTTSOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        PostnetLayers = other.PostnetLayers;
+        PostnetDim = other.PostnetDim;
         FeedForwardDim = other.FeedForwardDim;
         EncoderPrenetLayers = other.EncoderPrenetLayers;
         EncoderPrenetChannels = other.EncoderPrenetChannels;
@@ -86,4 +88,10 @@ public class TransformerTTSOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the most decoder steps synthesis runs before the stop token fires.</summary>
     public int MaxDecoderSteps { get; set; } = 1000;
+
+    /// <summary>Gets or sets the post-net's channels.</summary>
+    public int PostnetDim { get; set; } = 512;
+
+    /// <summary>Gets or sets the number of post-net convolutions.</summary>
+    public int PostnetLayers { get; set; } = 5;
 }

@@ -156,7 +156,7 @@ public partial class FastSpeech<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMo
             LayerHelper<T>.CreateDefaultFastSpeech2DecoderLayers(
                 _options.HiddenDim, _options.MelChannels, _options.NumDecoderLayers, _options.NumHeads,
                 _options.FftFilterSize, _options.FftKernelSizes[0], _options.FftKernelSizes[1], _options.DropoutRate,
-                _options.MaxMelLength, _options.DurationPredictorFilterSize, _options.DurationPredictorKernelSize,
+                InitialMelPositions, _options.DurationPredictorFilterSize, _options.DurationPredictorKernelSize,
                 _options.DurationPredictorDropout, usePitch: false, useEnergy: false));
         VarianceAdaptor.DurationScale = _options.DurationScale;
     }

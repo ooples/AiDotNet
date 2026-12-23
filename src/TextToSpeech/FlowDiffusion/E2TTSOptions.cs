@@ -60,7 +60,6 @@ public class E2TTSOptions : TtsModelOptions
         DropoutRate = 0.1;
         LearningRate = 7.5e-5;
         WeightDecay = 0.01;
-        MaxMelLength = 4096;
     }
 
     /// <summary>Gets or sets the Transformer layers, an even number paired by the skip connections (24).</summary>

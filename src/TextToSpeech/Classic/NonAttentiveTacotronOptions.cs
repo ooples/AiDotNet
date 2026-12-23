@@ -20,6 +20,10 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
     public NonAttentiveTacotronOptions(NonAttentiveTacotronOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        OutputsPerStep = other.OutputsPerStep;
+        PostnetLayers = other.PostnetLayers;
+        PostnetDim = other.PostnetDim;
+        MaxMelLength = other.MaxMelLength;
         EmbeddingDim = other.EmbeddingDim;
         EncoderConvChannels = (int[])other.EncoderConvChannels.Clone();
         EncoderKernelSize = other.EncoderKernelSize;
@@ -138,4 +142,16 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
 
     /// <summary>Gets or sets the pace control applied to predicted durations (1; §4.2 divides durations by a factor).</summary>
     public double DurationScale { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the longest mel spectrogram, in frames, that the predicted durations may give.</summary>
+    public int MaxMelLength { get; set; } = 2048;
+
+    /// <summary>Gets or sets the post-net's channels.</summary>
+    public int PostnetDim { get; set; } = 512;
+
+    /// <summary>Gets or sets the number of post-net convolutions.</summary>
+    public int PostnetLayers { get; set; } = 5;
+
+    /// <summary>Gets or sets the mel frames one decoder step makes (the reduction factor).</summary>
+    public int OutputsPerStep { get; set; } = 1;
 }

@@ -87,16 +87,6 @@ public class VevoNativeOptionsTests
     }
 
     [Theory]
-    [InlineData(-1)]
-    [InlineData(1)]
-    [InlineData(2048)]
-    public void NativeTokenBudget_RejectsAnUnrelatedMelFrameLimit(int frames)
-    {
-        var options = VevoPaperTests.Options(); options.MaxMelLength = frames;
-        Assert.Throws<ArgumentException>(() => Model(options));
-    }
-
-    [Theory]
     [InlineData(0)]
     [InlineData(-1)]
     public void PhoneLimit_MustBePositive(int maximum)

@@ -74,6 +74,7 @@ public class PhemeOptions : TtsModelOptions
     public PhemeOptions(PhemeOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        MaxMelLength = other.MaxMelLength;
         TextModelDim = other.TextModelDim;
         TextFeedForwardDim = other.TextFeedForwardDim;
         TextKeyValueDim = other.TextKeyValueDim;
@@ -209,6 +210,9 @@ public class PhemeOptions : TtsModelOptions
 
     /// <summary>Seed of the training draws (prompt split, mask ratio, codebook level) and of sampling.</summary>
     public int SamplingSeed { get; set; }
+
+    /// <summary>Gets or sets the longest decoded recording in codec frames, the regenerated last prompt frame included.</summary>
+    public int MaxMelLength { get; set; } = 2048;
 }
 
 /// <summary>How Pheme's acoustic model decodes its codebooks at synthesis.</summary>

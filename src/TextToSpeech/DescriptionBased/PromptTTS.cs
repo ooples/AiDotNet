@@ -217,7 +217,7 @@ public partial class PromptTTS<T> : VarianceAdaptorTtsModelBase<T>, IAcousticMod
             new VarianceAdaptorLayer<T>(d, o.VariancePredictorFilterSize, o.VariancePredictorKernelSize, o.VariancePredictorDropout,
                 o.NumPitchBins, o.PitchMinHz, o.PitchMaxHz, o.NumEnergyBins, energyMin: 0.0,
                 energyMax: VarianceAdaptorLayer<T>.MaxStftEnergy(o.FftSize), usePitch: o.UsePitchPredictor, useEnergy: o.UseEnergyPredictor),
-            new PositionalEncodingLayer<T>(o.MaxMelLength, d),
+            new PositionalEncodingLayer<T>(InitialMelPositions, d),
         };
         for (int i = 0; i < o.NumDecoderLayers; i++)
             decoder.Add(new FeedForwardTransformerBlock<T>(d, o.NumHeads, o.FftFilterSize, k1, k2, o.DropoutRate, prependCondition: true));

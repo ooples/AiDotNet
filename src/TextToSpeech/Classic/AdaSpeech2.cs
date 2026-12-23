@@ -103,7 +103,7 @@ public partial class AdaSpeech2<T> : AdaSpeech<T>
         var options = (AdaSpeech2Options)AdaOptions;
         int hidden = options.HiddenDim;
         _melEncoder.Add(new DenseLayer<T>(hidden, new IdentityActivation<T>() as IActivationFunction<T>));
-        _melEncoder.Add(new PositionalEncodingLayer<T>(options.MaxMelLength, hidden));
+        _melEncoder.Add(new PositionalEncodingLayer<T>(InitialMelPositions, hidden));
         for (int i = 0; i < options.NumMelEncoderLayers; i++)
             _melEncoder.Add(new FeedForwardTransformerBlock<T>(hidden, options.NumHeads, options.FftFilterSize,
                 options.FftKernelSizes[0], options.FftKernelSizes[1], options.DropoutRate));

@@ -62,7 +62,6 @@ public class F5TTSOptions : TtsModelOptions
         DropoutRate = 0.1;
         LearningRate = 7.5e-5;
         WeightDecay = 0.01;
-        MaxMelLength = 4096;
     }
 
     /// <summary>Gets or sets the DiT blocks (22).</summary>

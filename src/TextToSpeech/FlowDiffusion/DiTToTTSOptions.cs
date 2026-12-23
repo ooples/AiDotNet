@@ -42,8 +42,8 @@ public class DiTToTTSOptions : EndToEndTtsOptions
         HiddenDim = DiTHiddenDim = EncoderDim = DecoderDim = 768;
         NumEncoderLayers = TextEncoderLayers = 12; NumDecoderLayers = DiTLayers = 12;
         NumHeads = DiTHeads = 12; VocabSize = TextVocabulary = 81; MaxTextLength = 600;
-        MaxMelLength = MaxLatentLength = 2048; DropoutRate = 0.1;
-        NumDiffusionSteps = TrainingDiffusionSteps; NumFlowSteps = InferenceSteps; WeightDecay = 0;
+        MaxLatentLength = 2048; DropoutRate = 0.1;
+        NumFlowSteps = InferenceSteps; WeightDecay = 0;
     }
 
     /// <summary>Copies the settings from another options instance.</summary>

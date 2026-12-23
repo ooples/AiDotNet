@@ -36,8 +36,8 @@ public class NaturalSpeechOptionControlTests
                 controlGroup: OptionSensitivityFixtureSetup.ControlGroup(shell, option)));
 
         if (!frontendFirst)
-            Assert.Equal(OptionSensitivityOutcome.Insensitive, Measure("MaxMelLength").Outcome);
+            Assert.Equal(OptionSensitivityOutcome.Insensitive, Measure("SegmentFrames").Outcome);
         Assert.Equal(OptionSensitivityOutcome.Sensitive, Measure("AddBlank").Outcome);
-        Assert.Equal(OptionSensitivityOutcome.Insensitive, Measure("MaxMelLength").Outcome);
+        Assert.Equal(OptionSensitivityOutcome.Insensitive, Measure("SegmentFrames").Outcome);
     }
 }

@@ -221,6 +221,9 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     /// </remarks>
     protected int EncoderLayerCount => _encoderLayerCount;
 
+    /// <summary>The mel positions a decoder's table starts with; <see cref="PositionalEncodingLayer{T}"/> adds rows for longer speech.</summary>
+    internal const int InitialMelPositions = 2048;
+
     /// <summary>
     /// Adds an encoder and a decoder to the layer stack and records where the encoder ends.
     /// </summary>
