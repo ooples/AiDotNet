@@ -83,13 +83,22 @@ public class SavedResultComponentsTests
         loaded.AttachFairnessEvaluator(new BasicFairnessEvaluator<double>());
         Assert.Empty(loaded.MissingComponents);
         Assert.Equal(saved.GenerateAnswer("question").Answer, loaded.GenerateAnswer("question").Answer);
+
+        // A file written with the parts attached again loads like the first one, and so does one without any parts.
+        Assert.Equal(expected, Load(loaded.Serialize()).Result.MissingComponents);
+        var withoutParts = Builder().Build(Rows());
+        var (loadedWithoutParts, _) = Load(withoutParts.Serialize());
+        Assert.Empty(loadedWithoutParts.MissingComponents);
+        Assert.Equal(withoutParts.Predict(Rows()).ToArray(), loadedWithoutParts.Predict(Rows()).ToArray());
     }
 
     [Fact(Timeout = 120000)]
     public async Task The_librarys_LoRA_configuration_comes_back_and_a_custom_one_is_missing()
     {
         await Task.Yield();
-        var loraPlus = new LoRAPlusAdapter<double>(new DenseLayer<double>(4), 2);
+        var layer = new DenseLayer<double>(4);
+        layer.Forward(new Tensor<double>(new[] { 1, 3 })); // gives the layer its input size
+        var loraPlus = new LoRAPlusAdapter<double>(layer, 2);
         var (loaded, _) = Load(Builder().ConfigureLoRA(new DefaultLoRAConfiguration<double>(6, 12.5, false, loraPlus)).Build(Rows()).Serialize());
         var lora = Assert.IsType<DefaultLoRAConfiguration<double>>(loaded.LoRAConfiguration);
         Assert.Equal((6, 12.5, false, typeof(LoRAPlusAdapter<double>)), (lora.Rank, lora.Alpha, lora.FreezeBaseLayer, lora.AdapterType));
@@ -168,7 +177,10 @@ public class SavedResultComponentsTests
         Assert.Equal(4, readBits.CustomLayerParams["dense"].BitWidth);
         Assert.Equal(6, readBits.CategoryBitWidths?[LayerCategory.Dense]);
         Assert.Equal(5, readBits.AllocatedLayerBitWidths[3]);
-        Assert.Equal(text, DeploymentSettingsSerializer.Write(read, new HashSet<string>()));
+        // Every other setting is the same; the one that was left out is unset.
+        var again = JObject.Parse(DeploymentSettingsSerializer.Write(read, new HashSet<string>()));
+        Assert.True((again["Export"] as JObject)?.Remove(nameof(ExportConfig.ModelDescription)));
+        Assert.Equal(JObject.Parse(text).ToString(), again.ToString());
 
         // The same through the builder and a whole file.
         var built = Builder().ConfigureTelemetry(telemetry).ConfigureCaching(new CacheConfig { MaxCacheSize = 3 }).Build(Rows());
