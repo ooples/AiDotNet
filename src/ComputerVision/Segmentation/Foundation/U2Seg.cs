@@ -77,7 +77,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Unsupervised Universal Image Segmentation", "https://arxiv.org/abs/2312.17243", Year = 2024, Authors = "Dantong Niu, Xudong Wang, Xinyang Han, Long Lian, Roei Herzig, Trevor Darrell")]
-public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
+public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionTargetProjection<T>
 {
     private readonly U2SegOptions _options;
     private U2SegNetwork<T>? _network;
@@ -278,6 +278,15 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>
         TrainWithCustomObjective(batched, batchedTarget, PanopticLoss, ActiveStepOptimizer ?? Optimizer);
         return true;
     }
+
+    /// <summary>
+    /// A panoptic target's semantic planes (the first K of K + 2), which <c>Predict</c>'s K class planes are scored
+    /// against; any other target unchanged. Training still reads the whole target.
+    /// </summary>
+    Tensor<T> IPredictionTargetProjection<T>.PredictionTarget(Tensor<T> target)
+        => target is not null && (target.Rank == 3 || target.Rank == 4) && target.Shape[target.Rank - 3] == _numClasses + 2
+            ? Engine.TensorNarrow(target, target.Rank - 3, 0, _numClasses)
+            : target;
 
     /// <summary>The joint semantic and cascade loss of one batch, recomputed from the input.</summary>
     internal Tensor<T> PanopticLoss(Tensor<T> input, Tensor<T> target)

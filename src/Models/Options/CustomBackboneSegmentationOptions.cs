@@ -32,6 +32,9 @@ public abstract class CustomBackboneSegmentationOptions : PanopticSegmentationOp
     /// defaults to <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/> instead. Each default keeps what the model did
     /// before the option existed: ODISE always added its query decoder to custom layers, these models ran them alone.
     /// </para>
+    /// <para><b>For Beginners:</b> Leave this alone unless you pass your own layers. Choose Backbone when your layers
+    /// only turn an image into feature maps and the model should add its own decoder; choose WholeNetwork when your
+    /// layers already produce the class scores.</para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
     public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;

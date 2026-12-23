@@ -1161,6 +1161,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
+        y = PredictionTargetOf(model, y);
         var predictions = PredictForEvaluation(model, X);
 
         // First-class multi-output (n×H) regression: score by uniform-average R² instead of collapsing to a
@@ -1262,6 +1263,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             };
         }
 
+        y = PredictionTargetOf(model, y);
         var predictions = PredictForEvaluation(model, X);
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -1426,6 +1428,13 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             return (tensor.Rank == 1 ? tensor : tensor.Reshape([tensor.Length])).AsVector();
         return ConversionsHelper.ConvertToVector<T, TOutput>(values);
     }
+
+    /// <summary>The part of a target that <paramref name="model"/>'s predictions are scored against
+    /// (<see cref="IPredictionTargetProjection{T}"/>); the target itself for other models.</summary>
+    private static TOutput PredictionTargetOf(IFullModel<T, TInput, TOutput>? model, TOutput y)
+        => model is IPredictionTargetProjection<T> projection && y is Tensor<T> target
+            ? (TOutput)(object)projection.PredictionTarget(target)
+            : y;
 
     private static bool TryGetAlignedVectorsForOptimizer(
         TOutput actualOutput,

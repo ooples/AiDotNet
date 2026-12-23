@@ -331,6 +331,23 @@ public class SegmentationTrainingRobustnessTests : IDisposable
     }
 
     [Fact(Timeout = 120000)]
+    public async Task U2Seg_PanopticTarget_IsScoredOnItsSemanticPlanes()
+    {
+        // Training reads K + 2 planes (semantic, then instance ids and classes); Predict returns K, so the optimizer's
+        // prediction statistics must compare against the first K planes rather than find two lengths and give up.
+        using var model = new U2Seg<float>(Arch(), options: new U2SegOptions { NumClasses = 5 });
+        var projection = (AiDotNet.Interfaces.IPredictionTargetProjection<float>)model;
+        var panoptic = Rand(7, 1, 7, 32, 32);
+        var scored = projection.PredictionTarget(panoptic);
+        Assert.Equal(new[] { 1, 5, 32, 32 }, scored.Shape.ToArray());
+        Assert.Equal(panoptic.ToArray().Take(5 * 32 * 32).ToArray(), scored.ToArray());
+        Assert.Equal(model.Predict(Rand(42, 1, 3, 32, 32)).Shape.ToArray(), scored.Shape.ToArray());
+
+        var semantic = Rand(8, 1, 5, 32, 32);
+        Assert.Same(semantic, projection.PredictionTarget(semantic));
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task XDecoder_MultiStepTrain_DoesNotThrow()
     {
         using var model = new XDecoder<float>(Arch(), options: new XDecoderOptions { NumClasses = 5, ModelSize = XDecoderModelSize.Tiny });

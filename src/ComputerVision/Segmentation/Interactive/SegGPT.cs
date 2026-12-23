@@ -403,13 +403,14 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
 
     #region IPromptableSegmentation Implementation
     /// <summary>
-    /// Keeps the image for the prompt methods: SegGPT's encoding depends on the prompt, so there is no prompt-free
-    /// embedding to cache.
+    /// Keeps a copy of the image for the prompt methods: SegGPT's encoding depends on the prompt, so there is no
+    /// prompt-free embedding to cache. The copy is the model's own, so a caller reusing its buffer for the next frame
+    /// after <c>SetImage</c> does not change the image the prompts segment.
     /// </summary>
     protected override Tensor<T> EncodeImage(Tensor<T> image)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
-        return AsImage(image, nameof(image), 3);
+        return AsImage(image, nameof(image), 3).Clone();
     }
 
     /// <inheritdoc/>

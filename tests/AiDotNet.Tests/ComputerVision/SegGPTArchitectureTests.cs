@@ -192,6 +192,24 @@ public class SegGPTArchitectureTests
     }
 
     [Fact]
+    public void SetImage_KeepsItsOwnCopy_WhenTheCallerReusesTheBuffer()
+    {
+        var model = new SegGPT<double>(Architecture(64, 32), options: Small());
+        var promptable = (IPromptableSegmentation<double>)model;
+        var frame = new Tensor<double>(Canvas(3, 20, 24).ToArray(), new[] { 1, 3, 20, 24 });
+        var prompt = Pattern(i => i % 3 == 0 ? 1.0 : 0.0, 20, 24);
+        promptable.SetImage(frame);
+        var expected = promptable.SegmentFromMask(prompt).Masks.ToArray();
+
+        // The next frame written into the same buffer without calling SetImage again.
+        for (int c = 0; c < 3; c++)
+            for (int y = 0; y < 20; y++)
+                for (int x = 0; x < 24; x++)
+                    frame[0, c, y, x] = 1.0 - frame[0, c, y, x];
+        Assert.Equal(expected, promptable.SegmentFromMask(prompt).Masks.ToArray());
+    }
+
+    [Fact]
     public void Prompts_SegmentInContext()
     {
         var model = new SegGPT<double>(Architecture(64, 32), options: Small());
