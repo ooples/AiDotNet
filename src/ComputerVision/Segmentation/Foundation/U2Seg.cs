@@ -305,9 +305,12 @@ public partial class U2Seg<T> : Common.PanopticSegmentationBase<T>, IPredictionT
     /// against; any other target unchanged. Training still reads the whole target.
     /// </summary>
     Tensor<T> IPredictionTargetProjection<T>.PredictionTarget(Tensor<T> target)
-        => target is not null && (target.Rank == 3 || target.Rank == 4) && target.Shape[target.Rank - 3] == _numClasses + 2
+    {
+        if (target is null) throw new ArgumentNullException(nameof(target));
+        return (target.Rank == 3 || target.Rank == 4) && target.Shape[target.Rank - 3] == _numClasses + 2
             ? Engine.TensorNarrow(target, target.Rank - 3, 0, _numClasses)
             : target;
+    }
 
     /// <summary>The joint semantic and cascade loss of one batch, recomputed from the input.</summary>
     internal Tensor<T> PanopticLoss(Tensor<T> input, Tensor<T> target)
