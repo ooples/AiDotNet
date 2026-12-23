@@ -86,7 +86,9 @@ public class MaximalInformation<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         var safeRange = Engine.TensorWhere(varying, range, PreprocessingTensorOps.Filled(new[] { 1, p }, NumOps.One));
         var scaled = Engine.TensorMultiplyScalar(
             Engine.TensorDivide(Engine.TensorSubtract(x, min), safeRange), NumOps.FromDouble(_nBins));
-        var binIndex = Engine.TensorMin(Engine.TensorFloor(scaled), NumOps.FromDouble(_nBins - 1));
+        // Temporary lower limit of 0: the GPU engine gave bin -1 for doubles, as if the column minimum were rounded up.
+        // Remove it once AiDotNet.Tensors reduces doubles exactly on the GPU.
+        var binIndex = Engine.TensorMax(Engine.TensorMin(Engine.TensorFloor(scaled), NumOps.FromDouble(_nBins - 1)), NumOps.Zero);
         binIndex = Engine.TensorMultiply(binIndex, Engine.TensorBroadcastTo(varying, new[] { n, p }));
 
         // Compute entropy -sum p_b ln p_b over the non-empty bins

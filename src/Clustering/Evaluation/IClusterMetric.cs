@@ -32,6 +32,11 @@ public interface IClusterMetric<T>
     string Name { get; }
 
     /// <summary>
+    /// Gets a value indicating whether a higher value means better clusters. Searches for the best clustering use it.
+    /// </summary>
+    bool HigherIsBetter { get; }
+
+    /// <summary>
     /// Computes the metric value.
     /// </summary>
     /// <param name="data">The data matrix (n_samples x n_features).</param>

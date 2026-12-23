@@ -187,7 +187,11 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <summary>
     /// The step scheduler controlling the diffusion process.
     /// </summary>
-    private readonly INoiseScheduler<T> _scheduler;
+    /// <remarks>
+    /// Not readonly: <see cref="LoadState"/> replaces a scheduler the model built itself with the one a checkpoint
+    /// records (or, for a version 1 checkpoint, with the model's default from before that default changed).
+    /// </remarks>
+    private INoiseScheduler<T> _scheduler;
 
     /// <summary>
     /// The loss function used for training (typically MSE for noise prediction).
@@ -792,7 +796,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         }
         else
         {
-            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig());
+            _scheduler = new DDIMScheduler<T>(_options.CreateSchedulerConfig()) { CreatedByDiffusionModel = true };
         }
 
         // Set loss function from options or default
@@ -2271,6 +2275,12 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
     #region ICheckpointableModel Implementation
 
+    /// <summary>
+    /// The <see cref="SaveState"/> payload version: 2 records the scheduler family and settings; 1 (still read) recorded
+    /// six scheduler config values only.
+    /// </summary>
+    private const int CheckpointPayloadVersion = 2;
+
     /// <inheritdoc />
     public virtual void SaveState(Stream stream)
     {
@@ -2281,16 +2291,10 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
 
-        // Save version for future compatibility
-        writer.Write(1); // Version 1
-
-        // Save scheduler config
-        writer.Write(_scheduler.Config.TrainTimesteps);
-        writer.Write(NumOps.ToDouble(_scheduler.Config.BetaStart));
-        writer.Write(NumOps.ToDouble(_scheduler.Config.BetaEnd));
-        writer.Write((int)_scheduler.Config.BetaSchedule);
-        writer.Write((int)_scheduler.Config.PredictionType);
-        writer.Write(_scheduler.Config.ClipSample);
+        // Version 2 records the scheduler FAMILY (a stable id) and its full settings, not only the six config values
+        // version 1 wrote: those cannot tell one sampling process from another (see DiffusionSchedulerCheckpoint).
+        writer.Write(CheckpointPayloadVersion);
+        DiffusionSchedulerCheckpoint<T>.Write(writer, _scheduler);
 
         // STREAM THE WEIGHTS, DO NOT FLATTEN THEM. GetParameters() materialises every weight into
         // one Vector<T>, and a foundation-scale model crosses the CLR's ~2 GB single-array ceiling on
@@ -2307,13 +2311,14 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// Loads model state from a stream, including scheduler configuration validation
-    /// and model parameters. Throws if the saved scheduler config doesn't match
-    /// the current instance's scheduler configuration.
+    /// Loads the parameters and the sampling process they were saved with. A version 2 payload records the scheduler
+    /// family and settings: when the model's scheduler differs, the load throws rather than sampling under the wrong
+    /// process (unless the base itself created that scheduler, which the recorded one then replaces). A version 1
+    /// payload recorded six config values and no family: it loads under the model's default from before that default
+    /// changed (when the values match it), otherwise it must match the current scheduler's config.
     /// </para>
-    /// <para><b>For Beginners:</b> This restores a previously saved model. The scheduler
-    /// settings must match between the saved model and this instance to ensure
-    /// the loaded parameters work correctly with the noise schedule.</para>
+    /// <para><b>For Beginners:</b> This restores a previously saved model, including how it turns noise into
+    /// samples, so a checkpoint keeps producing what it produced when it was saved.</para>
     /// </remarks>
     public virtual void LoadState(Stream stream)
     {
@@ -2324,61 +2329,21 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
 
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
-        // Read version
         var version = reader.ReadInt32();
-        if (version != 1)
-            throw new InvalidOperationException($"Unsupported model version: {version}");
-
-        // Read and validate scheduler config
-        var savedTrainTimesteps = reader.ReadInt32();
-        var savedBetaStart = reader.ReadDouble();
-        var savedBetaEnd = reader.ReadDouble();
-        var savedBetaSchedule = (BetaSchedule)reader.ReadInt32();
-        var savedPredictionType = (DiffusionPredictionType)reader.ReadInt32();
-        var savedClipSample = reader.ReadBoolean();
-
-        // Validate critical scheduler parameters match
-        if (savedTrainTimesteps != _scheduler.Config.TrainTimesteps)
+        INoiseScheduler<T> scheduler = version switch
         {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved TrainTimesteps={savedTrainTimesteps}, " +
-                $"current={_scheduler.Config.TrainTimesteps}. Create a model with matching scheduler config.");
-        }
-
-        if (Math.Abs(savedBetaStart - NumOps.ToDouble(_scheduler.Config.BetaStart)) > 1e-9)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved BetaStart={savedBetaStart}, " +
-                $"current={NumOps.ToDouble(_scheduler.Config.BetaStart)}. Create a model with matching scheduler config.");
-        }
-
-        if (Math.Abs(savedBetaEnd - NumOps.ToDouble(_scheduler.Config.BetaEnd)) > 1e-9)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved BetaEnd={savedBetaEnd}, " +
-                $"current={NumOps.ToDouble(_scheduler.Config.BetaEnd)}. Create a model with matching scheduler config.");
-        }
-
-        if (savedBetaSchedule != _scheduler.Config.BetaSchedule)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved BetaSchedule={savedBetaSchedule}, " +
-                $"current={_scheduler.Config.BetaSchedule}. Create a model with matching scheduler config.");
-        }
-
-        if (savedPredictionType != _scheduler.Config.PredictionType)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved PredictionType={savedPredictionType}, " +
-                $"current={_scheduler.Config.PredictionType}. Create a model with matching scheduler config.");
-        }
-
-        if (savedClipSample != _scheduler.Config.ClipSample)
-        {
-            throw new InvalidOperationException(
-                $"Scheduler config mismatch: saved ClipSample={savedClipSample}, " +
-                $"current={_scheduler.Config.ClipSample}. Create a model with matching scheduler config.");
-        }
+            1 => DiffusionSchedulerCheckpoint<T>.ResolveVersion1(
+                GetType(),
+                _scheduler,
+                trainTimesteps: reader.ReadInt32(),
+                betaStart: reader.ReadDouble(),
+                betaEnd: reader.ReadDouble(),
+                betaSchedule: (BetaSchedule)reader.ReadInt32(),
+                predictionType: (DiffusionPredictionType)reader.ReadInt32(),
+                clipSample: reader.ReadBoolean()),
+            CheckpointPayloadVersion => DiffusionSchedulerCheckpoint<T>.ReadAndResolve(reader, _scheduler),
+            _ => throw new InvalidOperationException($"Unsupported model version: {version}"),
+        };
 
         // Matches the writer above, and still reads a file written before it: a legacy payload opens
         // with the vector length, so anything that is not the sentinel is handed to the flat reader
@@ -2392,6 +2357,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         {
             SetParameters(AiDotNet.Models.Parameters.ChunkedParameterPayload<T>.ReadLegacyFlatBody(reader, parameterMarker));
         }
+
+        // Swapped in only once the weights loaded, so a failed load leaves the model's sampling process as it was.
+        _scheduler = scheduler;
     }
 
     #endregion
@@ -2482,10 +2450,9 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
             // transfer never materialises a flat aggregate.
             //
             // Nothing is lost by not serializing. SaveState writes exactly three things: a version
-            // marker, the scheduler config, and the parameters. The scheduler config is already
-            // reproduced by CopyConfiguration above, and LoadState only VALIDATES that it matches
-            // rather than restoring it -- so the parameters were the sole payload this roundtrip
-            // was carrying.
+            // marker, the scheduler record, and the parameters. The scheduler is already carried
+            // over by CopyConfiguration above (the copy is constructed with the source's scheduler),
+            // so the parameters were the sole payload this roundtrip was carrying.
             // Prefer the shared O(1)-until-write transfer for every diffusion model. Keeping this
             // decision in the base removes the last reason for concrete diffusion types to carry
             // bespoke clone overrides, and avoids both materializing a second foundation-scale
@@ -2639,6 +2606,16 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
         var noisySample = _scheduler.AddNoise(inputVector, noiseVector, timestep);
         var noisySampleTensor = new Tensor<T>(input._shape, noisySample);
 
+        // The same objective as ComputeLoss and Train: the scheduler's prediction-type target, or, for an
+        // EDM-preconditioned scheduler, its preconditioned denoiser input and regression target.
+        var trainingTarget = ComputeTrainingTarget(inputVector, noiseVector, timestep);
+        if (PrepareEdmTrainingPair(inputVector, noiseVector, input._shape, new[] { timestep }) is { } edm)
+        {
+            noisySampleTensor = edm.Input;
+            trainingTarget = edm.Target;
+        }
+        PrepareTrainingTimestepEmbedding();
+
         // Tape-based automatic differentiation. Forward pass runs first so lazy
         // layer initialization (DiTNoisePredictor.EnsureLayersInitialized etc.)
         // fires before we walk for trainable parameters. Every Engine op in the
@@ -2655,7 +2632,7 @@ public abstract partial class DiffusionModelBase<T> : IDiffusionModel<T>, IConfi
                 "LayerBase.RegisterTrainableParameter so the gradient tape can reach them.");
         }
 
-        var noiseTensor = new Tensor<T>(predicted._shape, ComputeTrainingTarget(inputVector, noiseVector, timestep));
+        var noiseTensor = new Tensor<T>(predicted._shape, trainingTarget);
         var diff = Engine.TensorSubtract(predicted, noiseTensor);
         var sq = Engine.TensorMultiply(diff, diff);
         // DDPM training objective (Ho et al. 2020, the simplified loss L_simple =

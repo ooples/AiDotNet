@@ -60,7 +60,12 @@ public class WarpGradOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOpt
 
     #region Optional Properties with Defaults
 
-    /// <summary>Loss function for meta-training; null uses the default multi-class classification loss.</summary>
+    /// <summary>
+    /// Loss function for the inner and outer loops; null picks it from what the meta-model outputs: categorical
+    /// cross-entropy for class probabilities (a softmax output layer, or categorical cross-entropy as the model's
+    /// default loss), binary cross-entropy for a single probability or score, and softmax cross-entropy on raw scores
+    /// otherwise. Set it when the model outputs probabilities without a softmax layer or a probability default loss.
+    /// </summary>
     public ILossFunction<T>? LossFunction { get; set; }
 
     /// <summary>
