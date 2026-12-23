@@ -573,7 +573,7 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         // prepare_conditionals first resamples the complete 24 kHz reference.
         // This deliberately differs from S3Gen's torchaudio resampler in base.CreateVoice.
-        var reference16k = ResampleAudio(reference, _options.SampleRate, 16000);
+        var reference16k = ResampleReference(reference, _options.SampleRate, 16000);
         int samples = Math.Min(reference16k.Length, _options.EncoderReferenceSeconds * 16000);
         var prefix = Engine.TensorSlice(reference16k, new[] { 0 }, new[] { samples });
         int[] prompt = SpeechTokens(prefix, 16000).Take(_options.SpeechConditionPromptTokens).ToArray();
@@ -596,10 +596,10 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
     private Tensor<T> Resample(Tensor<T> audio, int from, int to)
     {
         var flat = Engine.Reshape(audio, new[] { audio.Length });
-        return from == to ? flat : ResampleAudio(flat, from, to);
+        return from == to ? flat : ResampleReference(flat, from, to);
     }
 
-    private Tensor<T> ResampleAudio(Tensor<T> audio, int from, int to)
+    private Tensor<T> ResampleReference(Tensor<T> audio, int from, int to)
     {
         return FromDoubles(AudioHelper<double>.ResampleSamples(TensorCopyHelper.CastLogical<T, double>(audio).ToArray(), from, to));
     }
