@@ -673,15 +673,10 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 $"DomainLowerBounds and DomainUpperBounds need one entry for each of the {data.Columns} data columns.");
 
         // Validate the declared metadata before fitting. Even two finite endpoints can overflow on subtraction.
-        for (int column = 0; column < _columns.Count; column++)
-        {
-            if (IsCategorical(column)) continue;
-            int source = SourceColumn(column, data);
-            T lo = lower[source], hi = upper[source];
-            if (NumOps.IsNaN(lo) || NumOps.IsInfinity(lo) || NumOps.IsNaN(hi) || NumOps.IsInfinity(hi)
-                || NumOps.IsInfinity(NumOps.Subtract(hi, lo)))
-                throw new ArgumentException($"Column {source} must have finite numeric bounds and span.");
-        }
+        int unusable = PrivateDomain.FirstNonFiniteRange(SelectBounds(lower, data), SelectBounds(upper, data),
+            Enumerable.Range(0, _columns.Count).Select(IsCategorical).ToArray());
+        if (unusable >= 0)
+            throw new ArgumentException($"Column {SourceColumn(unusable, data)} must have finite numeric bounds and span.");
         var numeric = new Tensor<int>(Enumerable.Range(0, _columns.Count).Select(c => IsCategorical(c) ? 0 : 1).ToArray(),
             new[] { _columns.Count }).Cast<T>();
         var inverted = Engine.TensorMultiply(numeric, Engine.TensorLessThan(SelectBounds(upper, data), SelectBounds(lower, data)));

@@ -33,6 +33,20 @@ internal static class PrivateDomain
             + "AllowNonPrivateTraining to train without a privacy guarantee.");
     }
 
+    /// <summary>Finds a declared range with a bound that is infinite or not a number, or with a width that overflows.</summary>
+    /// <param name="lower">The lower bound of each column.</param>
+    /// <param name="upper">The upper bound of each column.</param>
+    /// <param name="categorical">Whether each column is categorical. The bounds of such a column have no meaning.</param>
+    /// <returns>The position of the first such range, or -1.</returns>
+    public static int FirstNonFiniteRange<T>(Tensor<T> lower, Tensor<T> upper, bool[] categorical)
+    {
+        var engine = AiDotNetEngine.Current;
+        // A bound that is infinite or NaN makes the width so too, and a comparison with NaN is false.
+        var width = engine.TensorAbs(engine.TensorSubtract(upper, lower).Cast<double>());
+        var finite = engine.TensorLessThan(width, double.MaxValue).ToArray();
+        return Enumerable.Range(0, categorical.Length).Where(i => !categorical[i] && finite[i] == 0).DefaultIfEmpty(-1).First();
+    }
+
     private static ColumnMetadata? FirstUndeclared<T>(IReadOnlyList<ColumnMetadata> columns, Vector<T>? lowerBounds,
         Vector<T>? upperBounds)
         => columns.FirstOrDefault(c => c.IsCategorical
