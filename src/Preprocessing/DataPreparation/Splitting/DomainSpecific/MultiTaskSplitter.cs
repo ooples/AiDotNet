@@ -42,13 +42,13 @@ public class MultiTaskSplitter<T> : DataSplitterBase<T>
     /// <param name="taskColumn">Column index containing task IDs. Default is -1 (no task column, all samples share same tasks).</param>
     /// <param name="stratifyByTask">Whether to stratify by task. Default is false.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public MultiTaskSplitter(
         double testSize = 0.2,
         int taskColumn = -1,
         bool stratifyByTask = false,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)
