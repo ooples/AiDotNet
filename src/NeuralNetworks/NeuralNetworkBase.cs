@@ -806,8 +806,24 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
-    public virtual double MaxGradNormValue =>
-        ScopedMaxGradNormOverrideValue ?? NumOps.ToDouble(MaxGradNorm);
+    public virtual double MaxGradNormValue
+    {
+        get
+        {
+            if (ScopedMaxGradNormOverrideValue is { } scoped) return scoped;
+            double own = NumOps.ToDouble(MaxGradNorm);
+            return LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm ? 0.0 : own;
+        }
+    }
+
+    /// <summary>The norm a network clips at when its model sets none.</summary>
+    internal const double DefaultMaxGradNorm = 1.0;
+
+    /// <summary>
+    /// Whether the model's paper states its own clipping, which the optimizer applies. The network's default clip is then
+    /// off; a norm the model sets itself still applies.
+    /// </summary>
+    internal bool LeavesDefaultClippingToOptimizer { get; set; }
 
     /// <summary>
     /// Gets whether this model clips each gradient component independently

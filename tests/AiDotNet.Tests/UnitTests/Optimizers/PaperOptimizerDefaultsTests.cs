@@ -5,7 +5,9 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
 using Moq;
 using Xunit;
 
@@ -50,6 +52,41 @@ public class PaperOptimizerDefaultsTests
     {
         public VariantModel(string? variant) => PaperOptimizerVariant = variant;
         public string? PaperOptimizerVariant { get; }
+    }
+
+    private abstract class ClippingProbe : NeuralNetwork<double>
+    {
+        protected ClippingProbe() : base(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 2)) { }
+
+        public void SetOwnNorm(double norm) => MaxGradNorm = norm;
+    }
+
+    [PaperOptimizer(OptimizerKind.Adam, MaxGradientNorm = 5.0, Source = "Synthetic fixture: clips at 5")]
+    private sealed class ClipsAtFive : ClippingProbe { }
+
+    [PaperOptimizer(OptimizerKind.Adam, MaxGradientNorm = 0.0, Source = "Synthetic fixture: does not clip")]
+    private sealed class DoesNotClip : ClippingProbe { }
+
+    [PaperOptimizer(OptimizerKind.Adam, Source = "Synthetic fixture: says nothing about clipping")]
+    private sealed class SilentOnClipping : ClippingProbe { }
+
+    /// <summary>The network and its optimizer both clip and the smaller norm wins, so both follow a stated norm.</summary>
+    [Theory]
+    [InlineData(typeof(ClipsAtFive), 5.0)]
+    [InlineData(typeof(DoesNotClip), 0.0)]
+    [InlineData(typeof(SilentOnClipping), 1.0)]
+    public void AStatedClippingNorm_IsTheOneTrainingUses(Type type, double norm)
+    {
+        var model = Assert.IsAssignableFrom<ClippingProbe>(Activator.CreateInstance(type));
+        var optimizer = PaperOptimizerFactory.CreateFor<double, Tensor<double>, Tensor<double>>(model);
+
+        Assert.Equal(norm, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.EffectiveMaxGradNormValue));
+
+        // A norm the model sets itself still applies.
+        model.SetOwnNorm(0.5);
+        Assert.Equal(norm == 0.0 ? 0.5 : Math.Min(norm, 0.5),
+            NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.EffectiveMaxGradNormValue));
     }
 
     [Fact]

@@ -149,7 +149,11 @@ internal static class PaperOptimizerFactory
             modelDimensionOverride, trainingStepsOverride, scaleLearningRateToBatch: !learningRateOverride.HasValue,
             learningRateSchedulerOverride: learningRateSchedulerOverride, batchSizeOverride: batchSizeOverride);
 
-        if (optimizer is null)
+        if (optimizer is not null)
+        {
+            LeaveStatedClippingToOptimizer(model, recipe);
+        }
+        else
         {
             unhonoured.Add(
                 $"the paper specifies {recipe.Optimizer}, which has no gradient-based implementation "
@@ -620,16 +624,22 @@ internal static class PaperOptimizerFactory
             Compare(options, "Epsilon", recipe.Epsilon, "Epsilon", mismatches);
             Compare(options, "WeightDecay", recipe.WeightDecay, "WeightDecay", mismatches);
             CompareCoupledWeightDecay<T, TInput, TOutput>(options, recipe.WeightDecay, mismatches);
-            Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            bool clippingOff = options.GetType().GetProperty("EnableGradientClipping")?.GetValue(options) is false;
             if (double.IsNaN(recipe.MaxGradientNorm))
             {
                 if (UnstatedClipping(options) is { } caution) cautions.Add(caution);
             }
-            else if (options.GetType().GetProperty("EnableGradientClipping")?.GetValue(options) is false)
+            else if (!clippingOff)
+            {
+                Compare(options, "MaxGradientNorm", recipe.MaxGradientNorm, "MaxGradientNorm", mismatches);
+            }
+            else if (recipe.MaxGradientNorm > 0.0)
             {
                 mismatches.Add($"the paper clips gradients at norm {recipe.MaxGradientNorm:G6}; clipping is switched off here");
             }
         }
+
+        LeaveStatedClippingToOptimizer(model, recipe);
 
         // The decay and the exemption are the paper's defaults for the optimizer the model built; a user's options win.
         if (options is GradientBasedOptimizerOptions<T, TInput, TOutput> grouped) ApplyParameterGroups(grouped, recipe);
@@ -1272,13 +1282,25 @@ internal static class PaperOptimizerFactory
             + "recipe does not state; set EnableGradientClipping = false on the optimizer's options to train without it";
     }
 
+    /// <summary>
+    /// Stops the network's own default clip of 1 from overriding a paper that clips at a larger norm or not at all.
+    /// </summary>
+    /// <remarks>A network and its optimizer both clip, and the smaller norm wins.</remarks>
+    private static void LeaveStatedClippingToOptimizer<T, TInput, TOutput>(
+        IFullModel<T, TInput, TOutput> model, PaperOptimizerAttribute recipe)
+    {
+        if (model is NeuralNetworks.NeuralNetworkBase<T> network
+            && (recipe.MaxGradientNorm > NeuralNetworks.NeuralNetworkBase<T>.DefaultMaxGradNorm || recipe.MaxGradientNorm <= 0.0))
+            network.LeavesDefaultClippingToOptimizer = true;
+    }
+
     /// <summary>Applies schedule and gradient-clipping settings, which live on the gradient-based base.</summary>
     private static void ConfigureScheduleAndClipping(object options, PaperOptimizerAttribute recipe, double baseRate, int modelDimensionOverride,
         ILearningRateScheduler? schedulerOverride)
     {
         if (!double.IsNaN(recipe.MaxGradientNorm))
         {
-            SetBool(options, "EnableGradientClipping", true);
+            SetBool(options, "EnableGradientClipping", recipe.MaxGradientNorm > 0.0);
             SetDouble(options, "MaxGradientNorm", recipe.MaxGradientNorm);
         }
         else if (UnstatedClipping(options) is { } caution)

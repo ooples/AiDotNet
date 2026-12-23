@@ -479,7 +479,9 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             {
                 var options = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
-                    InitialLearningRate = learningRate
+                    InitialLearningRate = learningRate,
+                    // The authors' code does not clip, as the declared recipe says.
+                    EnableGradientClipping = false
                 };
                 _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, options);
             }

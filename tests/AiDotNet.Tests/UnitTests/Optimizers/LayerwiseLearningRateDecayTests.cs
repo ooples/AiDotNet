@@ -407,25 +407,26 @@ public class LayerwiseLearningRateDecayTests
             return new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null, options);
         }
 
-        static Task<AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>>> Build(
-            AdamWOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
-            => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
-                .ConfigureModel(WithoutDepthGroups(optimizer))
+        static async Task<string?> NoticeOfBuild(AdamWOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
+        {
+            var model = WithoutDepthGroups(optimizer);
+            await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(model)
                 .ConfigureOptimizer(optimizer)
                 .ConfigureDataLoader(
                     new AiDotNet.Data.Loaders.StreamingDataLoader<double, Tensor<double>, Tensor<double>>(
                         16, (i, _) => Task.FromResult((Filled(i, 4), Filled(i + 30, 2))), 4),
                     new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { Seed = 7, MaxSteps = 2 })
                 .BuildAsync();
+            return model.LayerwiseDecayNotice;
+        }
 
-        var result = await Build(Optimizer(decay: null, paperDecay: LayerDecay));
-        Assert.Contains(result.TrainingNotices, notice => notice.Contains("was not applied"));
+        Assert.Contains("was not applied", await NoticeOfBuild(Optimizer(decay: null, paperDecay: LayerDecay)));
 
-        var error = await Assert.ThrowsAnyAsync<Exception>(() => Build(Optimizer(decay: LayerDecay, paperDecay: null)));
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => NoticeOfBuild(Optimizer(decay: LayerDecay, paperDecay: null)));
         Assert.Contains("LayerwiseLearningRateDecay", error.ToString());
 
-        Assert.DoesNotContain((await Build(Optimizer(decay: 1.0, paperDecay: LayerDecay))).TrainingNotices,
-            notice => notice.Contains("was not applied"));
+        Assert.Null(await NoticeOfBuild(Optimizer(decay: 1.0, paperDecay: LayerDecay)));
     }
 
     private static NeuralNetworkArchitecture<double> Picture32 => new(

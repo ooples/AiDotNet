@@ -4442,6 +4442,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             ? stepping
             : Model as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
 
+    private bool _layerwiseDecayNoticeTraced;
+
     private string OptimizedModelName => Model?.GetType().Name.Split('`')[0] ?? "the model";
 
     /// <summary>
@@ -4449,7 +4451,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// null when none applies.
     /// </summary>
     /// <exception cref="InvalidOperationException">The user set a decay that cannot be applied to this model or optimizer. A
-    /// decay the paper states is reported on the training result instead.</exception>
+    /// decay the paper states is reported as a trace warning instead.</exception>
     internal Dictionary<Tensor<T>, double>? LayerwiseRateFactors(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>? network)
     {
         double decay = GradientOptions.EffectiveLayerwiseLearningRateDecay;
@@ -4479,9 +4481,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             throw new InvalidOperationException(
                 $"The layer-wise learning-rate decay of {decay:G6} cannot be applied: {reason}. Remove "
                 + "LayerwiseLearningRateDecay from the optimizer's options, or set it to 1.");
-        if (network is not null)
-            network.LayerwiseDecayNotice =
-                $"The paper's layer-wise learning-rate decay of {decay:G6} was not applied: {reason}.";
+        string notice = $"The paper's layer-wise learning-rate decay of {decay:G6} was not applied: {reason}.";
+        if (network is not null) network.LayerwiseDecayNotice = notice;
+        if (!_layerwiseDecayNoticeTraced)
+        {
+            _layerwiseDecayNoticeTraced = true;
+            System.Diagnostics.Trace.TraceWarning(notice);
+        }
         return null;
     }
 
