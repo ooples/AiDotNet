@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text;
 using AiDotNet.Interfaces;
@@ -504,9 +504,22 @@ public static class AudioHelper<T>
     /// <paramref name="lowpassFilterWidth"/> zero crossings. The defaults are the "kaiser_best" settings (width 50,
     /// roll-off 0.917347, β 12.9846) that FireRedTTS's prompt mel uses.
     /// </summary>
+    /// <remarks>With the defaults, frequencies up to 0.8 of the lower rate's Nyquist frequency keep their level (within 1e-4),
+    /// 0.9 loses 2.0 dB, and everything from 1.05 up is about 130 dB down. <see cref="ResampleBandLimited"/> has a wider
+    /// transition band: −0.5 dB at 0.8, −2.4 dB at 0.9, −9.8 dB at 1.05 and −28 dB at 1.2.</remarks>
     public static Tensor<T> ResampleKaiser(IEngine engine, Tensor<T> audio, int from, int to, int lowpassFilterWidth = 50,
         double rolloff = 0.917347, double beta = 12.9846) =>
         ResampleSinc(engine, audio, from, to, lowpassFilterWidth, rolloff, beta);
+
+    /// <summary><see cref="ResampleKaiser(IEngine, Tensor{T}, int, int, int, double, double)"/> at its defaults (width 50,
+    /// roll-off 0.917347, β 12.9846), in double precision on plain samples: ⌈to · samples / from⌉ of them, without a
+    /// delay.</summary>
+    internal static double[] ResampleSamples(double[] samples, int from, int to)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        return AudioHelper<double>.ResampleKaiser(AiDotNet.Tensors.Engines.AiDotNetEngine.Current,
+            new Tensor<double>(new[] { samples.Length }, new Vector<double>(samples)), from, to).ToArray();
+    }
 
     // The modified Bessel function of the first kind of order 0, by its power series (|x| up to ~700 converges in double).
     internal static double BesselI0(double x)
