@@ -127,7 +127,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         GPT4TSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), PublishedGradientNorm(options?.Task))
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -143,7 +143,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? ClipAt(new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this), MaxGradNormValue);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
@@ -157,7 +157,7 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         GPT4TSOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), 1.0)
+        : base(architecture, lossFunction ?? DefaultTaskLoss(options?.Task ?? TimeSeriesFoundationModelTask.Forecasting), PublishedGradientNorm(options?.Task))
     {
         options ??= new GPT4TSOptions<T>();
         options.Validate();
@@ -168,12 +168,16 @@ public partial class GPT4TS<T> : TimeSeriesFoundationModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? ClipAt(new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this), MaxGradNormValue);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
         InitializeLayers();
     }
+
+    // The released classification training clips gradients to a norm of 4; the other tasks' trainings do not clip.
+    private static double PublishedGradientNorm(TimeSeriesFoundationModelTask? task)
+        => task == TimeSeriesFoundationModelTask.Classification ? 4.0 : 0.0;
 
     private void CopyOptionsToFields(GPT4TSOptions<T> options)
     {

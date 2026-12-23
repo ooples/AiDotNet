@@ -171,26 +171,26 @@ public partial class CCDM<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     public CCDM(NeuralNetworkArchitecture<T> architecture, string onnxModelPath,
         CCDMOptions<T>? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath)) throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
         if (!File.Exists(onnxModelPath)) throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
         options ??= new CCDMOptions<T>(); _options = options; Options = _options;
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+            ?? ClipAt(CreateRecipeOptimizer(options.LearningRate), 0.0); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options);
     }
 
     public CCDM(NeuralNetworkArchitecture<T> architecture,
         CCDMOptions<T>? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         options ??= new CCDMOptions<T>(); _options = options; Options = _options;
         if (options.Seed.HasValue) _trainingRandom = RandomHelper.CreateSeededRandom(options.Seed.Value);
         _useNativeMode = true; OnnxSession = null; OnnxModelPath = null;
         _optimizer = optimizer
-            ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+            ?? ClipAt(CreateRecipeOptimizer(options.LearningRate), 0.0); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options); InitializeLayers();
     }
 

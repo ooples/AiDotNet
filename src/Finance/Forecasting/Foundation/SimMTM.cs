@@ -117,7 +117,7 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         SimMTMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -132,7 +132,7 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizer = optimizer ?? ClipAt(new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this), 0.0);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -146,7 +146,7 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         SimMTMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         options ??= new SimMTMOptions<T>();
         _options = options;
@@ -158,7 +158,7 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = 1e-4, EnableGradientClipping = true, MaxGradientNorm = 1.0 });
+            { InitialLearningRate = 1e-4, EnableGradientClipping = false });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         // This optimizer is the model's DEFAULT training optimizer, wired into the base tape-training
@@ -166,9 +166,8 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
         // the builder, which runs after construction) and that is used instead. The default LR is 1e-4
         // because time-series foundation models fine-tune at a small LR (the SimMTM paper uses ~1e-4 with
         // weight decay); the framework default 1e-3 overshoots the reconstruction->forecast head on the
-        // fixed-pair objective (loss climbed 0.29 -> 1.28 rather than descending). Gradient clipping is
-        // already on by default (base maxGradNorm = 1.0) but is a near-no-op under Adam — a uniform clip
-        // cancels in the per-parameter m/sqrt(v) update — so the LR, not clipping, is the effective lever.
+        // fixed-pair objective (loss climbed 0.29 -> 1.28 rather than descending). The released training
+        // does not clip gradients, so neither the optimizer nor the network does here.
         SetBaseTrainOptimizer(_optimizer);
 
         CopyOptionsToFields(options);

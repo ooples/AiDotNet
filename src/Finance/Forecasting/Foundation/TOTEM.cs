@@ -144,7 +144,7 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         TOTEMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new HuberLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new HuberLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -174,7 +174,7 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         TOTEMOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new HuberLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new HuberLoss<T>(), 0.0)
     {
         options ??= new TOTEMOptions<T>();
         _options = options;

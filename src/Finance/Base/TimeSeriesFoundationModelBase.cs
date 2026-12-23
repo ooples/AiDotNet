@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Interfaces;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors;
@@ -107,6 +108,25 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
         int numFeatures)
         : base(architecture, onnxModelPath, sequenceLength, predictionHorizon, numFeatures)
     {
+    }
+
+    /// <summary>
+    /// Sets the global gradient norm an optimizer the model builds clips to, and returns the optimizer.
+    /// </summary>
+    /// <param name="optimizer">An optimizer the model built, never one the caller passed.</param>
+    /// <param name="norm">The norm the published training clips to, or 0 when it does not clip.</param>
+    /// <remarks>
+    /// Optimizers clip at 1 by default, and the smaller of the optimizer's and the network's norm applies, so a model
+    /// passes the same published norm here and to its base constructor.
+    /// </remarks>
+    private protected static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ClipAt(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, double norm)
+    {
+        if (optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+            throw new InvalidOperationException($"{optimizer.GetType().Name} has no gradient clipping to set.");
+        options.EnableGradientClipping = norm > 0.0;
+        if (norm > 0.0) options.MaxGradientNorm = norm;
+        return optimizer;
     }
 
     #endregion

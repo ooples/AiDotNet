@@ -132,7 +132,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         TimeBridgeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 1.0)
+        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -161,7 +161,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
         TimeBridgeOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 1.0)
+        : base(architecture, lossFunction ?? CreateDefaultLoss(options), 0.0)
     {
         options ??= new TimeBridgeOptions<T>();
         _options = options;
@@ -236,8 +236,7 @@ public partial class TimeBridge<T> : TimeSeriesFoundationModelBase<T>
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = options.LearningRate,
-                    EnableGradientClipping = true,
-                    MaxGradientNorm = 1.0
+                    EnableGradientClipping = false
                 }));
     }
 

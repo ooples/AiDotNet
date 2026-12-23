@@ -141,20 +141,20 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
 
     public MGTSD(NeuralNetworkArchitecture<T> architecture, string onnxModelPath,
         MGTSDOptions<T>? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath)) throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
         if (!File.Exists(onnxModelPath)) throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
         options = ResolveOptions(architecture, options); _options = options; Options = _options;
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+    ?? ClipAt(CreateRecipeOptimizer(), 0.0); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         CopyOptionsToFields(options);
     }
 
     public MGTSD(NeuralNetworkArchitecture<T> architecture,
         MGTSDOptions<T>? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null, ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 0.0)
     {
         options = ResolveOptions(architecture, options);
         _options = options;
@@ -172,7 +172,8 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
             new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = 1e-5,
-                UseAdaptiveBetas = false
+                UseAdaptiveBetas = false,
+                EnableGradientClipping = false
             });
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
