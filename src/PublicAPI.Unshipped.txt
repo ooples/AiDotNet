@@ -519,6 +519,16 @@ virtual AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.SetParame
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetParameterChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Clustering.Base.ClusteringBase<T>.SetParameterChunks(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! chunks) -> void
+AiDotNet.Clustering.Evaluation.BCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.CalinskiHarabaszIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.DaviesBouldinIndex<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.IClusterMetric<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.SilhouetteScore<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.Evaluation.WCSS<T>.HigherIsBetter.get -> bool
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchCVResult<T>.Warnings.set -> void
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.get -> System.Collections.Generic.List<string!>!
+AiDotNet.Clustering.AutoML.GridSearchResult<T>.Warnings.set -> void
 virtual AiDotNet.Diffusion.DiffusionModelBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Diffusion.VAE.VAEModelBase<T>.GetParameterStateChunks() -> System.Collections.Generic.IEnumerable<AiDotNet.Models.Parameters.ParameterChunk<T>!>!
 virtual AiDotNet.Models.ModelBase<T, TInput, TOutput>.SetParameterChunks(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! chunks) -> void

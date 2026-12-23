@@ -71,6 +71,11 @@ public class BootstrapValidation<T>
     /// <returns>Bootstrap result with confidence intervals for metrics.</returns>
     public BootstrapResult Evaluate(Matrix<T> data, int numClusters, double confidenceLevel = 0.95)
     {
+        if (!(confidenceLevel > 0 && confidenceLevel < 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(confidenceLevel), "The confidence level must be between 0 and 1.");
+        }
+
         int n = data.Rows;
         var rand = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -102,35 +107,15 @@ public class BootstrapValidation<T>
                 NumClusters = numClusters,
                 MaxIterations = 100,
                 NumInitializations = 3,
-                Seed = _randomState.HasValue ? _randomState.Value + b : null
+                Seed = rand.Next()
             });
 
-            try
-            {
-                kmeans.Train(bootstrapSample);
-
-                if (kmeans.Labels is not null)
-                {
-                    // Compute metrics
-                    double silhouette = silhouetteMetric.Compute(bootstrapSample, kmeans.Labels);
-                    silhouetteScores.Add(silhouette);
-
-                    double daviesBouldin = daviesBouldinMetric.Compute(bootstrapSample, kmeans.Labels);
-                    daviesBouldinScores.Add(daviesBouldin);
-
-                    double calinskiHarabasz = calinskiHarabaszMetric.Compute(bootstrapSample, kmeans.Labels);
-                    calinskiHarabaszScores.Add(calinskiHarabasz);
-
-                    if (kmeans.Inertia is not null)
-                    {
-                        inertiaValues.Add(_numOps.ToDouble(kmeans.Inertia));
-                    }
-                }
-            }
-            catch
-            {
-                // Skip failed bootstraps
-            }
+            kmeans.Train(bootstrapSample);
+            var labels = kmeans.Labels ?? throw new InvalidOperationException("k-means returned no labels.");
+            silhouetteScores.Add(silhouetteMetric.Compute(bootstrapSample, labels));
+            daviesBouldinScores.Add(daviesBouldinMetric.Compute(bootstrapSample, labels));
+            calinskiHarabaszScores.Add(calinskiHarabaszMetric.Compute(bootstrapSample, labels));
+            if (kmeans.Inertia is { } inertia) inertiaValues.Add(_numOps.ToDouble(inertia));
         }
 
         return new BootstrapResult
@@ -218,77 +203,34 @@ public class BootstrapValidation<T>
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Track cluster assignments for each original point
-        var assignmentCounts = new Dictionary<int, Dictionary<int, int>>();
-        var pointAppearances = new Dictionary<int, int>();
-
-        for (int i = 0; i < n; i++)
+        int[] Cluster(Matrix<T> rows)
         {
-            assignmentCounts[i] = new Dictionary<int, int>();
-            pointAppearances[i] = 0;
-        }
-
-        for (int b = 0; b < _numBootstraps; b++)
-        {
-            // Bootstrap sample
-            var indices = new int[n];
-            for (int i = 0; i < n; i++)
-            {
-                indices[i] = rand.Next(n);
-            }
-
-            var bootstrapSample = ExtractSubMatrix(data, indices);
-
             var kmeans = new KMeans<T>(new KMeansOptions<T>
             {
-                NumClusters = numClusters,
-                MaxIterations = 100,
-                NumInitializations = 3,
-                Seed = _randomState.HasValue ? _randomState.Value + b : null
+                NumClusters = numClusters, MaxIterations = 100, NumInitializations = 3, Seed = rand.Next()
             });
-
-            try
-            {
-                kmeans.Train(bootstrapSample);
-
-                if (kmeans.Labels is not null)
-                {
-                    // Record assignments
-                    var kmeansLabelIds = ClusteringTensorOps.ToIntArray(kmeans.Labels);
-                    for (int i = 0; i < n; i++)
-                    {
-                        int originalIdx = indices[i];
-                        int cluster = kmeansLabelIds[i];
-
-                        pointAppearances[originalIdx]++;
-                        if (!assignmentCounts[originalIdx].ContainsKey(cluster))
-                            assignmentCounts[originalIdx][cluster] = 0;
-                        assignmentCounts[originalIdx][cluster]++;
-                    }
-                }
-            }
-            catch
-            {
-                // Skip failed bootstraps
-            }
+            kmeans.Train(rows);
+            return ClusteringTensorOps.ToIntArray(kmeans.Labels ?? throw new InvalidOperationException("k-means returned no labels."));
         }
 
-        // Compute confidence as fraction assigned to most common cluster
-        var confidence = new double[n];
-        for (int i = 0; i < n; i++)
+        // The number of a cluster is arbitrary in every run, so each run is renumbered to agree with the clusters of all rows.
+        var reference = Cluster(data);
+        var counts = new int[n, numClusters];
+        for (int b = 0; b < _numBootstraps; b++)
         {
-            if (pointAppearances[i] > 0 && assignmentCounts[i].Count > 0)
-            {
-                int maxCount = assignmentCounts[i].Values.Max();
-                confidence[i] = (double)maxCount / pointAppearances[i];
-            }
-            else
-            {
-                confidence[i] = 0;
-            }
+            var indices = Enumerable.Range(0, n).Select(_ => rand.Next(n)).ToArray();
+            var labels = Cluster(ExtractSubMatrix(data, indices));
+            var matched = LabelMatching.Match(labels, indices.Select(row => reference[row]).ToArray(), numClusters);
+            for (int i = 0; i < n; i++) counts[indices[i], matched[i]]++;
         }
 
-        return confidence;
+        // The fraction in the most common cluster, or 0 for a row that was in no sample
+        return Enumerable.Range(0, n).Select(row =>
+        {
+            var own = Enumerable.Range(0, numClusters).Select(cluster => counts[row, cluster]).ToArray();
+            int total = own.Sum();
+            return total == 0 ? 0 : (double)own.Max() / total;
+        }).ToArray();
     }
 
     private ConfidenceInterval ComputeConfidenceInterval(List<double> values, double confidenceLevel)
@@ -304,16 +246,21 @@ public class BootstrapValidation<T>
             ? Math.Sqrt(sorted.Sum(x => Math.Pow(x - mean, 2)) / (sorted.Count - 1))
             : 0;
 
-        double alpha = 1 - confidenceLevel;
-        int lowerIdx = Math.Max(0, (int)(sorted.Count * alpha / 2) - 1);
-        int upperIdx = Math.Min(sorted.Count - 1, (int)(sorted.Count * (1 - alpha / 2)));
+        // The percentile interval, interpolated between the sorted values
+        double Percentile(double fraction)
+        {
+            double at = fraction * (sorted.Count - 1);
+            int below = (int)Math.Floor(at);
+            return sorted[below] + (at - below) * (sorted[Math.Min(below + 1, sorted.Count - 1)] - sorted[below]);
+        }
 
+        double tail = (1 - confidenceLevel) / 2;
         return new ConfidenceInterval
         {
             Mean = mean,
             StdDev = stdDev,
-            Lower = sorted[lowerIdx],
-            Upper = sorted[upperIdx],
+            Lower = Percentile(tail),
+            Upper = Percentile(1 - tail),
             Median = sorted.Count % 2 == 1
                 ? sorted[sorted.Count / 2]
                 : (sorted[sorted.Count / 2 - 1] + sorted[sorted.Count / 2]) / 2,
