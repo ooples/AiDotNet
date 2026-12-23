@@ -5,8 +5,14 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Settings of the <see cref="CapsuleNetwork{T}"/>. The defaults are those of Sabour et al. 2017 and the authors' code.
 /// </summary>
-public class CapsuleNetworkOptions : NeuralNetworkOptions
+public class CapsuleNetworkOptions : ModelHyperparameterOptions
 {
+    /// <summary>Creates the paper's settings. The authors' code does not clip gradients, so MaxGradNorm starts at 0.</summary>
+    public CapsuleNetworkOptions()
+    {
+        MaxGradNorm = 0.0;
+    }
+
     /// <summary>Number of filters of the first convolution. Default: 256.</summary>
     public int ConvolutionFilters { get; set; } = 256;
 
@@ -61,9 +67,6 @@ public class CapsuleNetworkOptions : NeuralNetworkOptions
     /// <summary>Number of training steps over which the learning rate falls by <see cref="LearningRateDecayRate"/>. Default: 2000.</summary>
     public int LearningRateDecaySteps { get; set; } = 2000;
 
-    /// <summary>Largest gradient norm before gradients are scaled down; 0 turns this off. Default: 0.</summary>
-    public double MaxGradNorm { get; set; }
-
     /// <summary>Checks the settings.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A setting is outside its range.</exception>
     public void Validate()
@@ -83,7 +86,6 @@ public class CapsuleNetworkOptions : NeuralNetworkOptions
         InRange(NegativeMargin, 0.0, 1.0, nameof(NegativeMargin));
         InRange(AbsentClassWeight, 0.0, double.MaxValue, nameof(AbsentClassWeight));
         InRange(ReconstructionWeight, 0.0, double.MaxValue, nameof(ReconstructionWeight));
-        InRange(MaxGradNorm, 0.0, double.MaxValue, nameof(MaxGradNorm));
         InRange(LearningRate, double.Epsilon, double.MaxValue, nameof(LearningRate));
         InRange(LearningRateDecayRate, double.Epsilon, 1.0, nameof(LearningRateDecayRate));
     }

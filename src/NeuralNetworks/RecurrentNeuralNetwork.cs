@@ -82,7 +82,7 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
     /// The right learning rate helps the network learn efficiently without making wild guesses.
     /// </para>
     /// </remarks>
-    private T _learningRate;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="RecurrentNeuralNetwork{T}"/> class with the specified architecture.
@@ -120,14 +120,29 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
 
     public RecurrentNeuralNetwork(NeuralNetworkArchitecture<T> architecture,
         ILossFunction<T>? lossFunction = null,
-        RecurrentNeuralNetworkOptions? options = null) :
-        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType))
+        RecurrentNeuralNetworkOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) :
+        base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+            (options ??= new RecurrentNeuralNetworkOptions()).MaxGradNorm)
     {
-        options ??= new RecurrentNeuralNetworkOptions();
-        _options = options;
+        _options = options ?? new RecurrentNeuralNetworkOptions();
+        _options.Validate();
         Options = _options;
-        _learningRate = NumOps.FromDouble(options.LearningRate);
+        _optimizer = optimizer;
         InitializeRecurrentLayers();
+    }
+
+    private protected override double? DefaultLearningRate => _options.LearningRate;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files of releases up to 0.237.1 hold a LearningRate that nothing read; those models trained at 0.001.
+        state.DeclareLayoutVersion("RecurrentNeuralNetwork.LearningRate", 1, saved =>
+        {
+            if (saved == 0) _options.LearningRate = new RecurrentNeuralNetworkOptions().LearningRate;
+        });
     }
 
     /// <summary>
@@ -171,7 +186,8 @@ public partial class RecurrentNeuralNetwork<T> : SequenceModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultRNNLayers(Architecture, _options.HiddenSize ?? 0, _options.NumLayers));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultRNNLayers(
+                Architecture, _options.HiddenSize ?? 0, _options.NumLayers, _options.DropoutRate));
         }
     }
 

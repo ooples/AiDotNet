@@ -30463,9 +30463,58 @@ AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.LearningRateDecayRate.get 
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.LearningRateDecayRate.set -> void
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.LearningRateDecaySteps.get -> int
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.LearningRateDecaySteps.set -> void
-AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.MaxGradNorm.get -> double
-AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.MaxGradNorm.set -> void
 AiDotNet.NeuralNetworks.Options.CapsuleNetworkOptions.Validate() -> void
 *REMOVED*override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
 override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.NeuralNetworks.EchoStateNetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*AiDotNet.NeuralNetworks.RecurrentNeuralNetwork<T>.RecurrentNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.RecurrentNeuralNetworkOptions? options = null) -> void
+AiDotNet.NeuralNetworks.RecurrentNeuralNetwork<T>.RecurrentNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.NeuralNetworks.Options.RecurrentNeuralNetworkOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.LSTMNeuralNetwork<T>.LSTMNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IActivationFunction<T>? outputActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? forgetGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? inputGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? cellGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? outputGateActivation = null, AiDotNet.NeuralNetworks.Options.LSTMOptions? options = null) -> void
+AiDotNet.NeuralNetworks.LSTMNeuralNetwork<T>.LSTMNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IActivationFunction<T>? outputActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? forgetGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? inputGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? cellGateActivation = null, AiDotNet.Interfaces.IActivationFunction<T>? outputGateActivation = null, AiDotNet.NeuralNetworks.Options.LSTMOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.LSTMNeuralNetwork<T>.LSTMNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? outputVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? forgetGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? inputGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? cellGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? outputGateVectorActivation = null, AiDotNet.NeuralNetworks.Options.LSTMOptions? options = null) -> void
+AiDotNet.NeuralNetworks.LSTMNeuralNetwork<T>.LSTMNeuralNetwork(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? outputVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? forgetGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? inputGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? cellGateVectorActivation = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? outputGateVectorActivation = null, AiDotNet.NeuralNetworks.Options.LSTMOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.NeuralNetworks.Options.LSTMOptions.HiddenSize.get -> int?
+AiDotNet.NeuralNetworks.Options.LSTMOptions.HiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.LSTMOptions.NumLayers.get -> int?
+AiDotNet.NeuralNetworks.Options.LSTMOptions.NumLayers.set -> void
+AiDotNet.NeuralNetworks.Options.LSTMOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.LSTMOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.LSTMOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.LSTMOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.LSTMOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.GRUOptions.HiddenSize.get -> int?
+AiDotNet.NeuralNetworks.Options.GRUOptions.HiddenSize.set -> void
+AiDotNet.NeuralNetworks.Options.GRUOptions.NumLayers.get -> int?
+AiDotNet.NeuralNetworks.Options.GRUOptions.NumLayers.set -> void
+AiDotNet.NeuralNetworks.Options.GRUOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.GRUOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.GRUOptions.Bidirectional.get -> bool?
+AiDotNet.NeuralNetworks.Options.GRUOptions.Bidirectional.set -> void
+AiDotNet.NeuralNetworks.Options.RecurrentNeuralNetworkOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.RecurrentNeuralNetworkOptions.DropoutRate.set -> void
+override AiDotNet.NeuralNetworks.RecurrentNeuralNetwork<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.RecurrentNeuralNetwork<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+override AiDotNet.NeuralNetworks.LSTMNeuralNetwork<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+*REMOVED*AiDotNet.NeuralNetworks.Options.ResidualNeuralNetworkOptions.BatchSize.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.ResidualNeuralNetworkOptions.BatchSize.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.ResidualNeuralNetworkOptions.Epochs.get -> int
+*REMOVED*AiDotNet.NeuralNetworks.Options.ResidualNeuralNetworkOptions.Epochs.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.LearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.LearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.ConvolutionLayerCount.get -> int
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.ConvolutionLayerCount.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.FilterCount.get -> int
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.FilterCount.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.KernelSize.get -> int
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.KernelSize.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DenseLayerCount.get -> int
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DenseLayerCount.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DenseLayerSize.get -> int
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DenseLayerSize.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.ConvolutionalNeuralNetworkOptions.Validate() -> void
+AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.get -> double
+AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Regularization.set -> void
+AiDotNet.NeuralNetworks.Options.ExtremeLearningMachineOptions.Validate() -> void
+override AiDotNet.NeuralNetworks.ExtremeLearningMachine<T>.OnMutableConstructorConfigurationRestored() -> void

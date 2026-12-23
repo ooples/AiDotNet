@@ -749,6 +749,26 @@ public static partial class LayerHelper<T>
         int denseLayerCount = 1,
         int denseLayerSize = 64,
         int outputSize = 1)
+        => CreateDefaultCNNLayers(
+            architecture, convLayerCount, filterCount, kernelSize, padding: 1, denseLayerCount, denseLayerSize, dropoutRate: 0.0, outputSize);
+
+    /// <summary>The convolutional network's layers for the given settings.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
+        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options)
+        => CreateDefaultCNNLayers(
+            architecture, options.ConvolutionLayerCount, options.FilterCount, options.KernelSize, options.KernelSize / 2,
+            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize);
+
+    private static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int convLayerCount,
+        int filterCount,
+        int kernelSize,
+        int padding,
+        int denseLayerCount,
+        int denseLayerSize,
+        double dropoutRate,
+        int outputSize)
     {
         ValidateLayerParameters(convLayerCount, filterCount, kernelSize);
         ValidateLayerParameters(denseLayerCount, denseLayerSize, outputSize);
@@ -770,7 +790,7 @@ public static partial class LayerHelper<T>
                 outputDepth: filterCount,
                 kernelSize: kernelSize,
                 stride: 1,
-                padding: 1,
+                padding: padding,
                 activationFunction: new ReLUActivation<T>()
             );
             yield return new MaxPoolingLayer<T>(
@@ -795,6 +815,7 @@ public static partial class LayerHelper<T>
                 outputSize: denseLayerSize,
                 activationFunction: new ReLUActivation<T>()
             );
+            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
         // Output layer. Softmax is a CLASSIFICATION head — it normalizes the outputs to sum to one —
@@ -2714,6 +2735,10 @@ public static partial class LayerHelper<T>
     /// </remarks>
     /// <exception cref="InvalidOperationException">Thrown when the architecture has invalid input or output dimensions.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultGRULayers(architecture, new GRUOptions());
+
+    /// <summary>The GRU network's layers for the given settings.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultGRULayers(NeuralNetworkArchitecture<T> architecture, GRUOptions options)
     {
         // Check if we have the minimum required network dimensions
         if (architecture.CalculatedInputSize <= 0 || architecture.OutputSize <= 0)
@@ -2736,99 +2761,52 @@ public static partial class LayerHelper<T>
 
         // Define default GRU architecture
         // For sequence modeling, a common approach is to use 1-2 GRU layers followed by a dense output layer
-        int hiddenSize = Math.Max(64, inputSize); // Reasonable hidden size for most sequence tasks
+        int hiddenSize = options.HiddenSize ?? Math.Max(64, inputSize);
 
-        // Determine if we need bidirectional GRU based on task type
-        bool useBidirectional = architecture.TaskType == NeuralNetworkTaskType.SequenceClassification ||
-                               architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
+        bool sequenceToSequence = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
+        bool bidirectional = options.Bidirectional
+            ?? (architecture.Complexity != NetworkComplexity.Simple
+                && (sequenceToSequence || architecture.TaskType == NeuralNetworkTaskType.SequenceClassification));
+        int layerCount = options.NumLayers ?? (architecture.Complexity == NetworkComplexity.Deep ? 2 : 1);
 
-        // Determine if we should return sequences based on task type
-        bool returnSequences = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence ||
-                              (architecture.Complexity == NetworkComplexity.Deep &&
-                               architecture.TaskType == NeuralNetworkTaskType.SequenceClassification);
-
-        // Create the GRU layer with recommended activations
-        if (useBidirectional && architecture.Complexity != NetworkComplexity.Simple)
+        for (int i = 0; i < layerCount; i++)
         {
-            // Bidirectional GRU for better sequence understanding
-            yield return new BidirectionalLayer<T>(
-                new GRULayer<T>(
-                    hiddenSize / 2, // Half size for each direction
-                    returnSequences: returnSequences,
-                    new TanhActivation<T>() as IActivationFunction<T>,  // Scalar activation for candidate hidden state
-                    new SigmoidActivation<T>()  // Scalar activation for gates
-                ), activationFunction: new IdentityActivation<T>()
-            );
-        }
-        else
-        {
-            // Standard GRU
-            yield return new GRULayer<T>(
-                hiddenSize,
-                returnSequences: returnSequences,
-                new TanhActivation<T>() as IActivationFunction<T>,  // Scalar activation for candidate hidden state
-                new SigmoidActivation<T>()  // Scalar activation for gates
-            );
-        }
+            // Every layer but the last hands the whole sequence on; the last does so only for sequence output.
+            bool returnSequences = sequenceToSequence || i < layerCount - 1;
+            // Without a configured width, the layers after the first are half as wide.
+            int width = i > 0 && options.HiddenSize is null ? hiddenSize / 2 : hiddenSize;
 
-        // Add dropout for regularization (common in RNNs to prevent overfitting)
-        yield return new DropoutLayer<T>(0.2);
-
-        // For deeper networks, add another GRU layer if needed
-        if (architecture.Complexity == NetworkComplexity.Deep)
-        {
-            int secondHiddenSize = hiddenSize / 2; // Typically decreasing size
-            bool finalReturnSequences = architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence;
-
-            yield return new GRULayer<T>(
-                secondHiddenSize,
-                returnSequences: finalReturnSequences,
-                new TanhActivation<T>(),
-                new SigmoidActivation<T>() as IActivationFunction<T>
-            );
-
-            yield return new DropoutLayer<T>(0.2);
-
-            // Update hidden size for the output layer
-            hiddenSize = secondHiddenSize;
-        }
-
-        // For sequence-to-sequence tasks, we might need a time-distributed dense layer
-        if (architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence)
-        {
-            // Choose appropriate activation based on task subtype
-            IActivationFunction<T> timeDistributedActivation;
-
-            // Determine the appropriate activation function based on the specific task
-            if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
+            if (i == 0 && bidirectional)
             {
-                timeDistributedActivation = new SigmoidActivation<T>();
-            }
-            else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
-            {
-                timeDistributedActivation = new SoftmaxActivation<T>();
+                yield return new BidirectionalLayer<T>(
+                    new GRULayer<T>(
+                        Math.Max(1, width / 2), // Half size for each direction
+                        returnSequences: returnSequences,
+                        new TanhActivation<T>() as IActivationFunction<T>,
+                        new SigmoidActivation<T>()),
+                    activationFunction: new IdentityActivation<T>());
             }
             else
             {
-                // For regression or other sequence tasks, use linear activation
-                timeDistributedActivation = new IdentityActivation<T>();
+                yield return new GRULayer<T>(
+                    width,
+                    returnSequences: returnSequences,
+                    new TanhActivation<T>() as IActivationFunction<T>,
+                    new SigmoidActivation<T>());
             }
 
-            yield return new TimeDistributedLayer<T>(
-                new DenseLayer<T>(
-                    outputSize,
-                    new IdentityActivation<T>() as IActivationFunction<T>
-                ), timeDistributedActivation
-            );
+            if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
         }
-        else
+
+        var readout = new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>);
+        if (sequenceToSequence)
         {
-            // Standard dense output layer for other tasks
-            yield return new DenseLayer<T>(
-                outputSize,
-                new IdentityActivation<T>() as IActivationFunction<T>
-            );
+            // The scores of every time step, linear: the loss applies what the task needs.
+            yield return new TimeDistributedLayer<T>(readout, new IdentityActivation<T>() as IActivationFunction<T>);
+            yield break;
         }
+
+        yield return readout;
 
         // Add final activation based on task type
         if (architecture.TaskType == NeuralNetworkTaskType.BinaryClassification)
@@ -2838,13 +2816,6 @@ public static partial class LayerHelper<T>
         else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
         {
             yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>);
-        }
-        else if (architecture.TaskType == NeuralNetworkTaskType.SequenceToSequence)
-        {
-            // For sequence-to-sequence, apply activation to each time step
-            yield return new TimeDistributedLayer<T>(
-                new ActivationLayer<T>(new SoftmaxActivation<T>() as IVectorActivationFunction<T>), new ReLUActivation<T>() as IActivationFunction<T>
-            );
         }
         else if (architecture.TaskType == NeuralNetworkTaskType.SequenceClassification)
         {
@@ -3041,6 +3012,14 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int hiddenSize = 0,
         int recurrentLayerCount = 2)
+        => CreateDefaultRNNLayers(architecture, hiddenSize, recurrentLayerCount, dropoutRate: 0.0);
+
+    /// <summary>The recurrent network's layers, with dropout between the recurrent ones.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultRNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int hiddenSize,
+        int recurrentLayerCount,
+        double dropoutRate)
     {
         if (hiddenSize < 0)
             throw new ArgumentOutOfRangeException(nameof(hiddenSize), hiddenSize, "Hidden size must be positive, or 0 to derive it.");
@@ -3068,6 +3047,7 @@ public static partial class LayerHelper<T>
 
         for (int i = 1; i < recurrentLayerCount; i++)
         {
+            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
             yield return new RecurrentLayer<T>(
                 hiddenSize: hiddenSize,
                 activationFunction: new TanhActivation<T>()
@@ -3721,6 +3701,12 @@ public static partial class LayerHelper<T>
     /// <exception cref="ArgumentNullException">Thrown when architecture is null.</exception>
     /// <exception cref="InvalidOperationException">Thrown when input shape is not specified or input/output size is not positive.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultLSTMNetworkLayers(NeuralNetworkArchitecture<T> architecture)
+        => CreateDefaultLSTMNetworkLayers(architecture, new LSTMOptions(), hiddenSize => new LSTMLayer<T>(
+            hiddenSize, new TanhActivation<T>(), new SigmoidActivation<T>() as IActivationFunction<T>));
+
+    /// <summary>The LSTM network's layers for the given settings; <paramref name="createLstm"/> builds one of a given width.</summary>
+    internal static IEnumerable<ILayer<T>> CreateDefaultLSTMNetworkLayers(
+        NeuralNetworkArchitecture<T> architecture, LSTMOptions options, Func<int, LSTMLayer<T>> createLstm)
     {
         // Validate input
         if (architecture == null)
@@ -3775,30 +3761,21 @@ public static partial class LayerHelper<T>
                 break;
         }
 
+        _numLayers = options.NumLayers ?? _numLayers;
+
         // Input layer - receives the raw input data
         yield return new InputLayer<T>(inputSize);
 
         // LSTM layers - process sequential information with memory capabilities
-        int _currentInputSize = inputSize;
 
         for (int i = 0; i < _numLayers; i++)
         {
-            // For deeper networks, gradually decrease the hidden size
-            int _layerHiddenSize = i == _numLayers - 1 ?
-                Math.Max(outputSize, _hiddenSize / 2) :
-                _hiddenSize;
+            // Without a configured width, the last layer is half as wide.
+            int _layerHiddenSize = options.HiddenSize
+                ?? (i == _numLayers - 1 ? Math.Max(outputSize, _hiddenSize / 2) : _hiddenSize);
 
-            // Add LSTM Layer
-            yield return new LSTMLayer<T>(
-                hiddenSize: _layerHiddenSize,
-                activation: new TanhActivation<T>(),
-                recurrentActivation: new SigmoidActivation<T>() as IActivationFunction<T>
-            );
-
-            // LSTMLayer already applies tanh internally — no extra ActivationLayer
-            // (double tanh compresses output range, causing vanishing gradients)
-
-            _currentInputSize = _layerHiddenSize;
+            yield return createLstm(_layerHiddenSize);
+            if (options.DropoutRate > 0 && i < _numLayers - 1) yield return new DropoutLayer<T>(options.DropoutRate);
         }
 
         // Add the final Dense Layer - transforms LSTM output to desired output size

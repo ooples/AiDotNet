@@ -63,8 +63,6 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
 {
     private readonly GRUOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private T _learningRate;
-
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
@@ -106,15 +104,10 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
         ILossFunction<T>? lossFunction = null,
         GRUOptions? options = null) :
         base(architecture, lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
-             // Tighter grad-norm clip than the base default of 1.0 because GRU
-             // gates compound gradients across the unrolled sequence. 0.5
-             // mirrors Cho et al. 2014 §3. AMSGrad on the default optimiser
-             // (below) handles the post-convergence drift; this clip is just
-             // recurrent-gradient-explosion insurance during the early
-             // high-loss phase.
-             maxGradNorm: 0.5)
+             (options ??= new GRUOptions()).MaxGradNorm)
     {
         options ??= new GRUOptions();
+        options.Validate();
         // Default to AMSGrad-mode Adam (Reddi, Kale, Kumar 2018). GRU's
         // recurrent through-gate Jacobian doesn't decay as quickly as
         // feed-forward Adam expects, so the bias-corrected m̂ / √v̂ ratio
@@ -141,7 +134,6 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
                 }));
         _options = options;
         Options = _options;
-        _learningRate = NumOps.FromDouble(options.LearningRate);
         InitializeGRULayers();
     }
 
@@ -182,7 +174,7 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultGRULayers(Architecture));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultGRULayers(Architecture, _options));
         }
     }
 
@@ -260,10 +252,7 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
     /// <summary>
     /// Persistent Adam optimizer for stable convergence across Train() calls.
     /// </summary>
-    #pragma warning disable CS0169
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _trainOptimizer;
-#pragma warning restore CS0169
-
+    
     /// <inheritdoc/>
     /// <remarks>Each step starts from a fresh recurrent state.</remarks>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)

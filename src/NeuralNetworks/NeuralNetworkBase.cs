@@ -22434,25 +22434,33 @@ public abstract partial class NeuralNetworkBase<T> : INeuralNetworkModel<T>, IIn
         // keeps only one parameter's moments at full precision at a time, so the resident state stays at the
         // compressed width. AIDOTNET_ADAM8BIT=1 / AIDOTNET_BF16_ADAM=1 force a rung for testing; =0 pins it off.
         if (ShouldUseEightBitOptimizer())
-            return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            return _baseTrainOptimizer = DefaultLearningRate is { } eightBitRate
+                ? new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(
+                    this, new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = eightBitRate })
+                : new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
         if (ShouldUseBFloat16Optimizer())
-            return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    UseBFloat16MomentStorage = true,
-                    UseAMSGrad = false,
-                });
+        {
+            var compact = new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                UseBFloat16MomentStorage = true,
+                UseAMSGrad = false,
+            };
+            if (DefaultLearningRate is { } compactRate) compact.InitialLearningRate = compactRate;
+            return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this, compact);
+        }
 
         // Standard Adam with AMSGrad pinned OFF locally (not relying on the
         // AdamOptimizerOptions default) so the fused compiled-training kernel can map
         // this optimizer and engage — if that external default ever flips, the fused
         // fast path must not silently regress.
-        return _baseTrainOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false });
+        var standard = new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false };
+        if (DefaultLearningRate is { } rate) standard.InitialLearningRate = rate;
+        return _baseTrainOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, standard);
     }
+
+    /// <summary>The learning rate of the shared default optimizer, or null for the optimizer's own default.</summary>
+    private protected virtual double? DefaultLearningRate => null;
 
     /// <summary>
     /// G2 proactive rung: whether to store optimizer moments as BF16 (half the fp32 footprint, minimal

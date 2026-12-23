@@ -863,12 +863,11 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
         var stateProducts = Engine.TensorMatMul(transposed, design);
         var targetProducts = Engine.TensorMatMul(transposed, BeforeOutputActivation(targets.Cast<double>()));
 
-        stateProducts = _stateProducts is null ? stateProducts : Engine.TensorAdd(_stateProducts, stateProducts);
-        targetProducts = _targetProducts is null ? targetProducts : Engine.TensorAdd(_targetProducts, targetProducts);
+        stateProducts = RidgeReadout.Add(Engine, _stateProducts, stateProducts);
+        targetProducts = RidgeReadout.Add(Engine, _targetProducts, targetProducts);
         SolveReadout(stateProducts, targetProducts);
-        // Copies: the engine's results may live in the step's arena.
-        _stateProducts = new Tensor<double>(stateProducts._shape, new Vector<double>(stateProducts.ToArray()));
-        _targetProducts = new Tensor<double>(targetProducts._shape, new Vector<double>(targetProducts.ToArray()));
+        _stateProducts = stateProducts;
+        _targetProducts = targetProducts;
 
         LastLoss = _lossFunction.CalculateLoss(Readout(states).ToVector(), targets.ToVector());
         return true;
@@ -1059,21 +1058,8 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     // W = (X'X + lambda I)^-1 X'Y, with the bias as the last row of W.
     private void SolveReadout(Tensor<double> stateProducts, Tensor<double> targetProducts)
     {
-        int size = _reservoirSize + 1;
-        double lambda = NumOps.ToDouble(_regularization);
-        var diagonal = new double[size * size];
-        for (int i = 0; i < size; i++) diagonal[i * (size + 1)] = lambda;
-        var ridge = new Tensor<double>(new[] { size, size }, new Vector<double>(diagonal));
-
-        var (factor, info) = LinalgDispatch<double>.CholeskyEx(Engine.TensorAdd(stateProducts, ridge));
-        if (info.ToArray()[0] != 0)
-        {
-            throw new InvalidOperationException(
-                "The readout has no unique solution: the reservoir states do not determine every weight. " +
-                $"Train on more steps or raise {nameof(EchoStateNetworkOptions.Regularization)} (now {lambda}).");
-        }
-
-        var solution = LinalgDispatch<double>.CholeskySolve(targetProducts, factor).Cast<T>();
+        var solution = RidgeReadout.Solve(
+            Engine, stateProducts, targetProducts, NumOps.ToDouble(_regularization), nameof(EchoStateNetworkOptions.Regularization)).Cast<T>();
         solution.AsSpan().Slice(0, _reservoirSize * _outputSize).CopyTo(_outputWeights.AsWritableSpan());
         solution.AsSpan().Slice(_reservoirSize * _outputSize, _outputSize).CopyTo(_outputBias.AsWritableSpan());
     }
