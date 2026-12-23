@@ -244,42 +244,21 @@ internal static class PenalizedLeastSquares
     /// <summary>The solution of a symmetric positive definite system, or null when it is numerically not one.</summary>
     private static double[]? SolveCholesky(Matrix<double> a, Vector<double> b)
     {
+        var system = Tensor<double>.FromMatrix(a);
+        var (factor, info) = LinalgDispatch<double>.CholeskyEx(system, upper: false);
+        if (AiDotNetEngine.Current.TensorCountNonzero(info) > 0) return null;
+
+        // A pivot that is rounding noise next to its diagonal entry makes the system numerically singular.
         int n = a.Rows;
-        double[] entries = Tensor<double>.FromMatrix(a).ToArray();
-        var lower = new double[n][];
+        double[] entries = system.ToArray();
+        double[] lower = factor.ToArray();
         for (int i = 0; i < n; i++)
         {
-            var row = new double[i + 1];
-            for (int j = 0; j < i; j++)
-            {
-                var other = lower[j];
-                double sum = entries[i * n + j];
-                for (int k = 0; k < j; k++) sum -= row[k] * other[k];
-                row[j] = sum / other[j];
-            }
-
-            double diagonal = entries[i * n + i];
-            double pivot = diagonal;
-            for (int k = 0; k < i; k++) pivot -= row[k] * row[k];
-            if (!(pivot > n * MachineEpsilon * diagonal)) return null;
-            row[i] = Math.Sqrt(pivot);
-            lower[i] = row;
+            double root = lower[i * n + i];
+            if (!(root * root > n * MachineEpsilon * entries[i * n + i])) return null;
         }
 
-        var solution = b.ToArray();
-        for (int i = 0; i < n; i++)
-        {
-            for (int k = 0; k < i; k++) solution[i] -= lower[i][k] * solution[k];
-            solution[i] /= lower[i][i];
-        }
-
-        for (int i = n - 1; i >= 0; i--)
-        {
-            for (int k = i + 1; k < n; k++) solution[i] -= lower[k][i] * solution[k];
-            solution[i] /= lower[i][i];
-        }
-
-        return solution;
+        return LinalgDispatch<double>.CholeskySolve(b.AsTensor().Reshape(new[] { n, 1 }), factor).ToArray();
     }
 
     /// <summary>
