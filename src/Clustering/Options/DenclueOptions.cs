@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -28,15 +29,24 @@ namespace AiDotNet.Clustering.Options;
 /// - MinDensity: Minimum density for a peak to be a cluster center
 /// </para>
 /// </remarks>
-public class DenclueOptions<T> : IterativeClusteringOptions<T>
+public class DenclueOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
-    /// Initializes DenclueOptions with appropriate defaults.
+    /// Gets or sets how many steps a point climbs at most.
     /// </summary>
-    public DenclueOptions()
-    {
-        MaxIterations = 100;
-    }
+    /// <value>Default is 100.</value>
+    public int MaxIterations { get; set; } = 100;
+
+    /// <summary>
+    /// Gets or sets whether clusters are joined when their attractors are linked by a path along which the density stays at
+    /// <see cref="MinDensity"/> or above.
+    /// </summary>
+    /// <value>
+    /// Default is false: every attractor has its own cluster, which the paper calls center-defined. True gives the paper's
+    /// clusters of arbitrary shape, such as a ring.
+    /// </value>
+    [PaperDefault(false, Source = "Hinneburg and Keim 1998: a cluster has one density attractor (center-defined)")]
+    public bool ConnectAttractors { get; set; }
 
     /// <summary>
     /// Gets or sets the bandwidth parameter for the Gaussian kernel.

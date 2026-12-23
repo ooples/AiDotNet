@@ -25,6 +25,8 @@ namespace AiDotNet.Clustering.Density;
 /// 2. Points converging to the same attractor form a cluster
 /// 3. Merge attractors that are very close together
 /// 4. Mark points with low-density attractors as noise
+/// 5. With <see cref="DenclueOptions{T}.ConnectAttractors"/>, join clusters whose attractors are linked by a path along which
+///    the density stays at <see cref="DenclueOptions{T}.MinDensity"/> or above. They can have any shape.
 /// </para>
 /// <para><b>For Beginners:</b> DENCLUE is like finding mountain peaks.
 ///
@@ -41,6 +43,10 @@ namespace AiDotNet.Clustering.Density;
 /// - Handles noise naturally
 ///
 /// Best for: Smooth, well-defined clusters where density varies.
+/// </para>
+/// <para>
+/// The bandwidth and the density are in the units of the data, so scale the columns first (<c>ConfigurePreprocessing</c>) if
+/// they have different units.
 /// </para>
 /// <para><b>Privacy:</b> a saved file contains all training rows, because the rule for new rows compares
 /// with them. Do not share the file if the data is private.</para>
@@ -73,15 +79,17 @@ public partial class Denclue<T> : ClusteringBase<T>
     private protected override bool UsesDistanceMetric => false;
     private T[][]? _attractors;
     private T[]? _attractorDensities;
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T>? _featureMeans;
-    [AiDotNet.Attributes.FittedParameter]
-    private Vector<T>? _featureStds;
 
-    /// <summary>The standardized training rows: the kernel density estimate that Predict hill-climbs.</summary>
+    /// <summary>The cluster of each attractor.</summary>
+    private int[] _attractorClusters = Array.Empty<int>();
+
+    /// <summary>
+    /// The training rows: the kernel density estimate that Predict climbs. A file without them is from a version that
+    /// standardized the rows.
+    /// </summary>
     [AiDotNet.Attributes.FittedParameter]
     [AiDotNet.Attributes.RequiredState]
-    private Matrix<T>? _trainingData;
+    private Matrix<T>? _densityRows;
 
     /// <summary>
     /// Initializes a new DENCLUE instance.
@@ -95,7 +103,8 @@ public partial class Denclue<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the density attractors (cluster centers).
+    /// Gets the density attractors. Each is the center of a cluster, unless
+    /// <see cref="DenclueOptions{T}.ConnectAttractors"/> joined some: then the densest one of a cluster is its center.
     /// </summary>
     public T[][]? Attractors => _attractors;
 
@@ -119,14 +128,9 @@ public partial class Denclue<T> : ClusteringBase<T>
     {
         x = TrainingColumns(x);
         int n = x.Rows;
-        int d = x.Columns;
-        NumFeatures = d;
-
-        // Normalize features for scale-invariant density estimation
-        x = ClusteringTensorOps.StandardizeColumns(x, out var featureMeans, out var featureStds);
-        _featureMeans = featureMeans;
-        _featureStds = featureStds;
-        _trainingData = x.Clone();
+        ValidateFit(x);
+        NumFeatures = x.Columns;
+        _densityRows = x.Clone();
 
         T minDensity = NumOps.FromDouble(_options.MinDensity);
         T mergeThreshold = NumOps.FromDouble(_options.AttractorMergeThreshold);
@@ -175,25 +179,119 @@ public partial class Denclue<T> : ClusteringBase<T>
         _attractors = attractorList.Select(a => a.ToArray()).ToArray();
         _attractorDensities = densityList.ToArray();
 
-        // Set cluster results. The centers are reported in the data's own units; the attractors stay in the
-        // standardized space the density lives in.
-        NumClusters = attractorList.Count;
-        var centers = NumClusters > 0
-            ? ClusteringTensorOps.Destandardize(
-                Matrix<T>.FromRows(attractorList.Cast<IEnumerable<T>>().ToArray()), featureMeans, featureStds)
-            : new Matrix<T>(0, d);
-        ClusterCenters = centers;
+        int k = attractorList.Count;
+        var attractors = k > 0
+            ? Matrix<T>.FromRows(attractorList.Cast<IEnumerable<T>>().ToArray())
+            : new Matrix<T>(0, x.Columns);
+        _attractorClusters = _options.ConnectAttractors && k > 1
+            ? ConnectedAttractors(attractors, x)
+            : Enumerable.Range(0, k).ToArray();
+        NumClusters = k == 0 ? 0 : _attractorClusters.Max() + 1;
+
+        // The densest attractor of each cluster is its center.
+        var highest = Enumerable.Range(0, NumClusters)
+            .Select(cluster => Enumerable.Range(0, k).Where(a => _attractorClusters[a] == cluster)
+                .Aggregate((best, a) => IsHigher(densityList[a], densityList[best]) ? a : best))
+            .ToArray();
+        ClusterCenters = ClusteringTensorOps.SelectRows(attractors, highest);
+
         // Merging can move an attractor after earlier rows were labelled against its old position. Label every row
         // against the FINAL attractors with the rule Predict uses, so Predict reproduces Labels on the training rows.
-        if (NumClusters > 0)
-        {
-            labels = AssignToAttractors(pointAttractors, isNoise,
-                ClusteringTensorOps.Standardize(centers, featureMeans, featureStds));
-        }
-
+        if (k > 0) labels = AssignToAttractors(pointAttractors, isNoise, attractors);
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
 
         IsTrained = true;
+    }
+
+    private void ValidateFit(Matrix<T> x)
+    {
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("DENCLUE needs at least one row and one column.");
+        if (ClusteringTensorOps.ContainsNonFinite(x)) throw new ArgumentException("Input data contains NaN or Infinity values.");
+        if (!(_options.Bandwidth > 0) || double.IsInfinity(_options.Bandwidth))
+        {
+            throw new ArgumentException($"Bandwidth must be a finite number above zero, not {_options.Bandwidth}.");
+        }
+
+        if (!(_options.MinDensity >= 0)) throw new ArgumentException($"MinDensity must be zero or more, not {_options.MinDensity}.");
+        if (!(_options.ConvergenceThreshold >= 0))
+        {
+            throw new ArgumentException($"ConvergenceThreshold must be zero or more, not {_options.ConvergenceThreshold}.");
+        }
+
+        if (!(_options.AttractorMergeThreshold >= 0))
+        {
+            throw new ArgumentException($"AttractorMergeThreshold must be zero or more, not {_options.AttractorMergeThreshold}.");
+        }
+
+        if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+    }
+
+    // The paper joins two attractors when a path between them has at least MinDensity everywhere. The paths tried here go in
+    // straight lines between the attractors and the training rows of that density, and the density is checked every quarter of a
+    // bandwidth. Two points can only be joined directly if no point between them is too far from both. Clusters are numbered by their first attractor.
+    private int[] ConnectedAttractors(Matrix<T> attractors, Matrix<T> data)
+    {
+        int k = attractors.Rows, d = data.Columns;
+        KernelPass(data, data, out var densities);
+        var tooLow = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
+        var dense = Enumerable.Range(0, data.Rows).Where(row => !tooLow[row]).ToArray();
+        var points = HostDoubles.Of(attractors).Concat(HostDoubles.Of(ClusteringTensorOps.SelectRows(data, dense))).ToArray();
+        int count = points.Length / d;
+        double[] rows = HostDoubles.Of(data);
+        var distance = RowDistances.Between<T>(null, d);
+        double step = _options.Bandwidth / 4;
+        double twoH2 = 2 * _options.Bandwidth * _options.Bandwidth;
+        double least = _options.MinDensity * data.Rows * Math.Pow(Math.PI * twoH2, d / 2.0);
+
+        // Beyond this distance, all rows together at one place do not give the density.
+        double reach = 2 * _options.Bandwidth * Math.Sqrt(2 * Math.Max(0, Math.Log(data.Rows / least)));
+
+        bool StaysDense(int from, int to, double length)
+        {
+            int steps = (int)Math.Ceiling(length / step);
+            var point = new double[d];
+            for (int i = 1; i < steps; i++)
+            {
+                for (int c = 0; c < d; c++)
+                {
+                    point[c] = points[from * d + c] + (points[to * d + c] - points[from * d + c]) * i / steps;
+                }
+
+                double sum = 0;
+                for (int row = 0; row < data.Rows && sum < least; row++)
+                {
+                    double between = distance(point, 0, rows, row * d);
+                    sum += Math.Exp(-between * between / twoH2);
+                }
+
+                if (sum < least) return false;
+            }
+
+            return true;
+        }
+
+        var parent = Enumerable.Range(0, count).ToArray();
+        int Root(int point)
+        {
+            while (parent[point] != point) point = parent[point] = parent[parent[point]];
+            return point;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            for (int j = 0; j < i; j++)
+            {
+                int a = Root(i), b = Root(j);
+                if (a == b) continue;
+                double length = distance(points, i * d, points, j * d);
+                if (length <= reach && StaysDense(i, j, length)) parent[Math.Max(a, b)] = Math.Min(a, b);
+            }
+        }
+
+        // An attractor's root is an attractor, because those come first and the lowest point is the root.
+        var roots = Enumerable.Range(0, k).Select(Root).ToArray();
+        var order = roots.Distinct().ToList();
+        return roots.Select(root => order.IndexOf(root)).ToArray();
     }
 
     /// <summary>Index of the first attractor closer than the threshold (Euclidean), or -1.</summary>
@@ -290,7 +388,7 @@ public partial class Denclue<T> : ClusteringBase<T>
     }
 
     /// <summary>
-    /// Gets the density estimate at a given point.
+    /// Gets the kernel density estimate of the training rows at a given point.
     /// </summary>
     /// <param name="point">The point to evaluate.</param>
     /// <returns>The estimated density.</returns>
@@ -299,34 +397,16 @@ public partial class Denclue<T> : ClusteringBase<T>
         point = SelectedColumns(point);
         ValidateIsTrained();
 
-        if (ClusterCenters is null || _attractors is null || _attractorDensities is null)
-        {
-            throw new InvalidOperationException(
-                "Model is in an inconsistent state: trained but missing cluster data.");
-        }
-
-        int d = NumFeatures;
-        if (point.Length != d)
+        if (point.Length != NumFeatures)
         {
             throw new ArgumentException(
-                $"Point has {point.Length} dimensions, but the model was fitted with {d} features.",
+                $"Point has {point.Length} dimensions, but the model was fitted with {NumFeatures} features.",
                 nameof(point));
         }
 
-        if (NumClusters == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        // Use attractors as representative points for density:
-        // (2 pi h^2)^(-d/2) sum_c density_c exp(-|p - a_c|^2 / 2h^2)
-        T twoH2 = NumOps.FromDouble(2.0 * _options.Bandwidth * _options.Bandwidth);
-        T normalization = NumOps.FromDouble(Math.Pow(2 * Math.PI * _options.Bandwidth * _options.Bandwidth, -d / 2.0));
-        var attractors = Matrix<T>.FromRows(_attractors.Take(NumClusters).Cast<IEnumerable<T>>().ToArray());
-        var kernel = Engine.TensorExp(Engine.TensorDivideScalar(
-            Engine.TensorNegate(ClusteringTensorOps.SquaredDistancesToPoint(point, attractors).AsTensor()), twoH2));
-        var weights = Vector<T>.FromArray(_attractorDensities.Take(NumClusters).ToArray()).AsTensor();
-        return NumOps.Multiply(normalization, Engine.TensorSum(Engine.TensorMultiply(weights, kernel)));
+        var rows = _densityRows ?? throw new InvalidOperationException("The model has no training rows. Train it first.");
+        KernelPass(ClusteringTensorOps.TileRow(point, 1).ToMatrix(), rows, out var densities);
+        return densities[0];
     }
 
     /// <inheritdoc />
@@ -346,25 +426,15 @@ public partial class Denclue<T> : ClusteringBase<T>
             return new Vector<T>(0);
         }
 
-        // Normalize input using saved parameters from training
-        if (_featureMeans is not null && _featureStds is not null)
-        {
-            x = ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds);
-        }
-
-        if (ClusterCenters is null || NumClusters <= 0 || _trainingData is null || _featureMeans is null || _featureStds is null)
+        if (_attractors is not { Length: > 0 } || _densityRows is null)
         {
             // No attractors: every point is unassigned
             return Engine.Fill(x.Rows, NumOps.FromDouble(-1));
         }
 
-        var centers = ClusterCenters.Rows == NumClusters
-            ? ClusterCenters
-            : ClusterCenters.GetSubMatrix(0, 0, NumClusters, ClusterCenters.Columns);
-        var attractors = ClusteringTensorOps.Standardize(centers, _featureMeans, _featureStds);
-
         // Climb the training density from every new row, exactly as Train climbs the training rows.
-        var climbed = HillClimb(x, _trainingData, out var densities);
+        var attractors = Matrix<T>.FromRows(_attractors.Cast<IEnumerable<T>>().ToArray());
+        var climbed = HillClimb(x, _densityRows, out var densities);
         var isNoise = ClusteringTensorOps.LessThanFlags(densities, NumOps.FromDouble(_options.MinDensity));
         return ClusteringTensorOps.FromIntArray<T>(AssignToAttractors(climbed, isNoise, attractors));
     }
@@ -391,7 +461,7 @@ public partial class Denclue<T> : ClusteringBase<T>
             }
 
             int first = Array.IndexOf(within, true, i * k, k);
-            labels[i] = first >= 0 ? first - i * k : nearest[i];
+            labels[i] = _attractorClusters[first >= 0 ? first - i * k : nearest[i]];
         }
 
         return labels;
