@@ -30282,3 +30282,112 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.XTTSv2Options() -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.XTTSv2Options(AiDotNet.TextToSpeech.FromPapers.XTTSv2Options! other) -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Validate() -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TrainingStage.get -> AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TrainingStage.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AnalysisSampleRate.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AnalysisSampleRate.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MelMaxFrequency.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MelMaxFrequency.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TrainedCodes.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TrainedCodes.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.KeptCodes.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.KeptCodes.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CodeWidth.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CodeWidth.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderTopWidth.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderTopWidth.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderBottomWidth.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderBottomWidth.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderResidualBlocks.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderResidualBlocks.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CommitmentWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CommitmentWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CodebookDecay.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.CodebookDecay.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderLearningRate.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AutoencoderLearningRate.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ConditioningVectors.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ConditioningVectors.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResamplerLayers.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResamplerLayers.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ConditioningSeconds.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ConditioningSeconds.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MaxAudioCodes.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MaxAudioCodes.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextLossWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextLossWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AudioLossWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.AudioLossWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.LearningRateMilestones.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.LearningRateMilestones.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.LearningRateFactor.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.LearningRateFactor.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderWidth.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderWidth.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.UpsampleRates.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.UpsampleRates.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.UpsampleKernels.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.UpsampleKernels.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResidualKernels.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResidualKernels.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResidualDilations.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.ResidualDilations.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerEmbeddingWidth.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerEmbeddingWidth.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerEncoderChannels.get -> int[]!
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerEncoderChannels.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DiscriminatorWidthDivisor.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DiscriminatorWidthDivisor.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderSegmentSamples.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderSegmentSamples.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderLearningRate.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderLearningRate.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderLearningRateDecay.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.DecoderLearningRateDecay.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MelLossWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.MelLossWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.FeatureMatchingWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.FeatureMatchingWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerConsistencyWeight.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.SpeakerConsistencyWeight.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Temperature.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Temperature.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopK.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopK.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopP.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopP.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.RepetitionPenalty.get -> double
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.RepetitionPenalty.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Seed.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Seed.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
+AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextTokenizer.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage.AudioCodes = 0 -> AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage.LanguageModel = 1 -> AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage.Decoder = 2 -> AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.XTTSv2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.TextToSpeech.FromPapers.XTTSv2Options? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null) -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.MaxTextLength.get -> int
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.TrainingStage.get -> AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.TrainingStage.set -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.LoadSpeakerEncoder(System.Collections.Generic.IReadOnlyDictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! state) -> void
+AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.KeepMostUsedCodes(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! recordings) -> void
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.MaxTextTokens.get -> int
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.RequiredSupervision.get -> AiDotNet.TextToSpeech.TtsSupervision
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.RequiredVoice.get -> AiDotNet.TextToSpeech.TtsSupervision
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.InitializeLayers() -> void
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.PreprocessText(string! text) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.PostprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! modelOutput) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.TrainOnSample(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.EvaluateTrainingObjective(AiDotNet.TextToSpeech.TtsTrainingSample<T>! sample) -> T
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.TextToSpeech.FromPapers.XTTSv2<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
