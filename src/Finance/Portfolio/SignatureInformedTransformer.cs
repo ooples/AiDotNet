@@ -174,6 +174,7 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
                 _options.NumAssets,
                 _options.LookbackWindow,
                 _options.DropoutRate));
+            ResolveTokenStack();
         }
 
         // A stack without attention (custom stacks may have none) has nowhere to put the bias.
@@ -207,6 +208,24 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         _relationalProjector.Add(relationalHidden);
         _relationalProjector.Add(relationalOut);
         _gammaLogit = new Tensor<T>(new[] { 1 }, new Vector<T>(new[] { NumOps.FromDouble(Attention.GammaLogit) }));
+    }
+
+    /// <summary>
+    /// Sizes the default stack from the token shape it always reads. <see cref="PortfolioOptimizerBase{T}.ScoreAssetTokens"/>
+    /// runs the layers in order, so each layer's width follows from the one before. Without this, a model that had not
+    /// run yet left its normalization and feed-forward layers out of GetParameters and SetParameters, and the first
+    /// forward then drew new weights for them.
+    /// </summary>
+    private void ResolveTokenStack()
+    {
+        int[] shape = { _options.NumAssets, EmbeddedTokenWidth };
+        foreach (var layer in Layers.OfType<LayerBase<T>>())
+        {
+            layer.ResolveFromShape(shape);
+            var output = layer.GetOutputShape();
+            // Dropout declares no width: it keeps the one it reads.
+            if (output.Length > 0 && output[output.Length - 1] > 0) shape = new[] { shape[0], output[output.Length - 1] };
+        }
     }
 
     /// <summary>The width of a token the layer stack reads: the signature token plus the asset embedding.</summary>
