@@ -30421,6 +30421,8 @@ AiDotNet.Models.Options.GraphTrainingOptions.NodeBatchSize.get -> int?
 AiDotNet.Models.Options.GraphTrainingOptions.NodeBatchSize.set -> void
 AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.get -> bool?
 AiDotNet.Models.Options.GraphTrainingOptions.Shuffle.set -> void
+AiDotNet.Models.Options.GraphTrainingOptions.ResumeFromLatestCheckpoint.get -> bool
+AiDotNet.Models.Options.GraphTrainingOptions.ResumeFromLatestCheckpoint.set -> void
 AiDotNet.Models.Options.GraphTrainingOptions.Validate() -> void
 AiDotNet.NeuralNetworks.GraphSAGENetwork<T>.ForwardOnGraph(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! nodeFeatures) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.GraphIsomorphismNetwork<T>.GetParameterCount() -> long

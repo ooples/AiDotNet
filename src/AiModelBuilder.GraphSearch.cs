@@ -55,13 +55,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // One prediction creates whatever the network only creates when it first sees data, so that every trial starts equal.
         training.ValidationLoss();
         byte[] firstWeights = SnapshotModelState(training.Model);
-        var random = new Dictionary<string, object>();
-        AddStochasticCheckpointState(random, distBackend: null);
-        string firstRandomState = ReadStochasticCheckpointState(random);
+        byte[] firstRandomState;
+        using (var state = new MemoryStream())
+        {
+            using var writer = new BinaryWriter(state);
+            TrainingState<T>.Save(writer, training.Model, training.Optimizer);
+            writer.Flush();
+            firstRandomState = state.ToArray();
+        }
+
         void Restart()
         {
             RestoreModelState(training.Model, firstWeights);
-            RestoreStochasticCheckpointState(firstRandomState, rank: 0, checkpointId: "start of the search");
+            using (var reader = new BinaryReader(new MemoryStream(firstRandomState))) TrainingState<T>.Load(reader, training.Model);
             training.Optimizer.Reset();
             if (training.Network is NeuralNetworkBase<T> network)
             {

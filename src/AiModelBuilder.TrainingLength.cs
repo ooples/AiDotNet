@@ -110,6 +110,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         private readonly BestEpoch? _bestEpoch;
         private int _lastEpoch;
 
+        /// <summary>Whether early stopping ended the run, rather than a callback or the last epoch.</summary>
+        internal bool StoppedEarly { get; private set; }
+
         /// <param name="builder">The builder whose result reports the run.</param>
         /// <param name="model">The model the build returns.</param>
         /// <param name="trainee">The same model, as the loop trains it.</param>
@@ -156,8 +159,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // The optimizer's own loop does not run here, so its scoring and early stopping are applied before a
             // callback can end the run on an epoch that was never compared.
-            bool stop = _optimizer is not null && _trainee.HasValidationScore && Score(_optimizer, epoch);
-            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, reportedLoss())) && !stop;
+            StoppedEarly = _optimizer is not null && _trainee.HasValidationScore && Score(_optimizer, epoch);
+            return (_epochBridge is null || _epochBridge.OnEpoch(epoch, reportedLoss())) && !StoppedEarly;
+        }
+
+        /// <summary>Writes the best epoch so far and whether the run has ended, for a run that goes on later.</summary>
+        internal void Save(BinaryWriter writer)
+        {
+            writer.Write(_lastEpoch);
+            writer.Write(StoppedEarly);
+            writer.Write(_bestEpoch is not null);
+            _bestEpoch?.Save(writer);
+        }
+
+        /// <summary>Restores what <see cref="Save"/> wrote.</summary>
+        internal void Load(BinaryReader reader)
+        {
+            _lastEpoch = reader.ReadInt32();
+            StoppedEarly = reader.ReadBoolean();
+            if (reader.ReadBoolean() != _bestEpoch is not null)
+                throw new InvalidDataException("The run was saved with another way to choose the epoch it returns.");
+            _bestEpoch?.Load(reader);
         }
 
         private bool Score(OptimizerBase<T, TInput, TOutput> optimizer, int epoch)
@@ -214,6 +236,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // The whole serialized state, not only the parameters: running statistics change in training too.
             _state = snapshot();
             Epoch = epoch;
+        }
+
+        public void Save(BinaryWriter writer)
+        {
+            writer.Write(Epoch);
+            writer.Write(_loss);
+            WriteBlock(writer, _state ?? []);
+        }
+
+        public void Load(BinaryReader reader)
+        {
+            Epoch = reader.ReadInt32();
+            _loss = reader.ReadDouble();
+            byte[] state = ReadBlock(reader);
+            _state = state.Length == 0 ? null : state;
         }
 
         /// <summary>Puts the best epoch's state back unless the model still holds it.</summary>
