@@ -49,13 +49,13 @@ public class LandmarkWindowSplitter<T> : DataSplitterBase<T>
     /// <param name="initialTestPosition">First position to start testing from. Default is 100.</param>
     /// <param name="stepSize">How many samples to advance each iteration. Default is 50.</param>
     /// <param name="testWindowSize">Size of the test window. Default is 50.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public LandmarkWindowSplitter(
         int landmarkPosition = 0,
         int initialTestPosition = 100,
         int stepSize = 50,
         int testWindowSize = 50,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: false, randomSeed) // No shuffle for streaming data
     {
         if (landmarkPosition < 0)

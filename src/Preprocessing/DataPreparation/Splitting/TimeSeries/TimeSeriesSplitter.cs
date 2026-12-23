@@ -56,8 +56,10 @@ public class TimeSeriesSplitter<T> : DataSplitterBase<T>
         int? maxTrainSize = null,
         int? testSize = null,
         int gap = 0)
-        : base(shuffle: false, randomSeed: 42)  // Never shuffle time series!
+        : base(shuffle: false)  // Never shuffle time series!
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (nSplits < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(nSplits), "Number of splits must be at least 1.");
