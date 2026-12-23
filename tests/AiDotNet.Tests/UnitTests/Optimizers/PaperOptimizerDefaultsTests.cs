@@ -309,8 +309,8 @@ public class PaperOptimizerDefaultsTests
         new[] { 0.1, 0.1, 0.099, 0.09801, 0.09043820750088044 })]
     [InlineData(typeof(AiDotNet.Document.PixelToSequence.Nougat<double>), new[] { 0, 14, 15, 1500, 80000 },
         new[] { 5e-05, 5e-05, 4.9980000000000006e-05, 4.803908754086383e-05, 7.5e-06 })]
-    [InlineData(typeof(AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<double>), new[] { 0, 1, 20, 200, 1200 },
-        new[] { 0.02, 0.01996436429096216, 0.019299221902396354, 0.013999999999999999, 0.0023529799999999993 })]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.Tabular.TabNetNetwork<double>), new[] { 0, 1, 250, 500, 1200 },
+        new[] { 0.02, 0.019997948373460982, 0.019493588689617928, 0.019, 0.017683435731305448 })]
     public void DecayInterval_GivesTheRatesOfTheOriginal(Type model, int[] steps, double[] expected)
     {
         var recipe = Assert.Single(
