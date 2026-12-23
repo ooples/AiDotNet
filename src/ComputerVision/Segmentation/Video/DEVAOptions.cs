@@ -1,4 +1,4 @@
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.ComputerVision.Segmentation.Video;
@@ -32,6 +32,7 @@ public class DEVAOptions : SegmentationModelOptions
         MaxGradNorm = other.MaxGradNorm;
         NumClasses = other.NumClasses;
         DropRate = other.DropRate;
+        CustomLayerRole = other.CustomLayerRole;
         IgnoreIndex = other.IgnoreIndex;
         ModelSize = other.ModelSize;
         ChannelDimensions = other.ChannelDimensions?.ToArray();
@@ -43,30 +44,51 @@ public class DEVAOptions : SegmentationModelOptions
         MaxMemoryFrames = other.MaxMemoryFrames;
         AssociationIoUThreshold = other.AssociationIoUThreshold;
         MaxMissedMerges = other.MaxMissedMerges;
+        TrainingStage = other.TrainingStage;
+        ArchitectureOverride = other.ArchitectureOverride;
     }
 
     /// <summary>
-    /// Gets or sets the four encoder-stage channel dimensions. A null value uses
-    /// the selected <see cref="AiDotNet.Enums.DEVAModelSize"/> research configuration.
+    /// Gets or sets the four stage widths of a Swin backbone for the image-level model (each twice the previous).
+    /// A null value uses the selected <see cref="AiDotNet.Enums.DEVAModelSize"/> research configuration (ResNet).
     /// </summary>
     public int[]? ChannelDimensions { get; set; }
 
     /// <summary>
-    /// Gets or sets the number of blocks in each of the four encoder stages. A
+    /// Gets or sets what the layers supplied through the architecture stand for: the whole network (default), or the
+    /// model's backbone. Not read when the architecture supplies no layers.
+    /// </summary>
+    /// <value>The default is <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// <see cref="AiDotNet.Enums.CustomLayerRole.WholeNetwork"/>: the layers run as a plain chain whose output is the
+    /// per-pixel class scores. <see cref="AiDotNet.Enums.CustomLayerRole.Backbone"/>: DEVA builds its
+    /// image-level pixel and query decoders (the propagation model keeps its own encoders)
+    /// on the layers' feature maps <c>[B, C, H, W]</c>, of any width; missing strides are resized from the maps there are.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Read only when the architecture supplies its own layers; the generated fixtures build the paper's network.")]
+    public AiDotNet.Enums.CustomLayerRole CustomLayerRole { get; set; } = AiDotNet.Enums.CustomLayerRole.WholeNetwork;
+
+    /// <summary>A network configuration that replaces the one the options select (reduced widths for tests).</summary>
+    internal DEVAConfiguration? ArchitectureOverride { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of blocks in each of the four stages of the image-level model's Swin backbone. A
     /// null value uses the selected model-size research configuration.
     /// </summary>
     public int[]? StageDepths { get; set; }
 
     /// <summary>
-    /// Gets or sets the decoder feature dimension. A null value uses the selected
-    /// model-size research configuration.
+    /// Gets or sets the image-level model's pixel-decoder and transformer-decoder width (a multiple of 8). A null value
+    /// uses Mask2Former's 256.
     /// </summary>
     public int? DecoderDimension { get; set; }
 
     /// <summary>
-    /// Gets or sets whether the native encoder uses group normalization instead
-    /// of the research-default batch normalization. This is useful for genuine
-    /// single-frame training batches; the default remains <see langword="false"/>.
+    /// Gets or sets whether the propagation model's CBAM spatial attention normalizes with GroupNorm instead of the
+    /// reference's BatchNorm (useful for single-frame training batches). The ResNet encoders keep BatchNorm. Default
+    /// <see langword="false"/>.
     /// </summary>
     public bool UseGroupNormalization { get; set; }
 
@@ -88,6 +110,21 @@ public class DEVAOptions : SegmentationModelOptions
     /// </para>
     /// </remarks>
     public DEVAModelSize ModelSize { get; set; }
+
+    /// <summary>
+    /// Gets or sets which network <c>Train</c> updates: the image-level segmentation model (the default) or the
+    /// temporal propagation model, which the paper trains separately on frame pairs.
+    /// </summary>
+    /// <value>The training stage. The default is <see cref="DEVATrainingStage.ImageSegmentation"/>.</value>
+    /// <remarks>
+    /// <para>
+    /// With <see cref="DEVATrainingStage.TemporalPropagation"/>, each training example is a frame pair: inputs
+    /// <c>[N, 2, C, H, W]</c> (or one pair <c>[2, C, H, W]</c>) with the objects' masks in both frames
+    /// <c>[N, 2, O, H, W]</c> (or <c>[2, O, H, W]</c>). The pair axis comes second so a data loader's batching and
+    /// shuffling along the first axis keep each pair together.
+    /// </para>
+    /// </remarks>
+    public DEVATrainingStage TrainingStage { get; set; } = DEVATrainingStage.ImageSegmentation;
 
     /// <summary>
     /// Gets or sets how many memory pixels each query pixel reads from (XMem's top-k filtering). Default: 30
@@ -166,5 +203,7 @@ public class DEVAOptions : SegmentationModelOptions
             throw new ArgumentOutOfRangeException(nameof(AssociationIoUThreshold), AssociationIoUThreshold, "The association IoU must be a fraction in [0, 1].");
         if (MaxMissedMerges < 1)
             throw new ArgumentOutOfRangeException(nameof(MaxMissedMerges), MaxMissedMerges, "At least one missed integration must be allowed.");
+        if (!Enum.IsDefined(typeof(DEVATrainingStage), TrainingStage))
+            throw new ArgumentOutOfRangeException(nameof(TrainingStage), TrainingStage, "Unknown DEVA training stage.");
     }
 }
