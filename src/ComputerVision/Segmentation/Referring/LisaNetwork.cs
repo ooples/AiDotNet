@@ -226,7 +226,7 @@ internal sealed class LisaNetwork<T> : ILayerAliasOwner<T>
     {
         int b = image.Shape[0], h = image.Shape[2], w = image.Shape[3], side = Configuration.Clip.ImageSize;
         int newH = h <= w ? side : (int)(side * (double)h / w), newW = h <= w ? (int)(side * (double)w / h) : side;
-        var resized = newH == h && newW == w ? image : SpatialResampling.ResizeBicubicAntialias(_engine, image, newH, newW);
+        var resized = newH == h && newW == w ? image : AiDotNet.VisionLanguage.VisualPixels<T>.ResizeScaled(_engine, image, newH, newW);
         int top = (newH - side) / 2, left = (newW - side) / 2;
         var cropped = newH == side && newW == side ? resized : _engine.TensorSlice(resized, new[] { 0, 0, top, left }, new[] { b, image.Shape[1], side, side });
         var mean = new Tensor<double>(ClipMean, new[] { 1, 3, 1, 1 }).Cast<T>();

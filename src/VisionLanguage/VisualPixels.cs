@@ -67,6 +67,10 @@ internal static class VisualPixels<T>
         return x < 1 ? ((1.5 * x - 2.5) * x * x) + 1 : x < 2 ? ((((x - 5) * x + 8) * x) - 4) * -0.5 : 0;
     }
 
+    /// <summary>Images <c>[N, 3, H, W]</c> with values from 0 to 1, resized as PIL resizes the 8-bit images.</summary>
+    public static Tensor<T> ResizeScaled(IEngine engine, Tensor<T> images, int height, int width) =>
+        engine.TensorMultiplyScalar(Resize(Bytes(engine, images), height, width), Number(1.0 / 255));
+
     /// <summary>The 8-bit images scaled to 0 to 1, less the mean, over the deviation of each channel.</summary>
     public static Tensor<T> Normalize(IEngine engine, Tensor<T> bytes, double[] mean, double[] deviation)
     {
