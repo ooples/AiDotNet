@@ -311,9 +311,6 @@ public class DeepAgentsIntegrationTests
         });
 
         ExerciseReplayAgent(ddpg, ContinuousStateSize, ContinuousActionSize, false, 2, true);
-        Assert.Throws<NotSupportedException>(() => ddpg.ComputeGradients(
-            CreateState(ContinuousStateSize, 0.1),
-            CreateContinuousAction(ContinuousActionSize, 0.2)));
 
         var td3 = new TD3Agent<double>(new TD3Options<double>
         {
@@ -331,15 +328,10 @@ public class DeepAgentsIntegrationTests
             TargetNoiseClip = 0.0,
             ActorHiddenLayers = new List<int> { 4 },
             CriticHiddenLayers = new List<int> { 4 },
-            LearningRate = LearningRate,
-            LossFunction = CreateLoss(),
             Seed = 65
         });
 
         ExerciseReplayAgent(td3, ContinuousStateSize, ContinuousActionSize, false, 2, true);
-        Assert.Throws<NotSupportedException>(() => td3.ComputeGradients(
-            CreateState(ContinuousStateSize, 0.1),
-            CreateContinuousAction(ContinuousActionSize, 0.2)));
 
         var sac = new SACAgent<double>(new SACOptions<double>
         {

@@ -98,7 +98,7 @@ public class ShadowedOptionsTests
         // Zero is the valid no-seasonality default; period one is rejected by TimeSeriesModelBase.
         yield return Case<TimeSeriesRegressionOptions<double>>(new UnobservedComponentsOptions<double, Matrix<double>, Vector<double>>(), "SeasonalPeriod", 0, 4);
         yield return Case<DecisionTreeOptions>(new NGBoostRegressionOptions<double>(), "MinSamplesSplit", 2, 5);
-        yield return Case<ReinforcementLearningOptions<double>>(new TD3Options<double>(), "WarmupSteps", 25000, 100);
+        yield return Case<OffPolicyAgentOptions<double>>(new TD3Options<double>(), "WarmupSteps", 25000, 100);
 
         // Seed: every repaired class keeps the inherited null default.
         yield return Case<ModelOptions>(new ResidualBootstrapFitDetectorOptions(), "Seed", null, 7);
