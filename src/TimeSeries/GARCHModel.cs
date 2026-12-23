@@ -188,7 +188,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// but the actual price was $103, the residual would be $3.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residuals;
 
     /// <summary>
@@ -210,7 +210,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
     /// differ from our prediction?" at each point in time.
     /// </para>
     /// </remarks>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _conditionalVariances;
 
     /// <summary>
