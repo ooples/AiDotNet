@@ -1,3 +1,4 @@
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Factories;
 using AiDotNet.Interfaces;
@@ -24,7 +25,8 @@ internal enum WeightStart
 internal sealed class DenseBlock
 {
     internal DenseBlock(int inputs, int outputs, ActivationFunction activation = ActivationFunction.Identity,
-        bool batchNormalization = false, double dropoutRate = 0.0, WeightStart start = WeightStart.PyTorch, bool bias = true)
+        bool batchNormalization = false, double dropoutRate = 0.0, WeightStart start = WeightStart.PyTorch, bool bias = true,
+        double leakySlope = 0.01)
     {
         Inputs = inputs;
         Outputs = outputs;
@@ -33,6 +35,7 @@ internal sealed class DenseBlock
         DropoutRate = dropoutRate;
         Start = start;
         Bias = bias;
+        LeakySlope = leakySlope;
     }
 
     internal int Inputs { get; }
@@ -51,6 +54,9 @@ internal sealed class DenseBlock
     /// Whether the layer can shift its output: a trained bias, and trained scales and shifts after batch normalization.
     /// </summary>
     internal bool Bias { get; }
+
+    /// <summary>The slope of a leaky ReLU for negative values.</summary>
+    internal double LeakySlope { get; }
 
     internal int ParameterCount => Inputs * Outputs + (!Bias ? 0 : BatchNormalization ? 3 * Outputs : Outputs);
 }
@@ -84,8 +90,12 @@ internal sealed class DenseNetwork<T>
     private DenseNetwork(IReadOnlyList<DenseBlock> blocks, Tensor<T>[][] parameters, Tensor<T>[][] statistics)
     {
         _blocks = blocks.ToArray();
-        _activations = blocks.Select(b => b.Activation is ActivationFunction.Identity or ActivationFunction.Linear
-            ? null : ActivationFunctionFactory<T>.CreateActivationFunction(b.Activation)).ToArray();
+        _activations = blocks.Select(b => b.Activation switch
+        {
+            ActivationFunction.Identity or ActivationFunction.Linear => null,
+            ActivationFunction.LeakyReLU => new LeakyReLUActivation<T>(b.LeakySlope),
+            _ => ActivationFunctionFactory<T>.CreateActivationFunction(b.Activation),
+        }).ToArray();
         _parameters = parameters;
         _statistics = statistics;
         _gradients = parameters.Select(p => new Tensor<T>[p.Length]).ToArray();
@@ -238,12 +248,9 @@ internal sealed class DenseNetwork<T>
             batch = _activations[i]?.Activate(batch) ?? batch;
             if (block.DropoutRate > 0.0)
             {
-                var mask = new double[batch.Length];
-                double kept = 1.0 / (1.0 - block.DropoutRate);
-                for (int j = 0; j < mask.Length; j++) mask[j] = random.NextDouble() < block.DropoutRate ? 0.0 : kept;
-                var maskTensor = AnomalyTensorOps.FromDoubles<T>(mask, batch.Shape[0], batch.Shape[1]);
-                pass.Masks[i] = maskTensor;
-                batch = Engine.TensorMultiply(batch, maskTensor);
+                var mask = DropoutMask(batch.Shape[0], batch.Shape[1], block.DropoutRate, random);
+                pass.Masks[i] = mask;
+                batch = Engine.TensorMultiply(batch, mask);
             }
         }
 
@@ -251,13 +258,45 @@ internal sealed class DenseNetwork<T>
     }
 
     /// <summary>
+    /// The output for new rows, without dropout, and what <see cref="Backward"/> needs to give the gradient of these rows. For
+    /// networks without batch normalization.
+    /// </summary>
+    internal Tensor<T> Forward(Tensor<T> rows, out Pass pass, int blocks = int.MaxValue)
+    {
+        pass = new Pass(_blocks.Length);
+        for (int i = 0; i < Math.Min(blocks, _blocks.Length); i++)
+        {
+            if (_blocks[i].BatchNormalization) throw new NotSupportedException("This pass does not support batch normalization.");
+            pass.Inputs[i] = rows;
+            rows = Linear(rows, _parameters[i]);
+            pass.BeforeActivation[i] = rows;
+            rows = _activations[i]?.Activate(rows) ?? rows;
+        }
+
+        return rows;
+    }
+
+    /// <summary>What a dropout layer multiplies its rows by: 0 for a dropped entry, and 1 / (1 - rate) for the others.</summary>
+    internal static Tensor<T> DropoutMask(int rows, int columns, double rate, Random random)
+    {
+        var mask = new double[rows * columns];
+        double kept = 1.0 / (1.0 - rate);
+        for (int i = 0; i < mask.Length; i++) mask[i] = random.NextDouble() < rate ? 0.0 : kept;
+        return AnomalyTensorOps.FromDoubles<T>(mask, rows, columns);
+    }
+
+    /// <summary>
     /// Adds the gradients of the weights to those collected since the last <see cref="Step"/>, and returns the gradient of
     /// the pass's input.
     /// </summary>
-    internal Tensor<T> Backward(Pass pass, Tensor<T> gradient)
+    /// <param name="pass">The pass.</param>
+    /// <param name="gradient">The gradient of its output.</param>
+    /// <param name="collect">Whether to keep the gradients of the weights; if not, only the input's is computed.</param>
+    /// <param name="blocks">The number of blocks the pass went through.</param>
+    internal Tensor<T> Backward(Pass pass, Tensor<T> gradient, bool collect = true, int blocks = int.MaxValue)
     {
         var axis = new[] { 0 };
-        for (int i = _blocks.Length - 1; i >= 0; i--)
+        for (int i = Math.Min(blocks, _blocks.Length) - 1; i >= 0; i--)
         {
             if (pass.Masks[i] is { } mask) gradient = Engine.TensorMultiply(gradient, mask);
             if (_activations[i] is { } activation)
@@ -267,7 +306,7 @@ internal sealed class DenseNetwork<T>
 
             if (pass.Normalized[i] is { } normalized && pass.Deviations[i] is { } deviation)
             {
-                if (_blocks[i].Bias)
+                if (collect && _blocks[i].Bias)
                 {
                     Collect(i, 2, Engine.ReduceSum(Engine.TensorMultiply(gradient, normalized), axis, false));
                     Collect(i, 3, Engine.ReduceSum(gradient, axis, false));
@@ -281,8 +320,8 @@ internal sealed class DenseNetwork<T>
                     deviation);
             }
 
-            Collect(i, 0, Engine.TensorMatMul(Engine.TensorTranspose(pass.Inputs[i]), gradient));
-            if (_blocks[i].Bias) Collect(i, 1, Engine.ReduceSum(gradient, axis, false));
+            if (collect) Collect(i, 0, Engine.TensorMatMul(Engine.TensorTranspose(pass.Inputs[i]), gradient));
+            if (collect && _blocks[i].Bias) Collect(i, 1, Engine.ReduceSum(gradient, axis, false));
             gradient = Engine.TensorMatMul(gradient, Engine.TensorTranspose(_parameters[i][0]));
         }
 
@@ -323,6 +362,9 @@ internal sealed class DenseNetwork<T>
             Array.Clear(_gradients[i], 0, _gradients[i].Length);
         }
     }
+
+    /// <summary>Gives the network new random starting weights. Adam and the running statistics go on as they are.</summary>
+    internal void Restart(Random random) => Create(_blocks, random)._parameters.CopyTo(_parameters, 0);
 
     private Tensor<T>[][] Zeros() => _parameters.Select(b => b.Select(p => Scale(p, 0.0)).ToArray()).ToArray();
 
