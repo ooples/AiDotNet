@@ -46,6 +46,8 @@ internal sealed record VisionTowerNames
 
     public string Up { get; init; } = "encoder.layers.{0}.mlp.fc1";
 
+    public string FeedForwardNorm { get; init; } = "encoder.layers.{0}.mlp.norm";
+
     public string Down { get; init; } = "encoder.layers.{0}.mlp.fc2";
 
     public string Scale2 { get; init; } = "encoder.layers.{0}.layer_scale2";
@@ -135,5 +137,17 @@ internal sealed record VisionTowerNames
         Down = "blocks.{0}.mlp.fc2",
         Scale2 = "blocks.{0}.ls2.gamma",
         FinalNorm = "norm",
+    };
+
+    /// <summary>timm's EVA-02 (<c>eva02_large_patch14_224</c>), whose query, key and value are separate.</summary>
+    public static VisionTowerNames Eva02 { get; } = Timm with
+    {
+        QueryKeyValue = null,
+        Query = "blocks.{0}.attn.q_proj",
+        Key = "blocks.{0}.attn.k_proj",
+        Value = "blocks.{0}.attn.v_proj",
+        Gate = "blocks.{0}.mlp.fc1_g",
+        Up = "blocks.{0}.mlp.fc1_x",
+        FeedForwardNorm = "blocks.{0}.mlp.norm",
     };
 }

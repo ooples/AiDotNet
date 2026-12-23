@@ -65,6 +65,17 @@ public class VisionTowerReferenceTests
             MaskToken = true, LayerScale = 1.0, RegisterTokens = 2, GatedFeedForward = true, Activation = VisionActivation.Silu,
             Positions = VisionPositions.None, RotaryBase = 100, KeyBias = false, NormEpsilon = 1e-5,
         }, VisionTowerNames.Dinov3, true),
+        "eva02" => (Small with
+        {
+            GatedFeedForward = true, Activation = VisionActivation.Silu, FeedForwardNorm = true, KeyBias = false, RotaryBase = 10000,
+            RotaryLayout = VisionRotaryLayout.Indexed, RotaryReferenceGrid = 3, PositionResize = VisionPositionResize.BicubicAntialias,
+        }, VisionTowerNames.Eva02, false),
+        // ViTDet: the first block attends in windows of 3x3 on grids of 4x4 and 5x3, the second globally.
+        "windows" => (Small with
+        {
+            Intermediate = 32, ClassToken = false, Positions = VisionPositions.Patches, WindowSize = 3, GlobalBlocks = new[] { 1 },
+            Pooling = VisionPooling.Mean,
+        }, VisionTowerNames.Timm, false),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -83,6 +94,8 @@ public class VisionTowerReferenceTests
     [InlineData("dinov2")]
     [InlineData("dinov2reg")]
     [InlineData("dinov3")]
+    [InlineData("eva02")]
+    [InlineData("windows")]
     public async Task Tower_MatchesTheOfficialModel_AndAfterOneSgdStep(string name)
     {
         await Task.Yield();

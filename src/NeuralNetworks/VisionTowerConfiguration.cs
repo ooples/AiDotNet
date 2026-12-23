@@ -26,6 +26,17 @@ internal enum VisionPositionResize
     BilinearAntialias,
 }
 
+/// <summary>How axial rotary positions number the patches and pair the channels they turn.</summary>
+internal enum VisionRotaryLayout
+{
+    /// <summary>Patch centres in [-1, 1] times 2π; channel k turns with channel k + half (DINOv3).</summary>
+    Centered,
+
+    /// <summary>Patch indices, scaled to <see cref="VisionTowerConfiguration.RotaryReferenceGrid"/>; neighbouring channels turn
+    /// together (EVA-02).</summary>
+    Indexed,
+}
+
 /// <summary>The activation of the feed-forward block.</summary>
 internal enum VisionActivation
 {
@@ -116,8 +127,15 @@ internal sealed record VisionTowerConfiguration
 
     public VisionPositionResize PositionResize { get; init; } = VisionPositionResize.Bicubic;
 
-    /// <summary>The base of DINOv3's axial rotary positions on the patch tokens' queries and keys; null for none.</summary>
+    /// <summary>The base of the axial rotary positions on the patch tokens' queries and keys (DINOv3 100, EVA-02 10000); null for
+    /// none.</summary>
     public double? RotaryBase { get; init; }
+
+    public VisionRotaryLayout RotaryLayout { get; init; } = VisionRotaryLayout.Centered;
+
+    /// <summary>The patches per side the indexed rotary positions are scaled to (EVA-02's pre-training grid, 16); 0 leaves the
+    /// indices as they are.</summary>
+    public int RotaryReferenceGrid { get; init; }
 
     /// <summary>A norm between the embeddings and the first block (CLIP).</summary>
     public bool PreNorm { get; init; }
@@ -139,6 +157,16 @@ internal sealed record VisionTowerConfiguration
 
     /// <summary>A gated feed-forward block: down(activation(gate(x)) · up(x)).</summary>
     public bool GatedFeedForward { get; init; }
+
+    /// <summary>A norm before the feed-forward block's last projection (EVA-02).</summary>
+    public bool FeedForwardNorm { get; init; }
+
+    /// <summary>The side, in patches, of the windows the blocks attend in; 0 for attention over the whole image. Windows need a
+    /// tower without class and register tokens.</summary>
+    public int WindowSize { get; init; }
+
+    /// <summary>The blocks that attend over the whole image although there are windows.</summary>
+    public IReadOnlyList<int> GlobalBlocks { get; init; } = Array.Empty<int>();
 
     /// <summary>The initial value of a learned scale per channel on each residual branch; null for no scale.</summary>
     public double? LayerScale { get; init; }
@@ -189,6 +217,9 @@ internal sealed record VisionTowerConfiguration
         Require(ClassToken || Pooling != VisionPooling.ClassToken, "Pooling by the class token needs the class token.");
         Require(ProjectionDim == 0 || Pooling != VisionPooling.None, "A projection needs a pooled embedding.");
         Require(RotaryBase is null || Hidden / Heads % 4 == 0, "Axial rotary positions need a head width that divides by 4.");
+        Require(RotaryReferenceGrid >= 0 && WindowSize >= 0, "The rotary reference grid and the window size cannot be negative.");
+        Require(WindowSize == 0 || PrefixTokens == 0, "Windowed attention needs a tower without class and register tokens.");
+        Require(GlobalBlocks.All(i => i >= 0 && i < Layers), "The global blocks must be among the tower's blocks.");
         Require(DropPathRate >= 0 && DropPathRate < 1, "The drop-path rate must be in [0, 1).");
     }
 }

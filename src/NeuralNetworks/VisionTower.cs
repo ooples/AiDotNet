@@ -56,7 +56,7 @@ internal sealed class VisionTower<T>
 
     internal sealed record Block(LayerBase<T> Norm1, LayerBase<T> Query, LayerBase<T> Key, LayerBase<T> Value, LayerBase<T>? QueryNorm,
         LayerBase<T>? KeyNorm, LayerBase<T> Output, BiasFreeLinearLayer<T>? Scale1, LayerBase<T> Norm2, LayerBase<T>? Gate,
-        LayerBase<T> Up, LayerBase<T> Down, BiasFreeLinearLayer<T>? Scale2);
+        LayerBase<T> Up, LayerBase<T>? InnerNorm, LayerBase<T> Down, BiasFreeLinearLayer<T>? Scale2);
 
     /// <summary>SigLIP's pooling head.</summary>
     internal sealed record AttentionHead(BiasFreeLinearLayer<T> Probe, LayerBase<T> Query, LayerBase<T> Key, LayerBase<T> Value,
@@ -77,9 +77,9 @@ internal sealed class VisionTower<T>
         LayerBase<T> Linear(int inputs, int outputs, bool bias = true) => bias
             ? Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()))
             : Add(new BiasFreeLinearLayer<T>(inputs, outputs));
-        LayerBase<T> Norm() => c.Norm == VisionNorm.RmsNorm
-            ? Add(new RMSNormalizationLayer<T>(h, c.NormEpsilon))
-            : Add(new LayerNormalizationLayer<T>(h, c.NormEpsilon));
+        LayerBase<T> Norm(int? width = null) => c.Norm == VisionNorm.RmsNorm
+            ? Add(new RMSNormalizationLayer<T>(width ?? h, c.NormEpsilon))
+            : Add(new LayerNormalizationLayer<T>(width ?? h, c.NormEpsilon));
         BiasFreeLinearLayer<T> Values(int count) => Add(new BiasFreeLinearLayer<T>(1, count));
 
         PatchEmbedding = Linear(PatchValues, h, c.PatchBias);
@@ -92,7 +92,7 @@ internal sealed class VisionTower<T>
             Blocks.Add(new Block(Norm(), Linear(h, h, c.QueryKeyValueBias), Linear(h, h, c.QueryKeyValueBias && c.KeyBias),
                 Linear(h, h, c.QueryKeyValueBias), c.QueryKeyNorm ? Norm() : null, c.QueryKeyNorm ? Norm() : null, Linear(h, h),
                 c.LayerScale is null ? null : Values(h), Norm(), c.GatedFeedForward ? Linear(h, c.Intermediate) : null,
-                Linear(h, c.Intermediate), Linear(c.Intermediate, h), c.LayerScale is null ? null : Values(h)));
+                Linear(h, c.Intermediate), c.FeedForwardNorm ? Norm(c.Intermediate) : null, Linear(c.Intermediate, h), c.LayerScale is null ? null : Values(h)));
         FinalNorm = Norm();
         Head = c.Pooling == VisionPooling.AttentionHead
             ? new AttentionHead(Values(h), Linear(h, h), Linear(h, h), Linear(h, h), Linear(h, h), Norm(), Linear(h, c.Intermediate),
@@ -170,13 +170,16 @@ internal sealed class VisionTower<T>
         if (prefix.Count > 0) x = _engine.TensorConcatenate(prefix.Append(x).ToArray(), 1);
         if (PreNorm is not null) x = Rows(PreNorm, x);
 
-        var rotary = c.RotaryBase is { } rotaryBase ? Rotary(gh, gw, h / c.Heads, rotaryBase) : ((Tensor<T>, Tensor<T>)?)null;
+        (Tensor<T>, Tensor<T>)? Turns(int rows, int columns) => c.RotaryBase is { } rotaryBase ? Rotary(rows, columns, rotaryBase) : null;
+        var rotary = Turns(gh, gw);
+        var windowRotary = c.WindowSize > 0 ? Turns(c.WindowSize, c.WindowSize) : null;
         var states = new List<Tensor<T>>();
         for (int i = 0; i < Blocks.Count; i++)
         {
             if (call.BeforeBlock is { } before) x = before(i, x);
             if (call.HiddenStates && i == 0) states.Add(x);
-            x = Run(Blocks[i], x, rotary, call.AttentionBias?.Invoke(i), call.DropPath);
+            bool windowed = c.WindowSize > 0 && !c.GlobalBlocks.Contains(i);
+            x = Run(Blocks[i], x, windowed ? windowRotary : rotary, call.AttentionBias?.Invoke(i), call.DropPath, windowed ? (gh, gw) : null);
             if (call.HiddenStates) states.Add(x);
         }
         x = Rows(FinalNorm, x);
@@ -229,11 +232,16 @@ internal sealed class VisionTower<T>
     }
 
     /// <summary>
-    /// DINOv3's axial rotary table <c>[1, 1, gh·gw, headDim]</c>: patch centres in [-1, 1], a quarter of the head's
-    /// channels turned by the row and a quarter by the column, repeated for the second half.
+    /// The axial rotary table <c>[1, 1, gh·gw, headDim]</c>: half of the channel pairs are turned by the row and half by the
+    /// column, each pair's two channels sharing one angle.
     /// </summary>
-    private static (Tensor<T> Cos, Tensor<T> Sin) Rotary(int gh, int gw, int headDim, double rotaryBase)
+    private (Tensor<T> Cos, Tensor<T> Sin) Rotary(int gh, int gw, double rotaryBase)
     {
+        var c = Configuration;
+        bool indexed = c.RotaryLayout == VisionRotaryLayout.Indexed;
+        int headDim = c.Hidden / c.Heads;
+        double Place(int index, int count) => !indexed ? 2 * Math.PI * (2 * (index + 0.5) / count - 1)
+            : c.RotaryReferenceGrid > 0 ? (double)index * c.RotaryReferenceGrid / count : index;
         int quarter = headDim / 4;
         var cos = new double[gh * gw * headDim];
         var sin = new double[cos.Length];
@@ -241,16 +249,18 @@ internal sealed class VisionTower<T>
             for (int x = 0; x < gw; x++)
                 for (int k = 0; k < quarter; k++)
                 {
-                    double frequency = 2 * Math.PI * Math.Pow(rotaryBase, -4.0 * k / headDim);
-                    double row = (2 * (y + 0.5) / gh - 1) * frequency, column = (2 * (x + 0.5) / gw - 1) * frequency;
+                    double frequency = Math.Pow(rotaryBase, -4.0 * k / headDim);
+                    double row = Place(y, gh) * frequency, column = Place(x, gw) * frequency;
                     int start = (y * gw + x) * headDim;
                     for (int half = 0; half < 2; half++)
                     {
-                        int o = start + half * headDim / 2 + k;
+                        // The pair's channel: k and k + headDim / 2, or the neighbours 2k and 2k + 1.
+                        int o = start + (indexed ? 2 * k + half : half * headDim / 2 + k);
+                        int next = indexed ? 2 * quarter : quarter;
                         cos[o] = Math.Cos(row);
                         sin[o] = Math.Sin(row);
-                        cos[o + quarter] = Math.Cos(column);
-                        sin[o + quarter] = Math.Sin(column);
+                        cos[o + next] = Math.Cos(column);
+                        sin[o + next] = Math.Sin(column);
                     }
                 }
         var shape = new[] { 1, 1, gh * gw, headDim };
@@ -264,31 +274,70 @@ internal sealed class VisionTower<T>
         if (before < 0) throw new InvalidOperationException("A block has fewer tokens than the image has patches.");
         var shape = new[] { b, heads, patches, d };
         var tail = before == 0 ? x : _engine.TensorSlice(x, new[] { 0, 0, before, 0 }, shape);
-        var halfShape = new[] { b, heads, patches, d / 2 };
-        var low = _engine.TensorSlice(tail, new[] { 0, 0, 0, 0 }, halfShape);
-        var high = _engine.TensorSlice(tail, new[] { 0, 0, 0, d / 2 }, halfShape);
-        var turned = _engine.TensorConcatenate(new[] { _engine.TensorNegate(high), low }, 3);
+        // Channel pairs as an axis of 2: the first of the last four for halves, the last for neighbours.
+        bool indexed = Configuration.RotaryLayout == VisionRotaryLayout.Indexed;
+        var pairs = _engine.Reshape(tail, indexed ? new[] { b * heads, patches, d / 2, 2 } : new[] { b * heads, patches, 2, d / 2 });
+        int axis = indexed ? 3 : 2;
+        var partShape = pairs.Shape.ToArray();
+        partShape[axis] = 1;
+        var secondStart = new int[4];
+        secondStart[axis] = 1;
+        var low = _engine.TensorSlice(pairs, new int[4], partShape);
+        var high = _engine.TensorSlice(pairs, secondStart, partShape);
+        var turned = _engine.Reshape(_engine.TensorConcatenate(new[] { _engine.TensorNegate(high), low }, axis), shape);
         var y = _engine.TensorAdd(_engine.TensorMultiply(tail, _engine.TensorBroadcastTo(rotary.Cos, shape)),
             _engine.TensorMultiply(turned, _engine.TensorBroadcastTo(rotary.Sin, shape)));
         return before == 0 ? y : _engine.TensorConcatenate(new[] { _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { b, heads, before, d }), y }, 2);
     }
 
-    private Tensor<T> Run(Block block, Tensor<T> x, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, Random? dropPath)
+    private Tensor<T> Run(Block block, Tensor<T> x, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, Random? dropPath,
+        (int Height, int Width)? windowsOf)
     {
         double drop = Configuration.DropPathRate;
         var normed = Rows(block.Norm1, x);
+        if (windowsOf is { } grid)
+        {
+            if (bias is not null) throw new NotSupportedException("An attention bias is only added in blocks that attend over the whole image.");
+            normed = Windows(normed, grid.Height, grid.Width);
+        }
         var q = Rows(block.Query, normed);
         var k = Rows(block.Key, normed);
         var v = Rows(block.Value, normed);
         if (block.QueryNorm is not null) q = Rows(block.QueryNorm, q);
         if (block.KeyNorm is not null) k = Rows(block.KeyNorm, k);
-        var branch = Scale(block.Scale1, Rows(block.Output, Attend(q, k, v, rotary, bias)));
+        var attended = Rows(block.Output, Attend(q, k, v, rotary, bias));
+        if (windowsOf is { } whole) attended = Joined(attended, whole.Height, whole.Width);
+        var branch = Scale(block.Scale1, attended);
         x = _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
         normed = Rows(block.Norm2, x);
         var hidden = Activate(Rows(block.Gate ?? block.Up, normed));
         if (block.Gate is not null) hidden = _engine.TensorMultiply(hidden, Rows(block.Up, normed));
+        if (block.InnerNorm is not null) hidden = Rows(block.InnerNorm, hidden);
         branch = Scale(block.Scale2, Rows(block.Down, hidden));
         return _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
+    }
+
+    /// <summary>The windows <c>[B · windows, size², H]</c> of patch tokens <c>[B, gh·gw, H]</c>; a grid that does not divide is filled
+    /// up with zeros at the bottom and right, as ViTDet does.</summary>
+    private Tensor<T> Windows(Tensor<T> x, int gh, int gw)
+    {
+        int b = x.Shape[0], h = x.Shape[2], w = Configuration.WindowSize, rows = (gh + w - 1) / w, columns = (gw + w - 1) / w;
+        if (x.Shape[1] != gh * gw) throw new InvalidOperationException("Windowed attention takes the patch tokens only.");
+        var map = _engine.Reshape(x, new[] { b, gh, gw, h });
+        if (columns * w > gw) map = _engine.TensorConcatenate(new[] { map, new Tensor<T>(new[] { b, gh, columns * w - gw, h }) }, 2);
+        if (rows * w > gh) map = _engine.TensorConcatenate(new[] { map, new Tensor<T>(new[] { b, rows * w - gh, columns * w, h }) }, 1);
+        var split = _engine.TensorPermute(_engine.Reshape(map, new[] { b, rows, w, columns, w, h }), new[] { 0, 1, 3, 2, 4, 5 });
+        return _engine.Reshape(split, new[] { b * rows * columns, w * w, h });
+    }
+
+    /// <summary>The patch tokens <c>[B, gh·gw, H]</c> of <see cref="Windows"/>' result, without the filled-up rows and columns.</summary>
+    private Tensor<T> Joined(Tensor<T> x, int gh, int gw)
+    {
+        int h = x.Shape[2], w = Configuration.WindowSize, rows = (gh + w - 1) / w, columns = (gw + w - 1) / w, b = x.Shape[0] / (rows * columns);
+        var split = _engine.TensorPermute(_engine.Reshape(x, new[] { b, rows, columns, w, w, h }), new[] { 0, 1, 3, 2, 4, 5 });
+        var map = _engine.Reshape(split, new[] { b, rows * w, columns * w, h });
+        if (rows * w > gh || columns * w > gw) map = _engine.TensorSlice(map, new[] { 0, 0, 0, 0 }, new[] { b, gh, gw, h });
+        return _engine.Reshape(map, new[] { b, gh * gw, h });
     }
 
     private Tensor<T> Scale(BiasFreeLinearLayer<T>? scale, Tensor<T> x) => scale is null ? x
@@ -376,12 +425,12 @@ internal sealed class VisionTower<T>
             else
                 TorchParameters.Linear((BiasFreeLinearLayer<T>)layer, inputs, outputs, from ?? source, $"{name}.weight", shape);
         }
-        void Norm(LayerBase<T>? norm, string name)
+        void Norm(LayerBase<T>? norm, string name, int? width = null)
         {
             if (norm is LayerNormalizationLayer<T> layerNorm)
                 TorchParameters.LayerNorm(_engine, layerNorm, source, $"{name}.weight", $"{name}.bias");
             else if (norm is not null)
-                TorchParameters.Parameters(norm, source, $"{name}.weight", new[] { h });
+                TorchParameters.Parameters(norm, source, $"{name}.weight", new[] { width ?? h });
         }
         void Values(BiasFreeLinearLayer<T>? holder, string name, int rows, int[]? shape = null)
         {
@@ -432,6 +481,7 @@ internal sealed class VisionTower<T>
                 if (block.Gate is not null) Linear(block.Gate, At(names.Gate), h, c.Intermediate);
                 Linear(block.Up, At(names.Up), h, c.Intermediate);
             }
+            Norm(block.InnerNorm, At(names.FeedForwardNorm), c.Intermediate);
             Linear(block.Down, At(names.Down), c.Intermediate, h);
             Values(block.Scale2, At(names.Scale2), 1, new[] { h });
         }
