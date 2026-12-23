@@ -298,7 +298,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ABCNetOptions<T>.RecognitionHiddenSize",
             "AiDotNet.Models.Options.CSDIOptions<T>.SideInfoDim",
             "AiDotNet.Models.Options.CSDIOptions<T>.UseSideInfo",
-            "AiDotNet.Models.Options.ClassifierOptions<T>.DecisionThreshold",
             "AiDotNet.Models.Options.CrossformerOptions<T>.AttentionDropout",
             "AiDotNet.Models.Options.CrossformerOptions<T>.FeedForwardDimension",
             "AiDotNet.Models.Options.CrossformerOptions<T>.LossFunction",
