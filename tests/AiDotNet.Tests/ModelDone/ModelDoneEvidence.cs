@@ -160,7 +160,7 @@ public sealed class ModelDoneEvidence
         var line = new JObject
         {
             ["check"] = "ModelDone",
-            ["model"] = OptionSensitivityHarness.ModelKey(_model),
+            ["model"] = PaperFidelityResultLog.ModelKey(_model),
             ["point"] = CamelCase(_point.ToString()),
             ["test"] = _test,
             ["outcome"] = _failures.Count == 0 ? "Passed" : "Failed",

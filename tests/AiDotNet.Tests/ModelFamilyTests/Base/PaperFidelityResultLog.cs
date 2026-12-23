@@ -55,6 +55,15 @@ public static class PaperFidelityResultLog
     private static readonly string s_fileName =
         "paper-fidelity-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + ".jsonl";
 
+    /// <summary>The name a model has in the records: its generic type definition's full name.</summary>
+    /// <param name="modelType">The model's type, open or closed.</param>
+    /// <returns>The name.</returns>
+    public static string ModelKey(Type modelType)
+    {
+        var definition = modelType.IsGenericType ? modelType.GetGenericTypeDefinition() : modelType;
+        return definition.FullName ?? definition.Name;
+    }
+
     /// <summary>
     /// Appends one record, or does nothing when <see cref="DirectoryVariable"/> is unset. Never throws: a
     /// result that cannot be written must not change the verdict of the test that produced it.
