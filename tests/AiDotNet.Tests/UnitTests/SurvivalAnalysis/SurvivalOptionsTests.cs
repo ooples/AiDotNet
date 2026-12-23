@@ -114,7 +114,10 @@ public class SurvivalOptionsTests
     public void The_event_column_can_be_named()
     {
         var model = new CoxProportionalHazards<double>(
-            new CoxProportionalHazardsOptions { L2Penalty = 0.1, EventColumnName = "status" })
+            new CoxProportionalHazardsOptions
+            {
+                L2Penalty = 0.1, EventColumnName = "status", PredictionType = SurvivalPredictionType.Risk
+            })
         {
             FeatureNames = new[] { "age", "status", "arm" }
         };
@@ -283,6 +286,7 @@ public class SurvivalOptionsTests
                     : type == typeof(double) ? 0.25
                     : type == typeof(string) ? "status"
                     : type == typeof(bool) ? !(bool)(property.GetValue(original) ?? false)
+                    : type == typeof(double[]) ? new[] { 1.0, 2.0 }
                     : Enum.ToObject(type, 1);
                 property.SetValue(original, value);
             }

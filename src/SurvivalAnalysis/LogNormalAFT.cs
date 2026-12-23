@@ -175,7 +175,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         {
             var z = StandardizedLogTimes(engine.TensorLog(TrainedEventTimes.AsTensor()),
                 Tensor<T>.CreateDefault(new[] { TrainedEventTimes.Length }, Intercept));
-            BaselineSurvivalFunction = NormalUpperTail(z).Survival.ToVector();
+            BaselineSurvivalFunction = NormalUpperTail(z).ToVector();
         }
     }
 
@@ -189,53 +189,13 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
     }
 
     /// <summary>
-    /// Evaluates the standard normal upper tail 1 - Phi(z), its log, and the inverse Mills ratio
-    /// phi(z) / (1 - Phi(z)).
+    /// Gets the standard normal upper tail 1 - Phi(z), accurate to double precision on both sides, so that the curve at a
+    /// predicted time is the asked-for share.
     /// </summary>
-    /// <remarks>
-    /// Uses the Abramowitz and Stegun 7.1.26 form erfc(x) = P(t) exp(-x^2) directly for z &gt;= 0 rather
-    /// than 1 - Phi(z): the subtraction cancels to 0 once z passes about 8 in double, after which the
-    /// clamped survival made the inverse Mills ratio (and every gradient) explode. On the upper side
-    /// the log and the ratio are formed analytically, so neither underflows.
-    /// </remarks>
-    private static (Tensor<T> Survival, Tensor<T> LogSurvival, Tensor<T> MillsRatio) NormalUpperTail(Tensor<T> z)
+    private static Tensor<T> NormalUpperTail(Tensor<T> z)
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        var engine = AiDotNetEngine.Current;
-        int[] shape = z.Shape.ToArray();
-
-        // x = |z| / sqrt(2), t = 1 / (1 + p x), P(t) = t (a1 + t (a2 + t (a3 + t (a4 + t a5))))
-        var x = engine.TensorMultiplyScalar(engine.TensorAbs(z), numOps.FromDouble(1.0 / Math.Sqrt(2)));
-        var t = engine.TensorReciprocal(engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(x, numOps.FromDouble(0.3275911)), numOps.One));
-        var poly = engine.TensorMultiplyScalar(t, numOps.FromDouble(1.061405429));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(-1.453152027)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(1.421413741)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(-0.284496736)));
-        poly = engine.TensorMultiply(t, engine.TensorAddScalar(poly, numOps.FromDouble(0.254829592)));
-
-        // Upper tail of |z|: Q(|z|) = 0.5 P(t) exp(-z^2 / 2)
-        var halfPoly = engine.TensorMultiplyScalar(poly, numOps.FromDouble(0.5));
-        var negHalfZSquared = engine.TensorMultiplyScalar(engine.TensorMultiply(z, z), numOps.FromDouble(-0.5));
-        var tail = engine.TensorMultiply(halfPoly, engine.TensorExp(negHalfZSquared));
-        var oneMinusTail = engine.TensorAddScalar(engine.TensorNegate(tail), numOps.One);
-
-        var upper = engine.TensorAdd(
-            engine.TensorGreaterThan(z, numOps.Zero),
-            engine.TensorEquals(z, numOps.Zero));
-        var survival = engine.TensorWhere(upper, tail, oneMinusTail);
-        var logSurvival = engine.TensorWhere(upper,
-            engine.TensorAdd(engine.TensorLog(halfPoly), negHalfZSquared),
-            engine.TensorLog(oneMinusTail));
-
-        // phi(z) = exp(-z^2 / 2) / sqrt(2 pi); on the upper side phi / Q = 1 / (sqrt(2 pi) * 0.5 P(t))
-        T invSqrtTwoPi = numOps.FromDouble(1.0 / Math.Sqrt(2 * Math.PI));
-        var phi = engine.TensorMultiplyScalar(engine.TensorExp(negHalfZSquared), invSqrtTwoPi);
-        var millsRatio = engine.TensorWhere(upper,
-            engine.TensorMultiplyScalar(engine.TensorReciprocal(halfPoly), invSqrtTwoPi),
-            engine.TensorDivide(phi, oneMinusTail));
-
-        return (survival.Reshape(shape), logSurvival.Reshape(shape), millsRatio.Reshape(shape));
+        double[] survival = Array.ConvertAll(z.Cast<double>().ToArray(), StatisticalSpecialFunctions.NormalSurvival);
+        return new Tensor<double>(survival, z.Shape.ToArray()).Cast<T>();
     }
 
     /// <summary>
@@ -274,7 +234,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
             .Reshape(new[] { 1, times.Length });
         var z = StandardizedLogTimes(engine.TensorBroadcastTo(logTimes, grid), engine.TensorBroadcastTo(mu, grid));
 
-        return NormalUpperTail(z).Survival.ToMatrix();
+        return NormalUpperTail(z).ToMatrix();
     }
 
     /// <summary>
@@ -354,7 +314,7 @@ public partial class LogNormalAFT<T> : SurvivalModelBase<T>
         var logTimes = engine.TensorLog(engine.TensorClampMin(times.AsTensor(), NumOps.FromDouble(1e-10)));
         var z = StandardizedLogTimes(logTimes, Tensor<T>.CreateDefault(new[] { times.Length }, Intercept));
 
-        return NormalUpperTail(z).Survival.ToVector();
+        return NormalUpperTail(z).ToVector();
     }
 
     /// <inheritdoc/>
