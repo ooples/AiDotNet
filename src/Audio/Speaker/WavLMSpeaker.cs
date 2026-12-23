@@ -268,8 +268,23 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     /// <summary>Loads the weights of transformers' WavLMForXVector, the format the published models use.</summary>
     /// <param name="read">Gives a tensor's values by its name and shape.</param>
     public void LoadTorchWeights(Func<string, int[], double[]> read)
+        => LoadTorchWeights(read, null);
+
+    /// <summary>Loads a WavLM checkpoint with either legacy or parametrized weight normalization.</summary>
+    /// <param name="read">Reads a tensor by its full checkpoint key and expected shape.</param>
+    /// <param name="has">Tests a full checkpoint key for existence. Omit for modern parametrized checkpoints.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read, Func<string, bool>? has)
     {
-        Network.LoadTorchWeights((name, shape) => read("wavlm." + name, shape), name => name.Contains("parametrizations"));
+        if (read is null) throw new ArgumentNullException(nameof(read));
+        const string prefix = "wavlm.encoder.pos_conv_embed.conv.";
+        bool modern = has is null || has(prefix + "parametrizations.weight.original0");
+        if (has is not null && (modern
+            ? !has(prefix + "parametrizations.weight.original1")
+            : !has(prefix + "weight_g") || !has(prefix + "weight_v")))
+            throw new ArgumentException("The positional convolution weight normalization pair is incomplete.", nameof(has));
+
+        Network.LoadTorchWeights((name, shape) => read("wavlm." + name, shape),
+            name => has?.Invoke("wavlm." + name) ?? true);
         Head.LoadTorchWeights(read);
     }
 

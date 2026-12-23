@@ -60,6 +60,30 @@ public class WavLMSpeakerPaperTests
         => model.Layers.SelectMany(l => ((LayerBase<double>)l).GetTrainableParameters()).Select(t => t.ToArray()).ToArray();
 
     [Fact]
+    public void LegacyWeightNorm_UsesBothLegacyKeys()
+    {
+        using var model = Create();
+        const string prefix = "wavlm.encoder.pos_conv_embed.conv.";
+        bool gain = false, direction = false;
+        model.LoadTorchWeights((name, shape) =>
+        {
+            Assert.DoesNotContain("parametrizations", name);
+            gain |= name == prefix + "weight_g";
+            direction |= name == prefix + "weight_v";
+            return Weight(name, shape);
+        }, key => key == prefix + "weight_g" || key == prefix + "weight_v");
+        Assert.True(gain && direction);
+    }
+
+    [Fact]
+    public void IncompleteWeightNorm_IsRejectedBeforeReadingParameters()
+    {
+        using var model = Create();
+        Assert.Throws<ArgumentException>(() => model.LoadTorchWeights(
+            (_, _) => throw new InvalidOperationException("Unexpected tensor read."), _ => false));
+    }
+
+    [Fact]
     public void Outputs_MatchTheReference()
     {
         using var model = Create();
