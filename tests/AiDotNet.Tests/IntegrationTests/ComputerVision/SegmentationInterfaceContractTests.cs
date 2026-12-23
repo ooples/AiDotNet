@@ -903,6 +903,13 @@ public class SegmentationInterfaceContractTests : IDisposable
         if (type == typeof(bool)) { value = !(current is true); return true; }
         if (type == typeof(int)) { value = (current is int i ? i : 0) + 3; return true; }
         if (type == typeof(long)) { value = (current is long l ? l : 0L) + 3; return true; }
+        // The other integral types (the bytes of a serialized tokenizer model): the current value plus 3, wrapping.
+        if (type == typeof(byte)) { value = unchecked((byte)((current is byte u8 ? u8 : 0) + 3)); return true; }
+        if (type == typeof(sbyte)) { value = unchecked((sbyte)((current is sbyte s8 ? s8 : 0) + 3)); return true; }
+        if (type == typeof(short)) { value = unchecked((short)((current is short s16 ? s16 : 0) + 3)); return true; }
+        if (type == typeof(ushort)) { value = unchecked((ushort)((current is ushort u16 ? u16 : 0) + 3)); return true; }
+        if (type == typeof(uint)) { value = unchecked((current is uint u32 ? u32 : 0U) + 3U); return true; }
+        if (type == typeof(ulong)) { value = unchecked((current is ulong u64 ? u64 : 0UL) + 3UL); return true; }
         if (type == typeof(float)) { value = (current is float f && !float.IsNaN(f) ? f : 0f) + 0.375f; return true; }
         if (type == typeof(double)) { value = (current is double d && !double.IsNaN(d) && !double.IsInfinity(d) ? d : 0.0) + 0.375; return true; }
         if (type == typeof(string)) { value = (current as string ?? string.Empty) + "x"; return true; }
@@ -910,7 +917,11 @@ public class SegmentationInterfaceContractTests : IDisposable
         {
             foreach (var candidate in Enum.GetValues(type))
                 if (!candidate.Equals(current)) { value = candidate; return true; }
-            return false;
+            // An enum with a single member (a model published in one size): the next underlying value. The copy must
+            // carry whatever the property holds, so an undefined value still tells a dropped setting from a copied one.
+            long underlyingValue = current is null ? 0L : Convert.ToInt64(current, System.Globalization.CultureInfo.InvariantCulture);
+            value = Enum.ToObject(type, underlyingValue + 1);
+            return true;
         }
         if (type.IsArray)
         {
