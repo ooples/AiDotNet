@@ -1093,7 +1093,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Regression.GAMLSSRegression<T>",
             "global::AiDotNet.Regression.GammaRegression<T>",
             "global::AiDotNet.Regression.GaussianProcessRegression<T>",
-            "global::AiDotNet.Regression.GeneralizedAdditiveModel<T>",
             "global::AiDotNet.Regression.GeneticAlgorithmRegression<T>",
             "global::AiDotNet.Regression.GradientBoostingRegression<T>",
             "global::AiDotNet.Regression.HistGradientBoostingRegression<T>",
