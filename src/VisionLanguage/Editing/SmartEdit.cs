@@ -306,6 +306,7 @@ public partial class SmartEdit<T> : LatentDiffusionModelBase<T>, IImageEditingVL
                 var (states, _) = _network.ReadAnswer(conversations[0].Before, features[0], conversations[0].After, conversations[0].Answer);
                 var (text, image) = _network.Guide(states, features[0], sourceLatent.Shape[2], sourceLatent.Shape[3]);
                 _ = Denoise(Engine.TensorNarrow(targetLatent, 0, 0, 1), Engine.TensorNarrow(sourceLatent, 0, 0, 1), 0, text, image);
+                _ = _network.NullText;
                 InvalidateTrainableParametersCache();
                 _editTrainingWarmed = true;
             }

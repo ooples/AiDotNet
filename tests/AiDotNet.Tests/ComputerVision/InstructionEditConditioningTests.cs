@@ -95,6 +95,47 @@ public class InstructionEditConditioningTests
         Assert.True(MaxAbsDiff(a, c) > 0, "the source image must change the edit");
     }
 
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task SmartEdit_ACloneOrASecondModelWithTheSameSeed_EditsAlike()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        SmartEdit<double> Build(int seed)
+        {
+            var model = new SmartEdit<double>(options: SmartOptions(8), seed: seed);
+            PerturbUNet(model.NoisePredictor);
+            return model;
+        }
+
+        // Copied before the first edit has allocated any of the language path.
+        var original = Build(3);
+        var copy = Assert.IsType<SmartEdit<double>>(original.Clone());
+        var twin = Build(3);
+        Assert.Equal(LanguagePath(original).NullText.ToArray(), LanguagePath(copy).NullText.ToArray());
+        Assert.Equal(LanguagePath(original).NullText.ToArray(), LanguagePath(twin).NullText.ToArray());
+        Assert.NotEqual(LanguagePath(original).NullText.ToArray(), LanguagePath(Build(4)).NullText.ToArray());
+        var edit = original.EditImage(Image(1), "make the sky red");
+        Assert.Equal(0.0, MaxAbsDiff(edit, copy.EditImage(Image(1), "make the sky red")));
+        Assert.Equal(0.0, MaxAbsDiff(edit, twin.EditImage(Image(1), "make the sky red")));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async System.Threading.Tasks.Task SmartEdit_KeepsRoomForItsWholeAnswer()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        const string instruction = "make the sky red";
+        var options = SmartOptions(8);
+        var network = LanguagePath(new SmartEdit<double>(options: options, seed: 3));
+        var conversation = SmartEditConversation.Create(instruction, 0, null, network);
+        options.MaxSequenceLength = conversation.Before.Length + network.ImagePositions + conversation.After.Length
+            + options.MaxGenerationLength + network.Configuration.ImageTokens;
+        Assert.Equal(new[] { 3, 16, 16 }, new SmartEdit<double>(options: options, seed: 3).EditImage(Image(1), instruction).Shape.ToArray());
+        options.MaxSequenceLength--;
+        Assert.Throws<ArgumentException>(() => new SmartEdit<double>(options: options, seed: 3).EditImage(Image(1), instruction));
+        // Without an answer of its own the shorter conversation is enough.
+        options.EnableComplexReasoning = false;
+        Assert.Equal(new[] { 3, 16, 16 }, new SmartEdit<double>(options: options, seed: 3).EditImage(Image(1), instruction).Shape.ToArray());
+    }
+
     private static InstructionEditGuidance<double> Guidance(object model) =>
         (InstructionEditGuidance<double>)(model.GetType()
             .GetField("_guidance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!

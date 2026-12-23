@@ -103,7 +103,7 @@ internal sealed class SmartEditNetwork<T>
         FrozenLayers.AddRange(languageLayers.Where(layer => !adapters.Contains(layer)));
         // Random spatial frequencies (Tancik et al. 2020) and the cached CLIP states for a dropped instruction.
         _positionMatrix = Add(FrozenLayers, new BiasFreeLinearLayer<T>(2, vision / 2, deferAllocation: true, new NormalInitializationStrategy<T>(0.0, 1.0)));
-        _nullText = Add(FrozenLayers, new BiasFreeLinearLayer<T>(c.Queries, c.QueryWidth, deferAllocation: true, new ConstantInitializationStrategy<T>(0.0)));
+        _nullText = Add(FrozenLayers, new BiasFreeLinearLayer<T>(c.Queries, c.QueryWidth, deferAllocation: true, new EmptyPromptInitialization(c.QueryHeads)));
 
         TrainableLayers.AddRange(languageLayers.Where(adapters.Contains));
         _newTokens = Add(TrainableLayers, Table(added, hidden));
@@ -142,37 +142,46 @@ internal sealed class SmartEditNetwork<T>
     public int ImagePositions => _clip.Patches;
 
     /// <summary>The text of a dropped instruction, <c>[1, Queries, QueryWidth]</c>.</summary>
-    public Tensor<T> NullText
+    public Tensor<T> NullText => _engine.Reshape(_nullText.Weights, new[] { 1, Configuration.Queries, Configuration.QueryWidth });
+
+    /// <summary>
+    /// The states an untrained CLIP text encoder gives for the empty prompt. They are drawn like any other weight, with the
+    /// layer's own seed and when the layer is allocated, so saved models and clones carry them.
+    /// </summary>
+    private sealed class EmptyPromptInitialization : InitializationStrategyBase<T>
     {
-        get
+        private readonly int _heads;
+
+        public EmptyPromptInitialization(int heads) => _heads = heads;
+
+        public override bool IsLazy => false;
+
+        public override bool LoadFromExternal => false;
+
+        public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
         {
-            if (!_emptyPromptReady)
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var scope = LayerInitializationSeedScope.CaptureScope();
+            LayerInitializationSeedScope.ResumeSequence(RandomHelper.CreateSeededRandom(Random.Next()));
+            try
             {
-                // A restored model already carries the frozen states in its parameter list.
-                if (_nullText.Weights.AsSpan().ToArray().All(x => EqualityComparer<T>.Default.Equals(x, NumOps.Zero)))
-                    InitializeEmptyPrompt();
-                _emptyPromptReady = true;
+                // The empty prompt is the start token and then end tokens, with which CLIP also pads: two tokens suffice.
+                var states = new Tensor<T>(new[] { 1, inputSize });
+                states.AsWritableSpan().Slice(1).Fill(NumOps.One);
+                foreach (var layer in LayerHelper<T>.CreateDefaultCLIPTextLayers(2, inputSize, outputSize, 12, _heads))
+                {
+                    layer.SetTrainingMode(false);
+                    states = layer.Forward(states);
+                }
+                states.Contiguous().AsSpan().CopyTo(weights.AsWritableSpan());
             }
-            return _engine.Reshape(_nullText.Weights, new[] { 1, Configuration.Queries, Configuration.QueryWidth });
+            finally
+            {
+                LayerInitializationSeedScope.RestoreScope(scope);
+            }
         }
-    }
 
-    private bool _emptyPromptReady;
-
-    private void InitializeEmptyPrompt()
-    {
-        // Fresh models have a fresh frozen CLIP encoder. Only the start and end embeddings are needed for
-        // the empty prompt. CLIP pads with the end token, so the remaining vocabulary is never consulted.
-        using var scope = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var c = Configuration;
-        var states = new Tensor<T>(new[] { 1, c.Queries });
-        states.AsWritableSpan().Slice(1).Fill(NumOps.One);
-        foreach (var layer in LayerHelper<T>.CreateDefaultCLIPTextLayers(2, c.Queries, c.QueryWidth, 12, c.QueryHeads))
-        {
-            layer.SetTrainingMode(false);
-            states = layer.Forward(states);
-        }
-        StoreEmptyPrompt(states);
+        public override void InitializeBiases(Tensor<T> biases) => ZeroInitializeBiases(biases);
     }
 
     private void StoreEmptyPrompt(Tensor<T> states)
@@ -183,7 +192,6 @@ internal sealed class SmartEditNetwork<T>
         states.Contiguous().AsSpan().CopyTo(_nullText.Weights.AsWritableSpan());
         _nullText.Weights.IncrementVersion();
         _engine.InvalidatePersistentTensor(_nullText.Weights);
-        _emptyPromptReady = true;
     }
 
     /// <summary>Whether dropout is active. A new network starts in inference mode.</summary>
@@ -389,16 +397,16 @@ internal sealed class SmartEditNetwork<T>
     /// Loads a state dict with the official model's names. Tensors for the denoiser and the VAE are not read here.
     /// </summary>
     /// <remarks>
-    /// <c>null_text_embeddings</c>, CLIP's states of the empty prompt, is optional: the official model computes it when it is
-    /// built and does not store it.
+    /// <c>null_text_embeddings</c>, CLIP's states of the empty prompt, may be missing: the official model computes it when it is
+    /// built and does not store it. Then <paramref name="clipText"/>, Stable Diffusion's text encoder, has to compute it.
     /// </remarks>
+    /// <exception cref="ArgumentException">Neither the states nor the encoder that computes them were given.</exception>
     public void Load(TorchTensorSource source, AiDotNet.Interfaces.IConditioningModule<T>? clipText = null)
     {
         var c = Configuration;
         if (source.Contains("null_text_embeddings"))
         {
             Copy(source, "null_text_embeddings", new[] { 1, c.Queries, c.QueryWidth }, _nullText);
-            _emptyPromptReady = true;
         }
         else
         {

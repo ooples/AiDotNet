@@ -112,6 +112,29 @@ public sealed class MgieEditTrainingTests
             + $"weight 1.0 gave {full.Loss:R}, ratio {full.Loss / half.Loss:R}.");
     }
 
+    /// <summary>
+    /// The objective is what the scheduler reads the denoiser's output as. A denoiser that answers zero has the mean square
+    /// of that target as its loss: for clean samples, the latent of the edited image.
+    /// </summary>
+    [Fact]
+    public void EditLoss_UsesTheTargetOfTheConfiguredPredictionType()
+    {
+        var options = CreateOptions();
+        options.PredictionType = DiffusionPredictionType.Sample;
+        options.EditLossWeight = 1;
+        options.ConditionDropoutProbability = 0;
+        using var unet = new RecordingUnet();
+        unet.SetParameters(new Vector<float>(unet.GetParameters().Length));
+        using var vae = CreateVae();
+        using var model = new MGIE<float>(options: options, unet: unet, vae: vae, seed: 397525);
+        var image = CreateImage();
+
+        double expected = model.EncodeToLatent(image).ToArray().Average(value => (double)value * value);
+        double actual = model.TrainEdit(image, Instruction, image);
+
+        Assert.True(Math.Abs(expected - actual) <= 1e-4 * expected, $"Expected {expected:R}; TrainEdit reported {actual:R}.");
+    }
+
     /// <summary>Restarts the model's training draw sequence from a known seed.</summary>
     private static void ReseedTrainingDraws(MGIE<float> model, int seed)
     {

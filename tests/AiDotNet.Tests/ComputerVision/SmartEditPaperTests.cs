@@ -69,6 +69,7 @@ public class SmartEditPaperTests
         var states = network.NullText;
         Assert.Equal(new[] { 1, 5, 8 }, states.Shape.ToArray());
         Assert.Contains(states.ToArray(), value => Math.Abs(value) > 1e-8);
+        Assert.DoesNotContain(states.ToArray(), value => double.IsNaN(value) || double.IsInfinity(value));
         Assert.Equal(states.ToArray(), network.NullText.ToArray());
     }
 
@@ -166,6 +167,17 @@ public class SmartEditPaperTests
         Assert.Equal(network.ImageEnd, conversation.After[0]);
         Assert.Equal(new[] { 303, 304, 305, 306, conversation.EndToken }, conversation.Answer.Skip(conversation.Answer.Length - 5));
         Assert.Throws<ArgumentException>(() => SmartEditConversation.Create(" ", 0, null, network));
+    }
+
+    [Theory]
+    [InlineData("ImageMean")]
+    [InlineData("ImageStd")]
+    public void MissingNormalization_IsNamed(string name)
+    {
+        var options = new SmartEditOptions<double>();
+        typeof(SmartEditOptions<double>).GetProperty(name)?.SetValue(options, null);
+        Assert.Throws<ArgumentException>(name, () => new SmartEditOptions<double>(options));
+        Assert.Throws<ArgumentException>(name, () => new SmartEdit<double>(options: options));
     }
 
     [Fact]

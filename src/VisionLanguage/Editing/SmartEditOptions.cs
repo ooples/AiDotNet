@@ -49,8 +49,10 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
         MaxSequenceLength = other.MaxSequenceLength;
         MaxGenerationLength = other.MaxGenerationLength;
         DropoutRate = other.DropoutRate;
-        ImageMean = (double[])other.ImageMean.Clone();
-        ImageStd = (double[])other.ImageStd.Clone();
+        ImageMean = other.ImageMean is { } mean ? (double[])mean.Clone()
+            : throw new ArgumentException("ImageMean is required.", nameof(other.ImageMean));
+        ImageStd = other.ImageStd is { } std ? (double[])std.Clone()
+            : throw new ArgumentException("ImageStd is required.", nameof(other.ImageStd));
         OutputImageSize = other.OutputImageSize;
         NumDiffusionSteps = other.NumDiffusionSteps;
         GuidanceScale = other.GuidanceScale;
@@ -105,7 +107,8 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
 
     /// <summary>
     /// Gets or sets the longest conversation the language model reads, in tokens: its fixed wording, one token per image patch
-    /// (256 at the defaults), the instruction and the image tokens. A longer one is refused.
+    /// (256 at the defaults), the instruction, <see cref="MaxGenerationLength"/> tokens of answer and
+    /// the image tokens. A longer one is refused.
     /// </summary>
     public int MaxSequenceLength { get; set; } = 2048;
 
@@ -157,7 +160,10 @@ public class SmartEditOptions<T> : DiffusionModelOptions<T>
     /// <summary>Gets or sets the sampling temperature of the answer; 0 always takes the likeliest token.</summary>
     public double GenerationTemperature { get; set; } = 0.7;
 
-    /// <summary>Gets or sets the share of training examples without the instruction, without the image, and without both.</summary>
+    /// <summary>
+    /// Gets or sets the share of training examples without the instruction. The same share goes without the image, and the
+    /// same again without both, so it is at most a third.
+    /// </summary>
     [PaperDefault(0.05, Source = "Huang et al., arXiv:2312.06739; official model/DS_SmartEdit_model.py, InstructPix2Pix_dropout_prob")]
     public double ConditionDropoutProbability { get; set; } = 0.05;
 
