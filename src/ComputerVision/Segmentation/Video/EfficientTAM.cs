@@ -299,7 +299,8 @@ public partial class EfficientTAM<T> : Common.VideoSegmentationBase<T>, ITrainin
         SetTrainingMode(true);
         try
         {
-            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients));
+            LastLoss = Runtime.Train(examples, gradients => PublishParameterGradients(gradients),
+                configured: ConfiguredStepOptimizer);
         }
         finally
         {

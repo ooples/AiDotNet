@@ -16,7 +16,8 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <para>What the paper leaves open follows kaistmm/fregrad and the works it cites: the STFT loss hops 50, 120, 240
 /// (Parallel WaveGAN's, whose resolutions the paper's FFT and window sizes are); the feature pipeline, energy statistics
 /// and 62-frame crops of PriorGrad's reference; no gradient clipping; each sampling step clamped to [−1, 1]. The
-/// reference's biquad filtering of the priors and of the sampled sub-bands is not in the paper and is not applied.</para>
+/// reference also band-pass filters the priors and the sampled sub-bands, which the paper does not mention
+/// (<see cref="FilterPrior"/>, <see cref="FilterSubBands"/>); its features start at 0 Hz instead of the paper's 80 Hz.</para>
 /// <para><b>For Beginners:</b> These options configure the FreGrad model. Default values follow the original paper settings.</para>
 /// </remarks>
 [Newtonsoft.Json.JsonConverter(typeof(FreGradOptionsConverter))]
@@ -59,6 +60,8 @@ public class FreGradOptions : PriorGradOptions
         StftFftSizes = (int[])other.StftFftSizes.Clone();
         StftHopSizes = (int[])other.StftHopSizes.Clone();
         StftWindowSizes = (int[])other.StftWindowSizes.Clone();
+        FilterPrior = other.FilterPrior;
+        FilterSubBands = other.FilterSubBands;
     }
 
     /// <summary>Creates the paper's FreGrad configuration.</summary>
@@ -68,7 +71,6 @@ public class FreGradOptions : PriorGradOptions
         ResChannels = 32;
         DilationCycle = 7;
         UpsampleStrides = [16, 8];
-        DropoutRate = 0.0;
         MelMaxFrequency = 8000;
         NoiseSchedule = ZeroTerminalSnr(Linear(1e-4, 0.05, 50), 1e-4);
     }
@@ -84,6 +86,14 @@ public class FreGradOptions : PriorGradOptions
 
     /// <summary>Gets or sets the STFT loss windows (240, 600, 1200).</summary>
     public int[] StftWindowSizes { get; set; } = [240, 600, 1200];
+
+    /// <summary>Gets or sets whether the priors' standard deviations are band-pass filtered along the frames, as the
+    /// official data loader does (true); the paper does not mention it.</summary>
+    public bool FilterPrior { get; set; } = true;
+
+    /// <summary>Gets or sets whether the two sampled sub-bands are band-pass filtered before the inverse wavelet transform,
+    /// as the official inference does (true); the paper does not mention it.</summary>
+    public bool FilterSubBands { get; set; } = true;
 
     /// <summary>The β schedule whose √ᾱ is shifted to reach (nearly) zero at the last step (Eq. 8, Lin et al. 2024):
     /// <c>√ᾱ' = √ᾱ_1 (√ᾱ − √ᾱ_T + γ) / (√ᾱ_1 − √ᾱ_T + γ)</c>, the first step unchanged.</summary>
