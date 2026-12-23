@@ -251,6 +251,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     sum += numOps.ToDouble(trainable.Train(samples[index]));
                     steps++;
                 }
+                (trainable as Interfaces.IEpochEndAware)?.OnEpochEnd();
                 double trainLoss = sum / training.Length;
                 trainLosses.Add(trainLoss);
 

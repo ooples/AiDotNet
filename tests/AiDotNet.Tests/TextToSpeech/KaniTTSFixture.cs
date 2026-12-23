@@ -64,7 +64,7 @@ internal static class KaniTTSFixture
         model.LoadLanguageModel(name => ProjectionWeights(state, name));
     }
 
-    public static KaniTTS<T> Create<T>()
+    public static KaniTTS<T> Create<T>(int gradientAccumulationSteps = 1)
     {
         var (f, speaking) = Data.Value;
         var lm = f["lm_config"]!;
@@ -80,7 +80,7 @@ internal static class KaniTTSFixture
                 CodecEncoderChannels = (int)codec["encoder"]!["base_channels"]!, CodecDownsampleRates = Ints(codec["encoder"]!["down_sample_rates"]!),
                 CodecDecoderChannels = (int)codec["decoder"]!["base_channels"]!,
                 CodecUpsampleRates = Ints(codec["decoder"]!["up_sample_rates"]!), CodecLevels = Ints(codec["quantizer"]!["num_levels_per_group"]!),
-                LoraRank = 4, LoraAlpha = 4, Temperature = 0, MaxNewTokens = 40, GradientAccumulationSteps = 1, TokenizerJson = (string)f["tokenizer"]!,
+                LoraRank = 4, LoraAlpha = 4, Temperature = 0, MaxNewTokens = 40, GradientAccumulationSteps = gradientAccumulationSteps, TokenizerJson = (string)f["tokenizer"]!,
             });
         Prepare(model);
         return model;

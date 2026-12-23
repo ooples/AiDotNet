@@ -24,7 +24,7 @@ namespace AiDotNet.TextToSpeech.Latest;
 /// turns on.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
+public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>, AiDotNet.Interfaces.IEpochEndAware
 {
     private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
 
@@ -602,6 +602,9 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
         var key = new Tensor<T>(new[] { 1 });
         return Step(key);
     }
+
+    // Without this, the samples after an epoch's last full step would wait for the next epoch, and the last ones for ever.
+    void AiDotNet.Interfaces.IEpochEndAware.OnEpochEnd() => CompleteTrainingStep();
 
     private T Step(Tensor<T> key)
     {

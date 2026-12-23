@@ -158,8 +158,8 @@ public class XTTSv2Options : TtsModelOptions
 
     /// <summary>The batches whose gradients are averaged into one step in that stage (Sec. 3.3: 16).</summary>
     /// <remarks>
-    /// <para>With the defaults, every 64th sample changes the weights. <see cref="XTTSv2{T}.CompleteTrainingStep"/> makes a step with
-    /// the samples left over at the end. Memory use doesn't grow with the number of samples.</para>
+    /// <para>With the defaults, every 64th sample changes the weights. <c>AiModelBuilder</c> also makes a step with
+    /// the samples left over at the end of an epoch; if you train the model yourself, call <see cref="XTTSv2{T}.CompleteTrainingStep"/>. Memory use doesn't grow with the number of samples.</para>
     /// <para><b>For Beginners:</b> with little data, set this and <see cref="BatchSize"/> to 1, so that every sample counts at once.</para>
     /// </remarks>
     public int GradientAccumulationSteps { get; set; } = 16;

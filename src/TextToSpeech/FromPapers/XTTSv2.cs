@@ -3,10 +3,12 @@ using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.TextToSpeech.EndToEnd;
@@ -56,7 +58,7 @@ namespace AiDotNet.TextToSpeech.FromPapers;
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 5e-5, Beta1 = 0.9, Beta2 = 0.96, WeightDecay = 0.01,
                 Source = "Casanova et al. 2024, Sec. 3.3: AdamW, betas 0.9 and 0.96, weight decay 0.01 on weights only, learning rate 5e-5, " +
                          "halved at steps 5000, 150000 and 300000.")]
-public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
+public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>, IEpochEndAware
 {
     private readonly XTTSv2Options _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -435,6 +437,23 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>
     {
         ThrowIfDisposed();
         return _waitingSamples == 0 ? NumOps.Zero : StepOnWaiting(new Tensor<T>(new[] { 1 }));
+    }
+
+    // Makes the step for the samples left over, and lets the rates that fall per epoch fall.
+    void IEpochEndAware.OnEpochEnd()
+    {
+        CompleteTrainingStep();
+        if (_stage != XTTSv2TrainingStage.Decoder) return;
+        foreach (var optimizer in new[] { OptimizerFor(Part.Decoder), OptimizerFor(Part.Discriminators) }.Distinct())
+            (optimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd();
+    }
+
+    // The current rates of the waveform decoder and its discriminators.
+    internal (double Decoder, double Discriminators) DecoderLearningRates()
+    {
+        double Rate(Part part) => OptimizerFor(part) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> known
+            ? known.GetCurrentLearningRate() : throw new InvalidOperationException("The supplied optimizer doesn't tell its learning rate.");
+        return (Rate(Part.Decoder), Rate(Part.Discriminators));
     }
 
     // Adds a sample's gradients to the waiting ones, and makes a step once there are enough. Returns the sample's loss, or the

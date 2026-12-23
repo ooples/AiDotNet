@@ -38,9 +38,9 @@ public class XTTSv2PaperTests
 
     private static Tensor<double> Ids(params int[] ids) => new(ids.Select(i => (double)i).ToArray(), new[] { ids.Length });
 
-    private static TtsTrainingSample<double> Sample() => new() { Tokens = Ids(1, 4, 7), Audio = Wave(4000), SpeakerReference = Wave(3000, 0.07) };
+    internal static TtsTrainingSample<double> Sample() => new() { Tokens = Ids(1, 4, 7), Audio = Wave(4000), SpeakerReference = Wave(3000, 0.07) };
 
-    private static double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
+    internal static double[] Values(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(l => l.GetParameters().ToArray()).ToArray();
 
     [Fact]
     public void Defaults_AreThePapers()
@@ -265,7 +265,7 @@ public class XTTSv2PaperTests
         Assert.True(model.EvaluateTrainingObjective(Sample()) < before);
     }
 
-    private static XTTSv2<double> LanguageStage(int batch, int accumulation)
+    internal static XTTSv2<double> LanguageStage(int batch, int accumulation)
     {
         var o = Small();
         (o.BatchSize, o.GradientAccumulationSteps) = (batch, accumulation);
