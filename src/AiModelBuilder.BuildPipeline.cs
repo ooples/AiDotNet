@@ -2340,93 +2340,93 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (kv.Value is AiDotNet.Tensors.LinearAlgebra.Vector<T> cv && cv.Length == n) present.Add(kv.Key);
             }
 
-            double[]? trend = GetComponentArray(decomposition, numOps, n, DecompositionComponentType.Trend, DecompositionComponentType.TrendCycle);
-            double[]? seasonal = GetComponentArray(decomposition, numOps, n, DecompositionComponentType.Seasonal);
-            double[]? residual = GetComponentArray(decomposition, numOps, n, DecompositionComponentType.Residual, DecompositionComponentType.Irregular);
+            // A multiplicative split is graded on logarithms, where it is a sum too.
+            (double[]? trend, double[]? seasonal, double[]? exposed, bool multiplicative) = AdditiveParts(decomposition, numOps, n);
+            double[] level = multiplicative ? Array.ConvertAll(series, Math.Log) : series;
 
-            bool residualPresent = residual is not null;
             // Derive a residual for the strength measures when the method did not expose one.
-            if (residual is null)
+            double[] residual = exposed ?? level.Select((value, i) => value - (trend?[i] ?? 0) - (seasonal?[i] ?? 0)).ToArray();
+
+            // A moving average has no trend near the ends of the series; only complete times are graded.
+            var graded = new List<int>();
+            for (int i = 0; i < n; i++)
             {
-                residual = new double[n];
-                for (int i = 0; i < n; i++)
-                {
-                    double t = trend?[i] ?? 0;
-                    double s = seasonal?[i] ?? 0;
-                    residual[i] = series[i] - t - s;
-                }
+                double sum = (trend?[i] ?? 0) + (seasonal?[i] ?? 0) + residual[i];
+                if (!double.IsNaN(sum) && !double.IsInfinity(sum)) graded.Add(i);
             }
 
-            double varR = VarianceD(residual);
-            double trendStrength = 0, seasonalStrength = 0;
-            if (trend is not null)
+            if (graded.Count < 4)
             {
-                var tr = new double[n];
-                for (int i = 0; i < n; i++) tr[i] = trend[i] + residual[i];
-                double v = VarianceD(tr);
-                trendStrength = v <= 1e-12 ? 0 : Math.Max(0, 1 - varR / v);
-            }
-            if (seasonal is not null)
-            {
-                var sr = new double[n];
-                for (int i = 0; i < n; i++) sr[i] = seasonal[i] + residual[i];
-                double v = VarianceD(sr);
-                seasonalStrength = v <= 1e-12 ? 0 : Math.Max(0, 1 - varR / v);
+                return;
             }
 
-            double residualAcf1 = Acf1D(residual);
-            double whiteBand = 2.0 / Math.Sqrt(n);
+            double[] rest = graded.Select(i => residual[i]).ToArray();
+            double varR = VarianceD(rest);
+            double Strength(double[]? component)
+            {
+                if (component is null) return 0;
+                double v = VarianceD(graded.Select(i => component[i] + residual[i]).ToArray());
+                return v <= 1e-12 ? 0 : Math.Max(0, 1 - varR / v);
+            }
+
+            double trendStrength = Strength(trend), seasonalStrength = Strength(seasonal);
+            double residualAcf1 = Acf1D(rest);
+            double whiteBand = 2.0 / Math.Sqrt(rest.Length);
             bool residualHasStructure = Math.Abs(residualAcf1) > whiteBand;
 
             // Reconstruction fidelity only means something when the method exposed a real residual (else it is
             // tautologically exact because we derived the residual from the series).
             double reconstructionError = 0;
-            bool reconstructionAvailable = residualPresent && trend is not null;
+            bool reconstructionAvailable = exposed is not null && trend is not null;
             if (reconstructionAvailable && trend is not null)
             {
                 double sq = 0;
-                for (int i = 0; i < n; i++)
+                foreach (int i in graded)
                 {
-                    double recon = trend[i] + (seasonal?[i] ?? 0) + residual[i];
-                    double d = series[i] - recon;
+                    double sum = trend[i] + (seasonal?[i] ?? 0) + residual[i];
+                    double d = series[i] - (multiplicative ? Math.Exp(sum) : sum);
                     sq += d * d;
                 }
-                reconstructionError = Math.Sqrt(sq / n);
+                reconstructionError = Math.Sqrt(sq / graded.Count);
             }
 
-            // Held-out forecast value: decomposition-based forecast vs a random-walk baseline on a tail.
+            // Held-out forecast value: decomposition-based forecast vs a random-walk baseline on a tail. The part before the
+            // tail is decomposed on its own, so the forecast knows nothing about the values it is graded on.
             int horizon = Math.Max(1, Math.Min(n / 5, 24));
             int trainEnd = n - horizon;
             bool forecastEvaluated = false;
             double decompRmse = 0, naiveRmse = 0, forecastSkill = 0;
-            if (trainEnd >= 4)
+            if (trainEnd >= 4 && TryRedecompose(decomposition, decomposition.TimeSeries.GetSubVector(0, trainEnd)) is { } head)
             {
-                int period = DetectPeriod(seasonal ?? series, trainEnd);
-                // Linear trend extrapolation from the tail of the training region.
-                double[] trendSource = trend ?? series;
-                int fitLen = Math.Min(trainEnd, Math.Max(2 * period, 10));
-                (double slope, double intercept) = FitLine(trendSource, trainEnd - fitLen, fitLen);
-
-                double sqD = 0, sqN = 0;
-                double lastTrain = series[trainEnd - 1];
-                for (int i = 0; i < horizon; i++)
+                (double[]? headTrend, double[]? headSeasonal, _, bool headMultiplicative) = AdditiveParts(head, numOps, trainEnd);
+                double[] before = series.Take(trainEnd).ToArray();
+                if (headMultiplicative) before = Array.ConvertAll(before, Math.Log);
+                int period = DetectPeriod(headSeasonal ?? before, trainEnd);
+                // Linear trend extrapolation from the last known trend values.
+                double[] trendSource = headTrend ?? before;
+                int known = Array.FindLastIndex(trendSource, value => !double.IsNaN(value) && !double.IsInfinity(value)) + 1;
+                int first = known;
+                while (first > 0 && known - first < Math.Max(2 * period, 10)
+                    && !double.IsNaN(trendSource[first - 1]) && !double.IsInfinity(trendSource[first - 1])) first--;
+                if (known - first >= 2)
                 {
-                    double trendPred = slope * (fitLen + i) + intercept;
-                    double seasonalPred = 0;
-                    if (seasonal is not null && period >= 1)
+                    (double slope, double intercept) = FitLine(trendSource, first, known - first);
+                    double sqD = 0, sqN = 0;
+                    double lastTrain = series[trainEnd - 1];
+                    for (int i = 0; i < horizon; i++)
                     {
-                        int idx = trainEnd - period + (i % period);
-                        if (idx >= 0 && idx < n) seasonalPred = seasonal[idx];
+                        double sum = slope * (trainEnd + i - first) + intercept;
+                        if (headSeasonal is not null) sum += headSeasonal[trainEnd - period + (i % period)];
+                        double predicted = headMultiplicative ? Math.Exp(sum) : sum;
+                        double actual = series[trainEnd + i];
+                        sqD += (actual - predicted) * (actual - predicted);
+                        sqN += (actual - lastTrain) * (actual - lastTrain);
                     }
-                    double actual = series[trainEnd + i];
-                    double dPred = trendPred + seasonalPred;
-                    sqD += (actual - dPred) * (actual - dPred);
-                    sqN += (actual - lastTrain) * (actual - lastTrain);
+                    decompRmse = Math.Sqrt(sqD / horizon);
+                    naiveRmse = Math.Sqrt(sqN / horizon);
+                    forecastSkill = naiveRmse <= 1e-12 ? 0 : 1 - decompRmse / naiveRmse;
+                    forecastEvaluated = true;
                 }
-                decompRmse = Math.Sqrt(sqD / horizon);
-                naiveRmse = Math.Sqrt(sqN / horizon);
-                forecastSkill = naiveRmse <= 1e-12 ? 0 : 1 - decompRmse / naiveRmse;
-                forecastEvaluated = true;
             }
 
             result.SetTimeSeriesDecompositionReport(new DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionReport<T>
@@ -2456,11 +2456,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
-    /// <summary>Re-instantiates a decomposition of the same concrete type over a new series, or null if not possible.</summary>
+    /// <summary>
+    /// Decomposes a new series with the configured method and its settings, or returns null if that is not possible. The built-in
+    /// methods know how; a method from outside the library is created again when its series is its only required argument.
+    /// </summary>
     private static ITimeSeriesDecomposition<T>? TryRedecompose(
         ITimeSeriesDecomposition<T> template, AiDotNet.Tensors.LinearAlgebra.Vector<T> series)
     {
         var type = template.GetType();
+        if (template is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> known)
+        {
+            try
+            {
+                if (known.OnSeries(series) is { } sameSettings) return sameSettings;
+            }
+            catch (ArgumentException ex)
+            {
+                // The settings do not fit the target series, such as a period longer than half of it.
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Time-series decomposition audit: {type.Name} could not decompose the target series with its settings, so the configured instance is graded: {ex.Message}");
+                return null;
+            }
+        }
+
         var ctors = type.GetConstructors();
         Array.Sort(ctors, (a, b) => a.GetParameters().Length.CompareTo(b.GetParameters().Length));
         foreach (var ctor in ctors)
@@ -2488,6 +2506,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         return null;
+    }
+
+    /// <summary>The components as parts of a sum: those of a multiplicative split as logarithms.</summary>
+    private static (double[]? Trend, double[]? Seasonal, double[]? Residual, bool Multiplicative) AdditiveParts(
+        ITimeSeriesDecomposition<T> d, INumericOperations<T> numOps, int n)
+    {
+        bool multiplicative = d is DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionBase<T> { IsMultiplicative: true };
+        double[]? Part(params DecompositionComponentType[] types)
+        {
+            double[]? values = GetComponentArray(d, numOps, n, types);
+            return values is not null && multiplicative ? Array.ConvertAll(values, Math.Log) : values;
+        }
+
+        return (Part(DecompositionComponentType.Trend, DecompositionComponentType.TrendCycle), Part(DecompositionComponentType.Seasonal),
+            Part(DecompositionComponentType.Residual, DecompositionComponentType.Irregular), multiplicative);
     }
 
     private static double[]? GetComponentArray(
