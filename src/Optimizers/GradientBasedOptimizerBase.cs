@@ -5847,10 +5847,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (RateScaledVelocityOfEarlierVersions is { } names
                 && _pendingTapeTensorStates.TryGetValue(names.Field, out var entries))
             {
+                T factor = NumOps.FromDouble(
+                    VelocityRateFactor(toRateInVelocity: false, entries.Values.Any(HasNonZero)));
                 var scaled = new Dictionary<int, Tensor<T>>(entries.Count);
                 foreach (var entry in entries)
-                    scaled[entry.Key] = Engine.TensorMultiplyScalar(
-                        entry.Value, NumOps.FromDouble(VelocityRateFactor(toRateInVelocity: false, HasNonZero(entry.Value))));
+                    scaled[entry.Key] = Engine.TensorMultiplyScalar(entry.Value, factor);
                 _pendingTapeTensorStates[names.Field] = scaled;
             }
 
