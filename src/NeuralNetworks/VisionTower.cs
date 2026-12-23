@@ -5,7 +5,7 @@ using AiDotNet.Helpers;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.CodecBased;
-using AiDotNet.Video.FrameInterpolation;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks;
 
@@ -47,10 +47,16 @@ internal sealed record VisionTowerCall<T>
 /// <remarks>
 /// <para>Images are normalized <c>[B, C, H, W]</c>. A size other than the configured one resizes the position table;
 /// pixels beyond the last whole patch are ignored, as the reference's strided convolution does.</para>
-/// <para>The layers go into the list the owner passes, so its parameters, saving and cloning include them.</para>
+/// <para>The layers go into the list the owner passes, so its parameters, saving and cloning include them. A model that holds the
+/// tower in a field needs nothing else: loading and cloning replace the layers, and the generated rebinding points the tower at the
+/// new ones.</para>
 /// </remarks>
-internal sealed class VisionTower<T>
+internal sealed class VisionTower<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "vision transformer");
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
 
@@ -280,9 +286,15 @@ internal sealed class VisionTower<T>
     private Tensor<T> Dropped(Tensor<T> x, double rate, Random? random)
     {
         if (rate <= 0 || random is null) return x;
-        var kept = new double[x.Length];
-        for (int i = 0; i < kept.Length; i++) kept[i] = random.NextDouble() < rate ? 0.0 : 1.0 / (1.0 - rate);
-        return _engine.TensorMultiply(x, new Tensor<double>(kept, x.Shape.ToArray()).Cast<T>());
+        return _engine.TensorMultiply(x, CompiledStepRandom<T>.InvertedDropoutMask(x.Shape.ToArray(), random, rate));
+    }
+
+    /// <summary>Drops a residual branch of whole samples with probability <paramref name="rate"/>, as <see cref="Dropped"/> does values.</summary>
+    private Tensor<T> DropPath(Tensor<T> branch, double rate, Random? random)
+    {
+        if (rate <= 0 || random is null) return branch;
+        var mask = CompiledStepRandom<T>.InvertedDropoutMask(new[] { branch.Shape[0], 1, 1 }, random, rate);
+        return _engine.TensorMultiply(branch, _engine.TensorBroadcastTo(mask, branch.Shape.ToArray()));
     }
 
     /// <summary>
@@ -362,14 +374,14 @@ internal sealed class VisionTower<T>
         var attended = Dropped(Rows(block.Output, Attend(q, k, v, rotary, bias, random)), dropout, random);
         if (windowsOf is { } whole) attended = Joined(attended, whole.Height, whole.Width);
         var branch = Scale(block.Scale1, attended);
-        x = _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, dropPath, random));
+        x = _engine.TensorAdd(x, DropPath(branch, dropPath, random));
         normed = Rows(block.Norm2, x);
         var hidden = Activate(Rows(block.Gate ?? block.Up, normed));
         if (block.Gate is not null) hidden = _engine.TensorMultiply(hidden, Rows(block.Up, normed));
         hidden = Dropped(hidden, dropout, random);
         if (block.InnerNorm is not null) hidden = Rows(block.InnerNorm, hidden);
         branch = Scale(block.Scale2, Dropped(Rows(block.Down, hidden), dropout, random));
-        return _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, dropPath, random));
+        return _engine.TensorAdd(x, DropPath(branch, dropPath, random));
     }
 
     /// <summary>The windows <c>[B · windows, size², H]</c> of patch tokens <c>[B, gh·gw, H]</c>; a grid that does not divide is filled

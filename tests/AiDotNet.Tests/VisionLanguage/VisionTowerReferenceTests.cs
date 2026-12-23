@@ -306,6 +306,30 @@ public class VisionTowerReferenceTests
     }
 
     [Fact]
+    public void RebindLayerAliases_RunsTheReplacedLayers()
+    {
+        var configuration = Small with { LayerScale = 0.5, RegisterTokens = 2, Pooling = VisionPooling.AttentionHead, ProjectionDim = 5 };
+        var engine = AiDotNetEngine.Current;
+        List<LayerBase<double>> own = new(), others = new();
+        var tower = new VisionTower<double>(engine, own, configuration);
+        var other = new VisionTower<double>(engine, others, configuration);
+        tower.InitializeLikeReference(new Random(3));
+        other.InitializeLikeReference(new Random(9));
+        var images = Drawn(Small).Images;
+        using var noGrad = new NoGradScope<double>();
+        var expected = other.Forward(images);
+        double[] Pooled(VisionTowerOutput<double> output) =>
+            (output.Pooled ?? throw new InvalidOperationException("No pooled embedding.")).Contiguous().ToArray();
+        Assert.NotEqual(Pooled(expected), Pooled(tower.Forward(images)));
+
+        tower.RebindLayerAliases(own, others);
+        var actual = tower.Forward(images);
+        Assert.Equal(expected.Tokens.Contiguous().ToArray(), actual.Tokens.Contiguous().ToArray());
+        Assert.Equal(Pooled(expected), Pooled(actual));
+        Assert.Throws<InvalidDataException>(() => tower.RebindLayerAliases(others, own.Take(3).ToList()));
+    }
+
+    [Fact]
     public void DropPath_GrowsFromZeroInTheFirstBlock()
     {
         var (tower, images) = Drawn(Small with { DropPathRate = 0.999999, DropPathIncreases = true });
