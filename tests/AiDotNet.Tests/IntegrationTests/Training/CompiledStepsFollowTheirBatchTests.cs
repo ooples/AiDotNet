@@ -19,6 +19,8 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video;
 using AiDotNet.Video.Motion;
@@ -192,6 +194,37 @@ public sealed class CompiledStepsFollowTheirBatchTests
             options: new RPKNetOptions { NumFeatures = 8, NumLayers = 2, Seed = 5 });
         estimator.EstimateFlow(new Tensor<double>(new[] { 3, 16, 16 }), new Tensor<double>(new[] { 3, 16, 16 }));
         return estimator;
+    }
+
+    private sealed class ScaledExtractor : FeedForwardNeuralNetwork<double>
+    {
+        public ScaledExtractor() : base(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: Outputs, outputSize: Outputs, layers: new List<ILayer<double>>
+            {
+                new InputLayer<double>(Outputs),
+                new DenseLayer<double>(Outputs, activationFunction: new IdentityActivation<double>()),
+            }), options: new FeedForwardNeuralNetworkOptions { Seed = 23 }) { }
+
+        public override Tensor<double> Predict(Tensor<double> input)
+            => AiDotNetEngine.Current.TensorAdd(input, input);
+    }
+
+    [Fact]
+    public void PerceptualLoss_RecordsTheExtractorsPublicPrediction()
+    {
+        using var features = new ScaledExtractor();
+        var loss = new PerceptualLoss<double>(_ => new Vector<Vector<double>>(0), new Vector<double>(0));
+        loss.SetFeatureExtractorNetwork(features);
+        var prediction = new Tensor<double>(new[] { 1, Outputs });
+        prediction[0] = 1.0;
+        var target = new Tensor<double>(new[] { 1, Outputs });
+        using var tape = new GradientTape<double>();
+        var value = loss.ComputeTapeLoss(prediction, target);
+        var gradients = tape.ComputeGradients(value, new[] { prediction, target });
+        Assert.Equal(4.0 / Outputs, value.ToArray()[0], 10);
+        Assert.Equal(8.0 / Outputs, gradients[prediction].ToArray()[0], 10);
+        if (gradients.TryGetValue(target, out var targetGradient))
+            Assert.All(targetGradient.ToArray(), component => Assert.Equal(0.0, component));
     }
 
     private static LossFunctionBase<double> Perceptual() => Perceptual(out _);

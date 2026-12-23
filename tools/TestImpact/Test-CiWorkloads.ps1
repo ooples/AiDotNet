@@ -363,6 +363,12 @@ foreach ($r in @((Get-ControlRunsOn -Runners @($ctl)), (Get-ControlRunsOn -Runne
     $null = $r.Value | ConvertFrom-Json
 }
 
+# The routing probe measures runner status only. A busy fleet does not imply a known queue length.
+foreach ($route in @((Get-ControlRunsOn -Runners @($cpuBusy))) + @(Get-BuildRunsOn -Runners @($cpuBusy))) {
+    Assert-True ($route.Reason -match '1 online, 0 idle' -and $route.Reason -notmatch 'queued|other runs are deciding') `
+        "Route reason omitted the measured capacity or reported an unobserved queue: $($route.Reason)"
+}
+
 # Get-BuildRunsOn: each build takes one free slot of the cpu label, in order; never the control runner.
 $cpuIdle2 = New-Runner 'online' @('self-hosted', 'Linux', 'X64', 'aidotnet-cpu')
 $tiers = @(Get-BuildRunsOn -Runners @($ctl, $cpuIdle, $cpuIdle2) -Pending @{} | ForEach-Object Tier)

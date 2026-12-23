@@ -167,8 +167,8 @@ public partial class PerceptualLoss<T> : LossFunctionBase<T>
         return Engine.ReduceMean(sq, allAxes, keepDims: false);
     }
 
-    // Predict records nothing, so the loss gave the trained network no gradient at all. The training forward is on the
-    // tape; in evaluation mode it computes the same features, without dropout or updates of running statistics.
+    // Preserve the extractor's public output (including any resampling or projection in a Predict override)
+    // while recording the prediction on the tape. Keep the whole override in evaluation mode.
     private static Tensor<T> Features(INeuralNetwork<T> network, Tensor<T> images)
     {
         if (network is not NeuralNetworks.NeuralNetworkBase<T> recorded) return network.Predict(images);
@@ -176,11 +176,12 @@ public partial class PerceptualLoss<T> : LossFunctionBase<T>
         try
         {
             if (wasTraining) recorded.SetTrainingMode(false);
-            return recorded.ForwardForTraining(images);
+            return recorded.PredictWithGradients(images);
         }
         finally
         {
-            if (wasTraining) recorded.SetTrainingMode(true);
+            // Some PredictCore implementations switch back to training even when they started in evaluation.
+            recorded.SetTrainingMode(wasTraining);
         }
     }
 }

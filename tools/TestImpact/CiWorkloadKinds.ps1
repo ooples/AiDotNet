@@ -344,7 +344,7 @@ function Get-RunnerSlots {
     if ($Pending.ContainsKey($Label)) { $waiting = [Math]::Max(0, [int] $Pending[$Label]) }
     $free = [Math]::Max(0, [Math]::Min($idle, $online.Count - $waiting - [Math]::Max(0, $Claimants)))
     return [pscustomobject]@{ Label = $Label; Online = $online.Count; Idle = $idle; Pending = $waiting; Free = $free
-        Describe = "'$Label': $($online.Count) online, $idle idle, $waiting job(s) queued or running" }
+        Describe = "'$Label': $($online.Count) online, $idle idle" }
 }
 
 function Get-ControlRunsOn {
@@ -358,7 +358,7 @@ function Get-ControlRunsOn {
     if ($null -eq $Pending) { return & $route 'hosted' '"ubuntu-latest"' 'the job queue could not be read.' }
     $control = Get-RunnerSlots -Runners $Runners -Label $labels.Control -LinuxX64 $false -Pending $Pending -Claimants $Claimants
     $cpu = Get-RunnerSlots -Runners $Runners -Label $labels.Cpu -LinuxX64 $true -Pending $Pending -Claimants $Claimants
-    $why = "$($control.Describe); $($cpu.Describe); $([Math]::Max(0, $Claimants)) slot(s) other runs are deciding."
+    $why = "$($control.Describe); $($cpu.Describe)."
     if ($control.Free -gt 0) { return & $route 'control' $controlValue $why }
     if ($cpu.Free -gt 0) { return & $route 'cpu' $cpuValue $why }
     return & $route 'hosted' '"ubuntu-latest"' "no self-hosted runner is free: $why"
@@ -374,7 +374,7 @@ function Get-BuildRunsOn {
     if ($null -eq $why) {
         $cpu = Get-RunnerSlots -Runners $Runners -Label $labels.Cpu -LinuxX64 $true -Pending $Pending -Claimants $Claimants
         $free = $cpu.Free
-        $why = "$($cpu.Describe); $([Math]::Max(0, $Claimants)) slot(s) other runs are deciding."
+        $why = "$($cpu.Describe)."
     }
     return @(for ($i = 0; $i -lt $Count; $i++) {
         if ($i -lt $free) { [pscustomobject]@{ Tier = 'cpu'; Value = $cpuValue; Reason = $why } }
