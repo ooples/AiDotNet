@@ -186,7 +186,7 @@ public sealed class GraphBuilderSettingsTests : IDisposable
         var found = result.GetHyperparameterOptimizationResult() ?? throw new InvalidOperationException("no search result");
         Assert.Equal(best, found.BestTrial?.TrialNumber);
         for (int i = 0; i < rates.Length; i++)
-            Assert.InRange(Math.Abs(Math.Abs(found.AllTrials[i].ObjectiveValue) - losses[i]), 0.0, 1e-12);
+            Assert.InRange(found.AllTrials[i].ObjectiveValue, losses[i] - 1e-12, losses[i] + 1e-12);
         Assert.Equal(Weights(await Build(rate: rates[best], nodeBatchSize: nodeBatchSize)), Weights(result));
     }
 
@@ -218,6 +218,20 @@ public sealed class GraphBuilderSettingsTests : IDisposable
         var error = await Assert.ThrowsAsync<NotSupportedException>(() => Build(
             builder => builder.ConfigureHyperparameterOptimizer(new GivenTrials(false, Values(name, 4)), Space(name), 1)));
         Assert.Contains(name, error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HyperparameterSearch_CountsADivergedTrialAsTheWorst(bool maximizes)
+    {
+        var search = new GivenTrials(maximizes, Values("learning_rate", double.NaN), Values("learning_rate", 0.01));
+        var result = await Build(builder => builder.ConfigureHyperparameterOptimizer(search, Space("learning_rate"), 2));
+
+        var found = result.GetHyperparameterOptimizationResult() ?? throw new InvalidOperationException("no search result");
+        Assert.Equal((1, 2, 0), (found.BestTrial?.TrialNumber, found.CompletedTrials, found.FailedTrials));
+        Assert.Equal(double.MaxValue, found.AllTrials[0].ObjectiveValue);
+        Assert.Equal(Weights(await Build(rate: 0.01)), Weights(result));
     }
 
     [Fact]
