@@ -691,6 +691,9 @@ namespace AiDotNet.Tokenization.Core
 
         internal bool FuseUnknown { get; set; }
 
+        /// <summary>What the last symbol of every word ends in (<c>end_of_word_suffix</c>, CLIP's <c>&lt;/w&gt;</c>); empty for none.</summary>
+        internal string EndOfWordSuffix { get; set; } = string.Empty;
+
         /// <summary>The decoders; null keeps the tokenizer's built-in decoding.</summary>
         internal IReadOnlyList<TokenDecoderStep>? Decoders { get; set; }
 
