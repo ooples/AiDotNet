@@ -29,38 +29,25 @@ public class PyAnnoteOptions : ModelOptions
     /// </summary>
     public int SampleRate { get; set; } = 16000;
 
-    /// <summary>
-    /// Gets or sets the number of mel filterbank channels.
-    /// </summary>
-    public int NumMels { get; set; } = 80;
-
-    /// <summary>
-    /// Gets or sets the FFT window size in samples.
-    /// </summary>
-    public int FftSize { get; set; } = 512;
-
-    /// <summary>
-    /// Gets or sets the hop length between frames in samples.
-    /// </summary>
-    public int HopLength { get; set; } = 160;
-
     #endregion
 
     #region Segmentation Model (PyanNet)
 
     /// <summary>
-    /// Gets or sets the number of SincNet filters in the first layer.
+    /// Gets or sets the number of SincNet filters in the first layer, an even number.
     /// </summary>
     /// <remarks>
     /// <para>
     /// SincNet uses parametric sinc-based filters that learn directly from raw audio.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(80, Source = "pyannote.audio's PyanNet: 80 SincNet filters, LSTM and linear layers of 128 units.")]
     public int SincNetFilters { get; set; } = 80;
 
     /// <summary>
     /// Gets or sets the LSTM hidden size for the segmentation model.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "pyannote.audio's PyanNet: 80 SincNet filters, LSTM and linear layers of 128 units.")]
     public int LSTMHiddenSize { get; set; } = 128;
 
     /// <summary>
@@ -71,6 +58,7 @@ public class PyAnnoteOptions : ModelOptions
     /// <summary>
     /// Gets or sets the linear layer hidden dimension after LSTM.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(128, Source = "pyannote.audio's PyanNet: 80 SincNet filters, LSTM and linear layers of 128 units.")]
     public int LinearDim { get; set; } = 128;
 
     /// <summary>
@@ -83,12 +71,13 @@ public class PyAnnoteOptions : ModelOptions
     #region Embedding Model
 
     /// <summary>
-    /// Gets or sets the embedding dimension for speaker embeddings.
+    /// Gets or sets the embedding dimension of the model at <see cref="EmbeddingModelPath"/>.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The width of the graph at EmbeddingModelPath; without one nothing reads it.")]
     public int EmbeddingDim { get; set; } = 512;
 
     /// <summary>
-    /// Gets or sets the path to a separate embedding model.
+    /// Gets or sets the path to an ONNX model for speaker embeddings, by which speakers are found again.
     /// </summary>
     public string? EmbeddingModelPath { get; set; }
 
@@ -99,31 +88,40 @@ public class PyAnnoteOptions : ModelOptions
     /// <summary>
     /// Gets or sets the segmentation chunk duration in seconds.
     /// </summary>
-    public double ChunkDurationSeconds { get; set; } = 5.0;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
+    public double ChunkDurationSeconds { get; set; } = 10.0;
 
     /// <summary>
     /// Gets or sets the step between consecutive chunks in seconds.
     /// </summary>
-    public double ChunkStepSeconds { get; set; } = 0.5;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
+    public double ChunkStepSeconds { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the clustering threshold for speaker assignment.
+    /// Gets or sets how far apart two voices may be to count as one speaker's.
     /// </summary>
+    /// <remarks>
+    /// <para>The distance between embeddings of length 1, from 0 (the same) to 2; a distance d is a cosine similarity of 1 - d²/2.</para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
     public double ClusteringThreshold { get; set; } = 0.7;
 
     /// <summary>
     /// Gets or sets the minimum segment duration in seconds.
     /// </summary>
-    public double MinSegmentDuration { get; set; } = 0.5;
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
+    public double MinSegmentDuration { get; set; }
 
     /// <summary>
     /// Gets or sets whether overlapping speech detection is enabled.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
     public bool EnableOverlapDetection { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the maximum number of speakers (null for auto-detection).
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Diarize reads it, and needs a network that hears who talks. PyAnnotePaperTests.Training_LearnsWhoTalks_AndDiarizeFindsTheTurns checks it.")]
     public int? MaxSpeakers { get; set; }
 
     #endregion
@@ -150,14 +148,9 @@ public class PyAnnoteOptions : ModelOptions
     public double LearningRate { get; set; } = 1e-3;
 
     /// <summary>
-    /// Gets or sets the weight decay for regularization.
+    /// Gets or sets the dropout rate between the LSTM layers.
     /// </summary>
-    public double WeightDecay { get; set; } = 1e-5;
-
-    /// <summary>
-    /// Gets or sets the dropout rate.
-    /// </summary>
-    public double DropoutRate { get; set; } = 0.1;
+    public double DropoutRate { get; set; }
 
     #endregion
 }

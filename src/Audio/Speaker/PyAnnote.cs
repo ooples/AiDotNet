@@ -30,7 +30,7 @@ namespace AiDotNet.Audio.Speaker;
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 80, outputSize: 7);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 160000, outputSize: 7);
 /// var model = new PyAnnote&lt;float&gt;(arch, "pyannote_segmentation.onnx");
 /// var result = model.Diarize(meetingAudio);
 /// foreach (var seg in result.Segments) Console.WriteLine($"{seg.Speaker}: {seg.StartTime:F1}s - {seg.EndTime:F1}s");
@@ -46,7 +46,7 @@ namespace AiDotNet.Audio.Speaker;
 [ResearchPaper("Powerset Multi-class Cross Entropy Loss for Neural Speaker Diarization", "https://doi.org/10.48550/arXiv.2310.13025", Year = 2023, Authors = "Alexis Plaquet, Hervé Bredin")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, DecayRate = 0.5,
                 EarlyStoppingPatience = 30,
-                Schedule = LearningRateSchedulerType.ReduceOnPlateau,
+                Schedule = LearningRateSchedulerType.ReduceOnPlateau, ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 Source = "Plaquet and Bredin 2023, Sec. 4: speaker segmentation models are trained "
                         + "using the Adam optimizer at an initial learning rate of 1e-3, with a "
                         + "scheduler that divides the learning rate by 2 after 30 epochs with no "
@@ -58,7 +58,10 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     #region Fields
 
     private readonly PyAnnoteOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly SpeakerPowerset _powerset;
+    private ISpeakerEmbeddingExtractor<T>? _embedder;
+    private SpeakerEmbeddingExtractor<T>? _ownEmbedder;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -86,6 +89,7 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         : base(architecture)
     {
         _options = options ?? new PyAnnoteOptions();
+        _powerset = new SpeakerPowerset(_options.MaxSpeakersPerChunk);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -100,16 +104,18 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     /// </summary>
     public PyAnnote(NeuralNetworkArchitecture<T> architecture, PyAnnoteOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, architecture?.Layers is { Count: > 0 } ? null
+            : new PowersetDiarizationLoss<T>(new SpeakerPowerset((options ?? new PyAnnoteOptions()).MaxSpeakersPerChunk)))
     {
         _options = options ?? new PyAnnoteOptions();
+        _powerset = new SpeakerPowerset(_options.MaxSpeakersPerChunk);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
@@ -128,8 +134,8 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
             mp = await dl.DownloadAsync("pyannote", "pyannote_segmentation.onnx", progress: progress, cancellationToken).ConfigureAwait(false);
             options.ModelPath = mp;
         }
-        int numPowersetClasses = 1 + options.MaxSpeakersPerChunk + (options.MaxSpeakersPerChunk * (options.MaxSpeakersPerChunk - 1)) / 2;
-        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: options.NumMels, outputSize: numPowersetClasses);
+        var arch = new NeuralNetworkArchitecture<T>(inputFeatures: (int)Math.Round(options.ChunkDurationSeconds * options.SampleRate),
+            outputSize: new SpeakerPowerset(options.MaxSpeakersPerChunk).Sets.Count);
         return new PyAnnote<T>(arch, mp, options);
     }
 
@@ -138,42 +144,177 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     #region ISpeakerDiarizer
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <para>pyannote's pipeline: overlapping chunks are segmented, the speakers of all chunks are clustered by their voices, and the chunks are laid
+    /// over each other. Without a network for voices (<see cref="SetEmbedder"/>, <c>EmbeddingModelPath</c>) speakers are followed from chunk to
+    /// chunk by who talks when, so someone who comes back after a pause longer than a chunk counts as new.</para>
+    /// <para>The network has to be trained, or loaded with the authors' weights, before its answers mean anything.</para>
+    /// </remarks>
     public DiarizationResult<T> Diarize(Tensor<T> audio, int? numSpeakers = null, int minSpeakers = 1, int maxSpeakers = 10)
     {
         ThrowIfDisposed();
-        int effectiveMax = numSpeakers ?? _options.MaxSpeakers ?? maxSpeakers;
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        int most = numSpeakers ?? _options.MaxSpeakers ?? maxSpeakers, fewest = numSpeakers ?? Math.Min(minSpeakers, most);
+        if (most < 1) throw new ArgumentOutOfRangeException(nameof(maxSpeakers), most, "A recording needs at least one speaker.");
+        var samples = audio.ToArray();
+        var segments = samples.Length == 0 ? new List<SpeakerSegment<T>>() : Segments(samples, fewest, most);
 
-        // Segment audio into overlapping chunks
-        var chunks = SegmentIntoChunks(audio);
-
-        // Run segmentation model on each chunk to get per-frame speaker activity
-        var chunkActivations = new List<Tensor<T>>();
-        foreach (var chunk in chunks)
-        {
-            var features = PreprocessAudio(chunk.Audio);
-            Tensor<T> activations = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-            chunkActivations.Add(activations);
-        }
-
-        // Aggregate chunk-level activations into global speaker segments
-        var segments = AggregateChunkActivations(chunks, chunkActivations, audio.Length, effectiveMax);
-
-        // Compute statistics
-        double totalDuration = (double)audio.Length / _options.SampleRate;
+        double totalDuration = (double)samples.Length / _options.SampleRate;
         var speakerLabels = segments.Select(s => s.Speaker).Distinct().ToList();
-        var stats = ComputeSpeakerStatistics(segments, totalDuration);
-        var overlaps = _options.EnableOverlapDetection ? DetectOverlaps(segments) : Array.Empty<OverlapRegion<T>>();
-
         return new DiarizationResult<T>
         {
             Segments = segments,
             NumSpeakers = speakerLabels.Count,
             SpeakerLabels = speakerLabels,
             TotalDuration = totalDuration,
-            OverlapRegions = overlaps,
-            SpeakerStats = stats
+            OverlapRegions = _options.EnableOverlapDetection ? DetectOverlaps(segments) : Array.Empty<OverlapRegion<T>>(),
+            SpeakerStats = ComputeSpeakerStatistics(segments, totalDuration)
         };
     }
+
+    [AiDotNet.Attributes.ScalarKernel("One confidence per turn of a speaker.")]
+    private List<SpeakerSegment<T>> Segments(T[] samples, int fewest, int most)
+    {
+        int rate = _options.SampleRate, size = (int)Math.Round(_options.ChunkDurationSeconds * rate), hop = (int)Math.Round(_options.ChunkStepSeconds * rate);
+        if (size <= 0) throw new InvalidOperationException($"ChunkDurationSeconds must be positive, got {_options.ChunkDurationSeconds}.");
+        if (hop <= 0 || hop > size) throw new InvalidOperationException($"ChunkStepSeconds must be positive and at most a chunk, got {_options.ChunkStepSeconds}.");
+        var starts = new List<int> { 0 };
+        while (starts[^1] + size < samples.Length) starts.Add(starts[^1] + hop);
+
+        // The last chunk is filled up with silence.
+        var active = new bool[starts.Count][][];
+        for (int c = 0; c < starts.Count; c++)
+        {
+            var chunk = new T[size];
+            Array.Copy(samples, starts[c], chunk, 0, Math.Min(size, samples.Length - starts[c]));
+            active[c] = Activity(new Tensor<T>(chunk, new[] { size }));
+        }
+
+        // Samples from one frame to the next, and those of a frame.
+        int count = active[0].Length;
+        bool published = count == PyanNetLayer<T>.Frames(size);
+        double step = published ? PyanNetLayer<T>.FrameStep : (double)size / count, length = published ? PyanNetLayer<T>.FrameLength : step;
+        if (!active.Any(chunk => chunk.Any(row => row.Any(on => on)))) return new List<SpeakerSegment<T>>();
+
+        var first = starts.Select(start => (int)Math.Round(start / step)).ToArray();
+        int[][] owners;
+        if (Embedder() is { } embedder)
+        {
+            var voices = active.Select((chunk, c) => Enumerable.Range(0, chunk[0].Length)
+                .Select(s => Voice(embedder, samples, starts[c], chunk, s, step, length)).ToArray()).ToArray();
+            owners = PowersetDiarization.Cluster(voices, _options.ClusteringThreshold, fewest, most);
+        }
+        else
+        {
+            owners = PowersetDiarization.Stitch(active, first, most);
+        }
+
+        int frames = (int)Math.Round(samples.Length / step) + 1, together = _options.EnableOverlapDetection ? most : 1;
+        double end = (double)samples.Length / rate;
+        double Time(int frame) => Math.Min(end, ((frame * step) + (length / 2)) / rate);
+        var names = new List<int>();
+        var segments = new List<SpeakerSegment<T>>();
+        foreach (var turn in PowersetDiarization.Reconstruct(active, first, owners, frames, together))
+        {
+            var (from, to) = (Time(turn.Start), Time(turn.End));
+            if (to <= from || to - from < _options.MinSegmentDuration) continue;
+            if (!names.Contains(turn.Speaker)) names.Add(turn.Speaker);
+            segments.Add(new SpeakerSegment<T>
+            {
+                Speaker = $"Speaker_{names.IndexOf(turn.Speaker)}",
+                StartTime = from,
+                EndTime = to,
+                Confidence = NumOps.FromDouble(turn.Confidence)
+            });
+        }
+
+        return segments;
+    }
+
+    // Who talks in every frame of a chunk.
+    private bool[][] Activity(Tensor<T> chunk)
+    {
+        var scores = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(Engine.Reshape(chunk, new[] { 1, 1, chunk.Length })) : Predict(PreprocessAudio(chunk));
+        int classes = scores.Shape[scores.Rank - 1];
+        if (scores.Length == 0) throw new InvalidOperationException("The segmentation network returned no frames.");
+        var values = ConversionsHelper.ToDoubles<T>(scores.ToArray());
+        if (classes == _powerset.Sets.Count) return _powerset.Decode(values);
+
+        // One score per speaker: the probability to be talking.
+        return Enumerable.Range(0, scores.Length / classes).Select(f => Enumerable.Range(0, classes).Select(s => values[(f * classes) + s] > 0.5).ToArray()).ToArray();
+    }
+
+    // The embedding of what one speaker says in a chunk: where nobody else talks, if that is half a second or more.
+    private double[]? Voice(ISpeakerEmbeddingExtractor<T> embedder, T[] samples, int start, bool[][] chunk, int speaker, double step, double length)
+    {
+        List<T> Said(Func<bool[], bool> counts)
+        {
+            var said = new List<T>();
+            for (int f = 0; f < chunk.Length; f++)
+            {
+                if (!counts(chunk[f])) continue;
+                double middle = start + (f * step) + (length / 2);
+                int from = f == 0 ? start : (int)Math.Round(middle - (step / 2));
+                int to = f == chunk.Length - 1 ? start + (int)Math.Round((f * step) + length) : (int)Math.Round(middle + (step / 2));
+                for (int n = from; n < Math.Min(to, samples.Length); n++) said.Add(samples[n]);
+            }
+
+            return said;
+        }
+
+        int least = _options.SampleRate / 2;
+        var voice = Said(row => row[speaker] && row.Count(on => on) == 1);
+        if (voice.Count < least) voice = Said(row => row[speaker]);
+        if (voice.Count == 0) return null;
+        // Less than half a second is repeated until it is that long.
+        for (int n = 0; voice.Count < least; n++) voice.Add(voice[n]);
+        return ConversionsHelper.ToDoubles<T>(embedder.ExtractEmbedding(new Tensor<T>(voice.ToArray(), new[] { voice.Count })).ToArray());
+    }
+
+    /// <summary>Sets the network that turns a voice into an embedding, by which the same speaker is found again.</summary>
+    /// <param name="embedder">The network, for the same sample rate; null for the one at <c>EmbeddingModelPath</c>, if any.</param>
+    /// <remarks>
+    /// <para>The caller keeps the network and disposes of it. A copy of this model starts without it.</para>
+    /// <para><b>For Beginners:</b> An embedding is a fingerprint of a voice. With it, someone who speaks at the start and again an hour later
+    /// is recognized as the same person.</para>
+    /// </remarks>
+    public void SetEmbedder(ISpeakerEmbeddingExtractor<T>? embedder)
+    {
+        ThrowIfDisposed();
+        _embedder = embedder;
+    }
+
+    /// <summary>Loads the authors' weights.</summary>
+    /// <param name="read">Returns the values of a parameter of their <c>PyanNet</c>, given its name and shape.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read)
+    {
+        ThrowIfDisposed();
+        if (Network is not { } network) throw new InvalidOperationException("Only the published network can load the authors' weights.");
+        network.LoadTorchWeights(new TorchStateDictLoader<T>(read, Engine));
+    }
+
+    private PyanNetLayer<T>? Network => Layers.Count > 0 ? Layers[0] as PyanNetLayer<T> : null;
+
+    private ISpeakerEmbeddingExtractor<T>? Embedder()
+    {
+        if (_embedder is not null || _options.EmbeddingModelPath is not { Length: > 0 } path) return _embedder;
+        return _ownEmbedder ??= new SpeakerEmbeddingExtractor<T>(
+            new NeuralNetworkArchitecture<T>(inputFeatures: _options.EmbeddingDim, outputSize: _options.EmbeddingDim), path,
+            new SpeakerEmbeddingOptions { SampleRate = _options.SampleRate, EmbeddingDimension = _options.EmbeddingDim, OnnxOptions = _options.OnnxOptions });
+    }
+
+    // Recordings [batch, samples]; one alone or a channel axis is taken too.
+    private Tensor<T> Scored(Tensor<T> input, Func<Tensor<T>, Tensor<T>> run)
+    {
+        if (Network is null) return run(input);
+        int length = input.Shape[input.Rank - 1];
+        if (input.Rank == 2) return run(input);
+        var scores = run(Engine.Reshape(input, new[] { length == 0 ? 1 : input.Length / length, length }));
+        return input.Rank > 1 ? scores : Engine.Reshape(scores, new[] { scores.Shape[1], scores.Shape[2] });
+    }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Scored(input, base.ForwardForTraining);
 
     /// <inheritdoc />
     public Task<DiarizationResult<T>> DiarizeAsync(Tensor<T> audio, int? numSpeakers = null, int minSpeakers = 1, int maxSpeakers = 10, CancellationToken cancellationToken = default)
@@ -192,7 +333,8 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         // Match detected speakers to known profiles
         var labelMap = new Dictionary<string, string>();
         int unknownCount = 0;
-        var threshold = Tensor<T>.CreateDefault([1], NumOps.FromDouble(_options.ClusteringThreshold));
+        // The clusters' distance as a cosine similarity.
+        var threshold = Tensor<T>.CreateDefault([1], NumOps.FromDouble(1 - (_options.ClusteringThreshold * _options.ClusteringThreshold / 2)));
         foreach (var kvp in speakerEmbeddings)
         {
             string bestMatch = allowUnknownSpeakers ? $"Unknown_{unknownCount++}" : "Unknown";
@@ -238,6 +380,8 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     public IReadOnlyDictionary<string, Tensor<T>> ExtractSpeakerEmbeddings(Tensor<T> audio, DiarizationResult<T> diarizationResult)
     {
         ThrowIfDisposed();
+        var embedder = Embedder() ?? throw new InvalidOperationException(
+            "Segmentation does not tell voices apart: call SetEmbedder or set EmbeddingModelPath to extract speaker embeddings.");
         var result = new Dictionary<string, Tensor<T>>();
         foreach (var label in diarizationResult.SpeakerLabels)
         {
@@ -250,13 +394,27 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
                 int len = end - start;
                 if (len < _options.SampleRate * 0.5) continue;
                 var segAudio = AudioSpan(audio, start, len);
-                var features = PreprocessAudio(segAudio);
-                Tensor<T> emb = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
+                Tensor<T> emb = embedder.ExtractEmbedding(segAudio);
                 embeddings.Add(emb);
             }
+            if (embeddings.Count == 0 && Joined(audio, speakerSegs) is { } joined) embeddings.Add(embedder.ExtractEmbedding(joined));
             if (embeddings.Count > 0) result[label] = AggregateEmbeddings(embeddings);
         }
         return result;
+    }
+
+    // Someone who never talks for half a second: their turns one after another, repeated until they are that long.
+    private Tensor<T>? Joined(Tensor<T> audio, List<SpeakerSegment<T>> turns)
+    {
+        var samples = audio.ToArray();
+        var said = turns.SelectMany(turn =>
+        {
+            int from = (int)(turn.StartTime * _options.SampleRate);
+            return samples.Skip(from).Take((int)(turn.EndTime * _options.SampleRate) - from);
+        }).ToList();
+        if (said.Count == 0) return null;
+        for (int n = 0; said.Count < _options.SampleRate / 2; n++) said.Add(said[n]);
+        return new Tensor<T>(said.ToArray(), new[] { said.Count });
     }
 
     /// <inheritdoc />
@@ -268,9 +426,14 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         // Re-diarize with adjusted clustering
         var origThreshold = _options.ClusteringThreshold;
         _options.ClusteringThreshold = threshold;
-        var result = Diarize(audio);
-        _options.ClusteringThreshold = origThreshold;
-        return result;
+        try
+        {
+            return Diarize(audio);
+        }
+        finally
+        {
+            _options.ClusteringThreshold = origThreshold;
+        }
     }
 
     #endregion
@@ -298,10 +461,9 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultPyAnnoteLayers(
-            numMels: _options.NumMels, lstmHiddenSize: _options.LSTMHiddenSize,
-            numLSTMLayers: _options.NumLSTMLayers, linearDim: _options.LinearDim,
-            maxSpeakersPerChunk: _options.MaxSpeakersPerChunk, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreatePyAnnoteLayers(
+            _options.SampleRate, _options.SincNetFilters, _options.LSTMHiddenSize, _options.NumLSTMLayers, _options.LinearDim,
+            _powerset.Sets.Count, _options.DropoutRate));
     }
 
     /// <inheritdoc />
@@ -311,7 +473,7 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
 
         // Predict means inference: flip to eval mode so stateful layers behave deterministically. The
-        // default PyAnnote stack (CreateDefaultPyAnnoteLayers) includes Dropout, and IsTrainingMode is
+        // network may drop out between its LSTMs, and IsTrainingMode is
         // true on construction, so without this two Predict calls on the same input return different
         // embeddings (SameInput_SameEmbedding). The base PredictCore applies this guard, but this
         // override replaces it, so it must repeat it. Restore the prior mode so a Predict mid-training
@@ -326,9 +488,11 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
             if (wasTraining) SetTrainingMode(false);
             try
             {
-                var c = input;
-                foreach (var l in Layers) c = l.Forward(c);
-                return c;
+                return Scored(input, c =>
+                {
+                    foreach (var l in Layers) c = l.Forward(c);
+                    return c;
+                });
             }
             finally
             {
@@ -390,30 +554,6 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
 
     #region Private Helpers
 
-    private List<AudioChunk<T>> SegmentIntoChunks(Tensor<T> audio)
-    {
-        var chunks = new List<AudioChunk<T>>();
-        int chunkSamples = (int)(_options.ChunkDurationSeconds * _options.SampleRate);
-        int stepSamples = (int)(_options.ChunkStepSeconds * _options.SampleRate);
-
-        for (int start = 0; start + chunkSamples <= audio.Length; start += stepSamples)
-        {
-            var chunk = AudioSpan(audio, start, chunkSamples);
-            chunks.Add(new AudioChunk<T> { Audio = chunk, StartSample = start, StartTime = start / (double)_options.SampleRate, EndTime = (start + chunkSamples) / (double)_options.SampleRate });
-        }
-
-        // Handle tail if audio doesn't divide evenly
-        if (chunks.Count == 0 || chunks[^1].StartSample + chunkSamples < audio.Length)
-        {
-            int start = Math.Max(0, audio.Length - chunkSamples);
-            int len = Math.Min(chunkSamples, audio.Length - start);
-            var chunk = AudioSpan(audio, start, len);
-            chunks.Add(new AudioChunk<T> { Audio = chunk, StartSample = start, StartTime = start / (double)_options.SampleRate, EndTime = audio.Length / (double)_options.SampleRate });
-        }
-
-        return chunks;
-    }
-
     /// <summary>
     /// A fresh copy of the <paramref name="length"/> samples (row-major) from <paramref name="start"/>;
     /// a read outside the audio throws as the indexer does.
@@ -426,157 +566,6 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
             throw new ArgumentOutOfRangeException("flatIndex", "Flat index is out of range.");
         using var noGrad = new NoGradScope<T>();
         return Engine.TensorSlice(AudioEngineOps.Flatten(Engine, audio), [start], [length]);
-    }
-
-    private List<SpeakerSegment<T>> AggregateChunkActivations(List<AudioChunk<T>> chunks, List<Tensor<T>> activations, int totalSamples, int maxSpeakers)
-    {
-        double totalDuration = (double)totalSamples / _options.SampleRate;
-        double frameStep = _options.ChunkStepSeconds;
-        int numFrames = (int)(totalDuration / frameStep) + 1;
-        int maxSpk = Math.Min(maxSpeakers, _options.MaxSpeakersPerChunk);
-
-        // Create per-frame speaker scores
-        if (numFrames < 0 || maxSpk < 0)
-            throw new OverflowException("Arithmetic operation resulted in an overflow.");
-        var frameScores = new Tensor<T>([numFrames, maxSpk]);
-        var frameCounts = new int[numFrames];
-
-        // Real per-frame aggregation across overlapping sliding-window chunks
-        // (Bredin et al. 2020 "pyannote.audio" §3 — frame-level posteriograms
-        // are accumulated by adding each chunk's frame activation to the
-        // corresponding global frame, then averaging by overlap count).
-        //
-        // Each chunk's `activations[ci]` is the model output for that chunk.
-        // For PyAnnote, this is shape [batch=1, chunkFrames, numSpeakers].
-        // We map each local chunk frame to its global frame index and
-        // accumulate per-speaker scores there.
-        var chunkScores = new List<Tensor<T>>();
-        var chunkFrameIndex = new List<int>();
-        for (int ci = 0; ci < chunks.Count && ci < activations.Count; ci++)
-        {
-            var act = activations[ci];
-            int rank = act.Shape.Length;
-
-            // Detect frame-axis layout. Shape conventions handled:
-            //   [chunkFrames, numSpeakers]                 (most PyAnnote ONNX exports)
-            //   [batch, chunkFrames, numSpeakers]          (with leading batch axis)
-            //   [numSpeakers] / [batch, numSpeakers]       (chunk-level scalar fallback)
-            // Reject unsupported ranks and non-batch=1 rank-3 outputs at
-            // the boundary so a malformed ONNX export surfaces here
-            // instead of silently mis-aggregating diarization scores.
-            if (rank is < 1 or > 3)
-            {
-                throw new InvalidOperationException(
-                    $"PyAnnote activation has unsupported rank {rank}. Expected 1, 2, or 3.");
-            }
-            if (rank == 3 && act.Shape[0] != 1)
-            {
-                throw new InvalidOperationException(
-                    $"PyAnnote rank-3 activation must have batch=1; got batch={act.Shape[0]}.");
-            }
-            int batchOffset = rank >= 3 ? 1 : 0;
-            int chunkFrames = rank >= 2 + batchOffset ? act.Shape[batchOffset] : 1;
-            int speakerAxis = rank - 1;
-            int chunkSpk = act.Shape[speakerAxis];
-            if (chunkFrames <= 0 || chunkSpk <= 0 || Math.Min(maxSpk, chunkSpk) <= 0)
-            {
-                // Without frames or speakers there is no evidence to attribute; reject the output
-                // instead of letting the empty score matrix name Speaker_0.
-                throw new InvalidOperationException(
-                    $"PyAnnote activation must contain at least one frame and one speaker; got {chunkFrames} frame(s) and {chunkSpk} speaker(s).");
-            }
-
-            double chunkDuration = chunks[ci].EndTime - chunks[ci].StartTime;
-            double chunkFrameStep = chunkDuration / Math.Max(1, chunkFrames);
-
-            // Global frame of each local chunk frame
-            var globalFrames = new int[chunkFrames];
-            for (int f = 0; f < chunkFrames; f++)
-            {
-                double globalTime = chunks[ci].StartTime + f * chunkFrameStep;
-                int globalFrameIdx = (int)(globalTime / frameStep);
-                if (globalFrameIdx < 0) globalFrameIdx = 0;
-                if (globalFrameIdx >= numFrames) globalFrameIdx = numFrames - 1;
-                globalFrames[f] = globalFrameIdx;
-                frameCounts[globalFrameIdx]++;
-            }
-
-            // Collect the chunk's [chunkFrames, speakers] scores (the first maxSpk speakers) and their
-            // global frames; all chunks are added to the global frames in one scatter below
-            int usedSpk = Math.Min(maxSpk, chunkSpk);
-            var scores = Engine.Reshape(
-                AudioEngineOps.FitLength(Engine, act, chunkFrames * chunkSpk), [chunkFrames, chunkSpk]);
-            if (usedSpk < chunkSpk)
-                scores = Engine.TensorSlice(scores, [0, 0], [chunkFrames, usedSpk]);
-            if (usedSpk < maxSpk)
-                scores = Engine.Concat(new[] { scores, new Tensor<T>([chunkFrames, maxSpk - usedSpk]) }, 1);
-            chunkScores.Add(scores);
-            chunkFrameIndex.AddRange(globalFrames);
-        }
-
-        if (chunkScores.Count > 0)
-        {
-            var allScores = chunkScores.Count == 1 ? chunkScores[0] : Engine.Concat(chunkScores.ToArray(), 0);
-            frameScores = Engine.TensorAdd(
-                frameScores,
-                Engine.ScatterAdd(allScores, new Tensor<int>(chunkFrameIndex.ToArray(), [chunkFrameIndex.Count]), 0, numFrames));
-        }
-
-        // Normalize and find dominant speaker per frame (the first speaker with the largest mean score)
-        int[] dominant = new int[numFrames];
-        if (numFrames > 0 && maxSpk > 0)
-        {
-            var counts = new int[numFrames];
-            for (int f = 0; f < numFrames; f++) counts[f] = Math.Max(1, frameCounts[f]);
-            var meanScores = Engine.TensorDivide(
-                frameScores,
-                Engine.TensorBroadcastTo(Engine.Reshape(new Tensor<int>(counts, [numFrames]).Cast<T>(), [numFrames, 1]), [numFrames, maxSpk]));
-            dominant = AudioEngineOps.RowFirstArgMax(Engine, meanScores);
-        }
-
-        var segments = new List<SpeakerSegment<T>>();
-        int currentSpeaker = -1;
-        double segStart = 0;
-        T confidence = NumOps.FromDouble(1.0);
-
-        for (int f = 0; f < numFrames; f++)
-        {
-            int bestSpk = dominant[f];
-
-            if (bestSpk != currentSpeaker)
-            {
-                if (currentSpeaker >= 0)
-                {
-                    double segEnd = f * frameStep;
-                    if (segEnd - segStart >= _options.MinSegmentDuration)
-                    {
-                        segments.Add(new SpeakerSegment<T>
-                        {
-                            Speaker = $"Speaker_{currentSpeaker}",
-                            StartTime = segStart,
-                            EndTime = segEnd,
-                            Confidence = confidence
-                        });
-                    }
-                }
-                currentSpeaker = bestSpk;
-                segStart = f * frameStep;
-            }
-        }
-
-        // Add final segment
-        if (currentSpeaker >= 0 && totalDuration - segStart >= _options.MinSegmentDuration)
-        {
-            segments.Add(new SpeakerSegment<T>
-            {
-                Speaker = $"Speaker_{currentSpeaker}",
-                StartTime = segStart,
-                EndTime = totalDuration,
-                Confidence = confidence
-            });
-        }
-
-        return segments;
     }
 
     private IReadOnlyDictionary<string, SpeakerStatistics<T>> ComputeSpeakerStatistics(
@@ -633,21 +622,15 @@ public partial class PyAnnote<T> : SpeakerRecognitionBase<T>, ISpeakerDiarizer<T
     protected override void Dispose(bool disposing)
     {
         if (_disposed) return;
-        if (disposing) OnnxEncoder?.Dispose();
+        if (disposing)
+        {
+            OnnxEncoder?.Dispose();
+            _ownEmbedder?.Dispose();
+        }
+
         _disposed = true;
         base.Dispose(disposing);
     }
 
     #endregion
-}
-
-/// <summary>
-/// Represents an audio chunk for pyannote processing.
-/// </summary>
-internal class AudioChunk<T>
-{
-    public required Tensor<T> Audio { get; set; }
-    public int StartSample { get; set; }
-    public double StartTime { get; set; }
-    public double EndTime { get; set; }
 }

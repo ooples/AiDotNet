@@ -505,6 +505,12 @@ internal static class OptionSensitivityFixtureSetup
             // audio reports all of them; the per-window probabilities are observed beside the events.
             var eventOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
             var recording = LongWaveform<T>();
+            if (detector is AiDotNet.Audio.Classification.AudioSep<T> separator)
+            {
+                // AudioSep detects only events it has embeddings for; the fixture's are eight numbers wide.
+                separator.SetEventQueries(new[] { "Speech", "Music" }, new Tensor<double>(
+                    Enumerable.Range(0, 16).Select(i => Math.Cos(1.3 * i)).ToArray(), new[] { 2, 8 }).Cast<T>());
+            }
             var values = detector.GetEventProbabilities(recording).ToArray().Select(eventOps.ToDouble).ToList();
             foreach (var detected in detector.Detect(recording).Events)
             {
@@ -514,6 +520,49 @@ internal static class OptionSensitivityFixtureSetup
                 values.Add(detected.EndTime);
             }
             return OptionSensitivityHarness.Fingerprint(values);
+        }
+        if (network is AiDotNet.Interfaces.IAudioFingerprinter<T> fingerprinter
+            && network is AiDotNet.Audio.Fingerprinting.GraFPrint<T> or AiDotNet.Audio.Fingerprinting.NeuralFP<T>
+            && option is "FftSize" or "HopLength" or "NumMels" or "SampleRate" or "MatchThreshold" or "Temperature")
+        {
+            // These options shape a recording's fingerprint, the search for one, or the contrastive loss; the fixture feeds
+            // ready-made spectrograms.
+            var fingerprintOps = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            if (option == "Temperature" && network is AiDotNet.Audio.Fingerprinting.GraFPrint<T> contrastive)
+            {
+                // Every segment is told apart from the others, so it takes at least two.
+                var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+                int height = input.Shape[^2], width = input.Shape[^1];
+                var pair = engine.Reshape(engine.TensorConcatenate(new[] { input, NearbyTarget(input, 0.5) }, 0), new[] { 2 * input.Length / (height * width), 1, height, width });
+                return OptionSensitivityHarness.Fingerprint(new[] { fingerprintOps.ToDouble(contrastive.ComputeContrastiveLoss(pair, NearbyTarget(pair, 0.1))) });
+            }
+            var print = fingerprinter.Fingerprint(Waveform<T>(48000));
+            var found = print.Data.Select(fingerprintOps.ToDouble).ToList();
+            if (option == "MatchThreshold")
+                foreach (var match in fingerprinter.FindMatches(print, print, 1)) found.Add(match.Confidence);
+            return OptionSensitivityHarness.Fingerprint(found);
+        }
+        if (network is AiDotNet.Audio.Effects.AudioSuperResolution<T> upsampler && option is "UpsampleFactor" or "InputSampleRate" or "OutputSampleRate")
+            // The network keeps the length of what it reads; Enhance first interpolates a recording UpsampleFactor times as
+            // often. The two rates label its input and its output.
+            return OptionSensitivityHarness.Fingerprint(upsampler.Enhance(Waveform<T>(64))
+                .Select(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().ToDouble)
+                .Concat(new double[] { upsampler.LatencySamples, upsampler.SampleRate }));
+        if (network is AiDotNet.Audio.VoiceActivity.WebRTCVad<T> vad && option is "Threshold" or "MinSpeechDurationMs" or "MinSilenceDurationMs")
+        {
+            // Decisions and segments, over bursts and pauses shorter and longer than the minimums.
+            int milliseconds = vad.SampleRate / 1000, position = 0;
+            var spans = new[] { (60, 500), (120, 420), (240, 340), (360, 460), (480, 260), (660, 300), (300, 380), (900, 600) };
+            var talk = new double[spans.Sum(s => s.Item1 + s.Item2) * milliseconds];
+            foreach (var (burst, pause) in spans)
+            {
+                for (int n = 0; n < burst * milliseconds; n++)
+                    talk[position + n] = 0.3 * Enumerable.Range(1, 8).Sum(h => Math.Sin(2 * Math.PI * 150 * h * n / vad.SampleRate) / h);
+                position += (burst + pause) * milliseconds;
+            }
+            var spoken = new Tensor<double>(talk, new[] { talk.Length }).Cast<T>();
+            var decisions = vad.DetectSpeechSegments(spoken).SelectMany(s => new double[] { s.StartSample, s.EndSample }).ToList();
+            return OptionSensitivityHarness.Fingerprint(decisions);
         }
         if (network is AiDotNet.Audio.Classification.AudioEventDetector<T> events && option == "PatchFrames")
             // A recording becomes one PatchFrames-frame log-mel patch (Hershey et al.'s 960 ms window); the fixture

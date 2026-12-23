@@ -17,8 +17,7 @@ public class GraFPrintReviewRegressionIntegrationTests
             EmbeddingDim = 16,
             NumMels = 8,
             GnnHiddenDim = 8,
-            NumGnnLayers = 1,
-            NumAttentionHeads = 1
+            NumGnnLayers = 1
         };
         var architecture = new NeuralNetworkArchitecture<double>(
             inputFeatures: options.NumMels,

@@ -5513,8 +5513,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
         // === TIER 2: Mid-level NN hierarchy (base class chain detection) ===
 
-        // Priority 8a: Audio Classifier (leaf of AudioNN)
-        if (model.ExtendsAudioClassifierBase)
+        // Priority 8a: Audio Classifier (leaf of AudioNN). AudioSep shares that base for its event detector, but its
+        // output is a recording and not class scores.
+        if (model.ExtendsAudioClassifierBase && model.ClassName != "AudioSep")
             return TestFamily.AudioClassifier;
 
         // Priority 8b: Speaker Recognition (leaf of AudioNN)
@@ -6579,6 +6580,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "SamWindowSize = 2, SamGlobalAttention = new[] { 1 }, SamPromptDim = 16, SamMaskInChannels = 8, " +
                     "SamDecoderHeads = 2, SamDecoderMlpDim = 32, SamIouHiddenDim = 16, ModelMaxLength = 256 })";
             }
+            else if (model.ClassName == "NeuralFP" && model.TypeParameterCount == 1)
+            {
+                // The published network with half the blocks and a thirtieth of the channels, on the published 32 steps of a second.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
+                    "new AiDotNet.Audio.Fingerprinting.NeuralFPOptions { NumMels = 32, EmbeddingDim = 4, NumConvBlocks = 4, BaseFilters = 4, SliceHiddenDim = 8 })";
+            }
             else if (model.ClassName == "GraFPrint" && model.TypeParameterCount == 1)
             {
                 // The generated suite otherwise duplicates the focused GraFPrint regression
@@ -6590,7 +6600,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "new AiDotNet.Audio.Fingerprinting.GraFPrintOptions { NumMels = 32, EmbeddingDim = 4, " +
-                    "GnnHiddenDim = 16, NumGnnLayers = 1, NumAttentionHeads = 1, KNeighbors = 2, " +
+                    "GnnHiddenDim = 16, NumGnnLayers = 1, KNeighbors = 2, " +
                     "EncoderEmbeddingDim = 16, ProjectionExpansion = 2, PeakFilters = 4, DropoutRate = 0.0 })";
 
             }
@@ -8308,15 +8318,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
             {
-                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, bidirectional GRUs, a frame-wise
+                // Cakir et al.'s CRNN (convolutional blocks with frequency-only pooling, a GRU, a frame-wise
                 // sigmoid classifier) at 4 and 8 channels and one 8-unit recurrent layer over 32 frames of 16 mel bins,
-                // four labels, and two-second detection windows. Production defaults are 64/128/256 channels, two
-                // 128-unit layers, 64 bins, the 527 AudioSet labels and ten-second windows.
+                // four labels, and two-second detection windows. Production defaults are three blocks of 256
+                // channels, a 256-unit layer, 40 bins, the 527 AudioSet labels and ten-second windows.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiLabelClassification, " +
                     "inputHeight: 32, inputWidth: 16, outputSize: 4), " +
-                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, " +
+                    "new AiDotNet.Audio.Classification.CRNNEventDetectorOptions { NumMels = 16, CNNChannels = new[] { 4, 8 }, PoolSizes = new[] { 4, 2 }, " +
                     "RNNHiddenSize = 8, NumRNNLayers = 1, DetectionWindowSize = 2.0, " +
                     "CustomLabels = new[] { \"Speech\", \"Music\", \"Dog\", \"Siren\" }, Seed = 5 })";
             }
@@ -8530,6 +8540,33 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "options: new AiDotNet.Audio.AudioGen.AudioGenOptions { ModelSize = AiDotNet.Audio.AudioGen.AudioGenModelSize.Medium, SampleRate = 8000, DurationSeconds = 0.1, MaxDurationSeconds = 0.1, TextHiddenDim = 32, LmHiddenDim = 32, NumLmLayers = 2, NumHeads = 2, NumCodebooks = 1, CodebookSize = 4, MaxTextLength = 8, EncodecDimension = 8, EncodecFilters = 4, EncodecLstmLayers = 1 }" + ", seed: 42)";
+            }
+            else if (model.ClassName == "WebRTCVad" && model.TypeParameterCount == 1)
+            {
+                // The whole detector: 48 numbers over frames of 30 ms at 8 kHz.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.BinaryClassification, " +
+                    "inputHeight: 1, inputWidth: 240, outputSize: 1), " +
+                    "new AiDotNet.Audio.VoiceActivity.WebRTCVadOptions { SampleRate = 8000 })";
+            }
+            else if (model.ClassName == "PyAnnote" && model.TypeParameterCount == 1)
+            {
+                // The published network, narrow and with two of its LSTMs.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
+                    "inputHeight: 1, inputWidth: 2000, outputSize: 7), " +
+                    "new AiDotNet.Audio.Speaker.PyAnnoteOptions { SincNetFilters = 8, LSTMHiddenSize = 8, NumLSTMLayers = 2, LinearDim = 8 })";
+            }
+            else if (model.ClassName == "Tempogram" && model.TypeParameterCount == 1)
+            {
+                // The whole algorithm over about a second at 1 kHz.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 1, inputWidth: 1024, outputSize: 16), " +
+                    "new AiDotNet.Audio.MusicAnalysis.TempogramOptions { SampleRate = 1000, FftSize = 64, HopLength = 16, TempoWindowFrames = 32, NumTempoBins = 16, LearningRate = 0.05 })";
             }
             else if (model.ClassName == "BandSplitRNN" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -10854,19 +10891,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "AudioSep" && model.TypeParameterCount == 1)
             {
-                // 56 s of training probes, again with repetition already at the audio branch's
-                // floor. Its cost is the separation stack: 6 layers at 256-wide over a 2048-point
-                // FFT with 128 mel bins. Same topology at smoke scale.
+                // The published network with three narrow levels and frames of 32 samples; five seconds hold several windows.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    // 32 mel bins, the width the architecture sizes the per-frame layers for, so a recording's
-                    // spectrogram fits the network the fixture input does.
-                    "new AiDotNet.Audio.Classification.AudioSepOptions { SampleRate = 16000, " +
-                    "FftSize = 128, HopLength = 64, NumMels = 32, FMin = 0, FMax = 8000, " +
-                    "CLAPEmbeddingDim = 32, SeparationDim = 32, NumSeparationLayers = 1, " +
-                    "NumHeads = 2 })";
+                    "inputHeight: 1, inputWidth: 96, outputSize: 96), " +
+                    "new AiDotNet.Audio.Classification.AudioSepOptions { FftSize = 32, HopLength = 8, EncoderChannels = new[] { 4, 6, 8 }, " +
+                    "CLAPEmbeddingDim = 8, WarmupSteps = 0, DetectionWindowSize = 1 })";
             }
             else if (model.ClassName == "CIFEncoder" && model.TypeParameterCount == 1)
             {
@@ -13386,13 +13417,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // AudioSuperResolution (Kuleshov et al. 2017) is a 1-D conv U-Net. Its paper default is
                 // a deep, wide net; build the same U-Net architecture (downsampling conv blocks ->
                 // bottleneck -> upsampling blocks with sub-pixel shuffle + symmetric skips -> additive
-                // input residual) at CI-smoke scale: 2 blocks, 16 channels. The InputShape length (64)
+                // input residual) at CI-smoke scale: 2 blocks, 8 and 12 channels. The InputShape length (64)
                 // must be divisible by 2^(numBlocks+1) = 8 so the symmetric down/up path realigns.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 64, outputSize: 64), " +
-                    "new AiDotNet.Audio.Effects.AudioSuperResolutionOptions { HiddenDim = 16, NumResBlocks = 2 })";
+                    "new AiDotNet.Audio.Effects.AudioSuperResolutionOptions { Filters = new[] { 8, 12 }, KernelSizes = new[] { 9, 5, 3 }, NumResBlocks = 2, DropoutRate = 0.0 })";
             }
             else if (model.ClassName == "VideoGigaGAN" && model.TypeParameterCount == 1
                      && typeName.StartsWith(
@@ -17694,6 +17725,33 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // overstates recurrent work while violating the public streaming input contract.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 512 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1 };");
+            }
+            else if (model.ClassName == "AudioSep")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 96 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 96 };");
+            }
+            else if (model.ClassName == "WebRTCVad")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 240 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 1 };");
+                // The samples of a frame are fixed; the number of frames is not. The output is a logit: silence is far below zero.
+                sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> Loudness(AiDotNet.Tensors.LinearAlgebra.Tensor<double> output)");
+                sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Sigmoid(output);");
+                sb.AppendLine("    protected override int VariableLengthAxis => 0;");
+            }
+            else if (model.ClassName == "PyAnnote")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 2000 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4, 7 };");
+                // Log probabilities: silence has a class of its own.
+                sb.AppendLine("    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<double> Loudness(AiDotNet.Tensors.LinearAlgebra.Tensor<double> output)");
+                sb.AppendLine("        => AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorExp(output);");
+            }
+            else if (model.ClassName == "Tempogram")
+            {
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 1024 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 16 };");
             }
             else if (model.ClassName == "AVHuBERT")
             {

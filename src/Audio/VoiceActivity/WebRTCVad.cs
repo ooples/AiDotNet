@@ -10,25 +10,29 @@ using AiDotNet.Optimizers;
 namespace AiDotNet.Audio.VoiceActivity;
 
 /// <summary>
-/// Neural WebRTC VAD model for low-latency voice activity detection.
+/// WebRTC's voice activity detector: six frequency bands, two Gaussians each for noise and for speech, and a likelihood ratio test.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// WebRTC VAD is a lightweight voice activity detection model inspired by the GMM-based
-/// detector in the WebRTC framework but reimplemented as a neural network for improved accuracy.
-/// It operates at very low latency (10-30ms frames) and is designed for real-time communication.
+/// The detector works without training, and its decisions are those of the original C code. It takes frames of 10, 20 or 30 ms at 8,
+/// 16, 32 or 48 kHz, with samples from -1 to 1. It adapts to the background while it listens, so frames go in order and
+/// every call moves it on by a frame; <c>ResetState</c> starts it anew. It decides and does not estimate, so
+/// its speech probability is 1 or 0.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> WebRTC VAD is a very fast "is someone talking?" detector used in
-/// video calls and voice chat. It processes tiny chunks of audio (10-30 milliseconds) and
-/// instantly decides if speech is present.
+/// <c>Predict</c> gives the logit of the likelihood ratio test for frames on their own, without memory. <c>Train</c> fits the Gaussians to labeled
+/// frames, and the detector starts from the fitted ones after the next reset.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> This is the very fast "is someone talking?" check used in video calls. It looks at tiny pieces of sound and
+/// says yes or no.
 ///
 /// <b>Usage:</b>
 /// <code>
 /// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 480, outputSize: 1);
-/// var model = new WebRTCVad&lt;float&gt;(arch, "webrtc_vad.onnx");
-/// bool isSpeech = model.DetectSpeech(audioFrame);
+/// var model = new WebRTCVad&lt;float&gt;(arch);
+/// var segments = model.DetectSpeechSegments(audio);
 /// </code>
 /// </para>
 /// </remarks>
@@ -37,26 +41,26 @@ namespace AiDotNet.Audio.VoiceActivity;
 [ModelTask(ModelTask.Classification)]
 [ModelTask(ModelTask.Detection)]
 [ModelComplexity(ModelComplexity.Low)]
+[PreprocessesInput("Every frame of samples becomes its six band energies before the likelihood ratio test runs.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Features)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("WebRTC Voice Activity Detector", "https://webrtc.googlesource.com/src/+/refs/heads/main/common_audio/vad/")]
 public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDetector<T>
 {
     /// <inheritdoc />
     /// <remarks>
-    /// Measured from the output construction: <c>PredictCore</c> folds the whole <c>Layers</c> chain and
-    /// <c>PostprocessOutput</c> is the identity, so the width is the final layer's output dimension.
-    /// <c>LayerHelper.CreateDefaultWebRTCVadLayers</c> ends with
-    /// <c>new FullyConnectedLayer&lt;T&gt;(1, identity)</c>, commented "Binary classification output".
-    /// A structural 1 - <c>FrameSize</c> is the input width and <c>HiddenDim</c> an interior one.
+    /// One logit per frame.
     /// </remarks>
     protected override int OutputFeatureWidth => 1;
 
     #region Fields
 
     private readonly WebRTCVadOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
+    // The running fixed-point detector; none until the first frame after a reset.
+    private WebRtcVadCore? _detector;
     private int _speechFrameCount;
     private int _silenceFrameCount;
 
@@ -68,15 +72,21 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int FrameSize => _options.SampleRate * _options.FrameDurationMs / 1000;
 
     /// <inheritdoc />
-    public double Threshold { get; set; }
+    public double Threshold { get => _options.Threshold; set => _options.Threshold = value; }
 
     /// <inheritdoc />
-    public int MinSpeechDurationMs { get; set; }
+    public int MinSpeechDurationMs { get => _options.MinSpeechDurationMs; set => _options.MinSpeechDurationMs = value; }
 
     /// <inheritdoc />
-    public int MinSilenceDurationMs { get; set; }
+    public int MinSilenceDurationMs { get => _options.MinSilenceDurationMs; set => _options.MinSilenceDurationMs = value; }
 
     #endregion
+
+    /// <summary>A recording's samples are not columns to choose from: the detector always reads whole frames.</summary>
+    public override void SetActiveFeatureIndices(IEnumerable<int> featureIndices)
+    {
+        if (Network is null) base.SetActiveFeatureIndices(featureIndices);
+    }
 
     #region Constructors
 
@@ -92,9 +102,6 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 
@@ -103,9 +110,19 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// </summary>
     public WebRTCVad(NeuralNetworkArchitecture<T> architecture, WebRTCVadOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, architecture?.Layers is { Count: > 0 } ? null : new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new WebRTCVadOptions();
+        if (architecture?.Layers is not { Count: > 0 })
+        {
+            if (_options.SampleRate is not (8000 or 16000 or 32000 or 48000))
+                throw new ArgumentOutOfRangeException(nameof(options), _options.SampleRate, "WebRTC's detector takes 8, 16, 32 or 48 kHz.");
+            if (_options.FrameDurationMs is not (10 or 20 or 30))
+                throw new ArgumentOutOfRangeException(nameof(options), _options.FrameDurationMs, "WebRTC's detector takes frames of 10, 20 or 30 ms.");
+            if (_options.AggressivenessMode is < 0 or > 3)
+                throw new ArgumentOutOfRangeException(nameof(options), _options.AggressivenessMode, "The aggressiveness is 0, 1, 2 or 3.");
+        }
+
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -115,9 +132,6 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 
@@ -152,6 +166,12 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public T GetSpeechProbability(Tensor<T> audioFrame)
     {
         ThrowIfDisposed();
+        if (Network is { } network)
+        {
+            _detector ??= network.CreateDetector();
+            return _detector.Process(Frames(audioFrame, 1)[0], SampleRate) ? NumOps.One : NumOps.Zero;
+        }
+
         Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(audioFrame) : Predict(audioFrame);
         double v = output.Length > 0 ? NumOps.ToDouble(output[0]) : 0;
         double prob = 1.0 / (1.0 + Math.Exp(-v));
@@ -232,6 +252,35 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         _speechFrameCount = 0;
         _silenceFrameCount = 0;
+        _detector = null;
+    }
+
+    private WebRtcVadMixtureLayer<T>? Network => Layers.Count > 0 ? Layers[0] as WebRtcVadMixtureLayer<T> : null;
+
+    // The frames' samples in sixteen bits.
+    private short[][] Frames(Tensor<T> input, int most = int.MaxValue)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        int size = FrameSize;
+        if (input.Length == 0 || input.Shape[input.Rank - 1] != size || input.Length / size > most)
+            throw new ArgumentException($"Expected frames of {size} samples, got [{string.Join(",", input.Shape.ToArray())}].", nameof(input));
+        var samples = ConversionsHelper.ToDoubles<T>(input.ToArray());
+        return Enumerable.Range(0, samples.Length / size).Select(row => Enumerable.Range(row * size, size)
+            .Select(i => (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, Math.Floor((samples[i] * 32768) + 0.5)))).ToArray()).ToArray();
+    }
+
+    // The band energies in decibels of every frame on its own, [frames, 6].
+    private Tensor<T> BandEnergies(Tensor<T> input)
+    {
+        var rows = Frames(input).Select(frame => new WebRtcVadCore(_options.AggressivenessMode).Features(frame, SampleRate, out _)).ToArray();
+        return new Tensor<double>(rows.SelectMany(row => row.Select(v => v / 16.0)).ToArray(), new[] { rows.Length, WebRtcVadCore.Bands }).Cast<T>();
+    }
+
+    private Tensor<T> Scored(Tensor<T> input, Func<Tensor<T>, Tensor<T>> run)
+    {
+        if (Network is null) return run(input);
+        var logits = run(BandEnergies(input));
+        return input.Rank == 1 ? Engine.Reshape(logits, new[] { 1 }) : logits;
     }
 
     #endregion
@@ -242,9 +291,7 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultWebRTCVadLayers(
-            frameSize: FrameSize, hiddenDim: _options.HiddenDim,
-            numLayers: _options.NumLayers, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateWebRTCVadLayers(_options.AggressivenessMode, _options.FrameDurationMs));
     }
 
     /// <inheritdoc />
@@ -252,8 +299,15 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        var c = input; foreach (var l in Layers) c = l.Forward(c); return c;
+        return Scored(input, c =>
+        {
+            foreach (var l in Layers) c = l.Forward(c);
+            return c;
+        });
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Scored(input, base.ForwardForTraining);
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
@@ -271,8 +325,8 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         var m = new ModelMetadata<T>
         {
             Name = _useNativeMode ? "WebRTCVad-Native" : "WebRTCVad-ONNX",
-            Description = "Neural WebRTC VAD for low-latency speech detection",
-            Complexity = _options.NumLayers
+            Description = "WebRTC's Gaussian mixture voice activity detector",
+            Complexity = 1
         };
         m.AdditionalInfo["FrameDurationMs"] = _options.FrameDurationMs.ToString();
         m.AdditionalInfo["AggressivenessMode"] = _options.AggressivenessMode.ToString();

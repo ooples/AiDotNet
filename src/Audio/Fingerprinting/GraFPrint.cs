@@ -53,7 +53,9 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
     private readonly GraFPrintOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private readonly NTXentLoss<T> _contrastiveLoss;
-    private MelSpectrogram<T>? _melSpectrogram;
+    private Tensor<T>? _filters, _window;
+    // Whether a training batch is two views, each of which has its own batch statistics.
+    private bool _pairedViews;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -114,8 +116,6 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels,
-            _options.FftSize, _options.HopLength);
         InitializeLayers();
     }
 
@@ -144,8 +144,6 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
                     etaMin: _options.MinimumLearningRate),
             });
         base.SampleRate = _options.SampleRate;
-        _melSpectrogram = new MelSpectrogram<T>(_options.SampleRate, _options.NumMels,
-            _options.FftSize, _options.HopLength);
 
         InitializeLayers();
     }
@@ -175,8 +173,11 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         var features = PreprocessAudio(audio);
         Tensor<T> embedding = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
 
-        // L2 normalize the embedding (unchanged when its norm is not positive)
-        var data = AudioEngineOps.L2NormalizedData(Engine, embedding);
+        // Every segment's embedding has length one.
+        int width = Math.Max(1, _options.EmbeddingDim);
+        embedding = Engine.Reshape(embedding, [embedding.Length / width, width]);
+        var norms = Engine.TensorSqrt(Engine.TensorClampMin(Engine.ReduceSum(Engine.TensorMultiply(embedding, embedding), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-24)));
+        var data = Engine.TensorDivide(embedding, Engine.TensorBroadcastTo(norms, embedding._shape)).ToArray();
 
         return new AudioFingerprint<T>
         {
@@ -199,7 +200,11 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
     public double ComputeSimilarity(AudioFingerprint<T> fp1, AudioFingerprint<T> fp2)
     {
         ThrowIfDisposed();
-        double dot = NumOps.ToDouble(VectorHelper.DotProduct(new Vector<T>(fp1.Data), new Vector<T>(fp2.Data)));
+        // The mean cosine of the segments both have.
+        int width = Math.Max(1, _options.EmbeddingDim), length = Math.Min(fp1.Data.Length, fp2.Data.Length) / width * width;
+        if (length == 0) return 0;
+        var (a, b) = (new Vector<T>(fp1.Data.Take(length).ToArray()), new Vector<T>(fp2.Data.Take(length).ToArray()));
+        double dot = NumOps.ToDouble(VectorHelper.DotProduct(a, b)) * width / length;
         return Math.Max(0, Math.Min(1, (dot + 1.0) / 2.0));
     }
 
@@ -230,7 +235,7 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
 
             if (cosSim >= threshold && matchLen >= minMatchLength)
             {
-                double timePerFrame = query.Duration / Math.Max(1, queryFrames);
+                double timePerFrame = SegmentStep * _options.HopLength / (double)_options.SampleRate;
                 matches.Add(new FingerprintMatch
                 {
                     QueryStartTime = 0,
@@ -257,7 +262,7 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultGraFPrintLayers(
                 numMels: _options.NumMels, gnnHiddenDim: _options.GnnHiddenDim,
-                numGnnLayers: _options.NumGnnLayers, numAttentionHeads: _options.NumAttentionHeads,
+                numGnnLayers: _options.NumGnnLayers,
                 embeddingDim: _options.EmbeddingDim, dropoutRate: _options.DropoutRate,
                 kNeighbors: _options.KNeighbors, peakFilters: _options.PeakFilters,
                 peakStride: _options.PeakStride, peakKernelSize: _options.PeakKernelSize,
@@ -378,23 +383,31 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
 
         int pairBatch = first.Shape[0];
         var combined = Engine.TensorConcatenate(new[] { first, second }, axis: 0);
-        return TrainWithCustomLoss(
-            combined,
-            embeddings =>
-            {
-                if (embeddings.Rank != 2 || embeddings.Shape[0] != pairBatch * 2)
-                    throw new InvalidOperationException(
-                        $"GraFPrint projector must emit [2B,D]; received [{string.Join(",", embeddings.Shape)}].");
+        _pairedViews = true;
+        try
+        {
+            return TrainWithCustomLoss(
+                combined,
+                embeddings =>
+                {
+                    if (embeddings.Rank != 2 || embeddings.Shape[0] != pairBatch * 2)
+                        throw new InvalidOperationException(
+                            $"GraFPrint projector must emit [2B,D]; received [{string.Join(",", embeddings.Shape)}].");
 
-                int[] firstIndices = Enumerable.Range(0, pairBatch).ToArray();
-                int[] secondIndices = Enumerable.Range(pairBatch, pairBatch).ToArray();
-                var z1 = Engine.TensorGather(
-                    embeddings, new Tensor<int>(firstIndices, [pairBatch]), axis: 0);
-                var z2 = Engine.TensorGather(
-                    embeddings, new Tensor<int>(secondIndices, [pairBatch]), axis: 0);
-                return _contrastiveLoss.ComputeLoss(z1, z2);
-            },
-            _optimizer);
+                    int[] firstIndices = Enumerable.Range(0, pairBatch).ToArray();
+                    int[] secondIndices = Enumerable.Range(pairBatch, pairBatch).ToArray();
+                    var z1 = Engine.TensorGather(
+                        embeddings, new Tensor<int>(firstIndices, [pairBatch]), axis: 0);
+                    var z2 = Engine.TensorGather(
+                        embeddings, new Tensor<int>(secondIndices, [pairBatch]), axis: 0);
+                    return _contrastiveLoss.ComputeLoss(z1, z2);
+                },
+                _optimizer);
+        }
+        finally
+        {
+            _pairedViews = false;
+        }
     }
 
     /// <summary>Computes the paper's NT-Xent objective without updating parameters.</summary>
@@ -411,8 +424,8 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
                 "NT-Xent requires at least two paired samples so each anchor has negatives.",
                 nameof(firstView));
 
-        // The objective TrainContrastive minimizes: ONE forward over the combined [2B, ...] batch, BatchNorm
-        // normalizing with that batch's statistics. Two separate Predict calls measured a different quantity -
+        // The objective TrainContrastive minimizes: one forward for each view, BatchNorm normalizing with that
+        // view's statistics. Two separate Predict calls measured a different quantity -
         // each view alone, under the running statistics - which trail the weights after a short run, so the value
         // could rise while the trained objective fell. Every other layer stays in eval, so the value is
         // deterministic, and the running statistics are restored, so measuring changes nothing.
@@ -423,6 +436,7 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         var savedStatistics = AiDotNet.Training.TensorCheckpoint<T>.Capture(statistics);
         bool wasTraining = IsTrainingMode;
         SetTrainingMode(false);
+        _pairedViews = true;
         try
         {
             foreach (var batchNorm in batchNorms) batchNorm.SetTrainingMode(true);
@@ -437,6 +451,7 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         }
         finally
         {
+            _pairedViews = false;
             AiDotNet.Training.TensorCheckpoint<T>.Restore(statistics, savedStatistics);
             foreach (var batchNorm in batchNorms) batchNorm.SetTrainingMode(false);
             SetTrainingMode(wasTraining);
@@ -455,6 +470,89 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
         }
     }
 
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (!_pairedViews) return base.ForwardForTraining(input);
+        int pairs = input.Shape[0] / 2;
+        Tensor<T> View(int first)
+        {
+            var (start, length) = (new int[input.Rank], input.Shape.ToArray());
+            start[0] = first;
+            length[0] = pairs;
+            return base.ForwardForTraining(Engine.TensorSlice(input, start, length));
+        }
+
+        return Engine.TensorConcatenate(new[] { View(0), View(pairs) }, axis: 0);
+    }
+
+    /// <summary>Loads the weights and statistics of the authors' PyTorch model by the names of its state dictionary.</summary>
+    internal void LoadTorchWeights(Func<string, int[], double[]> read)
+    {
+        if (!_useNativeMode || Architecture.Layers is { Count: > 0 }) throw new InvalidOperationException("Only the native GraFPrint can load these weights.");
+        // The layers take their sizes from the first input.
+        Predict(new Tensor<T>([1, 1, _options.NumMels, SegmentFrames]));
+        var loader = new TorchStateDictLoader<T>(read, Engine);
+        int stage = 0, convolution = 0, dense = 0, last = Layers.OfType<ConvolutionalLayer<T>>().Count() - 1;
+        string prefix = string.Empty;
+        foreach (var layer in Layers)
+        {
+            switch (layer)
+            {
+                case ConvolutionalLayer<T> conv:
+                    prefix = convolution == 1 ? "encoder.stem" : $"encoder.backbone.{stage}.conv";
+                    loader.Conv2d(conv, convolution == 0 ? "peak_extractor.convs.0" : convolution == last ? "encoder.proj" : prefix + ".0");
+                    if (convolution > 1) stage++;
+                    convolution++;
+                    break;
+                case BatchNormalizationLayer<T> norm:
+                    loader.BatchNorm(norm, prefix + ".1");
+                    break;
+                case GraFPrintGraphBlockLayer<T> block:
+                    block.LoadTorchWeights(loader, $"encoder.backbone.{stage++}");
+                    break;
+                case DenseLayer<T> linear:
+                    loader.Linear(linear, dense++ == 0 ? "projector.0" : "projector.2");
+                    break;
+            }
+        }
+    }
+
+    // Steps in time of a segment, and from the start of one to the next.
+    private int SegmentFrames => 1 + (Math.Max(1, (int)Math.Round(_options.SampleRate * _options.SegmentDurationSec)) / Math.Max(1, _options.HopLength));
+    private int SegmentStep => Math.Max(1, (int)(SegmentFrames * (1 - _options.SegmentOverlap)));
+
+    /// <summary>
+    /// The spectrograms of a recording's segments in decibels, <c>[segments, 1, mels, frames]</c>: torchaudio's mel power spectrogram of the whole
+    /// recording, cut into pieces. What is left over at the end is not used.
+    /// </summary>
+    internal Tensor<T> Segments(Tensor<T> recording)
+    {
+        int size = _options.FftSize, hop = _options.HopLength, bins = (size / 2) + 1, mels = _options.NumMels, length = SegmentFrames, step = SegmentStep;
+        if (_filters is null || _window is null)
+        {
+            using var kept = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            var weights = AiDotNet.Audio.Codecs.CodecSignal.HtkMelFilterbank(bins, 0, _options.SampleRate / 2, mels, _options.SampleRate);
+            var values = new double[bins * mels];
+            Buffer.BlockCopy(weights, 0, values, 0, values.Length * sizeof(double));
+            _filters = new Tensor<double>(values, new[] { bins, mels }).Cast<T>();
+            _window = Engine.TensorHannWindow<T>(size, periodic: true);
+        }
+
+        int samples = recording.Length, needed = Math.Max((length - 1) * hop, size);
+        var audio = Engine.Reshape(recording, new[] { 1, samples });
+        if (samples < needed) audio = Engine.PadNd(audio, new[] { 0, needed - samples }, AiDotNet.Tensors.Engines.PadMode.Constant, NumOps.Zero);
+        Engine.STFT(audio, size, hop, _window, center: true, out var magnitude, out _);
+        int frames = magnitude.Length / bins;
+        var power = Engine.Reshape(Engine.TensorMultiply(magnitude, magnitude), new[] { bins, frames });
+        var mel = Engine.TensorMatMul(Engine.TensorTranspose(_filters), power);
+        var decibels = Engine.TensorMultiplyScalar(Engine.TensorLog(Engine.TensorClampMin(mel, NumOps.FromDouble(1e-10))), NumOps.FromDouble(10 / Math.Log(10)));
+        int count = 1 + ((frames - length) / step);
+        return Engine.Reshape(
+            Engine.TensorConcatenate(Enumerable.Range(0, count).Select(i => Engine.TensorSlice(decibels, new[] { 0, i * step }, new[] { mels, length })).ToArray(), axis: 0),
+            new[] { count, 1, mels, length });
+    }
+
     private Tensor<T> PromoteSingleSpectrogram(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -471,16 +569,7 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>
     protected override bool SupportsParameterMutation => _useNativeMode;
-    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
-    {
-        // Falls back to the base's guaranteed front-end rather than to the RAW WAVEFORM. Returning
-        // rawAudio here meant that whenever _melSpectrogram had not been built yet, a rank-1 signal
-        // went straight into the encoder: no time axis, no frequency axis, and the failure surfaced
-        // far away as a rank complaint from an attention layer.
-        var features = (_melSpectrogram ?? MelSpec).Forward(rawAudio);
-        RequireTimeAxis(features);
-        return features;
-    }
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio) => Segments(rawAudio);
 
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 

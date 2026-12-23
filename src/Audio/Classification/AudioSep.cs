@@ -19,42 +19,32 @@ namespace AiDotNet.Audio.Classification;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// AudioSep (Liu et al., ICML 2024) is a foundation model that uses natural language queries
-/// to detect and separate sounds. Unlike fixed-vocabulary SED models, AudioSep can detect any
-/// sound described in text using CLAP (Contrastive Language-Audio Pretraining) embeddings to
-/// condition a U-Net separation network. It achieves state-of-the-art results on both sound
-/// separation (MUSDB18, LibriMix) and sound event detection (AudioSet, ESC-50) benchmarks.
+/// AudioSep (Liu et al. 2024) separates the sound that a natural-language query describes from a mixture. The text encoder of
+/// CLAP (Contrastive Language-Audio Pretraining) turns the query into an embedding, and the embedding steers a
+/// residual U-Net that masks the mixture's spectrogram and turns its phase.
 /// </para>
 /// <para>
 /// <b>Architecture:</b>
 /// <list type="number">
-/// <item><b>CLAP text encoder</b>: Encodes the text query (e.g., "dog barking") into a 512-dim
-/// embedding that captures the semantic meaning of the target sound.</item>
-/// <item><b>CLAP audio encoder</b>: Encodes the input audio mixture into the same embedding space,
-/// enabling audio-text matching.</item>
-/// <item><b>Conditioned U-Net</b>: A separation network conditioned on the CLAP text embedding.
-/// The text embedding is injected via FiLM (Feature-wise Linear Modulation) at each layer,
-/// telling the network which sound to extract.</item>
-/// <item><b>Classification head</b>: For SED mode, applies sigmoid activation to produce per-class
-/// probabilities from the audio-text similarity scores.</item>
+/// <item><b>Query</b>: an embedding of 512 numbers, for example from <see cref="AiDotNet.Audio.Fingerprinting.CLAPModel{T}"/>.</item>
+/// <item><b>Separation network</b>: a U-Net with six levels over the magnitude spectrogram. After every normalization the
+/// query shifts each channel.</item>
+/// <item><b>Mask</b>: for every time and frequency, the share of the magnitude to keep and a turn of the phase.</item>
 /// </list>
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> AudioSep is like having a smart audio assistant that understands
-/// natural language. You can ask it to find any sound:
-///
-/// - "Find the dog barking" - detects when dogs bark in the audio
-/// - "Extract the piano" - separates piano from other instruments
-/// - "Isolate the speech" - pulls out speech from noisy background
-///
-/// This is powerful because you're not limited to a fixed set of 527 categories - you can
-/// describe any sound in your own words, and AudioSep will find it.
+/// The paper separates sounds and does not detect events. As a detector, this class separates every window once per label and scores the label by the
+/// share of the window's level that is left.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> AudioSep is an assistant that takes a recording and a description, such as "a dog barking", and
+/// gives back only that part of the sound. You are not limited to a fixed list of sounds.
 ///
 /// <b>Usage:</b>
 /// <code>
-/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 512, outputSize: 527);
-/// var model = new AudioSep&lt;float&gt;(arch, "audiosep.onnx");
-/// var result = model.Detect(audioTensor);
+/// var arch = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 32000, outputSize: 32000);
+/// var model = new AudioSep&lt;float&gt;(arch);
+/// var dog = model.Separate(mixture, clap.EncodeText(new[] { "a dog barking" }, tokenizer));
 /// </code>
 /// </para>
 /// </remarks>
@@ -65,6 +55,8 @@ namespace AiDotNet.Audio.Classification;
 [ModelTask(ModelTask.SourceSeparation)]
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.High)]
+[PreprocessesInput("The query's embedding goes in front of each recording's samples before the network runs.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Time)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Separate Anything You Describe", "https://arxiv.org/abs/2308.05037", Year = 2024, Authors = "Xubo Liu, Qiuqiang Kong, Yan Zhao, Haohe Liu, Yi Yuan, Yuzhuo Liu, Rui Xia, Yuxuan Wang, Mark D. Plumbley, Wenwu Wang")]
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 96,
@@ -81,6 +73,10 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     // True when the layers came from Architecture.Layers: Detect gives them the flattened window, as it always has.
     private bool _customWindowLayers;
     private bool _disposed;
+    // What Predict and Train separate, [1 or batch, width]; none is an embedding of zeros.
+    private Tensor<T>? _query;
+    // One embedding per label.
+    private Tensor<T>? _eventQueries;
 
     /// <summary>AudioSet-527 standard event labels.</summary>
     public static readonly string[] AudioSetLabels = BEATs<T>.AudioSetLabels;
@@ -94,6 +90,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         : base(architecture, new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new AudioSepOptions();
+        ValidateWindow(_options);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -113,25 +110,41 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     /// <summary>Creates an AudioSep model for native training mode.</summary>
     public AudioSep(NeuralNetworkArchitecture<T> architecture, AudioSepOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture, new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>())
+        : base(architecture, architecture?.Layers is { Count: > 0 }
+            ? new AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss<T>()
+            : new AiDotNet.LossFunctions.MeanAbsoluteErrorLoss<T>())
     {
         _options = options ?? new AudioSepOptions();
+        ValidateWindow(_options);
         Options = _options;
         _useNativeMode = true;
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+        if (_options.WarmupSteps < 0) throw new ArgumentOutOfRangeException(nameof(options), _options.WarmupSteps, "WarmupSteps cannot be negative.");
+        _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+            new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate, WeightDecay = 0, UseAMSGrad = true,
+                LearningRateScheduler = _options.WarmupSteps == 0 ? null : new LinearWarmupScheduler(
+                    _options.LearningRate, _options.WarmupSteps, decayMode: LinearWarmupScheduler.DecayMode.Constant),
+            });
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
         _melSpectrogram = new MelSpectrogram<T>(sampleRate: _options.SampleRate, nMels: _options.NumMels,
             nFft: _options.FftSize, hopLength: _options.HopLength, fMin: _options.FMin, fMax: _options.FMax, logMel: true);
         InitializeLayers();
+    }
+
+    // An overlap of 1 or more never advances the window: detection would copy a whole window for every sample.
+    private static void ValidateWindow(AudioSepOptions options)
+    {
+        double samples = options.DetectionWindowSize * options.SampleRate;
+        if (double.IsNaN(samples) || samples < 1.0 || samples > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(options.DetectionWindowSize), options.DetectionWindowSize,
+                "DetectionWindowSize must span between 1 and Int32.MaxValue samples.");
+        if (double.IsNaN(options.WindowOverlap) || options.WindowOverlap < 0.0 || options.WindowOverlap >= 1.0
+            || (int)((int)samples * (1 - options.WindowOverlap)) < 1)
+            throw new ArgumentOutOfRangeException(nameof(options.WindowOverlap), options.WindowOverlap,
+                "WindowOverlap must lie in [0, 1) and leave a step of at least one sample.");
     }
 
     internal static async Task<AudioSep<T>> CreateAsync(AudioSepOptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
@@ -182,9 +195,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         for (int windowIdx = 0; windowIdx < windows.Count; windowIdx++)
         {
             double startTime = windowIdx * TimeResolution;
-            var melSpec = _melSpectrogram?.Forward(windows[windowIdx]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            var scores = ClassifyWindow(melSpec);
+            var scores = ClassifyWindow(windows[windowIdx]);
 
             foreach (int i in AudioEventDetectionOps.IndicesAtOrAbove(Engine, scores, ClassLabels.Count, threshold))
             {
@@ -242,9 +253,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         var rows = new List<Tensor<T>>(windows.Count);
         for (int w = 0; w < windows.Count; w++)
         {
-            var melSpec = _melSpectrogram?.Forward(windows[w]) ??
-                throw new InvalidOperationException("MelSpectrogram not initialized.");
-            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(melSpec), ClassLabels.Count));
+            rows.Add(AudioEventDetectionOps.ScoreRow(ClassifyWindow(windows[w]), ClassLabels.Count));
         }
         return AudioEventDetectionOps.StackScoreRows(Engine, rows, ClassLabels.Count);
     }
@@ -265,6 +274,113 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
 
     #endregion
 
+    #region Separation
+
+    /// <summary>Separates the sound a query describes.</summary>
+    /// <param name="mixture">Recordings, <c>[samples]</c> or <c>[batch, samples]</c>.</param>
+    /// <param name="query">The query's embedding, <c>[width]</c>, or one per recording, <c>[batch, width]</c>.</param>
+    /// <returns>The sound alone, in the mixture's shape.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Turn a description such as "a dog barking" into an embedding with CLAP's
+    /// <c>EncodeText</c>, and pass it here with the recording.</para>
+    /// </remarks>
+    public Tensor<T> Separate(Tensor<T> mixture, Tensor<T> query)
+    {
+        ThrowIfDisposed();
+        var before = _query;
+        SetQuery(query ?? throw new ArgumentNullException(nameof(query)));
+        try
+        {
+            return Predict(mixture);
+        }
+        finally
+        {
+            _query = before;
+        }
+    }
+
+    /// <summary>One training step towards the sounds that the queries describe.</summary>
+    /// <param name="mixtures">Recordings, <c>[batch, samples]</c>.</param>
+    /// <param name="queries">One embedding per recording, <c>[batch, width]</c>.</param>
+    /// <param name="sounds">What to separate from each recording, <c>[batch, samples]</c>.</param>
+    public void TrainSeparation(Tensor<T> mixtures, Tensor<T> queries, Tensor<T> sounds)
+    {
+        ThrowIfDisposed();
+        var before = _query;
+        SetQuery(queries ?? throw new ArgumentNullException(nameof(queries)));
+        try
+        {
+            Train(mixtures, sounds);
+        }
+        finally
+        {
+            _query = before;
+        }
+    }
+
+    /// <summary>Sets what <c>Predict</c> and <c>Train</c> separate.</summary>
+    /// <param name="query">An embedding for all recordings, <c>[width]</c>, or one per recording, <c>[batch, width]</c>; null for none.</param>
+    /// <remarks>A copy of the model starts without a query.</remarks>
+    public void SetQuery(Tensor<T>? query)
+    {
+        ThrowIfDisposed();
+        _query = query is null ? null : Embeddings(query, nameof(query));
+    }
+
+    /// <summary>Sets the events to detect.</summary>
+    /// <param name="labels">The events' names.</param>
+    /// <param name="embeddings">One embedding per name, <c>[labels, width]</c>.</param>
+    /// <remarks>A copy of the model starts without them.</remarks>
+    public void SetEventQueries(IReadOnlyList<string> labels, Tensor<T> embeddings)
+    {
+        ThrowIfDisposed();
+        if (labels is null) throw new ArgumentNullException(nameof(labels));
+        if (embeddings is null) throw new ArgumentNullException(nameof(embeddings));
+        var rows = Embeddings(embeddings, nameof(embeddings));
+        if (labels.Count != rows.Shape[0])
+            throw new ArgumentException($"{labels.Count} labels need as many embeddings, got {rows.Shape[0]}.", nameof(embeddings));
+        _eventQueries = rows;
+        ClassLabels = labels.ToArray();
+    }
+
+    /// <summary>Loads the authors' weights.</summary>
+    /// <param name="read">Returns the values of a parameter of their <c>ResUNet30</c>, given its name (the checkpoint puts
+    /// <c>ss_model.</c> in front) and shape.</param>
+    public void LoadTorchWeights(Func<string, int[], double[]> read)
+    {
+        ThrowIfDisposed();
+        if (Network is not { } network) throw new InvalidOperationException("Only the published network can load the authors' weights.");
+        network.LoadTorchWeights(new TorchStateDictLoader<T>(read, Engine));
+    }
+
+    private AudioSepNetworkLayer<T>? Network => Layers.Count > 0 ? Layers[0] as AudioSepNetworkLayer<T> : null;
+
+    private Tensor<T> Embeddings(Tensor<T> x, string name)
+    {
+        int width = _options.CLAPEmbeddingDim;
+        if (x.Length == 0 || x.Rank > 2 || x.Shape[x.Rank - 1] != width)
+            throw new ArgumentException($"Expected embeddings of {width} numbers, got [{string.Join(",", x.Shape.ToArray())}].", name);
+        return Engine.Reshape(x, new[] { x.Length / width, width });
+    }
+
+    // Puts the query in front of every recording and gives the result the recordings' shape.
+    private Tensor<T> Separated(Tensor<T> input, Func<Tensor<T>, Tensor<T>> run)
+    {
+        if (Network is not { } network || input.Length == 0) return run(input);
+        int samples = input.Shape[input.Rank - 1], rows = input.Length / samples, width = network.ConditionSize;
+        var query = _query ?? new Tensor<T>(new[] { 1, width });
+        if (query.Shape[0] != rows)
+        {
+            if (query.Shape[0] != 1) throw new ArgumentException($"{query.Shape[0]} queries do not fit {rows} recordings.", nameof(input));
+            query = Engine.TensorBroadcastTo(query, new[] { rows, width }).Contiguous();
+        }
+
+        var separated = run(Engine.TensorConcatenate(new[] { query, Engine.Reshape(input, new[] { rows, samples }) }, 1));
+        return Engine.Reshape(separated, input.Shape.ToArray());
+    }
+
+    #endregion
+
     #region NeuralNetworkBase Implementation
 
     protected override void InitializeLayers()
@@ -272,11 +388,8 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         if (!_useNativeMode) return;
         _customWindowLayers = Architecture.Layers is not null && Architecture.Layers.Count > 0;
         if (_customWindowLayers) Layers.AddRange(Architecture.Layers!);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultAudioSepLayers(
-            clapEmbeddingDim: _options.CLAPEmbeddingDim, separationDim: _options.SeparationDim,
-            numSeparationLayers: _options.NumSeparationLayers, numHeads: _options.NumHeads,
-            encoderChannels: _options.EncoderChannels, numClasses: ClassLabels.Count,
-            numMels: _options.NumMels, dropoutRate: _options.DropoutRate));
+        else Layers.AddRange(LayerHelper<T>.CreateAudioSepLayers(
+            _options.FftSize, _options.HopLength, _options.EncoderChannels, _options.CLAPEmbeddingDim));
     }
 
     /// <inheritdoc />
@@ -284,12 +397,24 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return OnnxEncoder.Run(input);
-        // Per-class logits, then a per-class sigmoid: sound event detection is multi-label, so inference returns
+        if (Network is not null)
+        {
+            return Separated(input, x =>
+            {
+                foreach (var layer in Layers) x = layer.Forward(x);
+                return x;
+            });
+        }
+
+        // Layers of the caller's own give per-class logits, then a per-class sigmoid: sound event detection is multi-label, so inference returns
         // each event's presence probability, which Detect compares with Options.Threshold. Training runs on the raw
         // logits with BCE-with-logits (the train-on-logits, predict-with-sigmoid pattern of AudioEventDetector).
         var current = input; foreach (var layer in Layers) current = layer.Forward(current);
         return Engine.Sigmoid(current);
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => Separated(input, base.ForwardForTraining);
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
@@ -299,13 +424,14 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     /// <inheritdoc />
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
+        if (Network is not null) return rawAudio;
         if (_melSpectrogram is null) throw new InvalidOperationException("MelSpectrogram not initialized.");
         return _melSpectrogram.Forward(rawAudio);
     }
 
     /// <inheritdoc />
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
-        => AudioEventDetectionOps.SigmoidDetached(Engine, modelOutput);
+        => Network is not null ? modelOutput : AudioEventDetectionOps.SigmoidDetached(Engine, modelOutput);
 
     /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
@@ -314,11 +440,10 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         {
             Name = _useNativeMode ? "AudioSep-Native" : "AudioSep-ONNX",
             Description = $"AudioSep: Open-Vocabulary Audio Separation {_options.Variant} (Liu et al., ICML 2024)",
-            Complexity = _options.NumSeparationLayers
+            Complexity = _options.EncoderChannels.Length
         };
         m.AdditionalInfo["Variant"] = _options.Variant;
         m.AdditionalInfo["CLAPEmbeddingDim"] = _options.CLAPEmbeddingDim.ToString();
-        m.AdditionalInfo["SeparationDim"] = _options.SeparationDim.ToString();
         m.AdditionalInfo["NumClasses"] = ClassLabels.Count.ToString();
         return m;
     }
@@ -331,13 +456,13 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
 
     #region Private Helpers
 
-    private T[] ClassifyWindow(Tensor<T> melSpec)
+    private T[] ClassifyWindow(Tensor<T> window)
     {
-        // The default layers act on each frame's mel bins, so the window goes in as [frames, bins] and comes out as
-        // frame-level probabilities; a class's window score is its largest frame probability. (Flattening the
-        // window into one vector fed frames x bins values to layers sized for bins.) Custom layers from the
-        // architecture keep the flattened window they have always been given, as do default layers a Predict on a
-        // flattened window has already sized for it.
+        if (Network is not null) return Shares(window);
+        // Layers of the caller's own get the flattened window of mel bands they have always been given; a loaded graph gets
+        // [1, 1, frames, bands]. A class's window score is its largest frame probability.
+        var melSpec = _melSpectrogram?.Forward(window) ??
+            throw new InvalidOperationException("MelSpectrogram not initialized.");
         var frames = AudioEventDetectionOps.Frames(Engine, melSpec);
         Tensor<T> probabilities;
         if (IsOnnxMode && OnnxEncoder is not null)
@@ -356,6 +481,24 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         }
 
         return AudioEventDetectionOps.WindowScores(Engine, probabilities, ClassLabels.Count);
+    }
+
+    // How much of the window's level is left when each label's sound is separated from it.
+    private T[] Shares(Tensor<T> window)
+    {
+        if (_eventQueries is not { } queries)
+            throw new InvalidOperationException("AudioSep detects the events it has embeddings for: call SetEventQueries first, for example with CLAPModel.EncodeText.");
+        double Level(Tensor<T> x) => Math.Sqrt(NumOps.ToDouble(Engine.ReduceSum(Engine.TensorSquare(Engine.Reshape(x, new[] { x.Length })),
+            new[] { 0 }, keepDims: false).ToArray()[0]));
+        double whole = Level(window);
+        var shares = new double[queries.Shape[0]];
+        for (int i = 0; whole > 0 && i < shares.Length; i++)
+        {
+            var query = Engine.TensorSlice(queries, new[] { i, 0 }, new[] { 1, queries.Shape[1] });
+            shares[i] = Math.Min(1, Level(Separate(window, query)) / whole);
+        }
+
+        return new Tensor<double>(shares, new[] { shares.Length }).Cast<T>().ToArray();
     }
 
     private List<Tensor<T>> SplitIntoWindows(Tensor<T> audio)
@@ -424,9 +567,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
                 while (_buffer.Count >= _windowSamples)
                 {
                     var window = new Tensor<T>(_buffer.GetRange(0, _windowSamples).ToArray(), [_windowSamples]);
-                    var melSpec = _detector._melSpectrogram?.Forward(window) ??
-                        throw new InvalidOperationException("MelSpectrogram not initialized.");
-                    var scores = _detector.ClassifyWindow(melSpec);
+                    var scores = _detector.ClassifyWindow(window);
                     int classCount = Math.Min(scores.Length, _detector.ClassLabels.Count);
                     for (int i = 0; i < classCount; i++)
                         _currentState[_detector.ClassLabels[i]] = scores[i];

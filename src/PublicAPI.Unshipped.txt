@@ -30263,3 +30263,95 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Classification.AudioSep<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Classification.AudioSep<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.MusicAnalysis.Tempogram<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.GetGeneratedNestedNetworkLayerViews() -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>?>!
+override AiDotNet.Audio.Speaker.PyAnnote<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.SetActiveFeatureIndices(System.Collections.Generic.IEnumerable<int>! featureIndices) -> void
+*REMOVED*override AiDotNet.Audio.Effects.AudioSuperResolution<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMax.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMin.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.FMin.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.get -> double
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SegmentHopSec.set -> void
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.get -> int
+AiDotNet.Audio.Fingerprinting.NeuralFPOptions.SliceHiddenDim.set -> void
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.get -> double
+AiDotNet.Audio.Fingerprinting.GraFPrintOptions.SegmentOverlap.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.Filters.set -> void
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.get -> int[]!
+AiDotNet.Audio.Effects.AudioSuperResolutionOptions.KernelSizes.set -> void
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.get -> int[]!
+AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSizes.set -> void
+AiDotNet.Audio.Classification.AudioSep<T>.Separate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mixture, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! query) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.AudioSep<T>.TrainSeparation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! mixtures, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! queries, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sounds) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.SetQuery(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? query) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.SetEventQueries(System.Collections.Generic.IReadOnlyList<string!>! labels, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! embeddings) -> void
+AiDotNet.Audio.Classification.AudioSep<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+override AiDotNet.Audio.Classification.AudioSep<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Classification.AudioSepOptions.WarmupSteps.get -> int
+AiDotNet.Audio.Classification.AudioSepOptions.WarmupSteps.set -> void
+override AiDotNet.Audio.VoiceActivity.WebRTCVad<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+AiDotNet.Audio.Speaker.PyAnnote<T>.LoadTorchWeights(System.Func<string!, int[]!, double[]!>! read) -> void
+AiDotNet.Audio.Speaker.PyAnnote<T>.SetEmbedder(AiDotNet.Interfaces.ISpeakerEmbeddingExtractor<T>? embedder) -> void
+override AiDotNet.Audio.Speaker.PyAnnote<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumSeparationLayers.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.NumSeparationLayers.set -> void
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.SeparationDim.get -> int
+*REMOVED*AiDotNet.Audio.Classification.AudioSepOptions.SeparationDim.set -> void
+*REMOVED*AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSize.get -> int
+*REMOVED*AiDotNet.Audio.Classification.CRNNEventDetectorOptions.PoolSize.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.NumAttentionHeads.get -> int
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.NumAttentionHeads.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.NeuralFPOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.Fingerprinting.NeuralFPOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.NumOnsetLayers.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.NumOnsetLayers.set -> void
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.OnsetHiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.MusicAnalysis.TempogramOptions.OnsetHiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.DropoutRate.get -> double
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.DropoutRate.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.HiddenDim.get -> int
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.HiddenDim.set -> void
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.NumLayers.get -> int
+*REMOVED*AiDotNet.Audio.VoiceActivity.WebRTCVadOptions.NumLayers.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumAttentionLayers.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumAttentionLayers.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumHeads.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumHeads.set -> void
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumMels.get -> int
+*REMOVED*AiDotNet.Audio.Effects.AudioSuperResolutionOptions.NumMels.set -> void
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.DisableFusedOptimizerStep.get -> bool
+*REMOVED*AiDotNet.Audio.Fingerprinting.GraFPrintOptions.DisableFusedOptimizerStep.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.FftSize.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.FftSize.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.HopLength.get -> int
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.HopLength.set -> void
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.get -> double
+*REMOVED*AiDotNet.Audio.Speaker.PyAnnoteOptions.WeightDecay.set -> void

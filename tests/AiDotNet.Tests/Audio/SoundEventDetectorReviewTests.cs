@@ -27,8 +27,8 @@ public class SoundEventDetectorReviewTests
 
     private static CRNNEventDetectorOptions CrnnOptions(int mels = 16) => new()
     {
-        NumMels = mels, CNNChannels = new[] { 4, 8 }, RNNHiddenSize = 8, NumRNNLayers = 1,
-        DetectionWindowSize = 0.5, CustomLabels = Labels, Seed = 5,
+        NumMels = mels, CNNChannels = new[] { 4, 8 }, PoolSizes = new[] { 2 }, RNNHiddenSize = 8, NumRNNLayers = 1,
+        Bidirectional = true, SampleRate = 16000, FMax = 8000, DetectionWindowSize = 0.5, CustomLabels = Labels, Seed = 5,
     };
 
     private static Tensor<double> Spectrogram(int frames, int mels)
@@ -74,7 +74,7 @@ public class SoundEventDetectorReviewTests
     [Fact]
     public void Crnn_PoolingGeometry_BindsOnlyTheCrnnGraph()
     {
-        // Three default blocks pool 4 bins by 2 three times: the CRNN graph has no bins left...
+        // Three default blocks pool 4 bins by 5, 4 and 2: the CRNN graph has no bins left...
         var defaults = new CRNNEventDetectorOptions { NumMels = 4, CustomLabels = Labels };
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new CRNNEventDetector<double>(Architecture(), defaults));
@@ -132,28 +132,6 @@ public class SoundEventDetectorReviewTests
             outputSize: Labels.Length);
 
     [Fact]
-    public void AudioSep_DefaultLayersSizedForTheFlatWindow_StillDetect()
-    {
-        var (frames, mels) = WindowGeometry(16000, 512, 160, 16, 8000, 1600);
-        Assert.True(frames > 1);
-        var options = new AudioSepOptions
-        {
-            SampleRate = 16000, FftSize = 512, HopLength = 160, NumMels = 16, FMax = 8000,
-            CLAPEmbeddingDim = 8, SeparationDim = 8, NumSeparationLayers = 1, NumHeads = 2, EncoderChannels = new[] { 8 },
-            DetectionWindowSize = 0.1, CustomLabels = Labels, DropoutRate = 0.0,
-        };
-        using var model = new AudioSep<double>(FlatWindowArchitecture(frames * mels), options);
-
-        // A first Predict on a flattened mel window sizes the default stack's input width to frames x bins.
-        model.Predict(new Tensor<double>(new[] { frames * mels }));
-
-        var scores = model.GetEventProbabilities(new Tensor<double>(new[] { 1600 }));
-        // 1600 samples in 1600-sample windows at half overlap: the full window and the 800-sample tail.
-        Assert.Equal(new[] { 2, Labels.Length }, scores.Shape.ToArray());
-        Assert.NotNull(model.Detect(new Tensor<double>(new[] { 1600 })));
-    }
-
-    [Fact]
     public void Fdysed_DefaultLayersSizedForTheFlatWindow_StillDetect()
     {
         var (frames, mels) = WindowGeometry(16000, 512, 160, 16, 8000, 1600);
@@ -205,7 +183,7 @@ public class SoundEventDetectorReviewTests
 
         // The same options object now claims a backward GRU the installed graph never had, and coarser pooling.
         options.Bidirectional = true;
-        options.PoolSize = 4;
+        options.PoolSizes = new[] { 4 };
 
         var probabilities = model.Predict(Spectrogram(32, 16));
         Assert.Equal(new[] { 32, Labels.Length }, probabilities.Shape.ToArray());
@@ -229,14 +207,14 @@ public class SoundEventDetectorReviewTests
         using var model = new CRNNEventDetector<double>(Architecture(), CrnnOptions());
         var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         var warmed = typeof(CRNNEventDetector<double>).GetField("_shapesWarmed", flags)!;
-        var pool = typeof(CRNNEventDetector<double>).GetField("_graphPoolSize", flags)!;
+        var pool = typeof(CRNNEventDetector<double>).GetField("_graphPoolSizes", flags)!;
         warmed.SetValue(model, false); // a model whose lazy shapes have not been sized yet
         model.SetTrainingMode(true);
         warmed.SetValue(model, false);
 
         // Pooling the 16 bins by 1000 leaves none, so this warm-up pass throws inside Logits.
-        int installedPool = (int)pool.GetValue(model)!;
-        pool.SetValue(model, 1000);
+        var installedPool = (int[])pool.GetValue(model)!;
+        pool.SetValue(model, new[] { 1000 });
         var failure = Record.Exception(() => model.ResolveLazyLayerShapesFromOwnArchitecture());
         Assert.IsType<InvalidOperationException>(failure);
         Assert.False((bool)warmed.GetValue(model)!, "a failed warm-up was recorded as done, so it never runs again");

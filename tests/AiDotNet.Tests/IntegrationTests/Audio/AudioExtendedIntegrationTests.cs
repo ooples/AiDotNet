@@ -836,13 +836,10 @@ public class AudioExtendedIntegrationTests
         var options = new WebRTCVadOptions();
         Assert.Equal(16000, options.SampleRate);
         Assert.Equal(30, options.FrameDurationMs);
-        Assert.Equal(64, options.HiddenDim);
-        Assert.Equal(3, options.NumLayers);
-        Assert.Equal(1, options.AggressivenessMode);
+        Assert.Equal(0, options.AggressivenessMode);
         Assert.Equal(0.5, options.Threshold, Tolerance);
         Assert.Equal(250, options.MinSpeechDurationMs);
         Assert.Equal(100, options.MinSilenceDurationMs);
-        Assert.Equal(0.1, options.DropoutRate, Tolerance);
         Assert.NotNull(options.OnnxOptions);
         Assert.Equal(1e-3, options.LearningRate, 1e-10);
     }
@@ -854,18 +851,14 @@ public class AudioExtendedIntegrationTests
         {
             SampleRate = 8000,
             FrameDurationMs = 10,
-            HiddenDim = 128,
-            NumLayers = 5,
             AggressivenessMode = 3,
             Threshold = 0.8,
             MinSpeechDurationMs = 500,
             MinSilenceDurationMs = 200,
-            DropoutRate = 0.2,
             LearningRate = 1e-4
         };
         Assert.Equal(8000, options.SampleRate);
         Assert.Equal(10, options.FrameDurationMs);
-        Assert.Equal(128, options.HiddenDim);
         Assert.Equal(3, options.AggressivenessMode);
     }
 
