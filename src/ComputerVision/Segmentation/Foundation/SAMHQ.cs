@@ -39,6 +39,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <para>
 /// <b>Reference:</b> Ke et al., "Segment Anything in High Quality", NeurIPS 2023.
 /// </para>
+/// <para>Native HQ-SAM checkpoints must match the encoder and mask-decoder layer layout.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>

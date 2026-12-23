@@ -36,6 +36,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Efficient;
 /// <para>
 /// <b>Reference:</b> Wang et al., "RepViT-SAM: Towards Real-Time Segmenting Anything", arXiv 2023.
 /// </para>
+/// <para>Native RepViT-SAM checkpoints must match the image encoder and prompt decoder layout.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -61,6 +64,7 @@ public partial class RepViTSAM<T> : Common.PromptableSegmentationBase<T>, Founda
 {
     private readonly RepViTSAMOptions _options;
     private SamNetwork<T>? _network;
+    private protected override bool RequiresInPlaceLayerRestore => _network is not null;
     private SamPredictor<T>? _predictor;
 
     /// <summary>Draws the prompts SAM's interactive training simulates.</summary>

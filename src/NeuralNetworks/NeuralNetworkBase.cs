@@ -24256,11 +24256,39 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>Marks the trailer that closes the registered-component block of a network payload.</summary>
     private const int RegisteredComponentTrailerMagic = 0x43504D43; // "CMPC" (little-endian int)
 
-    // Composite forward graphs can retain layer references that generated alias rebinding cannot reach.
-    private protected virtual bool RequiresInPlaceLayerRestore => false;
-
-    // Some native heads store part of their learned state exclusively in registered components.
+    // Native forward graphs retain aliases outside Layers. SAM-HQ and RepViT-SAM need the original
+    // layer objects. The MaskDINO family and U2Seg also need the decoder/cascade component block.
+    // Compatible unversioned layouts restore normally. Pre-component heads or a different layer
+    // topology cannot be mapped by position, so load them in their original release instead.
+    private protected virtual bool RequiresInPlaceLayerRestore => RequiresComponentCheckpoint;
     private protected virtual bool RequiresComponentCheckpoint => false;
+
+    // The two vectors follow the layer metadata. Input-sized buffers use the independent LayerBase
+    // format (shape and doubles), even when network parameters are stored as floats.
+    private static void SkipLayerValues(BinaryReader reader, SerializedParameterEncoding encoding)
+    {
+        var stream = reader.BaseStream;
+        void Skip(int count, int width)
+        {
+            long bytes = (long)count * width;
+            if (count < 0 || bytes > stream.Length - stream.Position)
+                throw new InvalidDataException("Checkpoint layer values do not fit the payload.");
+            stream.Position += bytes;
+        }
+
+        Skip(reader.ReadInt32(), ParameterWidth(encoding));
+        Skip(reader.ReadInt32(), ParameterWidth(encoding));
+        int buffers = reader.ReadInt32();
+        if (buffers < 0) throw new InvalidDataException("Checkpoint layer declares a negative buffer count.");
+        for (int i = 0; i < buffers; i++)
+        {
+            _ = reader.ReadString();
+            int rank = reader.ReadInt32();
+            if (rank == -1) continue;
+            Skip(rank, sizeof(int));
+            Skip(reader.ReadInt32(), sizeof(double));
+        }
+    }
 
     /// <summary>
     /// Writes the values of every component registered with <c>RegisterParameterComponent</c>, after the
@@ -24299,20 +24327,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         writer.Write(RegisteredComponentTrailerMagic);
     }
 
-    /// <summary>
-    /// Restores the block <see cref="WriteRegisteredComponentValues"/> wrote, located from the end of the payload.
-    /// </summary>
-    /// <remarks>
-    /// A payload saved before components were persisted has no trailer; it restores as it always did.
-    /// </remarks>
-    private void ReadRegisteredComponentValues(BinaryReader reader, SerializedParameterEncoding encoding)
+    // Locate the payload without allocating a vector. Null means an older checkpoint has no trailer.
+    private static int? LocateRegisteredComponentValues(BinaryReader reader, SerializedParameterEncoding encoding)
     {
-        _ = ParameterComponents;
-        if (!_parameterRegistry.HasComponents) return;
-
         var stream = reader.BaseStream;
         const int trailerLength = 2 * sizeof(int);
-        if (!stream.CanSeek || stream.Length - stream.Position < trailerLength) return;
+        if (!stream.CanSeek || stream.Length - stream.Position < trailerLength) return null;
         long trailerStart = stream.Length - trailerLength;
         long resumeAt = stream.Position;
         stream.Position = trailerStart;
@@ -24320,7 +24340,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (reader.ReadInt32() != RegisteredComponentTrailerMagic)
         {
             stream.Position = resumeAt;
-            return;
+            return null;
         }
 
         long blockLength = (long)count * ParameterWidth(encoding);
@@ -24329,6 +24349,24 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 $"Serialized network declares {count} registered-component values, which do not fit its payload.");
 
         stream.Position = trailerStart - blockLength;
+        return count;
+    }
+
+    /// <summary>
+    /// Restores the block <see cref="WriteRegisteredComponentValues"/> wrote, located from the end of the payload.
+    /// </summary>
+    private void ReadRegisteredComponentValues(BinaryReader reader, SerializedParameterEncoding encoding)
+    {
+        _ = ParameterComponents;
+        if (!_parameterRegistry.HasComponents) return;
+        if (LocateRegisteredComponentValues(reader, encoding) is not int count)
+        {
+            if (RequiresComponentCheckpoint)
+                throw new InvalidDataException($"{GetType().Name} is missing its registered-component state.");
+            return;
+        }
+
+        var stream = reader.BaseStream;
         var values = new T[count];
         for (int i = 0; i < count; i++)
         {
@@ -24393,20 +24431,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             throw new InvalidDataException($"Serialized network format version {version} is unsupported. Expected {SerializationVersion}.");
 
         // Declared state can change the live model. Check its payload version before installing any state.
-        long innerLength = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
+        bool inPlace = RequiresInPlaceLayerRestore;
+        var initialState = inPlace ? new ModelStateRegistry<T>() : DeclaredState;
+        long innerLength = ModelStateEnvelope.ReadOwned(initialState, payload, restoreAfterParameters: false);
         // The body is read through a window that ends where the declared-state trailer begins, so a
         // subclass reading optional trailing data still sees the payload end exactly where it did.
         using var ms = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength) { Position = headerLength };
         using var reader = new BinaryReader(ms);
-        if (RequiresComponentCheckpoint)
-        {
-            if (ms.Length < headerLength + sizeof(int) * 2)
-                throw new InvalidDataException("Missing registered-component checkpoint data.");
-            ms.Position = ms.Length - sizeof(int);
-            if (reader.ReadInt32() != RegisteredComponentTrailerMagic)
-                throw new InvalidDataException($"{GetType().Name} cannot load a legacy checkpoint without registered-component state.");
-            ms.Position = headerLength;
-        }
         var encoding = (SerializedParameterEncoding)reader.ReadByte();
         if (encoding != SerializedParameterEncoding.Float64 && encoding != SerializedParameterEncoding.Float32)
             throw new InvalidDataException($"Serialized network declares unknown parameter encoding {(byte)encoding}.");
@@ -24423,12 +24454,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // keep pointing at) those layer instances instead of a later build appending a second set.
         EnsureParametersReady();
         var previousLayers = _layers.ToArray();
-        if (RequiresInPlaceLayerRestore && layerCount != previousLayers.Length)
+        if (inPlace && layerCount != previousLayers.Length)
             throw new InvalidDataException($"{GetType().Name} requires {previousLayers.Length} layers, but the checkpoint contains {layerCount}.");
-        ClearLayers();
 
-        // Read and recreate each layer
-        for (int i = 0; i < layerCount; i++)
+        void ReadLayer(int i, bool inspectOnly)
         {
             // Read layer type
             string layerType = reader.ReadString();
@@ -24467,6 +24496,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (reader.ReadBoolean())
             {
                 parameterLayout = AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
+            }
+
+            if (inspectOnly)
+            {
+                var type = previousLayers[i].GetType();
+                string expected = DeserializationHelper.GetLayerTypeIdentity(type.IsGenericType ? type.GetGenericTypeDefinition() : type);
+                if (layerType != expected)
+                    throw new InvalidDataException($"Checkpoint layer {i} is {layerType}, but the native {GetType().Name} graph requires {expected}.");
+                SkipLayerValues(reader, encoding);
+                return;
             }
 
             int paramCount = reader.ReadInt32();
@@ -24523,7 +24562,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 int[]? candidate = inputShape is { Length: > 0 } && inputShape.All(d => d > 0)
                     ? inputShape
                     : null;
-                if (candidate is null && _layers.Count == 0)
+                if (candidate is null && i == 0)
                 {
                     var archShape = Architecture?.GetInputShape();
                     if (archShape is { Length: > 0 } && archShape.All(d => d > 0))
@@ -24581,15 +24620,41 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (!ReferenceEquals(restoredLayer, previousLayer)) restoredLayer.Dispose();
                 layer = previousLayer;
             }
-            else if (RequiresInPlaceLayerRestore)
+            else if (inPlace)
             {
                 (layer as IDisposable)?.Dispose();
                 throw new InvalidDataException($"Checkpoint layer {i} cannot be restored into the native {GetType().Name} graph.");
             }
 
             // Add the layer to the network
-            _layers.Add(layer);
+            if (!inPlace) _layers.Add(layer);
         }
+
+        if (inPlace)
+        {
+            // Inspect records without materializing a second copy of the weights. Discover a mismatched
+            // late slot before installing declared state or mutating the first constructor-owned layer.
+            long firstLayer = ms.Position;
+            for (int i = 0; i < layerCount; i++) ReadLayer(i, inspectOnly: true);
+            if (RequiresComponentCheckpoint)
+            {
+                int count = LocateRegisteredComponentValues(reader, encoding)
+                    ?? throw new InvalidDataException($"{GetType().Name} cannot load a legacy checkpoint without registered-component state.");
+                _ = ParameterComponents;
+                _parameterRegistry.MaterializeCheckpointSources();
+                long expected = _parameterRegistry.ParameterLayout.ParameterCount
+                    ?? throw new InvalidDataException($"{GetType().Name} has no materialized registered-component layout.");
+                if (count != expected)
+                    throw new InvalidDataException($"{GetType().Name} requires {expected} registered-component values, but the checkpoint contains {count}.");
+            }
+            _ = ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: false);
+            ms.Position = firstLayer;
+        }
+        else
+        {
+            ClearLayers();
+        }
+        for (int i = 0; i < layerCount; i++) ReadLayer(i, inspectOnly: false);
 
         // Invalidate caches after loading all layers
         // (InvalidateParameterCountCache already calls InvalidateLayerInfoCache)

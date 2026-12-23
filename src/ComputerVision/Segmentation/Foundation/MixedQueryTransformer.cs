@@ -54,6 +54,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// is supplied by the <c>textEncoder</c> constructor (frozen, not counted); without one the label embeddings are a fixed
 /// orthonormal set. The synthetic mask/caption augmentation is a training-data method and is not part of the model.
 /// </para>
+/// <para>Native checkpoints must include the registered deformable encoder and decoder weights.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>

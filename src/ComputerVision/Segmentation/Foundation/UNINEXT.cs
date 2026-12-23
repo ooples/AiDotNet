@@ -74,6 +74,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Difference from the paper: the mask loss reads every pixel of every matched query's mask. The ViT-H variant is not
 /// supported.
 /// </para>
+/// <para>Native checkpoints must include the registered deformable encoder and decoder weights.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>

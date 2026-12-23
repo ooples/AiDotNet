@@ -264,6 +264,56 @@ public class SamFamilyPaperConfigTests
         Assert.Equal(learnableMegabytes, Math.Round(HqAdditions(c.EncoderDim) * 4.0 / (1 << 20), 1));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Sam_ChecksNativeLayerLayoutBeforeInstallingWeights(bool highQuality)
+    {
+        NeuralNetworkBase<double> Build(int seed)
+        {
+            if (highQuality)
+            {
+                var options = TinySamHq();
+                options.Seed = seed;
+                return new SAMHQ<double>(Architecture(32), options: options);
+            }
+            var rep = TinyRepViTSam();
+            rep.Seed = seed;
+            return new RepViTSAM<double>(Architecture(32), options: rep);
+        }
+
+        using var saved = Build(7);
+        using var restored = Build(11);
+        var image = Picture(3, 32, 32);
+        var expected = saved.Predict(image).ToArray();
+        var before = restored.Predict(image).ToArray();
+        var layers = restored.Layers.ToArray();
+        var current = saved.Serialize();
+        using var stream = new System.IO.MemoryStream(current, writable: false);
+        using var reader = new System.IO.BinaryReader(stream);
+        stream.Position = 2 * sizeof(int) + sizeof(byte); // magic, version, parameter encoding
+        Architecture(32).ReadAndRestoreDescriptor(reader, apply: false);
+        _ = reader.ReadInt32(); // architecture mirror
+        int countOffset = checked((int)stream.Position);
+        Assert.Equal(layers.Length, reader.ReadInt32());
+        string type = reader.ReadString();
+        int typeOffset = checked((int)stream.Position) - System.Text.Encoding.UTF8.GetByteCount(type);
+
+        foreach (int offset in new[] { countOffset, typeOffset })
+        {
+            var incompatible = (byte[])current.Clone();
+            incompatible[offset] ^= 1;
+            Assert.Throws<System.IO.InvalidDataException>(() => restored.Deserialize(incompatible));
+            Assert.Equal(layers.Length, restored.Layers.Count);
+            for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], restored.Layers[i]);
+            Assert.Equal(before, restored.Predict(image).ToArray());
+        }
+
+        restored.Deserialize(current);
+        for (int i = 0; i < layers.Length; ++i) Assert.Same(layers[i], restored.Layers[i]);
+        Assert.Equal(expected, restored.Predict(image).ToArray());
+    }
+
     private static SAMHQOptions TinySamHq() => new()
     {
         ModelSize = SAMHQModelSize.ViTBase,

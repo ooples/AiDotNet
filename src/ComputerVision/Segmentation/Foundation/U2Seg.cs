@@ -54,6 +54,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// configuration without the instance branch, trains the semantic head alone. The RPN scores each anchor with one
 /// sigmoid logit (binary cross-entropy), as detectron2's <c>StandardRPNHead</c>.
 /// </para>
+/// <para>Native U2Seg checkpoints must include the registered cascade state, empty for a semantic-only model.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>

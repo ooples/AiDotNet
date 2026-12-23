@@ -51,6 +51,9 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// branch (100 noised label/box queries per step from the label embedding, supervised without matching). The mask
 /// terms read 12544 points (uniform for the matcher, importance-sampled for the loss), drawn from the seeded generator.
 /// </para>
+/// <para>Native checkpoints must include the registered deformable encoder and decoder weights.
+/// Compatible layouts load in place. Use the original release to open older checkpoints whose
+/// weights cannot be mapped to this graph. Loading such a checkpoint throws <see cref="System.IO.InvalidDataException"/>.</para>
 /// </remarks>
 /// <example>
 /// <code>

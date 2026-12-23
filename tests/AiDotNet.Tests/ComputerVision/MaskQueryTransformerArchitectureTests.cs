@@ -1091,6 +1091,46 @@ public class MaskQueryTransformerArchitectureTests
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-9, "The training step left the prediction unchanged.");
     }
 
+    [Theory]
+    [InlineData("MaskDINO")]
+    [InlineData("MixedQueryTransformer")]
+    [InlineData("UNINEXT")]
+    public void NativeDecoder_ChecksComponentStateBeforeRestoring(string name)
+    {
+        using var saved = ClipModel(name, null, false);
+        using var restored = ClipModel(name, null, false);
+        var image = Image(1);
+        var expected = saved.Predict(image).ToArray();
+        RestoreAfterComponentChecks(restored, saved.Serialize());
+        Assert.Equal(expected, restored.Predict(image).ToArray());
+    }
+
+    // Run the same rejection and recovery checks for the deformable decoders and the U2Seg cascade.
+    internal static void RestoreAfterComponentChecks<T>(NeuralNetworkBase<T> restored, byte[] checkpoint)
+    {
+        var before = restored.GetParameters().ToArray();
+        var first = restored.Layers[0];
+        using var stream = new MemoryStream(checkpoint, writable: false);
+        int end = checked((int)AiDotNet.Models.ModelStateEnvelope.ReadOwned(
+            new AiDotNet.Models.ModelStateRegistry<T>(), stream, restoreAfterParameters: false));
+        Assert.True(BitConverter.ToInt32(checkpoint, end - 8) > 0);
+
+        // A missing trailer models a pre-component checkpoint. Retaining the trailer with zero
+        // values must also fail when this native graph actually owns decoder/cascade parameters.
+        foreach (int offset in new[] { end - 4, end - 8 })
+        {
+            var invalid = (byte[])checkpoint.Clone();
+            Array.Clear(invalid, offset, sizeof(int));
+            var error = Assert.Throws<InvalidDataException>(() => restored.Deserialize(invalid));
+            Assert.Contains("registered-component", error.Message);
+            Assert.Same(first, restored.Layers[0]);
+            Assert.Equal(before, restored.GetParameters().ToArray());
+        }
+
+        restored.Deserialize(checkpoint);
+        Assert.Same(first, restored.Layers[0]);
+    }
+
     private static SegmentationModelBase<double> ClipModel(string name, double? userNorm, bool suppliedLayers)
     {
         var layers = suppliedLayers

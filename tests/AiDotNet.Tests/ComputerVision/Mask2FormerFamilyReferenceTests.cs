@@ -1018,7 +1018,7 @@ public class Mask2FormerFamilyReferenceTests
         var expected = model.Network!.InstanceHead!.GetParameters().ToArray();
         Assert.NotEmpty(expected);
         using var restored = TinyPanopticU2Seg();
-        restored.Deserialize(model.Serialize());
+        MaskQueryTransformerArchitectureTests.RestoreAfterComponentChecks(restored, model.Serialize());
         using var clone = Assert.IsType<U2Seg<float>>(model.Clone());
         Assert.Equal(expected, restored.Network!.InstanceHead!.GetParameters().ToArray());
         Assert.Equal(expected, clone.Network!.InstanceHead!.GetParameters().ToArray());
