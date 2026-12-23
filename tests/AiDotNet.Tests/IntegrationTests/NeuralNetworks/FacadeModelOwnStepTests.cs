@@ -204,4 +204,149 @@ public class FacadeModelOwnStepTests
             }
         }
     }
+
+    private static GradientBasedOptimizerBase<float, Tensor<float>, Tensor<float>> Optimizer(string name, NeuralNetwork<float> network)
+    {
+        T With<T>(T options) where T : GradientBasedOptimizerOptions<float, Tensor<float>, Tensor<float>>
+        {
+            options.MaxIterations = Epochs;
+            options.UseEarlyStopping = false;
+            options.InitialLearningRate = name == "AdaDelta" ? 1.0 : 1e-2;
+            options.Seed = 20260927;   // the same batch order in every run (see TrainAsync)
+            return options;
+        }
+
+        // Everything else stays at its default, momentum included.
+        return name switch
+        {
+            "GradientDescent" => new GradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new GradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "StochasticGradientDescent" => new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "MiniBatchGradientDescent" => new MiniBatchGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new MiniBatchGradientDescentOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "NesterovAcceleratedGradient" => new NesterovAcceleratedGradientOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new NesterovAcceleratedGradientOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "Momentum" => new MomentumOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new MomentumOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "AMSGrad" => new AMSGradOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new AMSGradOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            "AdaDelta" => new AdaDeltaOptimizer<float, Tensor<float>, Tensor<float>>(network,
+                With(new AdaDeltaOptimizerOptions<float, Tensor<float>, Tensor<float>> { BatchSize = Batch })),
+            _ => throw new ArgumentOutOfRangeException(nameof(name)),
+        };
+    }
+
+    // Trains through the optimizer's own loop: the flat path, the network's step on the eager tape, or its compiled step.
+    private static (float[] Parameters, int ModelSteps, string? Declined, bool Compiled) Run(string name, bool modelStep, bool compile)
+    {
+        var previousSwitch = Environment.GetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP");
+        var previousCodec = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        Environment.SetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP", modelStep ? null : "0");
+        AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(
+            new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
+        try
+        {
+            var (x, y) = Data();
+            var network = Network(x);
+            var optimizer = Optimizer(name, network);
+            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
+            {
+                XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+            });
+            return (network.GetParameters().ToArray(), optimizer.ModelOwnStepCount, optimizer.LastModelStepDeclineReason,
+                network.FusedSession.IsCommitted);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AIDOTNET_FACADE_MODEL_STEP", previousSwitch);
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(previousCodec);
+        }
+    }
+
+    private static double RelativeDistance(float[] actual, float[] expected)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        double diff = 0, norm = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            double d = (double)actual[i] - expected[i];
+            diff += d * d;
+            norm += (double)expected[i] * expected[i];
+        }
+        return Math.Sqrt(diff / norm);
+    }
+
+    [Theory(Timeout = 300000)]
+    [InlineData("GradientDescent")]
+    [InlineData("StochasticGradientDescent")]
+    [InlineData("MiniBatchGradientDescent")]
+    [InlineData("NesterovAcceleratedGradient")]   // its momentum changes every epoch, as Momentum's does
+    [InlineData("Momentum")]
+    [InlineData("AMSGrad")]   // the paper's form, without bias correction
+    [InlineData("AdaDelta")]   // its rho changes every epoch
+    public async Task The_model_step_matches_the_flat_path_with_default_settings(string name)
+    {
+        await Task.Yield();
+        var previousEngine = AiDotNetEngine.Current;
+        try
+        {
+            AiDotNetEngine.Current = new CpuEngine();
+            var flat = Run(name, modelStep: false, compile: true);
+            var eager = Run(name, modelStep: true, compile: false);
+            var compiled = Run(name, modelStep: true, compile: true);
+
+            int batches = Epochs * ((Samples + Batch - 1) / Batch);
+            Assert.Equal(0, flat.ModelSteps);
+            Assert.False(eager.Compiled);
+            Assert.True(eager.ModelSteps == batches, $"{eager.ModelSteps}/{batches} model steps; declined: {eager.Declined}");
+            Assert.True(compiled.ModelSteps == batches, $"{compiled.ModelSteps}/{batches} model steps; declined: {compiled.Declined}");
+            Assert.True(compiled.Compiled, "the network's step never ran compiled");
+
+            double moved = RelativeDistance(flat.Parameters, (_initialParameters ?? throw new InvalidOperationException()).ToArray());
+            Assert.True(moved > 1e-2, $"training barely moved the parameters ({moved:G3})");
+            double eagerDistance = RelativeDistance(eager.Parameters, flat.Parameters);
+            double compiledDistance = RelativeDistance(compiled.Parameters, flat.Parameters);
+            Assert.True(eagerDistance <= 1e-5, $"eager model step differs from the flat path by {eagerDistance:G4}");
+            Assert.True(compiledDistance <= 1e-5, $"compiled model step differs from the flat path by {compiledDistance:G4}");
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previousEngine;
+        }
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task A_plain_step_before_and_after_the_loop_takes_no_momentum_from_it()
+    {
+        await Task.Yield();
+        var previousEngine = AiDotNetEngine.Current;
+        try
+        {
+            AiDotNetEngine.Current = new CpuEngine();
+            var (x, y) = Data();
+            var network = Network(x);
+            var optimizer = Optimizer("StochasticGradientDescent", network);
+            network.SetBaseTrainOptimizer(optimizer);
+            for (int i = 0; i < 3; i++) Assert.True(network.TryTrainStepWithOptimizer(x, y, optimizer, out _));
+            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
+            {
+                XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+            });
+            var before = network.GetParameters().ToArray();
+            Assert.True(network.TryTrainStepWithOptimizer(x, y, optimizer, out _));
+            var after = network.GetParameters().ToArray();
+
+            // The same step from the same weights with an optimizer that never ran a loop.
+            var fresh = Network(x);
+            fresh.SetParameters(new Vector<float>(before));
+            Assert.True(fresh.TryTrainStepWithOptimizer(x, y, Optimizer("StochasticGradientDescent", fresh), out _));
+            Assert.True(RelativeDistance(after, before) > 0);
+            Assert.True(RelativeDistance(after, fresh.GetParameters().ToArray()) <= 1e-6);
+        }
+        finally
+        {
+            AiDotNetEngine.Current = previousEngine;
+        }
+    }
 }

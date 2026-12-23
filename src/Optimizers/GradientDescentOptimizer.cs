@@ -50,17 +50,7 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     /// </para>
     /// </remarks>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
-    {
-        config = default;
-        if (GradientOptions.UseAdaptiveLearningRate) return false;
-        if (!TryGetFusedLrSchedule(out var schedule)) return false;
-
-        config = new Fused.FusedOptimizerConfig(
-            Tensors.Engines.Compilation.OptimizerType.SGD,
-            GetCurrentLearningRate(),
-            0f, 0f, 0f, 0f, schedule);
-        return true;
-    }
+        => TryGetGradientDescentFusedConfig(out config);
 
     /// <summary>
     /// Options specific to the Gradient Descent optimizer.
@@ -123,6 +113,9 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
         _regularization = _gdOptions.Regularization ?? CreateRegularization(_gdOptions);
     }
 
+    // ApplyMomentum uses the configured coefficient throughout; it does not follow the adaptive one.
+    private protected override double TrainingLoopMomentum => GradientOptions.InitialMomentum;
+
     /// <summary>
     /// Performs the main optimization process using the Gradient Descent algorithm.
     /// </summary>
@@ -159,9 +152,7 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                gradient = ApplyMomentum(gradient);
-                currentSolution = UpdateSolution(currentSolution, gradient);
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);

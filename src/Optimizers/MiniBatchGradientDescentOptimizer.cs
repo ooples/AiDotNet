@@ -41,16 +41,7 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
     /// </para>
     /// </remarks>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
-    {
-        config = default;
-        if (GradientOptions.UseAdaptiveLearningRate) return false;
-        if (!TryGetFusedLrSchedule(out var schedule)) return false;
-        config = new Fused.FusedOptimizerConfig(
-            Tensors.Engines.Compilation.OptimizerType.SGD,
-            GetCurrentLearningRate(),
-            0f, 0f, 0f, 0f, schedule);
-        return true;
-    }
+        => TryGetGradientDescentFusedConfig(out config);
 
     /// <summary>
     /// The options specific to the Mini-Batch Gradient Descent algorithm.
@@ -183,11 +174,7 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                // Process batch and calculate gradient using the batch data directly
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-
-                // Update solution
-                var newSolution = UpdateSolution(currentSolution, gradient);
+                var newSolution = TrainBatch(currentSolution, xBatch, yBatch);
 
                 // Evaluate the solution
                 var currentStepData = EvaluateSolution(newSolution, inputData);

@@ -98,15 +98,18 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         config = default;
         if (_options.UseAdaptiveLearningRate) return false;
-        // The fused kernel implements PyTorch's bias-corrected AMSGrad only. The paper variant (the default) trains
-        // on the eager path, so fused and eager never run different formulas for the same option.
-        if (_options.BiasCorrection != AMSGradBiasCorrection.PyTorch) return false;
         if (!TryGetFusedLrSchedule(out var schedule)) return false;
         config = new Fused.FusedOptimizerConfig(
             Tensors.Engines.Compilation.OptimizerType.AMSGrad,
             GetCurrentLearningRate(),
             _options.Beta1, _options.Beta2, _options.Epsilon,
-            0f, schedule);
+            0f, schedule)
+        {
+            // The kernel's own default is PyTorch's bias-corrected form; the paper's Algorithm 2 has no correction.
+            Extras = _options.BiasCorrection == AMSGradBiasCorrection.PyTorch
+                ? null
+                : new Tensors.Engines.Compilation.FusedOptimizerExtras { AmsgradDisableBiasCorrection = true },
+        };
         return true;
     }
 

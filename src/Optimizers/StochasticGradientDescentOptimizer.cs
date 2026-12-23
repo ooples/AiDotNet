@@ -113,22 +113,13 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     /// </para>
     /// </remarks>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
-    {
-        config = default;
-        if (_options.UseAdaptiveLearningRate) return false;
-        if (!TryGetFusedLrSchedule(out var schedule)) return false;
-
-        config = new Fused.FusedOptimizerConfig(
-            Tensors.Engines.Compilation.OptimizerType.SGD,
-            GetCurrentLearningRate(),
-            0f, 0f, 0f, 0f, schedule);
-        return true;
-    }
+        => TryGetGradientDescentFusedConfig(out config);
 
     /// <inheritdoc />
-    protected override bool SupportsModelOwnStep =>
-        !_options.UseAdaptiveMomentum
-        && Math.Abs(_options.InitialMomentum) == 0.0;
+    protected override bool SupportsModelOwnStep => true;
+
+    // ApplyMomentum uses the configured coefficient throughout; it does not follow the adaptive one.
+    private protected override double TrainingLoopMomentum => GradientOptions.InitialMomentum;
 
     /// <summary>
     /// Performs the optimization process to find the best solution for the given input data.
@@ -188,18 +179,7 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
-                if (TryModelOwnStep(currentSolution, xBatch, yBatch)) continue;
-
-                // Calculate gradient on the batch (single sample for true SGD)
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-
-                // Apply momentum if configured
-                gradient = ApplyMomentum(gradient);
-
-                // Update solution
-                var newSolution = UpdateSolution(currentSolution, gradient);
-
-                currentSolution = newSolution;
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             // Evaluate after processing all batches in the epoch

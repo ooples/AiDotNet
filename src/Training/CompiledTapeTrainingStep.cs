@@ -645,9 +645,13 @@ public static partial class CompiledTapeTrainingStep<T>
             LayerSlotShapes = LayerSlots?.Select(slots => slots.Select(parameter => parameter._shape.ToArray()).ToArray()).ToArray();
         }
 
-        private OptimizerContract(OptimizerContract source, object? scheduler)
+        /// <summary>This contract with the coefficients of <paramref name="other"/>.</summary>
+        internal OptimizerContract WithCoefficientsOf(OptimizerContract other) => new(this, Scheduler, other.Configuration);
+
+        private OptimizerContract(OptimizerContract source, object? scheduler,
+            (int, double, double, double, double, double)? configuration = null)
         {
-            Configuration = source.Configuration;
+            Configuration = configuration ?? source.Configuration;
             Optimizer = source.Optimizer;
             Scheduler = scheduler;
             SchedulerMode = source.SchedulerMode;
@@ -723,7 +727,14 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         internal bool Matches(OptimizerContract other, bool compareParameters = true)
-            => Configuration.Equals(other.Configuration)
+            => Configuration.Equals(other.Configuration) && MatchesExceptCoefficients(other, compareParameters);
+
+        /// <summary>
+        /// Whether <paramref name="other"/> differs at most in the update's coefficients (beta1, beta2, epsilon, weight
+        /// decay), which leave the meaning of the optimizer state unchanged.
+        /// </summary>
+        internal bool MatchesExceptCoefficients(OptimizerContract other, bool compareParameters = true)
+            => Configuration.Item1 == other.Configuration.Item1 && Configuration.Item2.Equals(other.Configuration.Item2)
                 && ReferenceEquals(Optimizer, other.Optimizer)
                 && ReferenceEquals(Scheduler, other.Scheduler)
                 && Equals(SchedulerMode, other.SchedulerMode)
@@ -871,11 +882,27 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
 
-    // Validation is read-only. Updating the clip happens only after every invariant passed.
+    // An optimizer may change its own coefficients between steps (an adaptive momentum or rho, once per epoch). The plan
+    // goes on with the new ones and keeps its moments, step count and schedule, as the eager step does.
+    private static void TryChangePlanCoefficients(OptimizerContract contract)
+    {
+        if (_configuredPlan is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<T> plan
+            || plan.CaptureFusedOptimizerCheckpoint() is not { IsGrouped: false } state)
+            return;
+        (_, _, state.Beta1, state.Beta2, state.Epsilon, state.WeightDecay) = contract.Configuration;
+        plan.RestoreFusedOptimizerCheckpoint(state, plan.LearningRateSchedules.ToArray());
+        CurrentState.optimizerContract = contract;
+        _configuredOptimizerConfig = contract.Configuration;
+    }
+
+    // The clip and the coefficients of the running plan are updated only after every invariant passed.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
         bool newSelectionLifecycle = false)
     {
         if (_configuredPlan is null) return true;
+        if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
+            && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
+            TryChangePlanCoefficients(running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
         {
             _lastFallbackException = new InvalidOperationException(

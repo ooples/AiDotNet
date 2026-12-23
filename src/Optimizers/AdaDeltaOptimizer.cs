@@ -37,8 +37,7 @@ public partial class AdaDeltaOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     /// Describes this AdaDelta instance for the fused kernel (Tensors
     /// <c>OptimizerType.AdaDelta</c> = <c>AdaDeltaUpdateSimd(lr, rho, eps)</c>):
     /// Rho → Beta2 slot, Epsilon → eps; the two accumulators live in the plan.
-    /// The adaptive rho schedule only fires under UseAdaptiveLearningRate, which
-    /// is declined here (→ eager). Parity-gated.
+    /// A rho the adaptive rule changes between epochs is taken over by the running plan. Parity-gated.
     /// </summary>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
     {

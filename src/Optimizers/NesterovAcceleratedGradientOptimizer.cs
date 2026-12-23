@@ -196,8 +196,7 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
             foreach (var (xBatch, yBatch, batchIndices) in batcher.GetBatches())
             {
                 // The step itself looks ahead: the parameters it returns are already the lookahead point.
-                var gradient = CalculateGradient(currentSolution, xBatch, yBatch);
-                currentSolution = UpdateSolution(currentSolution, gradient);
+                currentSolution = TrainBatch(currentSolution, xBatch, yBatch);
             }
 
             var currentStepData = EvaluateSolution(currentSolution, inputData);

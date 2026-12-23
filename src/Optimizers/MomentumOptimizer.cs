@@ -46,7 +46,6 @@ public partial class MomentumOptimizer<T, TInput, TOutput> : GradientBasedOptimi
     {
         config = default;
         if (_options.UseAdaptiveLearningRate) return false;
-        if (_options.UseAdaptiveMomentum) return false;
         if (!TryGetFusedLrSchedule(out var schedule)) return false;
         // The eager step accumulates lr_t * grad in the velocity; the classical kernel accumulates the raw gradient
         // and applies lr_t at the parameter write. A constant rate factors out of the whole recurrence, so the two
