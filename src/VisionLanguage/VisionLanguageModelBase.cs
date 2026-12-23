@@ -228,12 +228,14 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// </summary>
     /// <param name="image">The image.</param>
     /// <param name="prompt">The prompt the caller gave, or null.</param>
+    /// <param name="method">The public method that was called, which the error names.</param>
     /// <exception cref="NotSupportedException">In native mode, or when a prompt is given in ONNX mode.</exception>
-    private protected Tensor<T> RunAnswerGraph(Tensor<T> image, string? prompt)
+    private protected Tensor<T> RunAnswerGraph(Tensor<T> image, string? prompt,
+        [System.Runtime.CompilerServices.CallerMemberName] string method = "")
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (OnnxModel is null)
-            throw NotImplementedToPaper("GenerateFromImage");
+            throw NotImplementedToPaper(method);
         if (!string.IsNullOrEmpty(prompt))
             throw new NotSupportedException(
                 $"{ModelDisplayName} runs an ONNX graph that takes only the image, so the prompt would be ignored. "

@@ -41,36 +41,36 @@ public class UnavailableAnswerTests
         string type = name.Split('.')[1];
         var image = new Tensor<double>(new[] { 3, Size, Size });
         var history = new[] { ("User", "Hello"), ("Assistant", "Hi") };
-        var calls = new List<Action>();
+        var calls = new List<(string Method, Action Call)>();
         if (model is IGenerativeVisionLanguageModel<double> generative)
         {
-            calls.Add(() => generative.GenerateFromImage(image));
-            calls.Add(() => generative.GenerateFromImage(image, "Describe the image."));
+            calls.Add((nameof(generative.GenerateFromImage), () => generative.GenerateFromImage(image)));
+            calls.Add((nameof(generative.GenerateFromImage), () => generative.GenerateFromImage(image, "Describe the image.")));
         }
         if (model is IDocumentUnderstandingModel<double> document)
         {
-            calls.Add(() => document.ExtractText(image));
-            calls.Add(() => document.AnswerDocumentQuestion(image, "Who signed?"));
+            calls.Add((nameof(document.ExtractText), () => document.ExtractText(image)));
+            calls.Add((nameof(document.AnswerDocumentQuestion), () => document.AnswerDocumentQuestion(image, "Who signed?")));
         }
-        if (model is IMedicalVLM<double> medical) calls.Add(() => medical.AnswerMedicalQuestion(image, "Is there a lesion?"));
-        if (model is IRemoteSensingVLM<double> remote) calls.Add(() => remote.AnswerRemoteSensingQuestion(image, "How many roads?"));
+        if (model is IMedicalVLM<double> medical) calls.Add((nameof(medical.AnswerMedicalQuestion), () => medical.AnswerMedicalQuestion(image, "Is there a lesion?")));
+        if (model is IRemoteSensingVLM<double> remote) calls.Add((nameof(remote.AnswerRemoteSensingQuestion), () => remote.AnswerRemoteSensingQuestion(image, "How many roads?")));
         if (model is IReasoningVLM<double> reasoning)
         {
-            calls.Add(() => reasoning.ReasonWithChainOfThought(image, "What is 1 + 1?"));
-            calls.Add(() => reasoning.Chat(image, history, "What is this?"));
+            calls.Add((nameof(reasoning.ReasonWithChainOfThought), () => reasoning.ReasonWithChainOfThought(image, "What is 1 + 1?")));
+            calls.Add((nameof(reasoning.Chat), () => reasoning.Chat(image, history, "What is this?")));
         }
         if (model is IThreeDVisionLanguageModel<double> spatial)
-            calls.Add(() => spatial.GenerateFrom3D(new Tensor<double>(new[] { 8, 6 }), "What is this?"));
-        if (model is IVideoLanguageModel<double> video) calls.Add(() => video.GenerateFromVideo(new[] { image, image }, "What happens?"));
+            calls.Add((nameof(spatial.GenerateFrom3D), () => spatial.GenerateFrom3D(new Tensor<double>(new[] { 8, 6 }), "What is this?")));
+        if (model is IVideoLanguageModel<double> video) calls.Add((nameof(video.GenerateFromVideo), () => video.GenerateFromVideo(new[] { image, image }, "What happens?")));
         // RT-2, GR00T N1 and Helix compute their actions with learned heads.
         if (model is IVisionLanguageAction<double> action && type is not ("RT2" or "GR00TN1" or "Helix"))
-            calls.Add(() => action.PredictAction(image, "pick up the cup"));
+            calls.Add((nameof(action.PredictAction), () => action.PredictAction(image, "pick up the cup")));
 
         Assert.True(calls.Count >= 2, $"{name} exposes no answer method.");
-        foreach (var call in calls)
+        foreach (var (method, call) in calls)
         {
             var error = Assert.Throws<NotSupportedException>(call);
-            Assert.Contains(type + ".", error.Message);
+            Assert.Contains($"{type}.{method} ", error.Message);
             Assert.Contains("not available", error.Message);
         }
     }

@@ -155,13 +155,17 @@ public partial class UReader<T> : VisionLanguageModelBase<T>, IDocumentUnderstan
 
     /// <inheritdoc />
     /// <exception cref="NotSupportedException">In native mode; see <see cref="GenerateFromImage"/>.</exception>
-    public Tensor<T> ExtractText(Tensor<T> documentImage) => GenerateFromImage(documentImage);
+    public Tensor<T> ExtractText(Tensor<T> documentImage)
+    {
+        ThrowIfDisposed();
+        return RunAnswerGraph(documentImage, null);
+    }
 
     /// <inheritdoc />
     public Tensor<T> AnswerDocumentQuestion(Tensor<T> documentImage, string question)
     {
         ThrowIfDisposed();
-        return GenerateFromImage(documentImage, question);
+        return RunAnswerGraph(documentImage, question);
     }
 
     protected override void InitializeLayers()

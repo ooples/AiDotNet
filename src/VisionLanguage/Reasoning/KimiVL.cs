@@ -162,7 +162,7 @@ public partial class KimiVL<T> : VisionLanguageModelBase<T>, IReasoningVLM<T>
         foreach (var (role, content) in conversationHistory)
             sb.Append($"\n{role}: {content}");
         sb.Append($"\nUser: {userMessage}\nAssistant:");
-        return GenerateFromImage(image, sb.ToString());
+        return RunAnswerGraph(image, sb.ToString());
     }
 
     /// <inheritdoc />

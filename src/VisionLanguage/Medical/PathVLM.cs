@@ -146,8 +146,11 @@ public partial class PathVLM<T> : VisionLanguageModelBase<T>, IMedicalVLM<T>
     }
 
     /// <inheritdoc />
-    public Tensor<T> AnswerMedicalQuestion(Tensor<T> image, string question) =>
-        GenerateFromImage(image, question);
+    public Tensor<T> AnswerMedicalQuestion(Tensor<T> image, string question)
+    {
+        ThrowIfDisposed();
+        return RunAnswerGraph(image, question);
+    }
 
     protected override void InitializeLayers()
     {

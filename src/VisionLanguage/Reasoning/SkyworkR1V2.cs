@@ -157,7 +157,7 @@ public partial class SkyworkR1V2<T> : VisionLanguageModelBase<T>, IReasoningVLM<
         foreach (var (role, content) in conversationHistory)
             sb.Append($"\n{role}: {content}");
         sb.Append($"\nUser: {userMessage}\nAssistant:");
-        return GenerateFromImage(image, sb.ToString());
+        return RunAnswerGraph(image, sb.ToString());
     }
 
     /// <inheritdoc />

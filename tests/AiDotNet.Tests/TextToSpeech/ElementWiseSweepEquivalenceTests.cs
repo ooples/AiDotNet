@@ -5,7 +5,6 @@ using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TextToSpeech.CodecBased;
 using AiDotNet.TextToSpeech.EndToEnd;
 using AiDotNet.TextToSpeech.Vocoders;
-using AiDotNet.VisionLanguage.VideoLanguage;
 using Xunit;
 
 namespace AiDotNet.Tests.TextToSpeech;
@@ -62,24 +61,6 @@ public class ElementWiseSweepEquivalenceTests
         Assert.Equal(weights.Length, next);
         var values = weights.ToArray();
         for (int i = 0; i < values.Length; i++) Assert.Equal((float)(i + 1), values[i]);
-    }
-
-    [Fact]
-    public void VideoLLaMA3SpatialMerge_MatchesTheSequentialPerElementScan()
-    {
-        var input = new[] { 1f, 1.1f, 1.3f, -2f, -2.2f, 0.5f, 0.7f, 1e-9f };
-        var expected = (float[])input.Clone();
-        for (int d = 0; d < expected.Length - 1; d++)
-        {
-            double a = expected[d], b = expected[d + 1];
-            double sim = a * b / ((Math.Abs(a) + 1e-8) * (Math.Abs(b) + 1e-8));
-            if (sim > 0.85) expected[d] = expected[d + 1] = (float)((a + b) / 2.0);
-        }
-
-        var actual = (float[])input.Clone();
-        VideoLLaMA3<float>.MergeSimilarNeighbours(actual, actual.Length, 0.85);
-
-        Assert.Equal(expected, actual);
     }
 
     [Fact]

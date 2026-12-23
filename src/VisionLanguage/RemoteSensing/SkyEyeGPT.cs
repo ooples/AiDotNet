@@ -157,8 +157,11 @@ public partial class SkyEyeGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVL
     }
 
     /// <inheritdoc />
-    public Tensor<T> AnswerRemoteSensingQuestion(Tensor<T> image, string question) =>
-        GenerateFromImage(image, question);
+    public Tensor<T> AnswerRemoteSensingQuestion(Tensor<T> image, string question)
+    {
+        ThrowIfDisposed();
+        return RunAnswerGraph(image, question);
+    }
 
     protected override void InitializeLayers()
     {

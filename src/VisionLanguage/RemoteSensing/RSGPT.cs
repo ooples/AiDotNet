@@ -145,8 +145,11 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
     }
 
     /// <inheritdoc />
-    public Tensor<T> AnswerRemoteSensingQuestion(Tensor<T> image, string question) =>
-        GenerateFromImage(image, question);
+    public Tensor<T> AnswerRemoteSensingQuestion(Tensor<T> image, string question)
+    {
+        ThrowIfDisposed();
+        return RunAnswerGraph(image, question);
+    }
 
     protected override void InitializeLayers()
     {
