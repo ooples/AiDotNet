@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.ModelLoading.Pretrained;
 using AiDotNet.Tokenization.Interfaces;
 
@@ -113,6 +114,7 @@ public class GOTOCR2Options : DocumentVLMOptions
     public int DecoderFeedForwardDim { get; set; } = 2816;
 
     /// <summary>Rotary embedding base. Defaults to 1,000,000.</summary>
+    [PaperDefault(1000000.0, Source = "stepfun-ai/GOT-OCR-2.0-hf config.json: text_config.rope_theta")]
     public double RopeTheta { get; set; } = 1_000_000.0;
 
     /// <summary>RMSNorm epsilon. Defaults to 1e-6.</summary>

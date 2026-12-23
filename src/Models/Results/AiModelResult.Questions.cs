@@ -6,6 +6,8 @@ namespace AiDotNet.Models.Results;
 
 public partial class AiModelResult<T, TInput, TOutput>
 {
+    // One image or several: the first argument is required, so every call stays unambiguous.
+#pragma warning disable RS0026
     /// <summary>Answers a question about an image with the trained model.</summary>
     /// <param name="image">An RGB image <c>[3, height, width]</c> with values from 0 to 1.</param>
     /// <param name="question">The question or instruction.</param>
@@ -44,6 +46,7 @@ public partial class AiModelResult<T, TInput, TOutput>
     public IReadOnlyList<GeneratedText> AnswerQuestionAlternatives(
         IReadOnlyList<Tensor<T>> frames, string question, int count, TextGenerationOptions? options = null) =>
         QuestionAnswerer().AnswerAlternatives(frames, question, count, options);
+#pragma warning restore RS0026
 
     /// <summary>The trained model as a chat client, for conversations, streaming and agents.</summary>
     /// <returns>The model's chat interface; messages can contain images when the model reads them.</returns>
