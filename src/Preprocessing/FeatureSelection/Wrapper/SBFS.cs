@@ -43,6 +43,11 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
     /// <inheritdoc />
     public override bool SupportsInverseTransform => false;
 
+    /// <summary>Creates the selector.</summary>
+    /// <param name="nFeaturesToSelect">The number of features to keep.</param>
+    /// <param name="maxIterations">The most times that a removed feature may return. The removals go on after that.</param>
+    /// <param name="tolerance">How much a returning feature has to improve on the best set of the same size.</param>
+    /// <param name="columnIndices">The columns to choose from, or null for all.</param>
     public SBFS(
         int nFeaturesToSelect = 10,
         int maxIterations = 100,
@@ -80,9 +85,15 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
         // Start with all features
         var currentSet = new HashSet<int>(Enumerable.Range(0, p));
         var removedSet = new HashSet<int>();
-        double currentScore = EvaluateSubset(data, target, currentSet);
 
-        for (int iter = 0; iter < _maxIterations && currentSet.Count > _nFeaturesToSelect; iter++)
+        // The best score seen for each subset size. A feature returns only for a new best at the larger size (Pudil et al.
+        // 1994); compared with the score before it, every removal could be undone.
+        var bestScores = new double[p + 1];
+        for (int size = 0; size < p; size++) bestScores[size] = double.NegativeInfinity;
+        bestScores[p] = EvaluateSubset(data, target, currentSet);
+        int returns = 0;
+
+        while (currentSet.Count > _nFeaturesToSelect)
         {
             // Backward step: remove least significant feature
             int worstFeature = -1;
@@ -101,21 +112,21 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 }
             }
 
-            if (worstFeature >= 0)
-            {
-                currentSet.Remove(worstFeature);
-                removedSet.Add(worstFeature);
-                currentScore = bestScoreAfterRemoval;
-            }
+            if (worstFeature < 0) worstFeature = currentSet.Max(); // no score is a number: drop the last feature
+            currentSet.Remove(worstFeature);
+            removedSet.Add(worstFeature);
+            bestScores[currentSet.Count] = Math.Max(bestScores[currentSet.Count], bestScoreAfterRemoval);
 
-            // Conditional forward step: add back features if they improve score
-            if (removedSet.Count > 0 && currentSet.Count < p)
+            // Conditional forward step: add back a feature if it gives the best set of that size so far
+            if (returns < _maxIterations)
             {
                 int bestToAdd = -1;
-                double bestScoreAfterAdding = currentScore;
+                double bestScoreAfterAdding = bestScores[currentSet.Count + 1];
 
                 foreach (int j in removedSet)
                 {
+                    if (j == worstFeature) continue;
+
                     currentSet.Add(j);
                     double score = EvaluateSubset(data, target, currentSet);
                     currentSet.Remove(j);
@@ -131,7 +142,8 @@ public class SBFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 {
                     currentSet.Add(bestToAdd);
                     removedSet.Remove(bestToAdd);
-                    currentScore = bestScoreAfterAdding;
+                    bestScores[currentSet.Count] = bestScoreAfterAdding;
+                    returns++;
                 }
             }
         }

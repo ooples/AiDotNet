@@ -90,6 +90,6 @@ public class DunnIndex<T> : IClusterMetric<T>
 
         // Every cluster is one point
         if (within == 0) return between > 0 ? double.PositiveInfinity : double.NaN;
-        return Math.Sqrt(between / within);
+        return Math.Sqrt(between) / Math.Sqrt(within); // the roots first: the ratio of the squares can overflow
     }
 }

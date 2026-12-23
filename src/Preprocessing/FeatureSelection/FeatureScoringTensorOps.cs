@@ -1504,18 +1504,16 @@ internal static class FeatureScoringTensorOps
     {
         // Compared one by one, not against an engine's maximum: if that is not exact, it equals none of the scores and the
         // group has no best member.
-        var values = HostDoubles.Of(scores.ToVector());
+        // Compared as T, since double cannot tell all decimals apart. The comparer places NaN below every number.
+        var values = scores.ToVector().ToArray();
+        var order = Comparer<T>.Default;
         var best = new int[groupCount];
         for (int g = 0; g < groupCount; g++) best[g] = -1;
         for (int i = 0; i < values.Length; i++)
         {
             int group = groups[i];
             if (group < 0 || group >= groupCount) continue;
-            if (best[group] < 0 || values[i] > values[best[group]]
-                || (double.IsNaN(values[best[group]]) && !double.IsNaN(values[i])))
-            {
-                best[group] = i;
-            }
+            if (best[group] < 0 || order.Compare(values[i], values[best[group]]) > 0) best[group] = i;
         }
 
         return best.Where(index => index >= 0).ToArray();

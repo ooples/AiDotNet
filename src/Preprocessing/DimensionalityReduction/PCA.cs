@@ -180,6 +180,8 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             throw new ArgumentException($"PCA needs at least 2 rows and 1 feature, got {n} x {p}.", nameof(data));
         }
 
+        LinalgDispatch<T>.RefuseIntegralFactors("principal component analysis");
+
         int most = Math.Min(n, p);
         if (_nComponents > most)
         {

@@ -82,6 +82,31 @@ public class TransformerPersistenceTests
         });
     }
 
+    /// <summary>A copied pipeline step learns its own noise profile; the source keeps the one it learned.</summary>
+    [Fact(Timeout = 60000)]
+    public async Task FittingACopiedEnhancer_LeavesTheSourceAsItWas()
+    {
+        await Task.Yield();
+        static Tensor<double> Audio(double noise)
+        {
+            var random = RandomHelper.CreateSeededRandom(3);
+            var samples = new Vector<double>(Enumerable.Range(0, 4096)
+                .Select(i => Math.Sin(i * 0.2) + (noise * (random.NextDouble() - 0.5))).ToArray());
+            return Tensor<double>.FromVector(samples);
+        }
+
+        var source = new AiDotNet.Preprocessing.Audio.AudioEnhancementTransformer<double, Tensor<double>>(
+            new AiDotNet.Audio.Enhancement.SpectralSubtractionEnhancer<double>());
+        source.Fit(Audio(0.1));
+        double[] before = TransformerCopy.Of(source).Transform(Audio(0.1)).ToArray();
+
+        var copy = TransformerCopy.Of(source);
+        copy.Fit(Audio(5.0));
+
+        Assert.NotEqual(before, copy.Transform(Audio(0.1)).ToArray());
+        Assert.Equal(before, source.Transform(Audio(0.1)).ToArray());
+    }
+
     [Fact(Timeout = 60000)]
     public async Task EveryTransformerGivenArguments_StillExists()
     {
@@ -210,7 +235,15 @@ public class TransformerPersistenceTests
         string saved = (entry["saved"]?.ToString() ?? string.Empty)
             .Replace("System.Private.CoreLib", typeof(double).Assembly.GetName().Name);
         var expected = Rows(entry, "output");
-        var actual = Load(saved).Transform(Rows(entry, "input"));
+        var loaded = Load(saved);
+        if (loaded is SimpleImputer<double> imputer)
+        {
+            // The input has no missing values, so the output does not depend on what the imputer learned.
+            double[] statistics = imputer.Statistics?.ToArray() ?? throw new InvalidOperationException("No statistics were loaded.");
+            Assert.Equal(new[] { 2.0, 2.05, 0.55 }, statistics.Select(value => Math.Round(value, 12)));
+        }
+
+        var actual = loaded.Transform(Rows(entry, "input"));
         Assert.Equal((expected.Rows, expected.Columns), (actual.Rows, actual.Columns));
         for (int i = 0; i < expected.Rows; i++)
         {
