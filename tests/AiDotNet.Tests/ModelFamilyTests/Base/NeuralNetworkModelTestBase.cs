@@ -1321,17 +1321,24 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
 
         PrepareForSupervisedTrainingInvariant(network, input);
 
+        // BatchNorm: keep an untrained copy, to re-measure the starting weights under the trained running
+        // statistics (see ContainsBatchNormalization). The statistics are re-estimated BEFORE training as well, as
+        // MoreData_ShouldNotDegrade does: a frozen BatchNorm (Open-Vocabulary SAM's CLIP tower, evaluation mode
+        // throughout) normalizes with its running statistics during training too, so recalibrating it only
+        // afterwards judged the trained head on features it never trained on. A BatchNorm in training mode
+        // normalizes with batch statistics, so the early recalibration does not alter its trajectory.
+        var batchNormBase = network as AiDotNet.NeuralNetworks.NeuralNetworkBase<T>;
+        if (batchNormBase is not null && ContainsBatchNormalization(batchNormBase.LayersIncludingComponents()))
+            RecalibrateBatchNormalization(batchNormBase, input, target);
+        else
+            batchNormBase = null;
+
         // Measure initial loss (model's objective — MSE for most families, the model's own loss for
-        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss).
+        // raw-logit cross-entropy LMs where MSE is meaningless; see MeasureLoss), after the recalibration above so
+        // the starting and trained losses are judged under the same statistics.
         var initialOutput = network.Predict(input);
         double initialLoss = MeasureLoss(network, input, initialOutput, target);
-
-        // BatchNorm: keep an untrained copy, to re-measure the starting weights under the trained running
-        // statistics (see ContainsBatchNormalization).
-        using var untrained = network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> nnBase
-            && ContainsBatchNormalization(nnBase.LayersIncludingComponents())
-                ? (INeuralNetworkModel<T>)network.Clone()
-                : null;
+        using var untrained = batchNormBase is not null ? (INeuralNetworkModel<T>)network.Clone() : null;
 
         int iterations = ResolveTrainedVersusUntrainedIterations(network, TrainingIterations * 3);
         for (int i = 0; i < iterations; i++)

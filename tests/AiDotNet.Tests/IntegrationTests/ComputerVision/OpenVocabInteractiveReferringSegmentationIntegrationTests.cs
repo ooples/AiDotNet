@@ -1,4 +1,4 @@
-using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
+﻿using AiDotNet.ComputerVision.Segmentation.OpenVocabulary;
 using AiDotNet.ComputerVision.Segmentation.Interactive;
 using AiDotNet.ComputerVision.Segmentation.Referring;
 using AiDotNet.Enums;
@@ -293,7 +293,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OMGLLaVA_Construction_Succeeds()
     {
-        using var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA());
         Assert.NotNull(model);
         Assert.True(model.SupportsTraining);
     }
@@ -301,7 +301,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OMGLLaVA_Predict_ReturnsOutput()
     {
-        using var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>());
+        using var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA());
         var output = model.Predict(Rand(1, 3, 32, 32));
         Assert.NotNull(output);
         Assert.True(output.Length > 0);
@@ -310,7 +310,7 @@ public class OpenVocabInteractiveReferringSegmentationIntegrationTests : IDispos
     [Fact(Timeout = 120000)]
     public async Task OMGLLaVA_Dispose_DoesNotThrow()
     {
-        var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>());
+        var model = new OMGLLaVA<double>(Arch(), new DeterministicTextEncoder<double>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyOMGLLaVA());
         Assert.Null(Record.Exception(() => model.Dispose()));
     }
 
