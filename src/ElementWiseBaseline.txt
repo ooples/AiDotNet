@@ -310,7 +310,6 @@
 1	ADNELEM001|AiDotNet.Finance.Forecasting.Transformers.FedformerNetwork<T>.KaimingConv(int, int)
 2	ADNELEM001|AiDotNet.Finance.Forecasting.Transformers.FedformerNetwork<T>.SpectralWeights.SpectralWeights(int, int, int[])
 1	ADNELEM001|AiDotNet.Finance.Forecasting.Transformers.FedformerNetwork<T>.Uniform(int[], int)
-2	ADNELEM001|AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.AdjustToPredictionHorizon(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM001|AiDotNet.Finance.Probabilistic.DiffusionTS<T>.ContextRows(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, out int)
 4	ADNELEM001|AiDotNet.Finance.Probabilistic.DiffusionTS<T>.ForecastWithIntervals(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, double)
 2	ADNELEM001|AiDotNet.Finance.Probabilistic.DiffusionTS<T>.FourierBasis()

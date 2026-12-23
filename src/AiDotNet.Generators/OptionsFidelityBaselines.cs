@@ -1334,7 +1334,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>",
             "AiDotNet.Models.Options.TimerOptions<T>",
             "AiDotNet.Models.Options.TimesFMOptions<T>",
-            "AiDotNet.Models.Options.TimesNetOptions<T>",
             "AiDotNet.Models.Options.TinyTimeMixersOptions<T>",
             "AiDotNet.Models.Options.TradingAgentOptions<T>",
             "AiDotNet.Models.Options.TransferFunctionOptions<T, TInput, TOutput>",

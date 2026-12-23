@@ -23223,9 +23223,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // this lookback window, throwing if it's anything else.
             "NBEATSFinance" => 10,
             // TimesNet (Wu et al. 2023 ICLR) defaults SequenceLength=96 in
-            // TimesNetOptions. The first conv is sized inputWidth=96 inside
-            // CreateDefaultTimesNetLayers, so the test's rank-1 input length
-            // must match or Reshape→Conv2D fails.
+            // TimesNetOptions, and the model takes no other length.
             "TimesNet" => 96,
             // NHiTSFinance (Challu et al. 2022 §3.2): NHiTSOptions.LookbackWindow
             // default = 48, ForecastHorizon = 24. Pooling kernels [8, 4, 1] all
@@ -23327,14 +23325,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "DiffusionTS" => "8, 1",
 
             // TimesNet (Wu et al. 2023 ICLR): output is [B, T, M] with M =
-            // TimesNetOptions.NumFeatures default 7. After
-            // AdjustToPredictionHorizon trims the sequence dim from S to
-            // predictionHorizon=24, the final output is [1, 24, 7]. Pairs with
+            // TimesNetOptions.NumFeatures default 7. The forecast is the last
+            // PredictionHorizon (default 96) steps: [1, 96, 7]. Pairs with
             // GetForecastingPaperInputShape returning "1, 96, 7" so the
             // embedding's input feature count matches at construction (no
             // EnsureWeightShapeForInput re-init mid-test, which would break
             // determinism + Clone parity invariants).
-            "TimesNet" => "1, 24, 7",
+            "TimesNet" => "1, 96, 7",
 
             // NHiTSFinance: NHiTSOptions.ForecastHorizon = 24. Pairs with
             // GetForecastingPaperContextLength returning 48 for NHiTSFinance

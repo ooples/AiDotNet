@@ -20,11 +20,11 @@ public class TimesNetPeriodSelectionTests
     public void Pure_sinusoid_selects_its_own_period()
     {
         const int length = 48;
-        var values = new float[length];
+        var values = new double[length];
         for (int t = 0; t < length; t++)
-            values[t] = (float)Math.Sin(2.0 * Math.PI * t / 12.0);
+            values[t] = Math.Sin(2.0 * Math.PI * t / 12.0);
 
-        int[] frequencies = TimesNet<double>.TopFrequencies(values, 1, length, 1, 1);
+        int[] frequencies = TimesBlockLayer<double>.TopFrequencies(new Tensor<double>(values, new[] { 1, length, 1 }), 1);
 
         // rfft bin 4 of 48 steps: period 48 / 4 = 12.
         Assert.Equal(new[] { 4 }, frequencies);
@@ -35,15 +35,15 @@ public class TimesNetPeriodSelectionTests
     public void Two_sinusoids_are_ranked_by_amplitude_over_batch_and_channels()
     {
         const int batch = 2, length = 48, channels = 3;
-        var values = new float[batch * length * channels];
+        var values = new double[batch * length * channels];
         for (int b = 0; b < batch; b++)
             for (int t = 0; t < length; t++)
                 for (int c = 0; c < channels; c++)
-                    values[(b * length + t) * channels + c] = (float)(
+                    values[(b * length + t) * channels + c] = (
                         1.0 * Math.Sin(2.0 * Math.PI * t / 12.0 + c) + 0.5 * Math.Cos(2.0 * Math.PI * t / 6.0) + 3.0);
 
         // The constant offset lands in bin 0, which is excluded; periods 12 and 6 are bins 4 and 8.
-        Assert.Equal(new[] { 4, 8 }, TimesNet<double>.TopFrequencies(values, batch, length, channels, 2));
+        Assert.Equal(new[] { 4, 8 }, TimesBlockLayer<double>.TopFrequencies(new Tensor<double>(values, new[] { batch, length, channels }), 2));
     }
 
     [Fact]

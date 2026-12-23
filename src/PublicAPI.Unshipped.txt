@@ -30464,3 +30464,25 @@ AiDotNet.Models.Options.ITransformerOptions<T>.FeedForwardActivation.get -> AiDo
 AiDotNet.Models.Options.ITransformerOptions<T>.FeedForwardActivation.set -> void
 override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
 override AiDotNet.Finance.Forecasting.Neural.NHiTSFinance<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+*REMOVED*AiDotNet.Models.Options.TimesNetOptions<T>.FeedForwardDimension.get -> int
+*REMOVED*AiDotNet.Models.Options.TimesNetOptions<T>.ModelDimension.get -> int
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.SetTrainingMode(bool isTraining) -> void
+*REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.ValidateCustomLayers(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! layers) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTimesNetLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numLayers = 2, int topK = 5, int convKernelSize = 3, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTimesNetLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int modelDimension = 64, int feedForwardDim = 128, int numLayers = 2, int topK = 5, int convKernelSize = 3, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.TimesNetOptions<T>.ModelDimension.get -> int?
+AiDotNet.Models.Options.TimesNetOptions<T>.FeedForwardDimension.get -> int?
+AiDotNet.Models.Options.TimesNetOptions<T>.Epochs.get -> int
+AiDotNet.Models.Options.TimesNetOptions<T>.Epochs.set -> void
+AiDotNet.Models.Options.TimesNetOptions<T>.BatchSize.get -> int
+AiDotNet.Models.Options.TimesNetOptions<T>.BatchSize.set -> void
+AiDotNet.Models.Options.TimesNetOptions<T>.GradientClipNorm.get -> double
+AiDotNet.Models.Options.TimesNetOptions<T>.GradientClipNorm.set -> void
+AiDotNet.Models.Options.TimesNetOptions<T>.NumCovariates.get -> int
+AiDotNet.Models.Options.TimesNetOptions<T>.NumCovariates.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.SupportsFusedCompiledTraining.get -> bool

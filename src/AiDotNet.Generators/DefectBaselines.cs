@@ -743,7 +743,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.TFT<T>",
             "global::AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>",
-            "global::AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>",
             "global::AiDotNet.Finance.Graph.DCRNN<T>",
             "global::AiDotNet.Finance.Graph.GraphWaveNet<T>",
             "global::AiDotNet.Finance.Graph.MTGNN<T>",
