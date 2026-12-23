@@ -135,9 +135,12 @@ public partial class LuminaT2XModel<T> : LatentDiffusionModelBase<T>
             options ?? new DiffusionModelOptions<T>
             {
                 TrainTimesteps = 1000, BetaStart = 0.0001,
-                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear
+                BetaEnd = 0.02, BetaSchedule = BetaSchedule.Linear,
+                PredictionType = DiffusionPredictionType.VPrediction
             },
-            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // Alpha-VLLM/Lumina-Next-SFT-diffusers scheduler_config.json: FlowMatchEulerDiscreteScheduler, shift 1.0
+            // (rectified flow, velocity), as the text-to-image LuminaT2XModel.
+            scheduler ?? new FlowMatchingScheduler<T>(SchedulerConfig<T>.CreateRectifiedFlow(), shift: 1.0),
             architecture)
     {
         _conditioner = conditioner;
