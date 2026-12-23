@@ -375,9 +375,8 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var optimizer = _optimizer ?? throw new InvalidOperationException("The Chronos optimizer is not built.");
         var random = TrainingRandom;
         var parameters = AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
-        LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-            () => Core.BatchLoss(windows, training: true, random), ResolveCustomStepOptimizer(optimizer),
-            onGradients: gradients => PublishParameterGradients(gradients));
+        LastLoss = Core.TrainStep(parameters, windows, ResolveCustomStepOptimizer(optimizer), random,
+            gradients => PublishParameterGradients(gradients));
         return true;
     }
 
@@ -404,8 +403,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
     /// input, averaged over the batch's tokens. (Its forecasts are sampled values, outside that loss's domain.)</summary>
     T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
     {
-        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return Core.BatchLoss(Windows(input, target), training: false, TrainingRandom)[0];
+        return Core.EvaluateLoss(Windows(input, target), TrainingRandom);
     }
 
     /// <summary>The activations of the layer calls a forecast makes (the network is not a chain of its layers).</summary>

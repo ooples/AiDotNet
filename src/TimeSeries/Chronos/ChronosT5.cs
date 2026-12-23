@@ -140,6 +140,7 @@ internal sealed class ChronosT5<T>
         if (!(dropoutRate >= 0 && dropoutRate < 1)) throw new ArgumentException("DropoutRate must be in [0, 1).", nameof(dropoutRate));
         _engine = engine;
         _layers = layers;
+        PassMemoryBytes = engine.SupportsGpu ? 8L << 30 : 1L << 30;
         Settings = own;
         Tokenizer = new ChronosTokenizer(own.NumTokens, own.LowLimit, own.HighLimit, own.ContextLength);
         // T5 v1.0 (ReLU feed-forward, tied embeddings), with the vocabulary resized to the token count and the pad token
@@ -259,6 +260,77 @@ internal sealed class ChronosT5<T>
             examples.Add((ids, mask, labelIds));
         }
         return Network.BatchLoss(examples, training, random);
+    }
+
+    /// <summary>The memory one forward and backward pass may record before a batch is split into several (see
+    /// <see cref="WindowsPerPass"/>): 1 GB on the CPU, where a larger pass is no faster per window, and 8 GB on a GPU,
+    /// where it is.</summary>
+    internal long PassMemoryBytes { get; set; }
+
+    /// <summary>
+    /// How many windows of <paramref name="settings"/>'s sizes one pass can record within <paramref name="passBytes"/>,
+    /// at least one. The recorded activations are dominated by the encoder's attention: every layer keeps about six
+    /// arrays of heads x tokens x tokens (scores, biased scores, probabilities, dropout mask and what they produce), so
+    /// a window of the default sizes takes about 0.6 GB in single precision.
+    /// </summary>
+    internal static int WindowsPerPass(ChronosT5Settings settings, long passBytes)
+    {
+        double encoder = settings.ContextLength + 1, decoder = settings.PredictionLength + 1;
+        double inner = (double)settings.NumHeads * settings.KeyValueDim;
+        double attention = 6.0 * settings.NumHeads * (encoder * encoder + decoder * decoder + decoder * encoder);
+        double states = (encoder + 2 * decoder) * (10.0 * settings.ModelDim + 8.0 * inner + 5.0 * settings.FeedForwardDim);
+        double elements = settings.NumLayers * (attention + states) + 3.0 * decoder * settings.NumTokens;
+        double windows = passBytes / (elements * System.Runtime.CompilerServices.Unsafe.SizeOf<T>());
+        return (int)Math.Max(1, Math.Min(int.MaxValue, Math.Floor(windows)));
+    }
+
+    /// <summary>
+    /// One optimizer step on <see cref="BatchLoss"/> of <paramref name="windows"/>. A batch larger than
+    /// <see cref="WindowsPerPass"/> is differentiated a few windows at a time and the gradients are added up, so the
+    /// memory does not grow with the batch; every pass counts by its label tokens, so the gradient is the batch's own.
+    /// (The official recipe spreads its batch of 256 over eight GPUs.)
+    /// </summary>
+    public T TrainStep(IReadOnlyList<Tensor<T>> parameters, IReadOnlyList<(double[] Context, double[] Future)> windows,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, Random random,
+        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients = null)
+    {
+        var passes = Passes(windows);
+        if (passes.Count == 1)
+            return Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
+                () => BatchLoss(windows, training: true, random), optimizer, onGradients);
+        // The accumulated step averages its passes, so each carries its share of the tokens times their number.
+        return Training.TapeTrainingStepper<T>.EagerAccumulatedObjectiveStep(parameters, passes.Count,
+            i => _engine.TensorMultiplyScalar(BatchLoss(passes[i].Windows, training: true, random),
+                NumOps.FromDouble(passes[i].Share * passes.Count)),
+            optimizer, onGradients);
+    }
+
+    /// <summary><see cref="BatchLoss"/> of <paramref name="windows"/> without dropout or gradients, computed in the same
+    /// passes as <see cref="TrainStep"/>.</summary>
+    public T EvaluateLoss(IReadOnlyList<(double[] Context, double[] Future)> windows, Random random)
+    {
+        using var _ = new NoGradScope<T>();
+        return NumOps.FromDouble(Passes(windows).Sum(pass =>
+            pass.Share * NumOps.ToDouble(BatchLoss(pass.Windows, training: false, random)[0])));
+    }
+
+    // The batch cut into passes, each with its share of the batch's counted label tokens.
+    private List<(List<(double[] Context, double[] Future)> Windows, double Share)> Passes(
+        IReadOnlyList<(double[] Context, double[] Future)> windows)
+    {
+        if (windows.Count == 0) throw new ArgumentException("The batch is empty.", nameof(windows));
+        // The observed future values and the EOS token.
+        static double Counted(IEnumerable<(double[] Context, double[] Future)> of) =>
+            of.Sum(w => 1.0 + w.Future.Count(v => !double.IsNaN(v)));
+        int size = WindowsPerPass(Settings, PassMemoryBytes);
+        double total = Counted(windows);
+        var passes = new List<(List<(double[] Context, double[] Future)> Windows, double Share)>();
+        for (int start = 0; start < windows.Count; start += size)
+        {
+            var part = windows.Skip(start).Take(size).ToList();
+            passes.Add((part, Counted(part) / total));
+        }
+        return passes;
     }
 
     /// <summary>
@@ -389,10 +461,9 @@ internal sealed class ChronosT5<T>
                 windows.Add(prepare is null ? window : prepare(window.Context, window.Future));
             }
 
-            // One update on the shared eager step (which also advances the per-step schedule). The objective is built
-            // once per step; the windows are drawn before it so a re-evaluation would replay them.
-            T lossValue = Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-                () => BatchLoss(windows, training: true, random), optimizer);
+            // One update on the shared step (which also advances the per-step schedule). The windows are drawn before
+            // it so a re-evaluation would replay them.
+            T lossValue = TrainStep(parameters, windows, optimizer, random);
             if (report is not null && !report(step, NumOps.ToDouble(lossValue))) break;
         }
     }
