@@ -41,6 +41,8 @@ internal sealed class WhisperRecognizer<T>
 
     public int Vocabulary => _model.Dimensions.Vocabulary;
 
+    public bool SupportsWordTimestamps => _model.AlignmentHeads.Count > 0;
+
     /// <summary>The log-mel window <c>[mels, 3000]</c> of a 16 kHz waveform padded or trimmed to 30 seconds.</summary>
     public Tensor<T> Window(double[] audio)
     {
@@ -128,7 +130,11 @@ internal sealed class WhisperRecognizer<T>
         int predicted = labels.Shape[0], vocabulary = labels.Shape[1];
         var logits = _model.Logits(input, _model.Encode(window));
         var spoken = _engine.TensorSlice(logits, new[] { input.Length - predicted, 0 }, new[] { predicted, vocabulary });
-        if (loss is not null and not LossFunctions.CrossEntropyWithLogitsLoss<T>) return loss.ComputeTapeLoss(spoken, labels);
+        // Only the default objective can use the fused reduction. Respect subclasses
+        // that override ComputeTapeLoss and explicitly configured class axes.
+        if (loss is not null && (loss.GetType() != typeof(LossFunctions.CrossEntropyWithLogitsLoss<T>)
+            || loss is LossFunctions.CrossEntropyWithLogitsLoss<T> { ClassAxis: not null }))
+            return loss.ComputeTapeLoss(spoken, labels);
         var chosen = _engine.ReduceSum(_engine.TensorMultiply(_engine.TensorLogSoftmax(spoken, axis: -1), labels), new[] { 0, 1 }, keepDims: false);
         return _engine.TensorMultiplyScalar(chosen, NumOps.FromDouble(-1.0 / predicted));
     }

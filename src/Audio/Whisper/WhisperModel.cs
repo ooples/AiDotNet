@@ -250,7 +250,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// <summary>
     /// Gets whether this model can identify timestamps for each word.
     /// </summary>
-    public bool SupportsWordTimestamps => false;
+    public bool SupportsWordTimestamps => _recognizer?.SupportsWordTimestamps == true;
 
     #endregion
 
@@ -580,18 +580,21 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     /// </summary>
     /// <param name="audio">The mono recording at the configured sample rate.</param>
     /// <param name="language">The language spoken; null uses the configured language, or detects it.</param>
-    /// <param name="includeTimestamps">Whether to return the timed segments.</param>
+    /// <param name="includeTimestamps">Return word timings when the decoder exposes alignment heads,
+    /// or segment timings otherwise. A null value uses the configured default.</param>
     public TranscriptionResult<T> Transcribe(Tensor<T> audio, string? language = null, bool? includeTimestamps = null)
     {
         ThrowIfDisposed();
-        var result = Recognizer.Transcribe(ExtractHostAudioSamples(AtWhisperRate(audio)), language ?? _language, wordTimestamps: false, Temperatures());
+        bool timestamps = ResolveReturnTimestamps(includeTimestamps);
+        var result = Recognizer.Transcribe(ExtractHostAudioSamples(AtWhisperRate(audio)), language ?? _language,
+            wordTimestamps: timestamps && SupportsWordTimestamps, Temperatures());
         return new TranscriptionResult<T>
         {
             Text = result.Text,
             Language = result.Language,
             Confidence = result.Confidence,
             DurationSeconds = audio.Length / (double)SampleRate,
-            Segments = ResolveReturnTimestamps(includeTimestamps) ? result.Segments : Array.Empty<TranscriptionSegment<T>>()
+            Segments = timestamps ? result.Segments : Array.Empty<TranscriptionSegment<T>>()
         };
     }
 

@@ -204,10 +204,43 @@ public class WhisperModelPaperTests
         Assert.Equal(37184640, AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(tiny.Layers).Sum(p => (long)p.Length));
         Assert.Equal(99, tiny.SupportedLanguages.Count);
         Assert.Equal(6, tiny.Recognizer.Network.AlignmentHeads.Count);
+        Assert.True(tiny.SupportsWordTimestamps);
     }
 
     private static WhisperModel<double> Small(WhisperOptions options, NeuralNetworkArchitecture<double>? architecture = null) =>
         new(architecture ?? Architecture(), options, _ => new WhisperDimensions(80, 100, 16, 2, 1, 51865, 448, 16, 2, 1));
+
+    [Fact]
+    public void TimestampFilters_RespectTheEncoderWindowAfterTheFirstToken()
+    {
+        using var model = Small(new WhisperOptions { Seed = 4 });
+        var transcriber = model.Recognizer.Transcriber;
+        int start = transcriber.TimestampBegin;
+        int last = start + model.Recognizer.Network.Dimensions.AudioContext;
+        var initial = transcriber.SotSequence("en");
+        var tokens = initial.Concat(new[] { start, 2425 }).ToArray();
+        var scores = new double[model.Recognizer.Vocabulary];
+        scores[last] = 25;
+        scores[start + 500] = 100;
+        transcriber.ApplyFilters(scores, tokens, initial.Length, maxInitialTimestampIndex: 50);
+        Assert.Equal(25.0, scores[last]);
+        Assert.All(scores.Skip(last + 1), value => Assert.True(double.IsNegativeInfinity(value)));
+    }
+
+    private sealed class CustomTranscriptLoss : AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<double>
+    {
+        public override Tensor<double> ComputeTapeLoss(Tensor<double> predicted, Tensor<double> target) => target;
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task TranscriptLoss_UsesTheConfiguredCrossEntropyOverride()
+    {
+        await Task.Yield();
+        using var model = Small(new WhisperOptions { Seed = 4 });
+        var recognizer = model.Recognizer;
+        var (input, labels) = recognizer.TeacherForcing(new[] { 2425 }, "en");
+        Assert.Same(labels, recognizer.TranscriptLoss(recognizer.Window(Audio()), input, labels, new CustomTranscriptLoss()));
+    }
 
     [Fact(Timeout = 600000)]
     public async Task Transcribe_ReadsTheWholeRecording_NotOnlyItsFirstWindow()
@@ -218,8 +251,13 @@ public class WhisperModelPaperTests
         // Windows of 2 seconds over 7 seconds of audio.
         Assert.True(result.Segments.Max(s => s.Seek) >= 400, $"last window at frame {result.Segments.Max(s => s.Seek)}");
         var whole = model.Transcribe(Wave(Audio()), includeTimestamps: true);
+        Assert.True(model.SupportsWordTimestamps);
         Assert.Equal(7.0, whole.DurationSeconds, 9);
         Assert.NotEmpty(whole.Segments);
+        var temperatures = Enumerable.Range(0, 6).Select(i => 0.2 * i).ToArray();
+        var words = model.Recognizer.Transcribe(Audio(), "en", wordTimestamps: true, temperatures);
+        Assert.Equal(words.Segments.Select(s => (s.Text, s.StartTime, s.EndTime)),
+            whole.Segments.Select(s => (s.Text, s.StartTime, s.EndTime)));
         Assert.Empty(model.Transcribe(Wave(Audio())).Segments);
         using var timed = Small(new WhisperOptions { Language = "en", BeamSize = 1, MaxTokens = 8, Seed = 4, ReturnTimestamps = true });
         Assert.NotEmpty(timed.Transcribe(Wave(Audio())).Segments);
@@ -351,7 +389,9 @@ public class WhisperModelPaperTests
         var probabilities = model.DetectLanguageProbabilities(Wave(Audio()));
         Assert.Equal(99, probabilities.Count);
         Close(1.0, probabilities.Values.Sum(), 1e-9, "the probabilities' sum");
-        var result = model.Transcribe(Wave(Audio().Take(16000).ToArray()));
+        Assert.False(model.SupportsWordTimestamps);
+        var result = model.Transcribe(Wave(Audio().Take(16000).ToArray()), includeTimestamps: true);
+        Assert.Single(result.Segments);
         Assert.Equal("en", result.Language);
         Assert.Equal("Hello", result.Text);
         Assert.Throws<ArgumentOutOfRangeException>(() => new WhisperModel<double>(Architecture(layers), new WhisperOptions { EncoderLayerCount = layers.Count }));

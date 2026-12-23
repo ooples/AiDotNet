@@ -370,6 +370,10 @@ internal sealed class OpenAiWhisperTranscriber<T>
             if (maxInitialTimestampIndex is int index)
                 for (int i = TimestampBegin + index + 1; i < logits.Length; i++) logits[i] = double.NegativeInfinity;
         }
+        // Each encoder position spans one 20 ms timestamp step. Keep the window's
+        // end token, but never let a shorter model seek past the audio it encoded.
+        for (int i = TimestampBegin + _model.Dimensions.AudioContext + 1; i < logits.Length; i++)
+            logits[i] = double.NegativeInfinity;
         var logprobs = LogSoftmax(logits);
         double timestampLogprob = LogSumExp(logprobs, TimestampBegin, logprobs.Length);
         double maxText = double.NegativeInfinity;
@@ -646,7 +650,7 @@ internal sealed class OpenAiWhisperTranscriber<T>
     /// across tokens, median-filtered (width 7) and warped against the tokens.</summary>
     public List<WhisperWordTiming> FindAlignment(string language, IReadOnlyList<int> textTokens, Tensor<T> window, int numFrames)
     {
-        if (textTokens.Count == 0) return new List<WhisperWordTiming>();
+        if (textTokens.Count == 0 || numFrames < 2) return new List<WhisperWordTiming>();
         if (_model.AlignmentHeads.Count == 0) throw new NotSupportedException("Word timestamps read the decoder's cross-attention, which this network does not expose.");
         using var _ = new NoGradScope<T>();
         var sot = SotSequence(language);
