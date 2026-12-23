@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -167,6 +173,11 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         var scores = _scores ?? throw new InvalidOperationException("_scores has not been initialized.");
         int k = Math.Min((int)_param, p);
+        if (IsDirectCpuSupported())
+        {
+            return SelectTopKDirect(scores, k);
+        }
+
         return PreprocessingTensorOps.TopKIndicesSorted(FilterStatisticTensorOps.AsTensor(scores), k);
     }
 
@@ -174,6 +185,11 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         var scores = _scores ?? throw new InvalidOperationException("_scores has not been initialized.");
         int numToSelect = Math.Max(1, (int)Math.Ceiling(p * _param / 100.0));
+        if (IsDirectCpuSupported())
+        {
+            return SelectTopKDirect(scores, Math.Min(numToSelect, p));
+        }
+
         return PreprocessingTensorOps.TopKIndicesSorted(FilterStatisticTensorOps.AsTensor(scores), numToSelect);
     }
 
@@ -181,6 +197,11 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_pValues is null || _pValues.Length == 0)
             return [0];
+
+        if (IsDirectCpuSupported())
+        {
+            return BelowOrBestDirect(_pValues, _param);
+        }
 
         // Select features with p-value below alpha
         return BelowOrBest(FilterStatisticTensorOps.AsTensor(_pValues), _param);
@@ -190,6 +211,11 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_pValues is null || _pValues.Length == 0)
             return [0];
+
+        if (IsDirectCpuSupported())
+        {
+            return SelectFDRDirect(_pValues, p);
+        }
 
         // Benjamini-Hochberg step-up procedure (scikit-learn SelectFdr): with the p-values sorted ascending,
         // find the largest rank i with p_(i) <= i * alpha / p and keep every feature ranked at or before it.
@@ -217,8 +243,226 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
         if (_pValues is null || _pValues.Length == 0)
             return [0];
 
+        if (IsDirectCpuSupported())
+        {
+            return BelowOrBestDirect(_pValues, _param / p);
+        }
+
         // Bonferroni correction for FWE control
         return BelowOrBest(FilterStatisticTensorOps.AsTensor(_pValues), _param / p);
+    }
+
+    private bool IsDirectCpuSupported() =>
+        Engine.GetType() == typeof(CpuEngine) &&
+        !GraphMode.IsActive &&
+        GradientTape<T>.Current is null &&
+        (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    private static int[] SelectTopKDirect(Vector<T> scores, int k)
+    {
+        int p = scores.Length;
+        if (k > p)
+        {
+            k = p;
+        }
+        if (k <= 0 || p == 0)
+        {
+            return Array.Empty<int>();
+        }
+
+        var idx = ArrayPool<int>.Shared.Rent(p);
+        var vals = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            var span = scores.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < p; i++)
+                {
+                    idx[i] = i;
+                    vals[i] = Unsafe.Add(ref sRef, i);
+                }
+            }
+
+            Array.Sort(idx, 0, p, Comparer<int>.Create((a, b) =>
+            {
+                double va = vals[a];
+                double vb = vals[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = vb.CompareTo(va);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            var result = new int[k];
+            Array.Copy(idx, 0, result, 0, k);
+            Array.Sort(result);
+            return result;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(idx);
+            ArrayPool<double>.Shared.Return(vals);
+        }
+    }
+
+    private static int[] BelowOrBestDirect(Vector<T> pValues, double threshold)
+    {
+        int count = pValues.Length;
+        int[] buf = ArrayPool<int>.Shared.Rent(count);
+        try
+        {
+            int nSel = 0;
+            int bestIdx = 0;
+            double bestVal = double.NaN;
+            var span = pValues.AsSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < count; i++)
+                {
+                    double v = Unsafe.Add(ref pRef, i);
+                    if (v < threshold)
+                    {
+                        buf[nSel++] = i;
+                    }
+
+                    if (!double.IsNaN(v) && (double.IsNaN(bestVal) || v < bestVal))
+                    {
+                        bestVal = v;
+                        bestIdx = i;
+                    }
+                }
+            }
+            else
+            {
+                float thrF = (float)threshold;
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < count; i++)
+                {
+                    float v = Unsafe.Add(ref pRef, i);
+                    if (v < thrF)
+                    {
+                        buf[nSel++] = i;
+                    }
+
+                    if (!float.IsNaN(v) && (double.IsNaN(bestVal) || v < bestVal))
+                    {
+                        bestVal = v;
+                        bestIdx = i;
+                    }
+                }
+            }
+
+            if (nSel > 0)
+            {
+                var result = new int[nSel];
+                Array.Copy(buf, 0, result, 0, nSel);
+                return result;
+            }
+
+            return double.IsNaN(bestVal) ? Array.Empty<int>() : new[] { bestIdx };
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(buf);
+        }
+    }
+
+    private int[] SelectFDRDirect(Vector<T> pValues, int p)
+    {
+        int count = pValues.Length;
+        int[] order = ArrayPool<int>.Shared.Rent(count);
+        double[] vals = ArrayPool<double>.Shared.Rent(count);
+        try
+        {
+            var span = pValues.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < count; i++)
+                {
+                    order[i] = i;
+                    vals[i] = Unsafe.Add(ref pRef, i);
+                }
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+                for (int i = 0; i < count; i++)
+                {
+                    order[i] = i;
+                    vals[i] = Unsafe.Add(ref pRef, i);
+                }
+            }
+
+            Array.Sort(order, 0, count, Comparer<int>.Create((a, b) =>
+            {
+                double va = vals[a];
+                double vb = vals[b];
+                bool aNan = double.IsNaN(va);
+                bool bNan = double.IsNaN(vb);
+                if (aNan != bNan) return aNan ? 1 : -1;
+                int cmp = va.CompareTo(vb);
+                return cmp != 0 ? cmp : a.CompareTo(b);
+            }));
+
+            int lastPass = -1;
+            if (typeof(T) == typeof(double))
+            {
+                double alphaOverP = _param / p;
+                for (int i = 0; i < count; i++)
+                {
+                    double v = vals[order[i]];
+                    if (!double.IsNaN(v) && v <= (i + 1) * alphaOverP)
+                    {
+                        lastPass = i;
+                    }
+                }
+            }
+            else
+            {
+                float paramF = (float)_param;
+                float pF = (float)p;
+                for (int i = 0; i < count; i++)
+                {
+                    float v = (float)vals[order[i]];
+                    float thresholdF = ((float)(i + 1) * paramF) / pF;
+                    if (!float.IsNaN(v) && v <= thresholdF)
+                    {
+                        lastPass = i;
+                    }
+                }
+            }
+
+            if (lastPass < 0)
+            {
+                int best = order[0];
+                return double.IsNaN(vals[best]) ? Array.Empty<int>() : new[] { best };
+            }
+
+            var selected = new int[lastPass + 1];
+            Array.Copy(order, 0, selected, 0, lastPass + 1);
+            Array.Sort(selected);
+            return selected;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(order);
+            ArrayPool<double>.Shared.Return(vals);
+        }
     }
 
     // The features whose p-value is below the threshold, or the one with the lowest p-value when none is.
@@ -249,6 +493,12 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
 
     private (Vector<T> Scores, Vector<T>? PValues) ComputeFClassif(Matrix<T> data, Vector<T> target, int n)
     {
+        int p = data.Columns;
+        if (IsDirectCpuSupported() && n > 0 && p > 0)
+        {
+            return ComputeFClassifDirect(data, target, n, p);
+        }
+
         var engine = Engine;
         var classIndex = FilterStatisticTensorOps.ClassIndex(target, out int k);
 
@@ -264,8 +514,134 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
         return (scores.ToVector(), FPValues(scores, k - 1, n - k));
     }
 
+    private (Vector<T> Scores, Vector<T>? PValues) ComputeFClassifDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        int[] classIdx = FilterStatisticTensorOps.ClassIndex(target, out int k);
+
+            int[] classCounts = ArrayPool<int>.Shared.Rent(Math.Max(1, k));
+            double[] classSums = ArrayPool<double>.Shared.Rent(Math.Max(1, k));
+            var scoresVec = new Vector<T>(p);
+            var scoresArr = scoresVec.AsWritableSpan();
+
+            try
+            {
+                Array.Clear(classCounts, 0, k);
+                for (int i = 0; i < n; i++)
+                {
+                    classCounts[classIdx[i]]++;
+                }
+
+                double df1Den = Math.Max(1, k - 1);
+                double df2Den = Math.Max(1, n - k);
+                double invN = 1.0 / n;
+
+                if (isDouble)
+                {
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        Array.Clear(classSums, 0, k);
+                        double totalSum = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref dRef, i * p + j);
+                            totalSum += v;
+                            classSums[classIdx[i]] += v;
+                        }
+
+                        double overallMean = totalSum * invN;
+                        double ssb = 0.0;
+                        for (int c = 0; c < k; c++)
+                        {
+                            int cnt = classCounts[c];
+                            if (cnt > 0)
+                            {
+                                double meanC = classSums[c] / cnt;
+                                double diff = meanC - overallMean;
+                                ssb += cnt * diff * diff;
+                                classSums[c] = meanC;
+                            }
+                        }
+
+                        double ssw = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double diff = Unsafe.Add(ref dRef, i * p + j) - classSums[classIdx[i]];
+                            ssw += diff * diff;
+                        }
+
+                        double msb = ssb / df1Den;
+                        double msw = ssw / df2Den;
+                        Unsafe.Add(ref sRef, j) = msw > 1e-10 ? msb / msw : (msb > 1e-10 ? double.PositiveInfinity : 0.0);
+                    }
+                }
+                else
+                {
+                    ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        Array.Clear(classSums, 0, k);
+                        double totalSum = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double v = Unsafe.Add(ref dRef, i * p + j);
+                            totalSum += v;
+                            classSums[classIdx[i]] += v;
+                        }
+
+                        double overallMean = totalSum * invN;
+                        double ssb = 0.0;
+                        for (int c = 0; c < k; c++)
+                        {
+                            int cnt = classCounts[c];
+                            if (cnt > 0)
+                            {
+                                double meanC = classSums[c] / cnt;
+                                double diff = meanC - overallMean;
+                                ssb += cnt * diff * diff;
+                                classSums[c] = meanC;
+                            }
+                        }
+
+                        double ssw = 0.0;
+                        for (int i = 0; i < n; i++)
+                        {
+                            double diff = Unsafe.Add(ref dRef, i * p + j) - classSums[classIdx[i]];
+                            ssw += diff * diff;
+                        }
+
+                        double msb = ssb / df1Den;
+                        double msw = ssw / df2Den;
+                        Unsafe.Add(ref sRef, j) = msw > 1e-10 ? (float)(msb / msw) : (msb > 1e-10 ? float.PositiveInfinity : 0f);
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(classCounts);
+                ArrayPool<double>.Shared.Return(classSums);
+            }
+
+        var pValues = k - 1 > 0 && n - k > 0
+            ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(scoresVec), k - 1, n - k).ToVector()
+            : CreateFilledVector(p, NumOps.One);
+        return (scoresVec, pValues);
+    }
+
     private (Vector<T> Scores, Vector<T>? PValues) ComputeFRegression(Matrix<T> data, Vector<T> target, int n)
     {
+        int p = data.Columns;
+        if (IsDirectCpuSupported() && n > 0 && p > 0)
+        {
+            return ComputeFRegressionDirect(data, target, n, p);
+        }
+
         var engine = Engine;
 
         // Centred sums of every feature with the target
@@ -289,6 +665,132 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
         return (scores.ToVector(), FPValues(scores, 1, n - 2));
     }
 
+    private (Vector<T> Scores, Vector<T>? PValues) ComputeFRegressionDirect(Matrix<T> data, Vector<T> target, int n, int p)
+    {
+        bool isDouble = typeof(T) == typeof(double);
+        var dataSpan = data.AsSpan();
+        var targetSpan = target.AsSpan();
+        double[] ycPool = ArrayPool<double>.Shared.Rent(n);
+        var scoresVec = new Vector<T>(p);
+        var scoresArr = scoresVec.AsWritableSpan();
+
+        try
+        {
+            double invN = 1.0 / n;
+            double ySum = 0.0;
+            if (isDouble)
+            {
+                ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    ySum += Unsafe.Add(ref tRef, i);
+                }
+
+                double yMean = ySum * invN;
+                double ssTotal = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    ycPool[i] = dy;
+                    ssTotal += dy * dy;
+                }
+
+                double df2Den = Math.Max(1, n - 2);
+                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        xSum += Unsafe.Add(ref dRef, i * p + j);
+                    }
+
+                    double xMean = xSum * invN;
+                    double sxx = 0.0;
+                    double sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * ycPool[i];
+                    }
+
+                    double beta = sxx > 1e-10 ? sxy / sxx : 0.0;
+                    double ssRes = ssTotal - 2.0 * beta * sxy + beta * beta * sxx;
+                    if (ssRes < 0.0) ssRes = 0.0;
+                    double ssReg = ssTotal - ssRes;
+                    double msRes = ssRes / df2Den;
+                    Unsafe.Add(ref sRef, j) = msRes > 1e-10 ? ssReg / msRes : (ssReg > 1e-10 ? double.PositiveInfinity : 0.0);
+                }
+            }
+            else
+            {
+                ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(targetSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    ySum += Unsafe.Add(ref tRef, i);
+                }
+
+                double yMean = ySum * invN;
+                double ssTotal = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref tRef, i) - yMean;
+                    ycPool[i] = dy;
+                    ssTotal += dy * dy;
+                }
+
+                double df2Den = Math.Max(1, n - 2);
+                ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scoresArr));
+
+                for (int j = 0; j < p; j++)
+                {
+                    double xSum = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        xSum += Unsafe.Add(ref dRef, i * p + j);
+                    }
+
+                    double xMean = xSum * invN;
+                    double sxx = 0.0;
+                    double sxy = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dx = Unsafe.Add(ref dRef, i * p + j) - xMean;
+                        sxx += dx * dx;
+                        sxy += dx * ycPool[i];
+                    }
+
+                    double beta = sxx > 1e-10 ? sxy / sxx : 0.0;
+                    double ssRes = ssTotal - 2.0 * beta * sxy + beta * beta * sxx;
+                    if (ssRes < 0.0) ssRes = 0.0;
+                    double ssReg = ssTotal - ssRes;
+                    double msRes = ssRes / df2Den;
+                    Unsafe.Add(ref sRef, j) = msRes > 1e-10 ? (float)(ssReg / msRes) : (ssReg > 1e-10 ? float.PositiveInfinity : 0f);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(ycPool);
+        }
+
+        var pValues = n - 2 > 0
+            ? FilterStatisticTensorOps.FSurvival(Tensor<T>.FromVector(scoresVec), 1, n - 2).ToVector()
+            : CreateFilledVector(p, NumOps.One);
+        return (scoresVec, pValues);
+    }
+
+    private static Vector<T> CreateFilledVector(int length, T value)
+    {
+        var v = new Vector<T>(length);
+        v.AsWritableSpan().Fill(value);
+        return v;
+    }
+
     // P(F(df1, df2) > F), the exact F-distribution survival function (scipy.stats.f.sf); 1 when a
     // degrees-of-freedom count is not positive.
     private Vector<T> FPValues(Tensor<T> fStatistics, int df1, int df2) =>
@@ -308,6 +810,52 @@ public class GenericUnivariateSelect<T> : TransformerBase<T, Matrix<T>, Matrix<T
     {
         if (_selectedIndices is null)
             throw new InvalidOperationException("GenericUnivariateSelect has not been fitted.");
+
+        if (IsDirectCpuSupported())
+        {
+            int rows = data.Rows;
+            int srcCols = data.Columns;
+            int dstCols = _selectedIndices.Length;
+            foreach (int index in _selectedIndices)
+            {
+                if ((uint)index >= (uint)srcCols)
+                    throw new ArgumentOutOfRangeException(nameof(data), "A selected column is outside the input matrix.");
+            }
+            var result = new Matrix<T>(rows, dstCols);
+            var srcSpan = data.AsSpan();
+            var dstSpan = result.AsWritableSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double srcRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+                ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+            else
+            {
+                ref float srcRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+                ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcRow = i * srcCols;
+                    int dstRow = i * dstCols;
+                    for (int k = 0; k < dstCols; k++)
+                    {
+                        Unsafe.Add(ref dstRef, dstRow + k) = Unsafe.Add(ref srcRef, srcRow + _selectedIndices[k]);
+                    }
+                }
+            }
+
+            return result;
+        }
 
         return FilterStatisticTensorOps.SelectColumns(data, _selectedIndices);
     }

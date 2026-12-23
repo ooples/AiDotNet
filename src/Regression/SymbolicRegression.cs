@@ -410,7 +410,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         int features = x.Columns;
-        var random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
+        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         double meanY = target.Average();
         double varianceY = target.Sum(v => (v - meanY) * (v - meanY)) / target.Length;
 
