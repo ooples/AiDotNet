@@ -122,6 +122,26 @@ public class PolicyOptionsConstructionTests
     }
 
     [Fact]
+    public void Temperature_DividesThePreferences()
+    {
+        DiscretePolicyOptions<double> Discrete(double temperature) => new() { StateSize = State, ActionSize = 3, HiddenLayers = new[] { 8 }, Temperature = temperature, Seed = 3 };
+        var policy = new DiscretePolicy<double>(Discrete(0.5));
+        var preferences = policy.GetNetworks()[0].Predict(AiDotNet.Tensors.LinearAlgebra.Tensor<double>.FromVector(StateVector())).ToVector();
+        double total = preferences.ToArray().Sum(z => System.Math.Exp(z / 0.5));
+        for (int a = 0; a < 3; a++)
+        {
+            var action = new Vector<double>(3) { [a] = 1.0 };
+            Assert.Equal(preferences[a] / 0.5 - System.Math.Log(total), policy.ComputeLogProb(StateVector(), action), 10);
+        }
+
+        var second = new Vector<double>(3) { [1] = 1.0 };
+        double before = policy.ComputeLogProb(StateVector(), second);
+        policy.Train(StateVector(), second);
+        Assert.True(policy.ComputeLogProb(StateVector(), second) > before);
+        Assert.Throws<System.ArgumentOutOfRangeException>(() => new DiscretePolicy<double>(Discrete(0.0)));
+    }
+
+    [Fact]
     public void Options_WithoutAStateSize_AreRejected()
     {
         Assert.Throws<System.ArgumentOutOfRangeException>(() =>

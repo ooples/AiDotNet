@@ -31,6 +31,7 @@ namespace AiDotNet.Models.Options;
 /// Famous for: OpenAI's robotics research, predecessor to PPO
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxKL), 0.01, Source = "Schulman et al. 2015, Sec. 8: delta = 0.01 for all experiments")]
 public class TRPOOptions<T> : ReinforcementLearningOptions<T>
 {
     /// <summary>Number of features in one observation of the environment state.</summary>

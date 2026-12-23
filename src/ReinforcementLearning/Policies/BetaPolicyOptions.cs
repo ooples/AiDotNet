@@ -44,10 +44,12 @@ namespace AiDotNet.ReinforcementLearning.Policies
 
         /// <summary>Gets or sets the lower bound of every action dimension.</summary>
         /// <value>Defaults to 0; must be below <see cref="ActionMax"/>.</value>
+        [AiDotNet.Attributes.PaperDefault(0.0, Source = "Chou et al. 2017: the beta distribution has the support [0, 1]")]
         public double ActionMin { get; set; } = 0.0;
 
         /// <summary>Gets or sets the upper bound of every action dimension.</summary>
         /// <value>Defaults to 1; must be above <see cref="ActionMin"/>.</value>
+        [AiDotNet.Attributes.PaperDefault(1.0, Source = "Chou et al. 2017: the beta distribution has the support [0, 1]")]
         public double ActionMax { get; set; } = 1.0;
 
     }

@@ -18,8 +18,7 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// </para>
     /// <para>
     /// This configuration class provides sensible defaults aligned with modern deep reinforcement learning
-    /// best practices from libraries like Stable Baselines3 and RLlib. The default epsilon-greedy exploration
-    /// strategy balances exploration (trying random actions) with exploitation (using learned policy).
+    /// best practices from libraries like Stable Baselines3 and RLlib.
     /// </para>
     /// <para><b>For Beginners:</b> Discrete policies are for situations where your AI agent must choose
     /// between specific, separate options rather than continuous values.
@@ -35,13 +34,13 @@ namespace AiDotNet.ReinforcementLearning.Policies
     /// 2. Calculating probabilities for each action (40% jump, 35% left, 20% right, 5% duck)
     /// 3. Choosing an action based on these probabilities
     ///
-    /// During training, it sometimes picks random actions (exploration) to discover new strategies.
+    /// During training, it draws its action with these probabilities, so it also tries less likely ones.
     /// During evaluation/playing, it picks the best action it has learned.
     ///
     /// This options class lets you configure:
     /// - How many different actions are available (ActionSize)
     /// - How complex the neural network should be (HiddenLayers)
-    /// - How much random exploration to use (ExplorationStrategy)
+    /// - How evenly it chooses (Temperature) and whether it explores further (ExplorationStrategy)
     /// </para>
     /// </remarks>
     /// <typeparam name="T">The numeric type used for calculations (float, double, etc.).</typeparam>
@@ -140,42 +139,16 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public ILossFunction<T>? LossFunction { get; set; }
 
         /// <summary>
-        /// Gets or sets the exploration strategy for balancing exploration vs exploitation during training.
+        /// Gets or sets the exploration applied to the sampled action during training. None by default: the policy samples
+        /// its actions, so it explores by itself, and another strategy on top changes the odds the training relies on.
         /// </summary>
-        /// <value>The exploration strategy. Defaults to epsilon-greedy with decaying epsilon from 1.0 to 0.01.</value>
-        /// <remarks>
-        /// <para>
-        /// Exploration is critical in reinforcement learning because the agent must try different actions
-        /// to discover which ones lead to high rewards. Epsilon-greedy exploration randomly selects actions
-        /// with probability ε (epsilon), and follows the learned policy with probability 1-ε. The epsilon
-        /// typically starts high (e.g., 1.0 for 100% random) and gradually decreases (to 0.01 for 1% random)
-        /// as the agent gains experience. Alternative strategies include Boltzmann (softmax) exploration,
-        /// or no exploration for pure exploitation.
-        /// </para>
-        /// <para><b>For Beginners:</b> Exploration means trying new things instead of always doing what
-        /// you think is best.
-        ///
-        /// The default epsilon-greedy strategy works like this:
-        /// - Start of training: 100% random actions (explore everything!)
-        /// - Middle of training: Mix of random and learned actions
-        /// - End of training: 99% learned actions, 1% random (mostly exploit what you know)
-        ///
-        /// Think of learning to play a new video game:
-        /// - First hour: Press random buttons to see what they do (high exploration)
-        /// - After some practice: Mostly use moves you know work, occasionally try something new
-        /// - Expert level: Almost always use best strategies, rarely experiment
-        ///
-        /// You might want different exploration if:
-        /// - Your environment is very random → Keep higher exploration longer
-        /// - Your environment is very predictable → Reduce exploration faster
-        /// - You're fine-tuning a pre-trained model → Start with low exploration
-        ///
-        /// Available strategies:
-        /// - EpsilonGreedyExploration (default): Simple, effective for discrete actions
-        /// - BoltzmannExploration: Temperature-based, good for multi-armed bandits
-        /// - NoExploration: For evaluation or when using off-policy algorithms
-        /// </para>
-        /// </remarks>
-        public IExplorationStrategy<T> ExplorationStrategy { get; set; } = new EpsilonGreedyExploration<T>();
+        public IExplorationStrategy<T> ExplorationStrategy { get; set; } = new NoExploration<T>();
+
+        /// <summary>
+        /// The number the action preferences are divided by before the soft-max. Above 1 the choice is more even, below 1
+        /// it favours the best action more strongly. The soft-max of Sutton and Barto has none, which is 1.
+        /// </summary>
+        [AiDotNet.Attributes.PaperDefault(1.0, Source = "Sutton and Barto 2018, Eq. 13.2: the soft-max of the action preferences themselves")]
+        public double Temperature { get; set; } = 1.0;
     }
 }

@@ -110,11 +110,12 @@ namespace AiDotNet.ReinforcementLearning.Policies
         public ILossFunction<T>? LossFunction { get; set; }
 
         /// <summary>Gets or sets the exploration applied to sampled actions during training.</summary>
-        /// <value>Defaults to Gaussian noise.</value>
-        public IExplorationStrategy<T> ExplorationStrategy { get; set; } = new GaussianNoiseExploration<T>();
+        /// <value>Defaults to none: the policy samples its actions, so it explores by itself.</value>
+        public IExplorationStrategy<T> ExplorationStrategy { get; set; } = new NoExploration<T>();
 
         /// <summary>Gets or sets whether sampled actions pass through tanh, bounding them to [-1, 1] as SAC does.</summary>
         /// <value>Defaults to false: actions are the raw Gaussian samples.</value>
+        [AiDotNet.Attributes.PaperDefault(false, Source = "Sutton and Barto 2018, Sec. 13.7: actions are drawn from the normal distribution itself")]
         public bool UseTanhSquashing { get; set; } = false;
 
     }
