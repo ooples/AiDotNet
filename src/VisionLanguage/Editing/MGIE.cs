@@ -144,38 +144,19 @@ public partial class MGIE<T> : LatentDiffusionModelBase<T>, IImageEditingVLM<T>
     /// <param name="unet">Optional pre-built denoiser.</param>
     /// <param name="vae">Optional pre-built VAE.</param>
     /// <param name="seed">Optional seed for reproducible initialization.</param>
-    // The required encoder comes first, so no call fits both constructors.
-#pragma warning disable RS0026
+    /// <param name="instructionEncoder">
+    /// Optional native instruction encoder with its matching tokenizer; it becomes an owned, registered component.
+    /// Arbitrary ONNX providers do not expose the joint hidden-state contract required here; their existing LLaVA
+    /// generation API is unchanged.
+    /// </param>
     public MGIE(
         NeuralNetworkArchitecture<T>? architecture = null,
         MGIEOptions<T>? options = null,
         INoiseScheduler<T>? scheduler = null,
         UNetNoisePredictor<T>? unet = null,
         StandardVAE<T>? vae = null,
-        int? seed = null)
-        : this(options, null, architecture, scheduler, unet, vae, seed)
-#pragma warning restore RS0026
-    {
-    }
-
-    /// <summary>
-    /// Creates an MGIE model with a native instruction encoder and its matching tokenizer.
-    /// The encoder becomes an owned, registered component. Arbitrary ONNX providers do not expose
-    /// the joint hidden-state contract required here; their existing LLaVA generation API is unchanged.
-    /// </summary>
-#pragma warning disable RS0026
-    public MGIE(LLaVANeuralNetwork<T> instructionEncoder,
-        NeuralNetworkArchitecture<T>? architecture = null, MGIEOptions<T>? options = null,
-        INoiseScheduler<T>? scheduler = null,
-        UNetNoisePredictor<T>? unet = null, StandardVAE<T>? vae = null, int? seed = null)
-        : this(options, instructionEncoder ?? throw new ArgumentNullException(nameof(instructionEncoder)),
-            architecture, scheduler, unet, vae, seed)
-#pragma warning restore RS0026
-    {
-    }
-
-    private MGIE(MGIEOptions<T>? options, LLaVANeuralNetwork<T>? instructionEncoder,
-        NeuralNetworkArchitecture<T>? architecture, INoiseScheduler<T>? scheduler, UNetNoisePredictor<T>? unet, StandardVAE<T>? vae, int? seed)
+        int? seed = null,
+        LLaVANeuralNetwork<T>? instructionEncoder = null)
         : base(
             options ??= new MGIEOptions<T>(),
             scheduler ?? new EulerDiscreteScheduler<T>(options.CreateSchedulerConfig()),
