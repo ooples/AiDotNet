@@ -20,31 +20,31 @@ public class ActivationFunctionDeepMathIntegrationTests2
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_AtZero_Returns0_5()
     {
-        // f(0) = max(0, min(1, (0+1)/2)) = max(0, min(1, 0.5)) = 0.5
+        // f(0) = 0/6 + 0.5 = 0.5
         var act = new HardSigmoidActivation<double>();
         Assert.Equal(0.5, act.Activate(0.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HardSigmoid_AtNeg1_Returns0()
+    public async Task HardSigmoid_AtNeg3_Returns0()
     {
-        // f(-1) = max(0, min(1, (-1+1)/2)) = max(0, min(1, 0)) = 0
+        // f(-3) = -3/6 + 0.5 = 0
         var act = new HardSigmoidActivation<double>();
-        Assert.Equal(0.0, act.Activate(-1.0), Tolerance);
+        Assert.Equal(0.0, act.Activate(-3.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task HardSigmoid_AtPos1_Returns1()
+    public async Task HardSigmoid_AtPos3_Returns1()
     {
-        // f(1) = max(0, min(1, (1+1)/2)) = max(0, min(1, 1)) = 1
+        // f(3) = 3/6 + 0.5 = 1
         var act = new HardSigmoidActivation<double>();
-        Assert.Equal(1.0, act.Activate(1.0), Tolerance);
+        Assert.Equal(1.0, act.Activate(3.0), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_SaturatesBelow()
     {
-        // f(-5) = max(0, min(1, (-5+1)/2)) = max(0, -2) = 0
+        // f(-5) = max(0, -5/6 + 0.5) = 0
         var act = new HardSigmoidActivation<double>();
         Assert.Equal(0.0, act.Activate(-5.0), Tolerance);
     }
@@ -52,7 +52,7 @@ public class ActivationFunctionDeepMathIntegrationTests2
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_SaturatesAbove()
     {
-        // f(5) = max(0, min(1, (5+1)/2)) = max(0, min(1, 3)) = 1
+        // f(5) = min(1, 5/6 + 0.5) = 1
         var act = new HardSigmoidActivation<double>();
         Assert.Equal(1.0, act.Activate(5.0), Tolerance);
     }
@@ -60,28 +60,29 @@ public class ActivationFunctionDeepMathIntegrationTests2
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_LinearRegion_HandCalculated()
     {
-        // f(0.5) = (0.5+1)/2 = 0.75
+        // f(1.5) = 1.5/6 + 0.5 = 0.75
         var act = new HardSigmoidActivation<double>();
-        Assert.Equal(0.75, act.Activate(0.5), Tolerance);
+        Assert.Equal(0.75, act.Activate(1.5), Tolerance);
+        Assert.Equal(0.75, new HardSigmoidActivation<double>(0.5).Activate(0.5), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_Derivative_InLinearRegion()
     {
-        // For -1 < x < 1: f'(x) = 0.5
+        // For -3 < x < 3: f'(x) = 1/6
         var act = new HardSigmoidActivation<double>();
-        Assert.Equal(0.5, act.Derivative(0.0), Tolerance);
-        Assert.Equal(0.5, act.Derivative(0.5), Tolerance);
-        Assert.Equal(0.5, act.Derivative(-0.5), Tolerance);
+        Assert.Equal(1.0 / 6.0, act.Derivative(0.0), Tolerance);
+        Assert.Equal(1.0 / 6.0, act.Derivative(2.5), Tolerance);
+        Assert.Equal(1.0 / 6.0, act.Derivative(-2.5), Tolerance);
     }
 
     [Fact(Timeout = 120000)]
     public async Task HardSigmoid_Derivative_InSaturatedRegion()
     {
-        // For x <= -1 or x >= 1: f'(x) = 0
+        // For x <= -3 or x >= 3: f'(x) = 0
         var act = new HardSigmoidActivation<double>();
-        Assert.Equal(0.0, act.Derivative(-2.0), Tolerance);
-        Assert.Equal(0.0, act.Derivative(2.0), Tolerance);
+        Assert.Equal(0.0, act.Derivative(-4.0), Tolerance);
+        Assert.Equal(0.0, act.Derivative(4.0), Tolerance);
     }
 
     #endregion

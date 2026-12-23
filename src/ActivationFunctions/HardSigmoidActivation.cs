@@ -17,21 +17,16 @@ namespace AiDotNet.ActivationFunctions;
 /// <typeparam name="T">The numeric type used for calculations (e.g., float, double).</typeparam>
 /// <remarks>
 /// <para>
-/// <b>For Beginners:</b> The Hard Sigmoid is a simplified version of the standard Sigmoid function.
-/// 
-/// While the regular Sigmoid creates an S-shaped curve that smoothly transitions from 0 to 1,
-/// the Hard Sigmoid uses straight lines to approximate this curve, making it:
-/// 
-/// 1. Computationally faster (uses simple math operations instead of exponentials)
-/// 2. Less smooth but still useful for many neural network applications
-/// 
-/// The function works like this:
-/// - If input = -1: output = 0
-/// - If input = 1: output = 1
-/// - If -1 &lt; input &lt; 1: output = (input + 1) / 2
-/// 
-/// This creates a straight line between (-1, 0) and (1, 1), with values clamped to the range [0, 1].
-/// 
+/// <c>clamp(alpha · x + 0.5, 0, 1)</c>. The default slope of 1/6 is the function of MobileNetV3, PyTorch and the GPU
+/// kernels; ONNX and older Keras versions default to 0.2.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> The Hard Sigmoid replaces the S-shaped Sigmoid curve with straight lines, which is faster to
+/// compute. With the default slope:
+/// - an input of -3 or less gives 0
+/// - an input of 3 or more gives 1
+/// - in between, the output rises in a straight line, through 0.5 at 0
+///
 /// Hard Sigmoid is often used in mobile or embedded applications where computational
 /// efficiency is important, or in certain types of recurrent neural networks.
 /// </para>
@@ -40,8 +35,39 @@ namespace AiDotNet.ActivationFunctions;
 [ActivationTask(ActivationTask.RecurrentGating)]
 [ActivationProperty(IsMonotonic = true, ZeroPreserving = false, IsBounded = true, IsDifferentiable = false, Cost = ComputeCost.Low)]
 [BatchElementwiseActivation]
-public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
+public class HardSigmoidActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivation
 {
+    /// <summary>The published slope, 1/6.</summary>
+    private const double PublishedSlope = 1.0 / 6.0;
+
+    private readonly double _alpha;
+
+    /// <summary>Creates the function with the slope 1/6, as MobileNetV3 and PyTorch have it.</summary>
+    public HardSigmoidActivation() : this(PublishedSlope)
+    {
+    }
+
+    /// <summary>Creates the function with a slope of your choice.</summary>
+    /// <param name="alpha">The slope of the middle part; positive.</param>
+    public HardSigmoidActivation(double alpha)
+    {
+        if (double.IsNaN(alpha) || double.IsInfinity(alpha) || alpha <= 0)
+            throw new ArgumentOutOfRangeException(nameof(alpha), alpha, "The slope must be positive.");
+        _alpha = alpha;
+    }
+
+    /// <summary>The slope of the middle part.</summary>
+    public double Alpha => _alpha;
+
+    // The fused and GPU kernels have the published slope built in.
+    private bool HasPublishedSlope => Math.Abs(_alpha - PublishedSlope) < 1e-12;
+
+    bool Fused.IFusedActivation.TryGetFusedActivation(out FusedActivationType type)
+    {
+        type = FusedActivationType.HardSigmoid;
+        return HasPublishedSlope;
+    }
+
     /// <summary>
     /// Indicates whether this activation function can operate on individual scalar values.
     /// </summary>
@@ -55,26 +81,14 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
     /// <returns>The transformed value, constrained between 0 and 1.</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> This method transforms any input number into a value between 0 and 1:
-    /// 
-    /// 1. It adds 1 to the input
-    /// 2. It multiplies the result by 0.5
-    /// 3. It ensures the final value is between 0 and 1
-    /// 
-    /// For example:
-    /// - If input = -2, output = 0
-    /// - If input = 0, output = 0.5
-    /// - If input = 2, output = 1
-    /// 
-    /// This creates a function that "squashes" any input into the range [0, 1],
-    /// which is useful for representing probabilities or normalized values.
+    /// <b>For Beginners:</b> This method transforms any input number into a value between 0 and 1: it multiplies the
+    /// input by the slope, adds 0.5, and cuts the result off at 0 and 1. With the default slope an input of 0 gives 0.5,
+    /// 1.5 gives 0.75, and everything from 3 upwards gives 1.
     /// </para>
     /// </remarks>
     public override T Activate(T input)
     {
-        // Hard Sigmoid: max(0, min(1, (x + 1) / 2))
-        T shifted = NumOps.Add(input, NumOps.One);
-        T scaled = NumOps.Multiply(shifted, NumOps.FromDouble(0.5));
+        T scaled = NumOps.Add(NumOps.Multiply(input, NumOps.FromDouble(_alpha)), NumOps.FromDouble(0.5));
         T clamped = MathHelper.Max(NumOps.Zero, MathHelper.Min(NumOps.One, scaled));
 
         return clamped;
@@ -97,19 +111,19 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
             && input.IsContiguous
             && !input.HasPendingGpuData)
         {
-            return ComputeActivateDirectCpu(input);
+            return ComputeActivateDirectCpu(input, _alpha);
         }
 
         var half = NumOps.FromDouble(0.5);
-        var scaled = Engine.TensorMultiplyScalar(input, half);                          // 0.5x
-        var shiftedUp = Engine.TensorAddScalar(scaled, half);                           // 0.5x + 0.5
-        var shiftedDown = Engine.TensorSubtractScalar(scaled, half);                    // 0.5x - 0.5
+        var scaled = Engine.TensorMultiplyScalar(input, NumOps.FromDouble(_alpha));     // alpha x
+        var shiftedUp = Engine.TensorAddScalar(scaled, half);                           // alpha x + 0.5
+        var shiftedDown = Engine.TensorSubtractScalar(scaled, half);                    // alpha x - 0.5
         var leftPiece = Engine.ReLU(shiftedUp);
         var rightPiece = Engine.ReLU(shiftedDown);
         return Engine.TensorSubtract(leftPiece, rightPiece);
     }
 
-    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
+    private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double alpha)
     {
         int n = input.Length;
         var output = TensorAllocator.Rent<T>(input._shape);
@@ -121,17 +135,18 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
             for (int i = 0; i < n; i++)
             {
-                double v = 0.5 * Unsafe.Add(ref inRef, i) + 0.5;
+                double v = alpha * Unsafe.Add(ref inRef, i) + 0.5;
                 Unsafe.Add(ref outRef, i) = v <= 0.0 ? 0.0 : (v >= 1.0 ? 1.0 : v);
             }
         }
         else
         {
+            float slope = (float)alpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             for (int i = 0; i < n; i++)
             {
-                float v = 0.5f * Unsafe.Add(ref inRef, i) + 0.5f;
+                float v = slope * Unsafe.Add(ref inRef, i) + 0.5f;
                 Unsafe.Add(ref outRef, i) = v <= 0.0f ? 0.0f : (v >= 1.0f ? 1.0f : v);
             }
         }
@@ -162,16 +177,8 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override T Derivative(T input)
     {
-        // Derivative of Hard Sigmoid:
-        // 0.5 if -1 < x < 1
-        // 0 otherwise
-        T minBound = NumOps.FromDouble(-1);
-        T maxBound = NumOps.One;
-
-        if (NumOps.GreaterThan(input, minBound) && NumOps.LessThan(input, maxBound))
-        {
-            return NumOps.FromDouble(0.5);
-        }
+        double scaled = _alpha * NumOps.ToDouble(input) + 0.5;
+        if (scaled > 0 && scaled < 1) return NumOps.FromDouble(_alpha);
 
         return NumOps.Zero;
     }
@@ -182,7 +189,7 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
     /// Gets whether HardSigmoid supports GPU-resident training.
     /// </summary>
     /// <value>True because HardSigmoid has GPU kernels for both forward and backward passes.</value>
-    public override bool SupportsGpuTraining => true;
+    public override bool SupportsGpuTraining => HasPublishedSlope;
 
     /// <summary>
     /// Applies the HardSigmoid activation function on GPU.
@@ -196,6 +203,7 @@ public class HardSigmoidActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override void ForwardGpu(IDirectGpuBackend backend, IGpuBuffer input, IGpuBuffer output, int size)
     {
+        if (!HasPublishedSlope) throw new NotSupportedException("The GPU kernel computes only the slope 1/6.");
         backend.Hardsigmoid(input, output, size);
     }
 

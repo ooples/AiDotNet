@@ -291,8 +291,8 @@ internal static class OnnxClassicalModelWriter
 
             case GaussianActivation<T>:
                 return Op("Exp", Op("Neg", Op("Mul", input, input)));
-            case HardSigmoidActivation<T>:
-                return OpWith("HardSigmoid", input, ("alpha", 0.5f), ("beta", 0.5f));
+            case HardSigmoidActivation<T> hardSigmoid:
+                return OpWith("HardSigmoid", input, ("alpha", (float)hardSigmoid.Alpha), ("beta", 0.5f));
             case HardSwishActivation<T>:
                 return Op("Mul", input, OpWith("HardSigmoid", input, ("alpha", 1f / 6f), ("beta", 0.5f)));
             case HardTanhActivation<T>:

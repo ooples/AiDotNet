@@ -42,10 +42,7 @@ public class FusedActivationParityTests
         yield return new object[] { "SQRBF", new SQRBFActivation<float>(), FusedActivationType.SQRBF };
         yield return new object[] { "ReLU6", new ReLU6Activation<float>(), FusedActivationType.ReLU6 };
         yield return new object[] { "HardSwish", new HardSwishActivation<float>(), FusedActivationType.HardSwish };
-        // HardSigmoid intentionally NOT wired: AiDotNet's HardSigmoidActivation
-        // uses slope 0.2 (clamp(0.2x+0.5,0,1)) while the fused kernel uses the
-        // PyTorch form (x/6+0.5) — the parity gate measured a 0.333 divergence,
-        // so it stays on the eager path. Reconcile the formula before wiring.
+        yield return new object[] { "HardSigmoid", new HardSigmoidActivation<float>(), FusedActivationType.HardSigmoid };
     }
 
     [Theory]
