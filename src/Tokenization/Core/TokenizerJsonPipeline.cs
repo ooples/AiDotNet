@@ -179,6 +179,8 @@ namespace AiDotNet.Tokenization.Core
     {
         protected override string Map(string scalar)
         {
+            // The one letter whose lowercase is always two characters: an i and a combining dot. .NET leaves it as it is.
+            if (scalar == "\u0130") return "i\u0307";
             string lower = scalar.ToLowerInvariant();
             if (scalar.Length == 2 && string.Equals(lower, scalar, StringComparison.Ordinal))
             {

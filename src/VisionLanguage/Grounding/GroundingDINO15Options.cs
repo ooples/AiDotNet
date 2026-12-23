@@ -2,22 +2,6 @@ using AiDotNet.NeuralNetworks;
 
 namespace AiDotNet.VisionLanguage.Grounding;
 
-/// <summary>The two models of the Grounding DINO 1.5 paper.</summary>
-public enum GroundingDINO15Variant
-{
-    /// <summary>
-    /// Grounding DINO 1.5 Edge: an EfficientViT-L1 backbone and an enhancer that fuses the text with the coarsest image
-    /// level only.
-    /// </summary>
-    Edge,
-
-    /// <summary>
-    /// Grounding DINO 1.5 Pro: Grounding DINO with a pre-trained EVA-02 ViT-L backbone. This library has no EVA-02 backbone,
-    /// so building it throws a <see cref="NotSupportedException"/>.
-    /// </summary>
-    Pro,
-}
-
 /// <summary>
 /// Configuration options for Grounding DINO 1.5 (Ren et al. 2024). The defaults are the Edge model's.
 /// </summary>
@@ -62,7 +46,6 @@ public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOpt
         ConfidenceThreshold = other.ConfidenceThreshold;
         NmsThreshold = other.NmsThreshold;
         BoxDimension = other.BoxDimension;
-        Variant = other.Variant;
         NumQueryPositions = other.NumQueryPositions;
         TextThreshold = other.TextThreshold;
         BackboneDepths = (int[])other.BackboneDepths.Clone();
@@ -94,9 +77,6 @@ public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOpt
         ConfidenceThreshold = 0.35;
         WeightDecay = 1e-4;
     }
-
-    /// <summary>Gets or sets which model of the paper to build.</summary>
-    public GroundingDINO15Variant Variant { get; set; } = GroundingDINO15Variant.Edge;
 
     /// <summary>Gets or sets the number of object queries the decoder refines (900, as in Grounding DINO).</summary>
     public int NumQueryPositions { get; set; } = 900;
@@ -132,24 +112,21 @@ public class GroundingDINO15Options : GroundingVLMOptions, IGroundingDetectorOpt
     public double FusionDropPathRate { get; set; } = 0.1;
 
     /// <summary>The network these options describe.</summary>
-    GroundingDinoConfiguration IGroundingDetectorOptions.NetworkConfiguration => Variant == GroundingDINO15Variant.Edge
-        ? new GroundingDinoConfiguration
+    GroundingDinoConfiguration IGroundingDetectorOptions.NetworkConfiguration => new GroundingDinoConfiguration
+    {
+        EfficientVit = new EfficientVitConfiguration
         {
-            EfficientVit = new EfficientVitConfiguration
-            {
-                Widths = Enumerable.Range(0, BackboneDepths.Length).Select(i => VisionDim << i).ToArray(),
-                Depths = (int[])BackboneDepths.Clone(), HeadDim = BackboneHeadDim,
-            },
-            EfficientEnhancer = true,
-            Text = new BertConfiguration
-            {
-                VocabSize = VocabSize, Hidden = TextHiddenSize, Layers = TextLayers, Heads = TextHeads, Intermediate = TextIntermediateSize,
-            },
-            Dim = DecoderDim, EncoderLayers = NumVisionLayers, DecoderLayers = NumDecoderLayers, EncoderHeads = NumHeads,
-            DecoderHeads = NumHeads, EncoderFfn = FeedForwardDim, DecoderFfn = FeedForwardDim, Levels = 3,
-            DecoderPoints = NumSamplingPoints, Queries = NumQueryPositions, MaxTextLength = MaxSequenceLength,
-            Dropout = DropoutRate, FusionDropPath = FusionDropPathRate,
-        }
-        : throw new NotSupportedException(
-            "Grounding DINO 1.5 Pro is not available: this library has no EVA-02 ViT-L image backbone. Use GroundingDINO15Variant.Edge or GroundingDINO<T>.");
+            Widths = Enumerable.Range(0, BackboneDepths.Length).Select(i => VisionDim << i).ToArray(),
+            Depths = (int[])BackboneDepths.Clone(), HeadDim = BackboneHeadDim,
+        },
+        EfficientEnhancer = true,
+        Text = new BertConfiguration
+        {
+            VocabSize = VocabSize, Hidden = TextHiddenSize, Layers = TextLayers, Heads = TextHeads, Intermediate = TextIntermediateSize,
+        },
+        Dim = DecoderDim, EncoderLayers = NumVisionLayers, DecoderLayers = NumDecoderLayers, EncoderHeads = NumHeads,
+        DecoderHeads = NumHeads, EncoderFfn = FeedForwardDim, DecoderFfn = FeedForwardDim, Levels = 3,
+        DecoderPoints = NumSamplingPoints, Queries = NumQueryPositions, MaxTextLength = MaxSequenceLength,
+        Dropout = DropoutRate, FusionDropPath = FusionDropPathRate,
+    };
 }
