@@ -560,7 +560,17 @@ public abstract class ObjectDetectionTestBase<T> : DetectionModelTestBase<T>
         // No TensorArena: an arena returns nothing until it is disposed, so one held across a hundred training steps
         // keeps every step's tensors. Measured on Cascade R-CNN: 1.2 GB more live heap per step inside an arena (26 GB
         // by step 20, then OutOfMemory), against a flat ~3.9 GB without one.
-        using var detector = CreatePositiveObjectDetector(PositiveOptions());
+        var options = PositiveOptions();
+        if (options.Detr is { } detr)
+        {
+            // DETR's published recipe fine-tunes a pretrained backbone; from random weights the authors' own code does not
+            // learn this image reliably with it. Without dropout and with the backbone at the full rate it learns it with
+            // each of 8 seeds, in at most 50 steps; the budget is twice that. The rule was fixed before the runs and is
+            // recorded in tools/reference-data/detr_learning_image.py. DETR's defaults stay the published ones.
+            detr.Dropout = 0;
+            detr.BackboneLearningRate = 1e-4;
+        }
+        using var detector = CreatePositiveObjectDetector(options);
         var training = Assert.IsAssignableFrom<AiDotNet.Interfaces.IDetectionTrainingModel<T>>(detector);
         var ops = MathHelper.GetNumericOperations<T>();
         const int size = 64;

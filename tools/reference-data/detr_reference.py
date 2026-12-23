@@ -5,7 +5,7 @@ every state-dict tensor from the hash formula of yolo_seg_reference.py and recor
 
 - the class logits and boxes of every decoder layer for a 64x96 input, for the default layout and with each option changed;
 - the training loss of a two-image batch with sums over the gradients of all trained parameters;
-- the state after two steps of the authors' optimizer (AdamW at 1e-4, the backbone at 1e-5, weight decay 1e-4, gradient norm
+- the losses of 20 steps of the authors' optimizer and the state after them (AdamW at 1e-4, the backbone at 1e-5, weight decay 1e-4, gradient norm
   clipped at 0.1), with dropout off because random draws differ between libraries;
 - the detections of a 50x90 image through the authors' resize, normalization and PostProcess;
 - the sizes their resize gives a few images;
@@ -67,6 +67,7 @@ from models.transformer import Transformer  # noqa: E402
 
 DATA = "tests/AiDotNet.Tests/ComputerVision/ReferenceData/"
 OUT = _fixture.fixture_path(DATA + "detr_reference.json")
+STEPS = 20
 GAIN, NC, STRIDE, CHECKPOINT = 1.0, 5, 3, "detr-r50-e632da11.pth"
 HEIGHT, WIDTH, IMAGE, SIDES, CONFIDENCE = 64, 96, (50, 90), (64, 96), 0.0155
 SPREAD = {"query_embed.": 6.0, "class_embed.": 4.0, "bbox_embed.": 1.5}
@@ -142,14 +143,14 @@ def gradients(model, s):
             "gradient_weight_sum": float(sum((g * p).sum() for g, p in pairs))}
 
 
-def two_steps(s):
+def train(s):
     model = build(s).train()
     named = trained_parameters(model)
     before = {n: p.detach().clone() for n, p in named}
     optimizer = torch.optim.AdamW([{"params": [p for n, p in named if "backbone" not in n]},
                                    {"params": [p for n, p in named if "backbone" in n], "lr": 1e-5}], lr=1e-4, weight_decay=1e-4)
     losses = []
-    for _ in range(2):
+    for _ in range(STEPS):
         optimizer.zero_grad()
         total = loss_of(model, s)
         total.backward()
@@ -157,7 +158,9 @@ def two_steps(s):
         optimizer.step()
         losses.append(float(total))
     updates = {n: p.detach() - before[n] for n, p in named}
-    return {"trained_losses": losses, "backbone_update_abs_sum": float(sum(u.abs().sum() for n, u in updates.items() if "backbone" in n)),
+    squares = {part: float(sum((u * u).sum() for n, u in updates.items() if ("backbone" in n) == (part == "backbone")))
+               for part in ("backbone", "transformer")}
+    return {"trained_losses": losses, "backbone_update_square_sum": squares["backbone"], "transformer_update_square_sum": squares["transformer"], "backbone_update_abs_sum": float(sum(u.abs().sum() for n, u in updates.items() if "backbone" in n)),
             "transformer_update_abs_sum": float(sum(u.abs().sum() for n, u in updates.items() if "backbone" not in n)),
             "trained_outputs": outputs(model.eval())[::STRIDE].tolist()}
 
@@ -207,7 +210,7 @@ def main():
         s = {**BASE, **changes}
         entry = {"settings": s, "outputs": outputs(build(s).eval())[::STRIDE].tolist(), **gradients(build(s).train(), s)}
         if name in ("Default", "PreNorm"):
-            entry.update(two_steps(s))
+            entry.update(train(s))
             entry["detections"] = detect(build(s).eval(), pixels, *SIDES, CONFIDENCE)
         data["models"][name] = entry
         print(name, len(entry["outputs"]), entry["loss"], entry["gradient_abs_sum"], len(entry.get("detections", [])), flush=True)

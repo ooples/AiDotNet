@@ -20,8 +20,8 @@ namespace AiDotNet.Tests.ComputerVision;
 
 /// <summary>
 /// DETR against the authors' code (tools/reference-data/detr_reference.py). Both sides fill every state-dict tensor from the
-/// same formula by name; the outputs of every decoder layer, the training loss, its gradients, the weights after two training
-/// steps and the detections of a non-square image must then agree, for the default layout and with each option changed. The
+/// same formula by name; the outputs of every decoder layer, the training loss, its gradients, the losses and weights of 20
+/// training steps and the detections of a non-square image must then agree, for the default layout and with each option changed. The
 /// published detr-r50 must detect the same objects in a photograph.
 /// </summary>
 public class DetrReferenceTests
@@ -208,7 +208,7 @@ public class DetrReferenceTests
     [Theory]
     [InlineData("Default")]
     [InlineData("PreNorm")]
-    public void TwoTrainingSteps_UpdateTheWeightsAsTheAuthorsOptimizerDoes(string name)
+    public void TwentyTrainingSteps_UpdateTheWeightsAsTheAuthorsOptimizerDoes(string name)
     {
         var expected = Model(name);
         using var model = Loaded(name);
@@ -217,21 +217,26 @@ public class DetrReferenceTests
             (AiDotNet.Models.Parameters.IParameterChunkSource<double>)(BackboneOf(model))), ReferenceEqualityComparer<Tensor<double>>.Instance);
         var before = parameters.Select(p => p.ToArray()).ToArray();
 
-        foreach (double loss in Doubles(expected.GetProperty("trained_losses")))
+        var losses = Doubles(expected.GetProperty("trained_losses"));
+        Assert.Equal(20, losses.Length);
+        for (int step = 0; step < losses.Length; step++)
         {
             model.TrainDetections(Input(0.3, 1.1), Targets());
-            AssertClose(loss, model.GetLastLoss(), 1e-7, $"{name} step loss");
+            AssertClose(losses[step], model.GetLastLoss(), 1e-7, $"{name} loss of step {step + 1}");
         }
 
-        double backboneUpdate = 0, transformerUpdate = 0;
+        double backboneUpdate = 0, transformerUpdate = 0, backboneSquares = 0, transformerSquares = 0;
         for (int p = 0; p < parameters.Length; p++)
         {
-            double sum = parameters[p].ToArray().Zip(before[p], (after, start) => Math.Abs(after - start)).Sum();
-            if (backbone.Contains(parameters[p])) backboneUpdate += sum;
-            else transformerUpdate += sum;
+            var updates = parameters[p].ToArray().Zip(before[p], (after, start) => after - start).ToArray();
+            double sum = updates.Sum(u => Math.Abs(u)), squares = updates.Sum(u => u * u);
+            if (backbone.Contains(parameters[p])) (backboneUpdate, backboneSquares) = (backboneUpdate + sum, backboneSquares + squares);
+            else (transformerUpdate, transformerSquares) = (transformerUpdate + sum, transformerSquares + squares);
         }
         AssertClose(1.0, backboneUpdate / expected.GetProperty("backbone_update_abs_sum").GetDouble(), 1e-5, $"{name} backbone |update|");
         AssertClose(1.0, transformerUpdate / expected.GetProperty("transformer_update_abs_sum").GetDouble(), 1e-5, $"{name} transformer |update|");
+        AssertClose(1.0, backboneSquares / expected.GetProperty("backbone_update_square_sum").GetDouble(), 1e-5, $"{name} backbone update^2");
+        AssertClose(1.0, transformerSquares / expected.GetProperty("transformer_update_square_sum").GetDouble(), 1e-5, $"{name} transformer update^2");
         model.SetTrainingMode(false);
         AssertOutputs(expected.GetProperty("trained_outputs"), name, model, 1e-6, name + " trained");
     }
