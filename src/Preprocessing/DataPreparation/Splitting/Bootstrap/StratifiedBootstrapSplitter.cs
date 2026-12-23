@@ -30,8 +30,8 @@ public class StratifiedBootstrapSplitter<T> : DataSplitterBase<T>
     /// Creates a new stratified bootstrap splitter.
     /// </summary>
     /// <param name="nIterations">Number of bootstrap iterations. Default is 100.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public StratifiedBootstrapSplitter(int nIterations = 100, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public StratifiedBootstrapSplitter(int nIterations = 100, int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (nIterations < 1)

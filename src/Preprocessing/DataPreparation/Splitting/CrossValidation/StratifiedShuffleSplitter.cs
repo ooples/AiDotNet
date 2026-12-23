@@ -33,8 +33,8 @@ public class StratifiedShuffleSplitter<T> : DataSplitterBase<T>
     /// </summary>
     /// <param name="nSplits">Number of random splits to generate. Default is 10.</param>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int randomSeed = 42)
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
+    public StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (nSplits < 1)
