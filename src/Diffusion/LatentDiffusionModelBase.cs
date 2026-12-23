@@ -652,6 +652,10 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <inheritdoc />
+    private protected override string SavedArchitectureNote =>
+        (NoisePredictor as NoisePredictors.NoisePredictorBase<T>)?.SavedArchitectureNote ?? string.Empty;
+
+    /// <inheritdoc />
     public virtual Tensor<T> Inpaint(
         Tensor<T> inputImage,
         Tensor<T> mask,
