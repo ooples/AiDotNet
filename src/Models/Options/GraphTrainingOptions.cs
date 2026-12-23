@@ -46,6 +46,7 @@ public class GraphTrainingOptions : ModelOptions
         CustomSampler = other.CustomSampler;
         Shuffle = other.Shuffle;
         HideHeldOutNodes = other.HideHeldOutNodes;
+        ResumeFromLatestCheckpoint = other.ResumeFromLatestCheckpoint;
     }
 
     /// <summary>
@@ -192,6 +193,25 @@ public class GraphTrainingOptions : ModelOptions
     /// </para>
     /// </remarks>
     public bool? HideHeldOutNodes { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the build goes on from the latest checkpoint of an interrupted training. Default: false.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It needs a checkpoint manager, and starts from the beginning when that has no checkpoint yet. The build ends with the
+    /// same weights as one that was never interrupted: the checkpoint also holds the state of the optimizer, its schedule and
+    /// early stopping, the best epoch so far and all random numbers.
+    /// </para>
+    /// <para>
+    /// Settings and data must be those of the interrupted build; other ones are an error. Only the number of epochs may
+    /// change. A sampler, clusterer or layer of your own that keeps random numbers of its own cannot be continued exactly,
+    /// and the build then says so among its training notices.
+    /// </para>
+    /// <para><b>For Beginners:</b> Turn this on if a long training may be stopped, for example by a restart of the computer.
+    /// Running the same program again then continues where it stopped.</para>
+    /// </remarks>
+    public bool ResumeFromLatestCheckpoint { get; set; }
 
     /// <summary>Checks the values.</summary>
     /// <exception cref="ArgumentException">A value is out of range or needs another one that is not set.</exception>

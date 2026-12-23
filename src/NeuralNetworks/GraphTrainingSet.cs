@@ -113,6 +113,22 @@ internal sealed class GraphTrainingSet<T>
         }
     }
 
+    /// <summary>Describes the graphs and their split, so that a later build can tell whether it has the same ones.</summary>
+    internal void Describe(AiDotNet.HyperparameterOptimization.SettingsDescription<T> settings)
+    {
+        settings.Add("graphs", _graphs.Count);
+        for (int i = 0; i < _graphs.Count; i++)
+        {
+            settings.Add($"graph {i} features", _graphs[i].Features);
+            settings.Add($"graph {i} connections", _graphs[i].Graph);
+            settings.Add($"graph {i} labels", _graphs[i].Labels);
+        }
+
+        settings.Add("training rows", string.Join(",", _train));
+        settings.Add("validation rows", string.Join(",", _validation));
+        settings.Add("test rows", string.Join(",", _test));
+    }
+
     /// <summary>The seed of the split, the order and the sampling: the caller's, the model's or a random one.</summary>
     internal int Seed { get; }
 
