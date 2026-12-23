@@ -29,6 +29,7 @@ var agent = new PPOAgent<double>(new PPOOptions<double>
     DiscountFactor = 0.99,
     GaeLambda = 0.95,
     ClipEpsilon = 0.2,
+    StepsPerUpdate = 256,   // the default of 2048 is made for millions of steps; this run has a few hundred
     PolicyHiddenLayers = new List<int> { 64, 64 }
 });
 
