@@ -85,6 +85,7 @@ public partial class ProgressiveGAN<T> : GenerativeAdversarialNetwork<T>
     /// <summary>Gets or sets how far the current level has faded in, from 0 (not at all) to 1.</summary>
     /// <exception cref="InvalidOperationException">Thrown when set while the model grows by itself.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when set to a value outside 0 to 1.</exception>
+    [Scratch] // _alpha holds the value; restoring must not go through the setter.
     public double Alpha
     {
         get => _alpha;
