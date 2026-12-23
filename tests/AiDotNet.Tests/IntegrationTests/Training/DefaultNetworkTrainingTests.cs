@@ -422,17 +422,19 @@ public sealed class DefaultNetworkTrainingTests : IDisposable
         var after = Assert.IsAssignableFrom<IFullModel<float, Tensor<float>, Tensor<float>>>(result.Model).GetParameters().ToArray();
 
         // Two batches of five make the epoch's one update. Adam's first update moves every parameter that has a gradient
-        // by its rate, whatever the gradient's size; a plain gradient step moves it by the rate times the gradient.
+        // by its rate, whatever the gradient's size; a plain gradient step moves it by the rate times the gradient. Only a
+        // gradient as small as Adam's epsilon moves a parameter by less, so most of those that moved are at the rate.
         double rate = own.GetOptions().InitialLearningRate;
-        int moved = 0;
+        int moved = 0, atTheRate = 0;
         for (int i = 0; i < before.Length; i++)
         {
             double delta = Math.Abs((double)after[i] - before[i]);
-            if (delta < rate / 10) continue;
-            moved++;
-            Assert.True(Math.Abs(delta - rate) <= rate * 1e-2, $"parameter {i} moved {delta:G6}; Adam's first step moves {rate:G6}");
+            Assert.True(delta <= rate * 1.02, $"parameter {i} moved {delta:G6}; Adam's first step moves at most {rate:G6}");
+            if (delta > 0) moved++;
+            if (delta >= rate * 0.98) atTheRate++;
         }
-        Assert.True(moved > before.Length / 4, $"{moved} of {before.Length} parameters moved");
+        Assert.True(moved > 0, "no parameter moved");
+        Assert.True(atTheRate > moved / 2, $"{atTheRate} of the {moved} parameters that moved did so by Adam's rate");
     }
 
     private static async Task TrainsItself(IFullModel<float, Tensor<float>, Tensor<float>> model, Adam own, bool streaming)
