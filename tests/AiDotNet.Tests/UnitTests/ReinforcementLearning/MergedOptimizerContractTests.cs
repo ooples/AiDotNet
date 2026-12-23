@@ -16,17 +16,6 @@ namespace AiDotNet.Tests.UnitTests.ReinforcementLearning;
 [Collection("FusedOptimizerGlobalState")]
 public sealed class MergedOptimizerContractTests
 {
-    [Fact]
-    public void DecisionTransformerWarmupAliasUsesTheInheritedSlot()
-    {
-        var options = new DecisionTransformerOptions<double> { LearningRateWarmupSteps = 9 };
-        Assert.Equal(9, options.WarmupSteps);
-        ReinforcementLearningOptions<double> inherited = new DecisionTransformerOptions<double> { WarmupSteps = 5 };
-        Assert.Equal(5, Assert.IsType<DecisionTransformerOptions<double>>(inherited).LearningRateWarmupSteps);
-        Assert.Equal(1e-4, options.LearningRate);
-        Assert.Equal(64, options.BatchSize);
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

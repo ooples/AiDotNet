@@ -1,16 +1,13 @@
-using AiDotNet.LearningRateSchedulers;
-using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
-using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
 
@@ -29,7 +26,8 @@ namespace AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
 /// (3 layers, 1 head, 128 dimensions, dropout 0.1 by default, the Gym model of appendix A.2); the hidden state of each
 /// state token predicts that timestep's action. Training regresses the dataset's actions (mean-squared error, or
 /// cross-entropy for discrete actions) on K-step segments; acting conditions on a target return that each reward
-/// decrements.
+/// decrements. Discrete actions are drawn from the model's distribution while training, as the authors do on Atari, and
+/// are the most likely ones otherwise.
 /// </para>
 /// <para><b>For Beginners:</b>
 /// Instead of learning "what's the best action", Decision Transformer learns
@@ -80,292 +78,375 @@ namespace AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
                 MaxGradientNorm = 0.25)]
 public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
 {
-    /// <inheritdoc />
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(_transformerNetwork);
-    }
-    private DecisionTransformerOptions<T> _options;
+    // Added to a state's standard deviation, as in the authors' code.
+    private const double MinimumDeviation = 1e-6;
 
-    private IOptimizer<T, Vector<T>, Vector<T>> _optimizer;
-    // AdamW with the paper's recipe (appendix A), on the transformer's tensors.
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _networkOptimizer;
+    private readonly DecisionTransformerOptions<T> _options;
+    private readonly DecisionTransformerNetwork<T> _transformerNetwork;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _networkOptimizer;
 
-    private DecisionTransformerNetwork<T> _transformerNetwork;
-    // The offline dataset, trajectory after trajectory: each step's state, action, reward, return-to-go and timestep
-    // (0 starts a trajectory).
-    private List<(Vector<T> state, Vector<T> action, T reward, T returnToGo, int timestep)> _trajectoryBuffer;
-    // The episode StoreExperience is collecting; it joins the dataset when it ends.
-    private List<(Vector<T> state, Vector<T> action, T reward)> _episode;
-    private int _updateCount;
+    // The data, oldest episode first; RegisterState saves it.
+    [ExternalState]
+    private readonly List<Trajectory> _trajectories = [];
 
-    // Evaluation (Algorithm 1): the last K returns-to-go, states and actions, the episode's timestep, and the
-    // return-to-go still to collect.
-    private SequenceContext<T> _currentContext;
+    // How many transitions the episodes up to and including each one hold.
+    [ExternalState]
+    private int[] _trajectoryEnds = [];
+
+    // The episode StoreExperience is collecting, a row [state, action, reward] for each step.
+    [ExternalState]
+    private readonly List<Vector<T>> _collecting = [];
+
+    // Acting (Algorithm 1): the last K steps, the number of the next one, and the return still to collect.
+    [ExternalState]
+    private SequenceContext<T> _currentContext = new();
     private int _contextTimestep;
     private T _runningReturn;
 
-    /// <summary>The transformer.</summary>
-    internal DecisionTransformerNetwork<T> Network => _transformerNetwork;
+    [Buffer]
+    private Vector<T> _stateMean;
+    [Buffer]
+    private Vector<T> _stateStd;
+    private T _bestEpisodeReturn;
+    private bool _hasEpisodeReturn;
+    private int _updateCount;
 
-    public DecisionTransformerAgent() : this(new DecisionTransformerOptions<T>()) { }
-
-    public DecisionTransformerAgent(DecisionTransformerOptions<T> options, IOptimizer<T, Vector<T>, Vector<T>>? optimizer = null)
-        : base(options)
+    /// <summary>
+    /// One episode: rows [return-to-go, state, action, timestep] as they were observed, and its states' mean and summed
+    /// squared distances from it.
+    /// </summary>
+    private sealed record Trajectory(Tensor<T> Steps, Tensor<T> StateMean, Tensor<T> StateSpread)
     {
-        Guard.NotNull(options);
-        ValidateOptions(options);
-        _options = options;
-        Options = _options;
-        _optimizer = optimizer ?? options.Optimizer ?? new AdamOptimizer<T, Vector<T>, Vector<T>>(this, new AdamOptimizerOptions<T, Vector<T>, Vector<T>>
+        internal int Length => Steps.Shape[0];
+    }
+
+    /// <summary>Creates an agent with the paper's settings.</summary>
+    public DecisionTransformerAgent() : this(new DecisionTransformerOptions<T>())
+    {
+    }
+
+    /// <summary>Creates an agent.</summary>
+    /// <param name="options">The agent's settings.</param>
+    /// <param name="optimizer">Updates the transformer instead of <see cref="DecisionTransformerOptions{T}.Optimizer"/>.</param>
+    public DecisionTransformerAgent(
+        DecisionTransformerOptions<T> options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
+        : base(new ReinforcementLearningOptions<T>
         {
-            InitialLearningRate = NumOps.ToDouble(LearningRate),
-            Beta1 = 0.9,
-            Beta2 = 0.999,
-            Epsilon = 1e-8
-        });
-        _updateCount = 0;
-        _trajectoryBuffer = new List<(Vector<T>, Vector<T>, T, T, int)>();
-        _episode = new List<(Vector<T>, Vector<T>, T)>();
-        _currentContext = new SequenceContext<T>();
-        RecomputeStateStatistics();
+            LearningRate = Checked(options).LearningRate,
+            LossFunction = options.IsContinuous ? new MeanSquaredErrorLoss<T>() : new CrossEntropyWithLogitsLoss<T>(),
+            Seed = options.Seed,
+        })
+    {
+        _options = options;
+        _stateMean = new Vector<T>(options.StateSize);
+        _stateStd = Vector<T>.CreateDefault(options.StateSize, NumOps.One);
+        _bestEpisodeReturn = NumOps.Zero;
         _runningReturn = InitialReturnToGo();
-
-        _networkOptimizer = _options.OptimizerFactory?.Invoke() ?? CreatePaperOptimizer();
-        _transformerNetwork = new DecisionTransformerNetwork<T>(_options.StateSize, _options.ActionSize, _options.EmbeddingDim,
-            _options.NumLayers, _options.NumHeads, _options.ContextLength, _options.MaxEpisodeLength, _options.DropoutRate,
-            _options.IsContinuous, NextNetworkInitializationSeed(), _networkOptimizer);
-
+        _networkOptimizer = optimizer ?? options.Optimizer ?? options.OptimizerFactory?.Invoke() ?? CreatePaperOptimizer();
+        _transformerNetwork = new DecisionTransformerNetwork<T>(
+            options.StateSize, options.ActionSize, options.EmbeddingDim, options.NumLayers, options.NumHeads, options.ContextLength,
+            options.MaxEpisodeLength, options.DropoutRate, options.IsContinuous, NextNetworkInitializationSeed(), _networkOptimizer);
         Networks.Add(_transformerNetwork);
     }
 
+    private static DecisionTransformerOptions<T> Checked(DecisionTransformerOptions<T> options)
+    {
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        foreach (var (name, value) in new[]
+        {
+            (nameof(options.StateSize), options.StateSize), (nameof(options.ActionSize), options.ActionSize),
+            (nameof(options.EmbeddingDim), options.EmbeddingDim), (nameof(options.NumLayers), options.NumLayers),
+            (nameof(options.NumHeads), options.NumHeads), (nameof(options.ContextLength), options.ContextLength),
+            (nameof(options.MaxEpisodeLength), options.MaxEpisodeLength), (nameof(options.BatchSize), options.BatchSize),
+            (nameof(options.BufferSize), options.BufferSize),
+        })
+            if (value <= 0) throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} must be positive.");
+        if (options.EmbeddingDim % options.NumHeads != 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.NumHeads, "NumHeads must divide EmbeddingDim.");
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
+            throw new ArgumentOutOfRangeException(nameof(options), options.DropoutRate, "DropoutRate must be at least 0 and below 1.");
+        if (options.WarmupSteps < 0)
+            throw new ArgumentOutOfRangeException(nameof(options), options.WarmupSteps, "WarmupSteps cannot be negative.");
+        if (!(options.MaxGradientNorm >= 0))
+            throw new ArgumentOutOfRangeException(nameof(options), options.MaxGradientNorm, "MaxGradientNorm cannot be negative (0 = no limit).");
+        double rate = MathHelper.GetNumericOperations<T>().ToDouble(options.LearningRate);
+        foreach (var (name, value, valid) in new[]
+        {
+            (nameof(options.LearningRate), rate, rate > 0), (nameof(options.ReturnScale), options.ReturnScale, options.ReturnScale > 0),
+            (nameof(options.WeightDecay), options.WeightDecay, options.WeightDecay >= 0),
+            (nameof(options.TargetReturn), options.TargetReturn ?? 0, true),
+        })
+            if (!valid || double.IsNaN(value) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(options), value, $"{name} is out of range.");
+        return options;
+    }
+
     /// <summary>
-    /// Loads offline trajectories into the dataset, computing each step's return-to-go (the sum of the rewards from
-    /// that step to the end) and timestep.
+    /// AdamW as in appendix A. The authors' rate for update s (from 0) is lr * min((s + 1) / warmup, 1).
     /// </summary>
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer()
+    {
+        double rate = NumOps.ToDouble(_options.LearningRate), limit = _options.MaxGradientNorm;
+        bool clips = limit > 0 && !double.IsPositiveInfinity(limit);
+        var settings = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = rate,
+            Beta1 = 0.9,
+            Beta2 = 0.999,
+            Epsilon = 1e-8,
+            WeightDecay = _options.WeightDecay,
+            UseAMSGrad = false,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = clips,
+            GradientClippingMethod = GradientClippingMethod.ByNorm,
+        };
+        if (clips) settings.MaxGradientNorm = limit;
+        if (_options.WarmupSteps > 1)
+        {
+            settings.LearningRateScheduler =
+                new LinearWarmupScheduler(rate, _options.WarmupSteps - 1, warmupInitLr: rate / _options.WarmupSteps);
+            settings.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
+        }
+
+        return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null, settings);
+    }
+
+    internal DecisionTransformerNetwork<T> Network => _transformerNetwork;
+    [ParameterAlias(nameof(_transformerNetwork))]
+    internal INeuralNetwork<T> TransformerNetwork => _transformerNetwork;
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TransformerOptimizer => _networkOptimizer;
+    internal int StoredTransitionCount => _trajectoryEnds.LastOrDefault();
+    internal int StoredTrajectoryCount => _trajectories.Count;
+    internal IReadOnlyList<T> CurrentContextReturnsToGo => _currentContext.ReturnsToGo;
+    internal T[] GetStateMean() => _stateMean.ToArray();
+    internal T[] GetStateStd() => _stateStd.ToArray();
+    internal IReadOnlyList<T> GetStoredReturnsToGo(int trajectoryIndex)
+    {
+        var steps = _trajectories[trajectoryIndex].Steps;
+        return Engine.TensorSlice(steps, [0, 0], [steps.Shape[0], 1]).ToVector().ToArray();
+    }
+
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
+
+    /// <inheritdoc/>
+    public override int FeatureCount => _options.StateSize;
+
+    /// <inheritdoc/>
+    internal override long? WeightUpdates => _updateCount;
+
+    /// <inheritdoc/>
+    private protected override int SavedLayoutVersion => 2;
+
+    /// <inheritdoc/>
+    protected override void RegisterComponents() => RegisterParameterComponent(_transformerNetwork);
+
+    private T InitialReturnToGo() => _options.TargetReturn is double target ? NumOps.FromDouble(target) : _bestEpisodeReturn;
+
+    #region Data
+
+    /// <summary>Adds recorded episodes to the data the agent trains on.</summary>
+    /// <param name="trajectories">
+    /// The episodes, each its steps in order. Discrete actions are one-hot. When there are more transitions than
+    /// <see cref="DecisionTransformerOptions{T}.BufferSize"/>, the oldest episodes are dropped.
+    /// </param>
     public void LoadOfflineData(List<List<(Vector<T> state, Vector<T> action, T reward)>> trajectories)
     {
-        foreach (var trajectory in trajectories) AddTrajectory(trajectory);
+        if (trajectories is null) throw new ArgumentNullException(nameof(trajectories));
+        var episodes = trajectories
+            .Select(episode => episode.Select(step => Transition(step.state, step.action, step.reward)).ToList())
+            .Where(episode => episode.Count > 0).ToList();
+        foreach (var episode in episodes) AddEpisode(episode);
+        DataChanged();
         if (_currentContext.Length == 0) ResetEpisode();
     }
 
-    private void AddTrajectory(List<(Vector<T> state, Vector<T> action, T reward)> trajectory)
+    /// <inheritdoc/>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, terminated: done, truncated: false);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// An episode joins the data when it ends. The returns-to-go of an episode that a time limit cut count its rewards up to
+    /// the cut, as in the authors' code.
+    /// </remarks>
+    public override void StoreExperience(
+        Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated)
     {
-        var returnsToGo = new T[trajectory.Count];
-        T returnToGo = NumOps.Zero;
-        for (int i = trajectory.Count - 1; i >= 0; i--)
-        {
-            returnToGo = NumOps.Add(trajectory[i].reward, returnToGo);
-            returnsToGo[i] = returnToGo;
-        }
-        for (int i = 0; i < trajectory.Count; i++)
-            _trajectoryBuffer.Add((trajectory[i].state, trajectory[i].action, trajectory[i].reward, returnsToGo[i], i));
-        if (trajectory.Count > 0 && (!_hasEpisodeReturn || NumOps.GreaterThan(returnToGo, _bestEpisodeReturn)))
-        {
-            _bestEpisodeReturn = returnToGo;
-            _hasEpisodeReturn = true;
-        }
-        TrimCompletedTrajectories();
+        _collecting.Add(Transition(state, action, reward));
+        _runningReturn = NumOps.Subtract(_runningReturn, reward);
+        // The next prediction reads the action that was taken, which an exploration strategy may have changed.
+        if (_currentContext.Actions.Count > 0) _currentContext.Actions[_currentContext.Actions.Count - 1] = action;
+        if (!terminated && !truncated) return;
+        AddEpisode(_collecting);
+        DataChanged();
+        _collecting.Clear();
+        ResetEpisode();
     }
 
-    /// <summary>
-    /// Selects an action for the episode's next state, conditioned on the return-to-go still to collect: the
-    /// configured <see cref="DecisionTransformerOptions{T}.TargetReturn"/> at the start of an episode, decremented by
-    /// each reward passed to <see cref="StoreExperience"/>.
-    /// </summary>
+    private Vector<T> Transition(Vector<T> state, Vector<T> action, T reward)
+    {
+        Expect(state, _options.StateSize, nameof(state));
+        Expect(action, _options.ActionSize, nameof(action));
+        return RLTensorOps.Concat(state, action, Vector<T>.CreateDefault(1, reward));
+    }
+
+    private static void Expect(Vector<T> vector, int length, string name)
+    {
+        if (vector is null) throw new ArgumentNullException(name);
+        if (vector.Length != length) throw new ArgumentException($"{length} values are needed, not {vector.Length}.", name);
+    }
+
+    private void AddEpisode(IReadOnlyList<Vector<T>> steps)
+    {
+        int width = _options.StateSize + _options.ActionSize;
+        var rows = RLTensorOps.StackRows(steps);
+        var returnsToGo = RLTensorOps.ReverseLinearRecurrence(
+            Engine.TensorSlice(rows, [0, width], [steps.Count, 1]).ToVector(), Vector<T>.CreateDefault(steps.Count, NumOps.One));
+        var timesteps = RLTensorOps.CountsAs<T>(Vector<int>.FromEnumerable(
+            Enumerable.Range(0, steps.Count).Select(t => Math.Min(t, _options.MaxEpisodeLength - 1))));
+        _trajectories.Add(WithStatistics(Engine.TensorConcatenate(
+        [
+            Engine.Reshape(returnsToGo.AsTensor(), [steps.Count, 1]), Engine.TensorSlice(rows, [0, 0], [steps.Count, width]),
+            Engine.Reshape(timesteps.AsTensor(), [steps.Count, 1]),
+        ], 1)));
+        T total = returnsToGo[0];
+        if (_hasEpisodeReturn && !NumOps.GreaterThan(total, _bestEpisodeReturn)) return;
+        _bestEpisodeReturn = total;
+        _hasEpisodeReturn = true;
+    }
+
+    private Trajectory WithStatistics(Tensor<T> steps)
+    {
+        var states = Engine.TensorSlice(steps, [0, 1], [steps.Shape[0], _options.StateSize]);
+        var mean = Engine.ReduceMean(states, [0], keepDims: true);
+        var gaps = Engine.TensorBroadcastSubtract(states, mean);
+        return new Trajectory(steps, mean, Engine.ReduceSum(Engine.TensorMultiply(gaps, gaps), [0], keepDims: true));
+    }
+
+    /// <summary>Drops the oldest episodes beyond the capacity, then counts the steps and combines the state statistics.</summary>
+    private void DataChanged()
+    {
+        int stored = _trajectories.Sum(episode => episode.Length), drop = 0;
+        while (drop < _trajectories.Count - 1 && stored > _options.BufferSize) stored -= _trajectories[drop++].Length;
+        _trajectories.RemoveRange(0, drop);
+        if (stored > _options.BufferSize)
+        {
+            var steps = _trajectories[0].Steps;
+            _trajectories[0] = WithStatistics(Engine.TensorSlice(
+                steps, [stored - _options.BufferSize, 0], [_options.BufferSize, steps.Shape[1]]));
+        }
+
+        CountSteps();
+        int count = StoredTransitionCount, size = _options.StateSize;
+        if (count == 0 || !_options.NormalizeStates) return;
+        T share = NumOps.FromDouble(1.0 / count);
+        var lengths = RLTensorOps.CountsAs<T>(Vector<int>.FromEnumerable(_trajectories.Select(episode => episode.Length)));
+        var shares = Engine.TensorMultiplyScalar(Engine.Reshape(lengths.AsTensor(), [_trajectories.Count, 1]), share);
+        var means = Engine.TensorConcatenate(_trajectories.Select(episode => episode.StateMean).ToArray(), 0);
+        var mean = Engine.ReduceSum(Engine.TensorBroadcastMultiply(means, shares), [0], keepDims: true);
+        var gaps = Engine.TensorBroadcastSubtract(means, mean);
+        var between = Engine.ReduceSum(Engine.TensorBroadcastMultiply(Engine.TensorMultiply(gaps, gaps), shares), [0], keepDims: true);
+        var within = Engine.ReduceSum(
+            Engine.TensorConcatenate(_trajectories.Select(episode => episode.StateSpread).ToArray(), 0), [0], keepDims: true);
+        var variance = Engine.TensorAdd(between, Engine.TensorMultiplyScalar(within, share));
+        _stateMean = Engine.Reshape(mean, [size]).ToVector();
+        _stateStd = Engine.Reshape(
+            Engine.TensorAddScalar(Engine.TensorSqrt(variance), NumOps.FromDouble(MinimumDeviation)), [size]).ToVector();
+    }
+
+    private void CountSteps()
+    {
+        int total = 0;
+        _trajectoryEnds = _trajectories.Select(episode => total += episode.Length).ToArray();
+    }
+
+    #endregion
+
+    #region Acting
+
+    /// <inheritdoc/>
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        return SelectActionWithReturn(state, _runningReturn, training);
-    }
+        => SelectActionWithReturn(state, _runningReturn, training);
 
-    /// <summary>
-    /// Select action conditioned on desired return-to-go (Algorithm 1's evaluation loop): appends (R, s, t) to the
-    /// context, keeps its last K timesteps, and returns the action predicted at the newest state token.
-    /// </summary>
+    /// <summary>Chooses the next action of the episode, asking for a given return from here to its end.</summary>
+    /// <param name="state">The observation.</param>
+    /// <param name="targetReturn">The return still to collect. Later steps ask for what is left of it after each reward.</param>
+    /// <param name="training">
+    /// Whether discrete actions are drawn from the model's distribution. Otherwise, and for continuous actions, it is the
+    /// model's prediction.
+    /// </param>
+    /// <returns>The action, one-hot when actions are discrete.</returns>
     public Vector<T> SelectActionWithReturn(Vector<T> state, T targetReturn, bool training = true)
     {
-        _currentContext.States.Add(state);
-        _currentContext.ReturnsToGo.Add(targetReturn);
+        Expect(state, _options.StateSize, nameof(state));
         _runningReturn = targetReturn;
         _contextTimestep++;
-        while (_currentContext.Length > _options.ContextLength)
+        _currentContext.States.Add(state);
+        _currentContext.ReturnsToGo.Add(targetReturn);
+        if (_currentContext.Length > _options.ContextLength)
         {
             _currentContext.States.RemoveAt(0);
             _currentContext.ReturnsToGo.RemoveAt(0);
-            if (_currentContext.Actions.Count > 0) _currentContext.Actions.RemoveAt(0);
+            _currentContext.Actions.RemoveAt(0);
         }
 
-        // The newest action is not known yet: its slot is zero, and causal masking keeps it from the state token's
-        // prediction anyway.
-        int k = _currentContext.Length, firstTimestep = _contextTimestep - k;
-        var input = new Tensor<T>(new[] { 1, k, _transformerNetwork.StepWidth });
-        for (int i = 0; i < k; i++)
-        {
-            var action = i < _currentContext.Actions.Count ? _currentContext.Actions[i] : null;
-            Pack(input, 0, i, _currentContext.ReturnsToGo[i], _currentContext.States[i], action, firstTimestep + i);
-        }
-        _transformerNetwork.SetTrainingMode(false);
-        var output = _transformerNetwork.Predict(input);
-        var predicted = new Vector<T>(_options.ActionSize);
-        for (int j = 0; j < _options.ActionSize; j++) predicted[j] = output[(k - 1) * _options.ActionSize + j];
-        var chosen = _options.IsContinuous ? predicted : OneHot(ArgMax(predicted));
+        int length = _currentContext.Length;
+        var outputs = PredictContext(
+            _currentContext.ReturnsToGo, _currentContext.States,
+            Enumerable.Range(0, length).Select(i => i < length - 1 ? _currentContext.Actions[i] : null).ToList(),
+            _contextTimestep - length);
+        var chosen = Action(outputs[length - 1], sample: training);
         _currentContext.Actions.Add(chosen);
         return chosen;
     }
 
-    private Vector<T> OneHot(int index)
+    private Vector<T> Action(Vector<T> output, bool sample)
     {
-        var v = new Vector<T>(_options.ActionSize);
-        v[index] = NumOps.One;
-        return v;
+        if (_options.IsContinuous) return output;
+        int best = RLTensorOps.ArgMax(output);
+        return RLTensorOps.OneHot<T>(
+            _options.ActionSize, sample ? RLTensorOps.SampleFromCdf(RLTensorOps.StableSoftmax(output), Random.NextDouble(), best) : best);
     }
 
-    private static int ArgMax(Vector<T> v)
+    /// <summary>The model's outputs for a sequence of steps; an action that is not known yet is null.</summary>
+    internal Vector<T>[] PredictContext(
+        IReadOnlyList<T> returnsToGo, IReadOnlyList<Vector<T>> states, IReadOnlyList<Vector<T>?> actions, int firstTimestep)
     {
-        var ops = MathHelper.GetNumericOperations<T>();
-        int best = 0;
-        for (int i = 1; i < v.Length; i++) if (ops.GreaterThan(v[i], v[best])) best = i;
-        return best;
-    }
-
-    // One packed timestep [R / scale, s, a, t]; a null action is zero.
-    private void Pack(Tensor<T> input, int b, int position, T returnToGo, Vector<T> state, Vector<T>? action, int timestep)
-    {
-        int w = _transformerNetwork.StepWidth;
-        var span = input;
-        int offset = (b * input.Shape[1] + position) * w;
-        span[offset] = NumOps.FromDouble(NumOps.ToDouble(returnToGo) / _options.ReturnScale);
-        for (int j = 0; j < _options.StateSize; j++) span[offset + 1 + j] = _options.NormalizeStates
-            ? NumOps.Divide(NumOps.Subtract(state[j], _stateMean[j]), _stateStd[j]) : state[j];
-        if (action is not null) for (int j = 0; j < _options.ActionSize; j++) span[offset + 1 + _options.StateSize + j] = action[j];
-        span[offset + w - 1] = NumOps.FromDouble(Math.Min(Math.Max(timestep, 0), _options.MaxEpisodeLength - 1));
-    }
-
-    /// <summary>
-    /// Collects the episode; when it ends it joins the offline dataset (with its returns-to-go). The reward also
-    /// decrements the return-to-go the next <see cref="SelectAction"/> conditions on (Algorithm 1).
-    /// </summary>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        _episode.Add((state, action, reward));
-        _runningReturn = NumOps.Subtract(_runningReturn, reward);
-        if (done)
-        {
-            AddTrajectory(_episode);
-            _episode = new List<(Vector<T>, Vector<T>, T)>();
-            ResetEpisode();
-        }
-    }
-
-    /// <summary>
-    /// One gradient step (section 3, "Training"): a minibatch of K-step segments, each predicting its actions from
-    /// the state tokens, with the mean-squared error (continuous) or cross-entropy (discrete) averaged over the
-    /// timesteps. Segments shorter than K (at a trajectory's end) are padded on the left and the padding is left out of
-    /// the loss.
-    /// </summary>
-    public override T Train()
-    {
-        if (_trajectoryBuffer.Count == 0)
-        {
-            return NumOps.Zero;
-        }
-
-        int batch = Math.Max(1, _options.BatchSize), k = 1, a = _options.ActionSize;
-        var starts = new int[batch];
-        var lengths = new int[batch];
-        for (int b = 0; b < batch; b++)
-        {
-            starts[b] = Random.Next(_trajectoryBuffer.Count);
-            int length = 1;
-            while (length < _options.ContextLength && starts[b] + length < _trajectoryBuffer.Count
-                && _trajectoryBuffer[starts[b] + length].timestep != 0) length++;
-            lengths[b] = length;
-            k = Math.Max(k, length);
-        }
-        var input = new Tensor<T>(new[] { batch, k, _transformerNetwork.StepWidth });
-        var targets = new Tensor<T>(new[] { batch, k, a });
-        var mask = new Tensor<T>(new[] { batch, k, a });
-        int counted = 0;
-        for (int b = 0; b < batch; b++)
-        {
-            // A uniformly drawn step starts the segment: the authors' trajectory-by-length then uniform-start sampling.
-            int start = starts[b], length = lengths[b];
-            int pad = k - length;
-            for (int i = 0; i < length; i++)
-            {
-                var step = _trajectoryBuffer[start + i];
-                Pack(input, b, pad + i, step.returnToGo, step.state, step.action, step.timestep);
-                for (int j = 0; j < a; j++)
-                {
-                    targets[b, pad + i, j] = step.action[j];
-                    mask[b, pad + i, j] = NumOps.One;
-                }
-                counted++;
-            }
-        }
-
-        var scale = NumOps.FromDouble(1.0 / ((double)counted * (_options.IsContinuous ? a : 1)));
-        _transformerNetwork.SetTrainingMode(true);
-        T loss = _transformerNetwork.TrainWithCustomLoss(input, output =>
-        {
-            var allAxes = new[] { 0, 1, 2 };
-            if (_options.IsContinuous)
-            {
-                var diff = Engine.TensorMultiply(Engine.TensorSubtract(output, targets), mask);
-                return Engine.TensorMultiplyScalar(Engine.ReduceSum(Engine.TensorMultiply(diff, diff), allAxes, keepDims: false), scale);
-            }
-            var logProbabilities = Engine.TensorLogSoftmax(output, 2);
-            var picked = Engine.TensorMultiply(Engine.TensorMultiply(logProbabilities, targets), mask);
-            return Engine.TensorNegate(Engine.TensorMultiplyScalar(Engine.ReduceSum(picked, allAxes, keepDims: false), scale));
-        }, _networkOptimizer);
+        int length = states.Count;
+        if (length == 0 || length > _options.ContextLength || returnsToGo.Count != length || actions.Count != length)
+            throw new ArgumentException("The context must hold 1..ContextLength timesteps with matching lists.");
+        var rows = RLTensorOps.StackRows(Enumerable.Range(0, length)
+            .Select(i => Row(returnsToGo[i], states[i], actions[i], firstTimestep + i)).ToList());
         _transformerNetwork.SetTrainingMode(false);
-
-        _updateCount++;
-        return loss;
+        return RLTensorOps.Rows(_transformerNetwork.Predict(ForNetwork(Engine.Reshape(rows, [1, length, rows.Shape[1]]))), length).ToArray();
     }
 
-    /// <summary>
-    /// Supervised (online) training entry from <see cref="IFullModel{T,TInput,TOutput}"/>: one step predicting
-    /// <paramref name="target"/> (the action) from a one-timestep sequence of <paramref name="state"/> at return-to-go 0
-    /// and timestep 0. Decision Transformer is return-conditioned behavior cloning, so this is its objective on a
-    /// single pair.
-    /// </summary>
-    public override void Train(Vector<T> state, Vector<T> target)
+    // The action's slot is zero while it is unknown; the state token cannot see it.
+    private Vector<T> Row(T returnToGo, Vector<T> state, Vector<T>? action, int timestep) => RLTensorOps.Concat(
+        Vector<T>.CreateDefault(1, returnToGo), state, action ?? new Vector<T>(_options.ActionSize),
+        Vector<T>.CreateDefault(1, NumOps.FromDouble(Math.Min(timestep, _options.MaxEpisodeLength - 1))));
+
+    /// <summary>Scales the returns-to-go and standardizes the states of [batch, steps, row].</summary>
+    private Tensor<T> ForNetwork(Tensor<T> rows)
     {
-        if (state is null) throw new ArgumentNullException(nameof(state));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-
-        var input = SingleStep(state, training: true);
-        var targetAction = new Tensor<T>(new[] { 1, 1, _options.ActionSize });
-        int copyLen = Math.Min(target.Length, _options.ActionSize);
-        for (int i = 0; i < copyLen; i++) targetAction[0, 0, i] = target[i];
-
-        _transformerNetwork.SetTrainingMode(true);
-        _transformerNetwork.TrainWithCustomLoss(input, output =>
-        {
-            var diff = Engine.TensorSubtract(output, targetAction);
-            return Engine.ReduceMean(Engine.TensorMultiply(diff, diff), new[] { 0, 1, 2 }, keepDims: false);
-        }, _networkOptimizer);
-        _transformerNetwork.SetTrainingMode(false);
-        _updateCount++;
+        var zero = new Vector<T>(1);
+        var unscaled = Vector<T>.CreateDefault(_options.ActionSize + 1, NumOps.One);
+        var shift = RLTensorOps.Concat(zero, _stateMean, new Vector<T>(_options.ActionSize + 1));
+        var divisor = RLTensorOps.Concat(
+            Vector<T>.CreateDefault(1, NumOps.FromDouble(_options.ReturnScale)), _stateStd, unscaled);
+        return Engine.TensorBroadcastDivide(
+            Engine.TensorBroadcastSubtract(rows, Engine.Reshape(shift.AsTensor(), [1, 1, shift.Length])),
+            Engine.Reshape(divisor.AsTensor(), [1, 1, divisor.Length]));
     }
 
-    // A one-timestep sequence: return-to-go 0, the state, no action, timestep 0.
-    private Tensor<T> SingleStep(Vector<T> state, bool training = false)
+    /// <summary>The action for a state on its own, as the first step of an episode; the running episode does not change.</summary>
+    /// <param name="input">The observation.</param>
+    /// <returns>The action, one-hot when actions are discrete.</returns>
+    public override Vector<T> Predict(Vector<T> input)
     {
-        var input = new Tensor<T>(new[] { 1, 1, _transformerNetwork.StepWidth });
-        Pack(input, 0, 0, training ? NumOps.Zero : InitialReturnToGo(), state, null, 0);
-        return input;
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["updates"] = NumOps.FromDouble(_updateCount),
-            ["buffer_size"] = NumOps.FromDouble(_trajectoryBuffer.Count)
-        };
+        Expect(input, _options.StateSize, nameof(input));
+        return Action(PredictContext([InitialReturnToGo()], [input], [null], 0)[0], sample: false);
     }
 
     /// <inheritdoc/>
@@ -376,107 +457,201 @@ public partial class DecisionTransformerAgent<T> : DeepReinforcementLearningAgen
         _runningReturn = InitialReturnToGo();
     }
 
-    /// <inheritdoc />
-    public override Vector<T> Predict(Vector<T> input)
+    #endregion
+
+    #region Training
+
+    /// <summary>
+    /// One update on a batch of sequences. As in the authors' code, a sequence starts at any stored step with equal probability
+    /// and runs for K steps or to its episode's end.
+    /// </summary>
+    /// <returns>The loss, or 0 while no episode is stored.</returns>
+    public override T Train()
     {
-        // Pure, stateless single-step inference (the IFullModel.Predict contract): two Predict(state) calls must
-        // return the same action, so this runs a one-timestep sequence without touching the episode's context.
-        if (input is null) throw new ArgumentNullException(nameof(input));
+        int stored = StoredTransitionCount, k = _options.ContextLength;
+        if (stored == 0) return NumOps.Zero;
+        var sequences = Enumerable.Range(0, _options.BatchSize).Select(_ =>
+        {
+            int step = Random.Next(stored);
+            int found = Array.BinarySearch(_trajectoryEnds, step);
+            int index = found < 0 ? ~found : found + 1;
+            var trajectory = _trajectories[index];
+            int start = step - (_trajectoryEnds[index] - trajectory.Length);
+            return Engine.TensorSlice(trajectory.Steps, [start, 0], [Math.Min(k, trajectory.Length - start), trajectory.Steps.Shape[1]]);
+        }).ToList();
+        return Update(sequences, k);
+    }
+
+    /// <summary>
+    /// One supervised update: the action the agent should <see cref="Predict"/> for a state, which is the first step of an
+    /// episode with the return it asks for.
+    /// </summary>
+    /// <param name="state">The observation.</param>
+    /// <param name="target">The action, one-hot when actions are discrete.</param>
+    public override void Train(Vector<T> state, Vector<T> target)
+    {
+        Expect(state, _options.StateSize, nameof(state));
+        Expect(target, _options.ActionSize, nameof(target));
+        Update([RLTensorOps.StackRows([Row(InitialReturnToGo(), state, target, 0)])], 1);
+    }
+
+    /// <summary>
+    /// Trains on sequences of up to <paramref name="k"/> steps. Shorter ones are filled up at the end, where no real token can
+    /// see the filling, so attention needs no mask; the filling has weight 0 in the loss.
+    /// </summary>
+    private T Update(IReadOnlyList<Tensor<T>> sequences, int k)
+    {
+        int width = _transformerNetwork.StepWidth, actions = _options.ActionSize;
+        int steps = sequences.Sum(sequence => sequence.Shape[0]);
+        T weight = NumOps.FromDouble(1.0 / ((double)steps * (_options.IsContinuous ? actions : 1)));
+        var rows = Engine.TensorStack(sequences.Select(sequence => sequence.Shape[0] == k ? sequence
+            : Engine.TensorConcatenate([sequence, new Tensor<T>([k - sequence.Shape[0], width])], 0)).ToArray(), 0);
+        var weights = RLTensorOps.StackRows(sequences.Select(sequence => RLTensorOps.Concat(
+            Vector<T>.CreateDefault(sequence.Shape[0], weight), new Vector<T>(k - sequence.Shape[0]))).ToList());
+        var targets = Engine.TensorConcatenate(
+        [
+            Engine.TensorSlice(rows, [0, 0, 1 + _options.StateSize], [sequences.Count, k, actions]),
+            Engine.Reshape(weights, [sequences.Count, k, 1]),
+        ], 2);
+
+        _transformerNetwork.SetTrainingMode(true);
+        T loss = _transformerNetwork.TrainCustomTapeStep(
+            ForNetwork(rows), targets, _transformerNetwork.ForwardForTraining, ActionLoss, _networkOptimizer);
         _transformerNetwork.SetTrainingMode(false);
-        var output = _transformerNetwork.Predict(SingleStep(input));
-        var action = new Vector<T>(_options.ActionSize);
-        for (int j = 0; j < _options.ActionSize; j++) action[j] = output[j];
-        return _options.IsContinuous ? action : OneHot(ArgMax(action));
+        _updateCount++;
+        return loss;
     }
 
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
+    /// <summary>
+    /// The weighted sum over all steps of the squared error of continuous actions or the cross-entropy of discrete ones.
+    /// <paramref name="data"/> holds the actions and, in its last column, the weights.
+    /// </summary>
+    private Tensor<T> ActionLoss(Tensor<T> output, Tensor<T> data)
     {
-        return Task.FromResult(Predict(input));
+        int batch = data.Shape[0], k = data.Shape[1], size = _options.ActionSize;
+        var actions = Engine.TensorSlice(data, [0, 0, 0], [batch, k, size]);
+        var weights = Engine.TensorSlice(data, [0, 0, size], [batch, k, 1]);
+        Tensor<T> losses;
+        if (_options.IsContinuous)
+        {
+            var errors = Engine.TensorSubtract(output, actions);
+            losses = Engine.ReduceSum(Engine.TensorMultiply(errors, errors), [2], keepDims: true);
+        }
+        else
+        {
+            losses = Engine.TensorNegate(Engine.ReduceSum(
+                Engine.TensorMultiply(Engine.TensorLogSoftmax(output, 2), actions), [2], keepDims: true));
+        }
+
+        return Engine.ReduceSum(Engine.TensorMultiply(losses, weights), [0, 1, 2], keepDims: false);
     }
 
-    public Task TrainAsync()
+    /// <summary>The gradient of the loss of <see cref="Train(Vector{T}, Vector{T})"/>, without an update.</summary>
+    /// <param name="input">The observation.</param>
+    /// <param name="target">The action, one-hot when actions are discrete.</param>
+    /// <param name="lossFunction">
+    /// Compares the network's output with the target; null means the mean squared error for continuous actions and the
+    /// cross-entropy for discrete ones.
+    /// </param>
+    /// <returns>The gradient of every parameter.</returns>
+    public Vector<T> ComputeGradients(Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
     {
-        Train();
-        return Task.CompletedTask;
+        Expect(input, _options.StateSize, nameof(input));
+        Expect(target, _options.ActionSize, nameof(target));
+        var row = RLTensorOps.StackRows([Row(InitialReturnToGo(), input, target, 0)]);
+        return _transformerNetwork.ComputeGradients(
+            ForNetwork(Engine.Reshape(row, [1, 1, row.Shape[1]])), Engine.Reshape(target.AsTensor(), [1, 1, target.Length]),
+            lossFunction ?? LossFunction);
     }
 
-    /// <inheritdoc />
+    #endregion
+
+    #region Saved state
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        int width = 2 + _options.StateSize + _options.ActionSize;
+        int[] lengths = [];
+        state.Declare("DecisionTransformerAgent.trajectoryLengths",
+            () => _options.SaveReplayBuffer ? _trajectories.Select(episode => episode.Length).ToArray() : [], value => lengths = value ?? []);
+        state.Declare("DecisionTransformerAgent.trajectories",
+            () => _options.SaveReplayBuffer && _trajectories.Count > 0
+                ? Engine.TensorConcatenate(_trajectories.Select(episode => episode.Steps).ToArray(), 0) : null,
+            value => RestoreTrajectories(lengths, value, width));
+        state.Declare("DecisionTransformerAgent.collecting", () => Stacked(_collecting), value =>
+        {
+            _collecting.Clear();
+            _collecting.AddRange(SavedRows(value, width - 1));
+        });
+        state.Declare("DecisionTransformerAgent.context", () => Stacked(Enumerable.Range(0, _currentContext.Length)
+            .Select(i => Row(_currentContext.ReturnsToGo[i], _currentContext.States[i], _currentContext.Actions[i], 0)).ToList()), value =>
+        {
+            var rows = SavedRows(value, width);
+            _currentContext = new SequenceContext<T>
+            {
+                ReturnsToGo = rows.Select(row => row[0]).ToList(),
+                States = rows.Select(row => row.GetSubVector(1, _options.StateSize)).ToList(),
+                Actions = rows.Select(row => row.GetSubVector(1 + _options.StateSize, _options.ActionSize)).ToList(),
+            };
+        });
+    }
+
+    private static Tensor<T>? Stacked(IReadOnlyList<Vector<T>> rows) => rows.Count == 0 ? null : RLTensorOps.StackRows(rows);
+
+    private static List<Vector<T>> SavedRows(Tensor<T>? rows, int width)
+    {
+        if (rows is null) return [];
+        if (rows.Rank != 2 || rows.Shape[1] != width)
+            throw new InvalidDataException("The saved steps do not fit the agent's options.");
+        return RLTensorOps.Rows(rows, rows.Shape[0]);
+    }
+
+    private void RestoreTrajectories(int[] lengths, Tensor<T>? steps, int width)
+    {
+        if (lengths.Any(length => length <= 0) || lengths.Sum(length => (long)length) != (steps?.Shape[0] ?? 0)
+            || (steps is not null && (steps.Rank != 2 || steps.Shape[1] != width)))
+            throw new InvalidDataException("The saved episodes do not fit the agent's options.");
+        _trajectories.Clear();
+        int read = 0;
+        foreach (int length in lengths)
+        {
+            if (steps is not null) _trajectories.Add(WithStatistics(Engine.TensorSlice(steps, [read, 0], [length, width])));
+            read += length;
+        }
+
+        CountSteps();
+    }
+
+    #endregion
+
+    /// <inheritdoc/>
+    public override Dictionary<string, T> GetMetrics()
+    {
+        return new Dictionary<string, T>
+        {
+            ["updates"] = NumOps.FromDouble(_updateCount),
+            ["buffer_size"] = NumOps.FromDouble(StoredTransitionCount),
+        };
+    }
+
+    /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
         return new ModelMetadata<T>
         {
+            AdditionalInfo = new Dictionary<string, object>
+            {
+                ["ModelName"] = "DecisionTransformer",
+                ["StateSize"] = _options.StateSize,
+                ["ActionSize"] = _options.ActionSize,
+                ["IsContinuous"] = _options.IsContinuous,
+                ["EmbeddingDim"] = _options.EmbeddingDim,
+                ["NumLayers"] = _options.NumLayers,
+                ["NumHeads"] = _options.NumHeads,
+                ["ContextLength"] = _options.ContextLength,
+            },
         };
-    }
-
-    /// <inheritdoc />
-    public override int FeatureCount => _options.StateSize;
-
-    /// <summary>
-    /// Computes gradients of the loss with respect to this agent's parameters, without updating them.
-    /// </summary>
-    /// <param name="input">The input state.</param>
-    /// <param name="target">The target output.</param>
-    /// <param name="lossFunction">The loss to differentiate, or null to use the agent's own.</param>
-    /// <returns>A gradient vector the same length as <c>GetParameters()</c>.</returns>
-    /// <remarks>
-    /// The state runs as a one-timestep sequence (as in <see cref="Predict"/>) and the gradient comes from the network's
-    /// own tape pass.
-    /// </remarks>
-    public Vector<T> ComputeGradients(
-        Vector<T> input,
-        Vector<T> target,
-        ILossFunction<T>? lossFunction = null)
-    {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        var targetAction = new Tensor<T>(new[] { 1, 1, _options.ActionSize });
-        for (int i = 0; i < Math.Min(target.Length, _options.ActionSize); i++) targetAction[0, 0, i] = target[i];
-        return _transformerNetwork.ComputeGradients(SingleStep(input, training: true), targetAction, lossFunction ?? LossFunction);
-    }
-
-    /// <inheritdoc />
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc />
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
-    }
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer()
-    {
-        double rate = NumOps.ToDouble(LearningRate);
-        if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0.0)
-            throw new ArgumentOutOfRangeException(nameof(LearningRate), rate, "LearningRate must be positive and finite.");
-
-        double clip = _options.MaxGradientNorm;
-        bool clipping = clip > 0.0 && !double.IsPositiveInfinity(clip);
-        var optimizerOptions = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        {
-            InitialLearningRate = rate,
-            Beta1 = 0.9,
-            Beta2 = 0.999,
-            Epsilon = 1e-8,
-            WeightDecay = _options.WeightDecay,
-            UseAMSGrad = false,
-            UseAdaptiveLearningRate = false,
-            EnableGradientClipping = clipping,
-            GradientClippingMethod = GradientClippingMethod.ByNorm,
-        };
-        if (clipping) optimizerOptions.MaxGradientNorm = clip;
-
-        int warmup = _options.WarmupSteps;
-        if (warmup > 1)
-        {
-            optimizerOptions.LearningRateScheduler =
-                new LinearWarmupScheduler(rate, warmup - 1, warmupInitLr: rate / warmup);
-            optimizerOptions.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
-        }
-
-        return new AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null, optimizerOptions);
     }
 }

@@ -287,8 +287,7 @@ public class DecisionTransformerPaperTests
     }
 
     /// <summary>
-    /// The statistics are model state: a clone normalises with the source's mean and deviation even though the
-    /// trajectory buffer itself is not copied. Fails if the statistics are left out of serialization.
+    /// The statistics are model state: a clone normalises with the source's mean and deviation. Fails if the statistics are left out of serialization.
     /// </summary>
     [Fact]
     public void StateStatistics_TravelWithClones()
@@ -611,27 +610,6 @@ public class DecisionTransformerPaperTests
 
         Assert.True(after > before && after > 0.0, $"Dataset action's logit margin went {before} -> {after}.");
         Assert.Equal(new[] { 0.0, 0.0, 1.0 }, agent.Predict(state).ToArray());
-    }
-
-    /// <summary>
-    /// The discrete action loss is the exact cross-entropy -log softmax(z)_y on both its tape and its CPU path, also
-    /// for a confidently wrong row: logits (0, 40) labelled 0 cost 40 + log(1 + e^-40). Fails if the log-probability
-    /// is taken as log(softmax + eps), which caps the loss at -log(eps) = 18.4 and starves that row of gradient.
-    /// </summary>
-    [Fact]
-    public void DiscreteActionLoss_IsExactCrossEntropy_ForAConfidentlyWrongRow()
-    {
-        var loss = new DecisionTransformerActionLoss<double>(new[] { 0 }, 2, continuous: false,
-            new AiDotNet.LossFunctions.MeanSquaredErrorLoss<double>());
-        double expected = 40.0 + Math.Log(1.0 + Math.Exp(-40.0));
-
-        double tape = loss.ComputeTapeLoss(
-            new Tensor<double>(new[] { 0.0, 40.0 }, new[] { 1, 2 }),
-            new Tensor<double>(new[] { 1.0, 0.0 }, new[] { 1, 2 }))[0];
-        double cpu = loss.CalculateLoss(V(0.0, 40.0), V(1.0, 0.0));
-
-        Assert.Equal(expected, tape, 9);
-        Assert.Equal(expected, cpu, 9);
     }
 
     /// <summary>

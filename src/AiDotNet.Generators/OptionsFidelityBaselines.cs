@@ -1008,7 +1008,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DGCNNOptions",
             "AiDotNet.Models.Options.DLinearOptions<T>",
             "AiDotNet.Models.Options.DPCTGANOptions<T>",
-            "AiDotNet.Models.Options.DecisionTransformerOptions<T>",
             "AiDotNet.Models.Options.DecisionTreeClassifierOptions<T>",
             "AiDotNet.Models.Options.DecisionTreeOptions",
             "AiDotNet.Models.Options.DeepAROptions<T>",

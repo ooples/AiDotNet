@@ -2,10 +2,12 @@ using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Enums;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
 
 namespace AiDotNet.ReinforcementLearning.Agents.DecisionTransformer;
 
@@ -51,8 +53,8 @@ internal sealed partial class DecisionTransformerNetwork<T> : NeuralNetworkBase<
                 taskType: NeuralNetworkTaskType.Regression,
                 inputHeight: contextLength,
                 inputWidth: 1 + stateSize + actionSize + 1,
-                outputSize: actionSize) { RandomSeed = seed ?? 42 },
-            new MeanSquaredErrorLoss<T>())
+                outputSize: actionSize) { RandomSeed = seed },
+            continuous ? new MeanSquaredErrorLoss<T>() : new CrossEntropyWithLogitsLoss<T>())
     {
         if (embeddingDim % numHeads != 0)
             throw new ArgumentException($"The embedding dimension {embeddingDim} must divide into {numHeads} heads.", nameof(numHeads));
@@ -66,6 +68,8 @@ internal sealed partial class DecisionTransformerNetwork<T> : NeuralNetworkBase<
         _dropoutRate = dropoutRate;
         _continuous = continuous;
         _trainingOptimizer = trainingOptimizer;
+        // The optimizer clips (0.25 by default); the network's own limit of 1 would act before it.
+        MaxGradNorm = NumOps.Zero;
         InitializeLayers();
     }
 
@@ -86,10 +90,16 @@ internal sealed partial class DecisionTransformerNetwork<T> : NeuralNetworkBase<
         if (_embeddingDim == 0 || _built) return;
         _built = true;
         int h = _embeddingDim;
-        _embedReturn = new DenseLayer<T>(h, (IActivationFunction<T>)new IdentityActivation<T>());
-        _embedState = new DenseLayer<T>(h, (IActivationFunction<T>)new IdentityActivation<T>());
-        _embedAction = new DenseLayer<T>(h, (IActivationFunction<T>)new IdentityActivation<T>());
+        var random = LayerInitializationSeedScope.CreateComponentRandom(Architecture.RandomSeed);
+        // The authors' weights: PyTorch's defaults around the GPT, N(0, 0.02) and zero biases inside it.
+        DenseLayer<T> Linear(int outputs) => new(
+            outputs, (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>(random));
+        var gpt = new NormalInitializationStrategy<T>(random, 0.0, 0.02);
+        _embedReturn = Linear(h);
+        _embedState = Linear(h);
+        _embedAction = Linear(h);
         _embedTimestep = new EmbeddingLayer<T>(_maxEpisodeLength, h);
+        _embedTimestep.SetParameters(TorchParameters.Gaussian<T>(random, _maxEpisodeLength * h, 1.0));
         _embedNorm = new LayerNormalizationLayer<T>(h);
         _embedDropout = new DropoutLayer<T>(_dropoutRate);
         Layers.Add(_embedReturn);
@@ -101,17 +111,21 @@ internal sealed partial class DecisionTransformerNetwork<T> : NeuralNetworkBase<
         for (int i = 0; i < _numLayers; i++)
         {
             var block = new TransformerEncoderBlock<T>(h, _numHeads, 4 * h, _dropoutRate, new ReLUActivation<T>());
-            // GPT: every token attends only to itself and earlier tokens.
+            // GPT: every token attends only to itself and earlier tokens. GPT-2's projections have biases; the one of
+            // the keys adds the same to every score of a query, so it changes nothing and is left out.
             if (block.AttentionLayer is MultiHeadAttentionLayer<T> attention)
             {
                 attention.UseCausalMask = true;
+                attention.ConfigureProjectionBiases(query: true, value: true);
                 attention.ConfigureAttentionDropout(_dropoutRate);
             }
+            foreach (var layer in new[] { block.AttentionLayer, block.FfnUpLayer, block.FfnDownLayer })
+                layer.InitializationStrategy = gpt;
             _blocks.Add(block);
             Layers.Add(block);
         }
         _finalNorm = new LayerNormalizationLayer<T>(h);
-        _predictAction = new DenseLayer<T>(_actionSize, (IActivationFunction<T>)new IdentityActivation<T>());
+        _predictAction = Linear(_actionSize);
         Layers.Add(_finalNorm);
         Layers.Add(_predictAction);
     }
