@@ -604,14 +604,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     public CrossValidationResult<T, TInput, TOutput>? CrossValidationResult { get; internal set; }
 
     /// <summary>
-    /// The error that occurred if a configured cross-validation ran but failed, or <c>null</c> when
-    /// cross-validation succeeded or was never configured. Lets callers tell a genuine "not performed"
-    /// (<see cref="CrossValidationResult"/> null and this null) apart from a failed run (this non-null),
-    /// rather than reading both as "not performed".
-    /// </summary>
-    public Exception? CrossValidationError { get; internal set; }
-
-    /// <summary>
     /// Values of the metrics supplied to <c>ConfigureRegressionMetric</c> /
     /// <c>ConfigureClassificationMetric</c>, keyed by metric name.
     /// </summary>
@@ -4348,6 +4340,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var updated = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(updated);
+        updated.ReturnedEpoch = ReturnedEpoch;
+        updated.TrainingNotices = TrainingNotices;
         return updated;
     }
 
@@ -6092,6 +6086,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
         var copy = new AiModelResult<T, TInput, TOutput>(options);
         CopyRobustnessStateTo(copy);
+        copy.ReturnedEpoch = ReturnedEpoch;
+        copy.TrainingNotices = TrainingNotices;
         return copy;
     }
 
@@ -6354,6 +6350,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 // when the model was first built. Closes review-comment
                 // #1271.rT-I (data-loss bug: was being silently dropped).
                 WeightStreamingReport = deserializedObject.WeightStreamingReport;
+                ReturnedEpoch = deserializedObject.ReturnedEpoch;
+                TrainingNotices = deserializedObject.TrainingNotices ?? Array.Empty<string>();
 
                 // The certified defense and the inference-time certification settings, so PredictCertified and
                 // certified PredictWithDefense behave as they did before the save.

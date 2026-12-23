@@ -54,12 +54,16 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// <see cref="AiDotNet.Models.Options.OptimizationAlgorithmOptions{T, TInput, TOutput}.RestoreBestModel"/> is off;
     /// <see cref="TrainingNotices"/> then says why.
     /// </remarks>
+    [Newtonsoft.Json.JsonProperty]
     public int? ReturnedEpoch { get; internal set; }
 
     /// <summary>
     /// What the build decided about training that the caller may want to change, such as training for a general default
-    /// number of epochs. Empty when there is nothing to report.
+    /// number of epochs, and what the model itself reports about its training. Saved with the result. Empty when there is nothing to report.
     /// </summary>
+    [Newtonsoft.Json.JsonProperty(
+        TypeNameHandling = Newtonsoft.Json.TypeNameHandling.None,
+        ObjectCreationHandling = Newtonsoft.Json.ObjectCreationHandling.Replace)]
     public IReadOnlyList<string> TrainingNotices { get; internal set; } = Array.Empty<string>();
 
     /// <summary>

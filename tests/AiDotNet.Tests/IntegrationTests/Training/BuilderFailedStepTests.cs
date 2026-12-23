@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Deployment.Optimization.Quantization;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing.DataPreparation;
+using AiDotNet.Regression;
+using AiDotNet.RetrievalAugmentedGeneration.VectorSearch;
+using AiDotNet.SelfSupervisedLearning;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TrainingMonitoring;
+using Moq;
+using Xunit;
+
+namespace AiDotNetTests.IntegrationTests.Training;
+
+/// <summary>
+/// What <see cref="AiModelBuilder{T, TInput, TOutput}"/> does when a configured step fails: a step that changes the
+/// model or its scores fails the build with its own exception, a report that fails is named in
+/// <see cref="AiModelResult{T, TInput, TOutput}.TrainingNotices"/>, and a cancellation always passes through.
+/// </summary>
+public partial class BuilderFailedStepTests
+{
+    private const string Reason = "the step's own error";
+
+    private static (Matrix<double> X, Vector<double> Y) Data(int rows = 60)
+    {
+        var x = new Matrix<double>(rows, 2);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = Math.Sin(i);
+            x[i, 1] = Math.Cos(1.7 * i);
+            y[i] = (2 * x[i, 0]) - x[i, 1] + 0.5;
+        }
+
+        return (x, y);
+    }
+
+    private static IAiModelBuilder<double, Matrix<double>, Vector<double>> Builder()
+    {
+        var (x, y) = Data();
+        return new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y));
+    }
+
+    private static Mock<IQuantizer<T, TInput, TOutput>> FailingQuantizer<T, TInput, TOutput>(Exception failure)
+    {
+        var quantizer = new Mock<IQuantizer<T, TInput, TOutput>>();
+        quantizer.Setup(q => q.Configuration).Returns(new QuantizationConfiguration
+        {
+            Mode = QuantizationMode.Int8,
+            CalibrationMethod = CalibrationMethod.None,
+        });
+        quantizer.Setup(q => q.Mode).Returns(QuantizationMode.Int8);
+        quantizer.Setup(q => q.BitWidth).Returns(8);
+        quantizer.Setup(q => q.Quantize(It.IsAny<IFullModel<T, TInput, TOutput>>(), It.IsAny<QuantizationConfiguration>()))
+            .Throws(failure);
+        return quantizer;
+    }
+
+    private static Mock<ISimilarityMetric<double>> FailingMetric(Exception failure)
+    {
+        var metric = new Mock<ISimilarityMetric<double>>();
+        metric.Setup(m => m.Calculate(It.IsAny<Vector<double>>(), It.IsAny<Vector<double>>())).Throws(failure);
+        return metric;
+    }
+
+    /// <summary>Splits off a test partition, and fails (or not) when its own training partition is split again.</summary>
+    private sealed class OuterOnlySplitter : DataSplitterBase<double>
+    {
+        private readonly Exception? _failure;
+        private readonly int _trainRows;
+        private bool _split;
+
+        public OuterOnlySplitter(Exception? failure, int trainRows)
+        {
+            _failure = failure;
+            _trainRows = trainRows;
+        }
+
+        public override int NumSplits => 1;
+
+        public override bool RequiresLabels => false;
+
+        public override bool SupportsValidation => false;
+
+        public override string Description => "outer-only";
+
+        public override DataSplitResult<double> Split(Matrix<double> X, Vector<double>? y = null)
+        {
+            if (_split && _failure is not null) throw _failure;
+            _split = true;
+            var rows = Enumerable.Range(0, X.Rows).ToArray();
+            return BuildResult(X, y, trainIndices: rows.Take(_trainRows).ToArray(), testIndices: rows.Skip(_trainRows).ToArray());
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedQuantization_FailsTheBuildWithItsOwnException()
+    {
+        var failure = new InvalidOperationException(Reason);
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureQuantization(FailingQuantizer<double, Matrix<double>, Vector<double>>(failure).Object)
+            .BuildAsync());
+
+        Assert.Same(failure, thrown);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedQuantization_OnTheStreamingPath_FailsTheBuildWithItsOwnException()
+    {
+        var failure = new InvalidOperationException(Reason);
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(2),
+            new DenseLayer<float>(2, activationFunction: new IdentityActivation<float>()),
+        };
+        using var model = new FeedForwardNeuralNetwork<float>(
+            new NeuralNetworkArchitecture<float>(
+                inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.MultiClassClassification,
+                inputSize: 2, outputSize: 2, layers: layers),
+            lossFunction: new CrossEntropyWithLogitsLoss<float>());
+        model.StreamingTraining = StreamingTrainingMode.ForceOn;
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureOptimizer(new AdamOptimizer<float, Tensor<float>, Tensor<float>>(
+                    null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { MaxIterations = 1, BatchSize = 4 }))
+                .ConfigureQuantization(FailingQuantizer<float, Tensor<float>, Tensor<float>>(failure).Object)
+                .ConfigureDataLoader(
+                    new StreamingDataLoader<float, Tensor<float>, Tensor<float>>(16, (i, _) => Task.FromResult(Sample(i)), 4),
+                    new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>> { Seed = 7, MaxSteps = 2 })
+                .BuildAsync());
+
+        Assert.Same(failure, thrown);
+
+        static (Tensor<float>, Tensor<float>) Sample(int i)
+        {
+            var x = new Tensor<float>(new[] { 2 });
+            x[i % 2] = 1f;
+            var y = new Tensor<float>(new[] { 2 });
+            y[i % 2] = 1f;
+            return (x, y);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedCrossValidation_FailsTheBuildWithItsOwnException()
+    {
+        var failure = new InvalidOperationException(Reason);
+        var validator = new Mock<ICrossValidator<double, Matrix<double>, Vector<double>>>();
+        validator.Setup(v => v.Validate(
+                It.IsAny<IFullModel<double, Matrix<double>, Vector<double>>>(), It.IsAny<Matrix<double>>(),
+                It.IsAny<Vector<double>>(), It.IsAny<IOptimizer<double, Matrix<double>, Vector<double>>>()))
+            .Throws(failure);
+
+        var model = new RidgeRegression<double>();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new NormalOptimizer<double, Matrix<double>, Vector<double>>(model))
+            .ConfigureCrossValidation(validator.Object)
+            .BuildAsync());
+
+        Assert.Same(failure, thrown);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedInnerSplit_FailsTheBuild_InsteadOfValidatingOnTheTestRows()
+    {
+        var failure = new InvalidOperationException(Reason);
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40))
+            .BuildAsync());
+
+        Assert.Same(failure, thrown);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TrainingPartitionTooSmallToSplitAgain_IsReported()
+    {
+        var result = await Builder().ConfigureDataSplitter(new OuterOnlySplitter(null, trainRows: 3)).BuildAsync();
+
+        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation uses the test partition", StringComparison.Ordinal));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task PretrainingThatCannotRun_FailsTheBuild()
+    {
+        // The built-in pretraining needs tensors; the matrix model used to be trained without it and without a word.
+        var method = new Mock<ISelfSupervisedLearningMethod<double>>();
+
+        var thrown = await Assert.ThrowsAsync<NotSupportedException>(() => Builder()
+            .ConfigureSelfSupervisedLearningMethod(method.Object)
+            .BuildAsync());
+
+        Assert.Contains("requires Tensor inputs", thrown.Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedReport_IsNamedInTheNotices_AndTheModelWorks()
+    {
+        var result = await Builder()
+            .ConfigureSimilarityMetric(FailingMetric(new InvalidOperationException(Reason)).Object)
+            .BuildAsync();
+
+        string notice = Assert.Single(result.TrainingNotices, n => n.StartsWith("The configured metric is missing", StringComparison.Ordinal));
+        Assert.Contains(nameof(InvalidOperationException), notice);
+        Assert.Contains(Reason, notice);
+        var (x, y) = Data();
+        Assert.InRange(result.Predict(x)[5], y[5] - 0.5, y[5] + 0.5);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task SecondBuild_DoesNotRepeatTheNoticesOfTheFirst()
+    {
+        bool fail = true;
+        var metric = new Mock<ISimilarityMetric<double>>();
+        metric.Setup(m => m.Calculate(It.IsAny<Vector<double>>(), It.IsAny<Vector<double>>()))
+            .Returns(() => fail ? throw new InvalidOperationException(Reason) : 1.0);
+        var builder = Builder().ConfigureSimilarityMetric(metric.Object);
+
+        var first = await builder.BuildAsync();
+        fail = false;
+        var second = await builder.BuildAsync();
+
+        Assert.Contains(first.TrainingNotices, n => n.Contains(Reason));
+        Assert.DoesNotContain(second.TrainingNotices, n => n.Contains(Reason));
+    }
+
+    /// <summary>A monitor whose check for issues fails every time.</summary>
+    private sealed class FailingCheckMonitor : TrainingMonitor<double>
+    {
+        public int Checks { get; private set; }
+
+        public override List<string> CheckForIssues(string sessionId)
+        {
+            Checks++;
+            throw new InvalidOperationException(Reason);
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task FailedMonitorCheck_IsReportedOnce_HoweverManyEpochsRan()
+    {
+        var monitor = new FailingCheckMonitor();
+        var model = new RidgeRegression<double>();
+
+        var result = await Builder()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(new NormalOptimizer<double, Matrix<double>, Vector<double>>(
+                model, new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>> { MaxIterations = 3 }))
+            .ConfigureTrainingMonitor(monitor)
+            .BuildAsync();
+
+        Assert.True(monitor.Checks > 0, "the monitor was never asked");
+        Assert.Single(result.TrainingNotices, n => n.Contains("check for issues is missing"));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CancellationInAReport_PassesThrough()
+    {
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Builder()
+            .ConfigureSimilarityMetric(FailingMetric(new OperationCanceledException()).Object)
+            .BuildAsync());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task CancellationInAStep_PassesThrough()
+    {
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Builder()
+            .ConfigureQuantization(
+                FailingQuantizer<double, Matrix<double>, Vector<double>>(new OperationCanceledException()).Object)
+            .BuildAsync());
+    }
+}

@@ -59,10 +59,10 @@ public sealed class ReturnedEpochTests
         }
     }
 
-    [PaperOptimizer(OptimizerKind.Adam, Epochs = 3)]
+    [PaperOptimizer(OptimizerKind.Adam, Epochs = 3, Source = "Test recipe: a run length in epochs.")]
     private sealed class PaperEpochsNetwork(Adam own) : PlainNetwork(own);
 
-    [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6)]
+    [PaperOptimizer(OptimizerKind.Adam, TrainingSteps = 6, Source = "Test recipe: a run length in steps.")]
     private sealed class PaperStepsNetwork(Adam own) : PlainNetwork(own);
 
     /// <summary>A copy keeps the choice of returned epoch, and a default length does not become one that was set.</summary>
@@ -247,6 +247,40 @@ public sealed class ReturnedEpochTests
         Assert.Equal(Epochs, result.ReturnedEpoch);
         Assert.Equal(outputs[Epochs - 1], Outputs(network));
         Assert.Contains("RestoreBestModel", Assert.Single(result.TrainingNotices));
+    }
+
+    private sealed class ReportingNetwork(Adam own) : PlainNetwork(own), ITrainingNoticeSource
+    {
+        public IReadOnlyList<string> TrainingNotices { get; } = new[] { "The columns were not centred." };
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AModelsOwnNotices_ReachTheResult(bool streaming)
+    {
+        var result = await Build(new Builder().ConfigureModel(new ReportingNetwork(Optimizer(1))), streaming);
+        Assert.Equal("The columns were not centred.", Assert.Single(result.TrainingNotices));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TheEpochAndNotices_SurviveCopyingSavingAndLoading()
+    {
+        var network = new FeedForwardNeuralNetwork<float>(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: Inputs, outputSize: 1,
+                layers: new List<ILayer<float>> { new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()) }),
+            optimizer: Optimizer(2, restoreBest: false), lossFunction: new MeanSquaredErrorLoss<float>());
+        var result = await Build(new Builder().ConfigureModel(network), streaming: false);
+        string notice = Assert.Single(result.TrainingNotices);
+
+        var copy = Assert.IsType<Result>(result.Clone());
+        var loaded = new Builder().DeserializeModel(result.Serialize());
+        foreach (var other in new[] { copy, loaded })
+        {
+            Assert.Equal(2, other.ReturnedEpoch);
+            Assert.Equal(notice, Assert.Single(other.TrainingNotices));
+        }
     }
 
     [Fact(Timeout = 120000)]

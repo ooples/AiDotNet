@@ -23,6 +23,10 @@
 
     Delta reuse is at most Validation-scoped: CodeQL and Sonar analysed a different tree, so they
     always run again on the landed one.
+
+    UNTESTED COMMITS. A push cancels the run of the push before it, so reuse is allowed only while every
+    earlier code commit of the branch has test results of its own. Otherwise this push runs every test, and so
+    tests that code too; a documentation push can then never replace a code commit's run with a skipped one.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Resolve')]
 param(
@@ -363,6 +367,53 @@ function Get-ShardFromJobName {
     return $JobName.Substring($separator + 4)
 }
 
+function Get-MasterTestState {
+    <#
+        Pure: which earlier commits of the branch hold code no run has tested. $Ancestors: the pushed commit's
+        first-parent ancestors, newest first. $GetEvidence returns a commit's finished run that ran every shard
+        (FullRun) and the one that passed, whether by its own tests or its pull request's (PassedRun); 0 for none.
+        A full run settles every commit before it, even a failed one: the results exist.
+    #>
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $Ancestors,
+        [Parameter(Mandatory)] [scriptblock] $GetEvidence,
+        [Parameter(Mandatory)] [scriptblock] $IsCode
+    )
+    $untested = [System.Collections.Generic.List[string]]::new()
+    $last = ''; $lastRun = 0L; $settled = $false
+    foreach ($commit in $Ancestors) {
+        $evidence = & $GetEvidence $commit
+        $settled = $evidence.FullRun -gt 0
+        if (-not $settled -and -not (& $IsCode $commit)) { continue }
+        $run = if ($settled) { $evidence.FullRun } else { $evidence.PassedRun }
+        if ($run -le 0) { $untested.Add($commit); continue }
+        if (-not $last) { $last = $commit; $lastRun = $run }
+        if ($settled) { break }
+    }
+    return [pscustomobject]@{ Untested = $untested.ToArray(); Settled = $settled; LastTested = $last; LastTestedRun = $lastRun }
+}
+
+function Test-RanEveryShard {
+    <#
+        Every shard of the commit's own manifest ran its tests to a result, at least once in any attempt of the run.
+        The job's conclusion alone does not show that: a job also fails when its setup fails or its runner is lost.
+    #>
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Jobs,
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [string[]] $Shards)
+    $ran = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($job in $Jobs) {
+        if (@($job.steps | Where-Object { $_ -and $_.name -ceq 'Run tests (sharded) with coverage' -and
+                    $_.conclusion -cin @('success', 'failure') }).Count -eq 0) { continue }
+        # A shard whose runner was lost runs again as an alternate attempt, under the same shard name.
+        if ($job.name -cmatch '^Alternate attempt \([^)]*\) - (.+)$') {
+            [void] $ran.Add($Matches[1])
+            continue
+        }
+        foreach ($shard in @(Get-ExecutedShardsFromJob $job)) { if ($shard) { [void] $ran.Add($shard) } }
+    }
+    return $Shards.Count -gt 0 -and @($Shards | Where-Object { -not $ran.Contains($_) }).Count -eq 0
+}
+
 function Get-ExecutedShardsFromJob {
     <#
         The shards a test job ran to a result. An ordinary job is one shard, named by the job, and counts when
@@ -398,6 +449,7 @@ function Write-ReuseDecision {
         [long] $ImportRunId = 0,
         [string] $ImportSha = '',
         [string[]] $ImportShards = @(),
+        [switch] $FullMatrix,
         [switch] $Deferred
     )
 
@@ -423,6 +475,9 @@ function Write-ReuseDecision {
 
     $reuse = $DecisionScope -ne [CiValidationReuseScope]::None
     $reuseQuality = $DecisionScope -eq [CiValidationReuseScope]::Complete
+    if ($FullMatrix -and ($reuse -or $Deferred -or $DeltaMode)) {
+        throw 'A push that must run every test cannot reuse, defer or select.'
+    }
     if ($Deferred -and ($reuse -or $ImportRunId -gt 0)) {
         throw 'Deferred validation cannot reuse or import evidence.'
     }
@@ -436,6 +491,7 @@ function Write-ReuseDecision {
         "reused_requires_validation=$($RequiresValidation.ToString().ToLowerInvariant())",
         "deferred=$($Deferred.IsPresent.ToString().ToLowerInvariant())",
         "blocked=$($blocked.ToString().ToLowerInvariant())",
+        "full_matrix=$(($FullMatrix -and -not $blocked).ToString().ToLowerInvariant())",
         "execute_validation=$(((-not $reuse -and -not $Deferred -and -not $blocked)).ToString().ToLowerInvariant())",
         "execute_quality=$(((-not $reuseQuality -and -not $Deferred -and -not $blocked)).ToString().ToLowerInvariant())",
         "delta_mode=$DeltaMode",
@@ -660,6 +716,42 @@ if ($SelfTest) {
     Assert-True (@(Get-ExecutedShardsFromJob ([pscustomobject]@{ name = 'Tests (net10.0) - Pack 01 of 01 (2 slices)'; conclusion = 'success' })).Count -eq 0) `
         'a packed job without a step list was counted as a shard'
 
+    # Which earlier commits of the branch still need tests.
+    $state = {
+        param([string[]] $Commits, [hashtable] $Full = @{}, [hashtable] $Passed = @{}, [string[]] $Docs = @())
+        Get-MasterTestState -Ancestors $Commits -IsCode { param($c) $c -cnotin $Docs } `
+            -GetEvidence { param($c) [pscustomobject]@{ FullRun = [long] $Full[$c]; PassedRun = [long] $Passed[$c] } }
+    }
+    # The commit being pushed is not in the list: whatever it is, documentation or code that could reuse its pull
+    # request's results, an earlier untested code commit decides alone.
+    $s = & $state @('code', 'base') @{ base = 7 }
+    Assert-True (($s.Untested -join ',') -ceq 'code' -and $s.LastTested -ceq 'base' -and $s.LastTestedRun -eq 7) `
+        'a push after a code commit whose run was cancelled was allowed to skip or reuse tests'
+    $s = & $state @('docs', 'code', 'base') @{ base = 7 } @{ docs = 9 } @('docs')
+    Assert-True (($s.Untested -join ',') -ceq 'code') 'a green documentation run hid the untested code commit before it'
+    $s = & $state @('code2', 'code1', 'base') @{ base = 7 } @{ code2 = 9 }
+    Assert-True (($s.Untested -join ',') -ceq 'code1') 'a code commit that reused its own results hid an untested one before it'
+    $s = & $state @('docs', 'code', 'base') @{ base = 7 } @{ code = 8 } @('docs')
+    Assert-True ($s.Untested.Count -eq 0 -and $s.Settled -and $s.LastTested -ceq 'code' -and $s.LastTestedRun -eq 8) `
+        'a tested code commit still forced a full run, or was not named as the last tested one'
+    $s = & $state @('docs', 'code', 'older') @{ docs = 9 } @{} @('docs')
+    Assert-True ($s.Untested.Count -eq 0 -and $s.LastTested -ceq 'docs') 'a full run did not settle the commits before it'
+    $s = & $state @('docs') @{} @{ docs = 9 } @('docs')
+    Assert-True (-not $s.Settled) 'a history without any full run was accepted as tested'
+    $testStep = { param($Conclusion) & $step 'Run tests (sharded) with coverage' $Conclusion }
+    $ranJobs = @(
+        (& $job 'Tests (net10.0) - A' 'failure' @(& $testStep 'failure')),
+        (& $job 'Tests (net10.0) - B' 'cancelled' @(& $testStep 'cancelled')))
+    foreach ($unrun in @((& $testStep 'skipped'), (& $testStep $null), (& $step 'Restore dependencies' 'failure'))) {
+        Assert-True (-not (Test-RanEveryShard @(& $job 'Tests (net10.0) - A' 'failure' @($unrun)) @('A'))) `
+            'a shard that failed before its tests ran was counted as run'
+    }
+    Assert-True (Test-RanEveryShard $ranJobs @('A')) 'a failed shard was not counted as run'
+    Assert-True (-not (Test-RanEveryShard $ranJobs @('A', 'B'))) 'a cancelled shard was counted as run'
+    $alternate = & $job 'Alternate attempt (net10.0) - B' 'success' @(& $testStep 'success')
+    Assert-True (Test-RanEveryShard (@($ranJobs) + $alternate) @('A', 'B')) 'the alternate attempt of a lost shard was not counted'
+    Assert-True (-not (Test-RanEveryShard $ranJobs @())) 'an unreadable manifest was accepted as a full run'
+
     # A partial re-run imports both artifacts of every imported shard by exact name.
     $tested = '0123456789abcdef0123456789abcdef01234567'
     $names = @("coverage-$tested-Integration_E_G", "test-results-$tested-Integration_E_G",
@@ -688,6 +780,8 @@ if ($SelfTest) {
         }
         Assert-True ($deferredOutput.deferred -ceq 'true' -and $deferredOutput.reuse_scope -ceq 'None') 'deferred output is not explicitly incomplete'
         Assert-Rejected { Write-ReuseDecision -DecisionScope Complete -Deferred } 'deferral accepted a passing reuse scope'
+        Assert-Rejected { Write-ReuseDecision -DecisionScope Complete -FullMatrix } 'a push that must run every test reused results'
+        Assert-Rejected { Write-ReuseDecision -DecisionScope None -DeltaMode Partial -FullMatrix } 'a push that must run every test selected some'
         $EventName = 'push'; $CommitSha = $sha; $Repository = 'fixture/repo'; $ExpectedBaseBranch = 'master'
         function Invoke-GhJson {
             param([string[]] $Arguments)
@@ -781,6 +875,56 @@ function Download-RunArtifact {
     }
     & gh run download $RunId --repo $Repository --name $Name --dir $Directory *> $null
     return $LASTEXITCODE -eq 0
+}
+
+# ---------------------------------------------------------------- untested commits
+function Get-CommitEvidence([string] $Commit) {
+    $runs = @((Invoke-GhJson @('api', '--method', 'GET', "repos/$Repository/actions/workflows/sonarcloud.yml/runs",
+                '-f', "head_sha=$Commit", '-f', 'status=completed', '-f', 'per_page=100')).workflow_runs |
+        Where-Object { $_.event -cin @('push', 'schedule', 'workflow_dispatch') -and $_.conclusion -cin @('success', 'failure') })
+    $shards = @(& git show "${Commit}:.github/test-shards.yml" 2>$null | & yq '.shard[].name' 2>$null)
+    $full = 0L; $passed = 0L
+    foreach ($run in $runs) {
+        if ($run.conclusion -ceq 'success' -and $run.event -ceq 'push') { $passed = [long] $run.id }
+        $pages = @(Invoke-GhJson @('api', '--paginate', '--slurp', "repos/$Repository/actions/runs/$($run.id)/jobs?filter=all&per_page=100"))
+        $jobs = @($pages | ForEach-Object { $_.jobs })
+        # Inside each shard a push runs only the test classes its own change reaches, unless it had to run them all.
+        if ($run.event -ceq 'push' -and @($jobs | Where-Object { $_.name -ceq 'Resolve certified PR validation' } |
+                    ForEach-Object { $_.steps } | Where-Object { $_.name -ceq 'Run every test' -and $_.conclusion -ceq 'success' }).Count -eq 0) { continue }
+        if (Test-RanEveryShard $jobs $shards) { $full = [long] $run.id; break }
+    }
+    return [pscustomobject]@{ FullRun = $full; PassedRun = $passed }
+}
+
+function Test-CodeCommit([string] $Commit) {
+    $file = Join-Path ([IO.Path]::GetTempPath()) "commit-class-$([guid]::NewGuid().ToString('N')).json"
+    try {
+        & $SelectorPath -ClassifyOnly -BaseSha "$Commit^" -HeadSha $Commit -OutFile $file | Out-Host
+        return [bool] (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).requiresValidation
+    }
+    finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+}
+
+# Anything unreadable counts as untested: the cost is a full run, never a skipped one.
+$untestedReason = ''
+try {
+    $ancestors = @(& git rev-list --first-parent --max-count=50 "$CommitSha^" 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'the branch history is not available' }
+    $testState = Get-MasterTestState -Ancestors $ancestors -GetEvidence { param($c) Get-CommitEvidence $c } -IsCode { param($c) Test-CodeCommit $c }
+    if ($testState.Untested.Count -gt 0) {
+        $untestedReason = "no finished run has tested the code of $(@($testState.Untested | ForEach-Object { $_.Substring(0, 10) }) -join ', ')"
+    }
+    elseif (-not $testState.Settled) { $untestedReason = "none of the last $($ancestors.Count) commits has a run of every test" }
+    if ($testState.LastTested) {
+        "last_tested_sha=$($testState.LastTested)", "last_tested_run_id=$($testState.LastTestedRun)" |
+            Out-File -LiteralPath $GitHubOutput -Append -Encoding utf8
+    }
+}
+catch { $untestedReason = "the test state of the earlier commits is unknown ($($_.Exception.Message))" }
+if ($untestedReason) {
+    Write-Host "Running every test: $untestedReason."
+    Write-ReuseDecision -DecisionScope None -FullMatrix -Summary "Running every test, reusing nothing: $untestedReason. This push replaces the runs of those commits, so it tests their code."
+    exit 0
 }
 
 $pulls = @(Invoke-GhJson @('api', '-H', 'Accept: application/vnd.github+json',
