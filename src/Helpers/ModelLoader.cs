@@ -182,6 +182,10 @@ public static class ModelLoader
         var openGenericType = ModelTypeRegistry.Resolve(info.TypeName, info.AssemblyQualifiedName);
         if (openGenericType is null)
         {
+            if (ModelTypeRegistry.ReplacementFor(info.TypeName) is { } replacement)
+                throw new InvalidOperationException(
+                    $"This file holds a {info.TypeName.Split('`')[0]}, which this version no longer has. Train {replacement} instead.");
+
             throw new InvalidOperationException(
                 $"Cannot resolve model type '{info.TypeName}'. " +
                 $"Assembly-qualified name: '{info.AssemblyQualifiedName}'. " +

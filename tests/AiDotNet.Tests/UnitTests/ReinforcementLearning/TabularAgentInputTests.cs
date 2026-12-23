@@ -1,4 +1,6 @@
 using System;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
@@ -227,5 +229,23 @@ public class TabularAgentInputTests
         agent.StoreExperience(V(1), V(1), 5.0, V(2), true);
         agent.StoreExperience(V(0), V(1), 1.0, V(1), false);
         Assert.Equal(1.0, agent.QValue(V(0), 0));
+    }
+
+    /// <summary>A file of an agent class that was removed names the class to train instead.</summary>
+    [Fact]
+    public void A_saved_agent_of_a_removed_class_is_refused_with_its_replacement()
+    {
+        var agent = new TabularActorCriticAgent<double>();
+        byte[] file = ModelFileHeader.WrapWithHeader(agent.Serialize(), agent, new[] { 4 }, new[] { 2 }, SerializationFormat.Binary);
+        // The two names are equally long, so the file stays valid.
+        var latin = System.Text.Encoding.GetEncoding("ISO-8859-1");
+        byte[] old = latin.GetBytes(latin.GetString(file).Replace("TabularActorCriticAgent", "OnPolicyMonteCarloAgent"));
+
+        var error = Assert.Throws<InvalidOperationException>(() => ModelLoader.LoadFromBytes<double>(old));
+
+        Assert.Contains("OnPolicyMonteCarloAgent", error.Message);
+        Assert.Contains("Train FirstVisitMonteCarloAgent instead", error.Message);
+        Assert.Contains(nameof(WatkinsQLambdaOptions<double>.CutTracesOnExploration), ModelTypeRegistry.ReplacementFor("QLambdaAgent`1"));
+        Assert.Contains(nameof(PolicyIterationOptions<double>.MaxEvaluationIterations), ModelTypeRegistry.ReplacementFor("ModifiedPolicyIterationAgent`1"));
     }
 }

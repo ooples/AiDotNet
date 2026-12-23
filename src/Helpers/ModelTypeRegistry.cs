@@ -214,6 +214,15 @@ internal static class ModelTypeRegistry
         return null;
     }
 
+    /// <summary>What to train instead of a model class that was removed, for the error message, or null for any other name.</summary>
+    internal static string? ReplacementFor(string typeName) => typeName switch
+    {
+        "QLambdaAgent`1" => "WatkinsQLambdaAgent with CutTracesOnExploration = false",
+        "OnPolicyMonteCarloAgent`1" => "FirstVisitMonteCarloAgent",
+        "ModifiedPolicyIterationAgent`1" => "PolicyIterationAgent with a low MaxEvaluationIterations",
+        _ => null,
+    };
+
     // The value an omitted optional argument takes: its declared default, or default(T) when the default is
     // not representable in metadata (DBNull/Missing), which C# only allows for null / default(struct).
     private static object? OptionalArgument(ParameterInfo parameter)
