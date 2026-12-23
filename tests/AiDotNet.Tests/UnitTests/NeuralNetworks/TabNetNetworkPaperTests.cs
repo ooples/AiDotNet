@@ -1,3 +1,5 @@
+using AiDotNet.SelfSupervisedLearning;
+using AiDotNet.Models.Results;
 using System;
 using System.IO;
 using System.Linq;
@@ -377,6 +379,37 @@ public class TabNetNetworkPaperTests
         earlier.Predict(Table(4).X);
         byte[] file = earlier.Serialize();
         Assert.Contains("earlier version", Assert.Throws<InvalidDataException>(() => Classifier().Deserialize(file)).Message);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task Builder_PretrainsBeforeTraining()
+    {
+        var (x, y) = Table(48);
+        var network = Classifier();
+        network.Predict(x);
+        var before = network.Layers[0].GetParameters().ToArray();
+        // A step of training is far too small here to change a weight visibly.
+        Task<AiModelResult<double, Tensor<double>, Tensor<double>>> Build(Action<SelfSupervisedLearningConfig<double>> settings)
+            => new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(network)
+                .ConfigureSelfSupervisedLearning(settings)
+                .ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                    new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-9, MinLearningRate = 0, MaxIterations = 1 }))
+                .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+                .BuildAsync();
+
+        var report = (await Build(settings => { settings.PretrainingEpochs = 5; settings.BatchSize = 8; })).SelfSupervisedLearningPretrainingResult;
+
+        Assert.NotNull(report);
+        Assert.Equal(5, report?.EpochsRun);
+        Assert.Equal(5, report?.EpochLosses.Count);
+        Assert.True(report?.StepsRun >= 5);
+        Assert.True(report?.RepresentationStdDev > 0);
+        var after = network.Layers[0].GetParameters().ToArray();
+        Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-4, "Pre-training left the encoder as it was.");
+        // A setting the network doesn't take is refused instead of ignored.
+        var refused = await Assert.ThrowsAsync<NotSupportedException>(() => Build(settings => settings.Temperature = 0.5));
+        Assert.Contains("Temperature", refused.Message);
     }
 
     [Fact(Timeout = 120000)]

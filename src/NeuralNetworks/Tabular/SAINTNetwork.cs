@@ -63,7 +63,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 [PaperOptimizer(OptimizerKind.AdamW, Beta1 = 0.9, Beta2 = 0.999, WeightDecay = 0.01,
                 LearningRate = 0.0001, ReferenceBatchSize = 256,
                 Source = "Somepalli et al. 2021, Training: AdamW with beta1 0.9, beta2 0.999, decay 0.01 and a learning rate of 0.0001 with batches of size 256.")]
-public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
+public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>, IPretrainsOnRows<T>
 {
     private SAINTOptions<T> _options;
 
@@ -189,11 +189,23 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The network has custom layers, or the weights of all losses are 0.</exception>
-    public IReadOnlyList<double> Pretrain(Tensor<T> rows)
+    public IReadOnlyList<double> Pretrain(Tensor<T> rows) => Pretrain(rows, _options.PretrainingEpochs, _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    IReadOnlyList<double> IPretrainsOnRows<T>.Pretrain(Tensor<T> rows, int? epochs, int? batchSize)
+        => Pretrain(rows, epochs ?? _options.PretrainingEpochs, batchSize ?? _options.PretrainingBatchSize);
+
+    /// <inheritdoc/>
+    int IPretrainsOnRows<T>.PretrainingBatchSize => _options.PretrainingBatchSize;
+
+    /// <inheritdoc/>
+    Tensor<T> IPretrainsOnRows<T>.Encode(Tensor<T> rows) => EncodeRows(rows);
+
+    private IReadOnlyList<double> Pretrain(Tensor<T> rows, int epochs, int batchSize)
     {
         if (rows is null) throw new ArgumentNullException(nameof(rows));
         var task = new SAINTPretrainingTask<T>(Engine, Encoder("Pre-training"), _options, ModelRandom);
-        return PretrainOn(rows, _options.PretrainingEpochs, CreateAdamW(), task.Batches, task.Loss, task.Parameters);
+        return PretrainOn(rows, epochs, CreateAdamW(), table => task.Batches(table, batchSize), task.Loss, task.Parameters);
     }
 
     /// <inheritdoc/>
