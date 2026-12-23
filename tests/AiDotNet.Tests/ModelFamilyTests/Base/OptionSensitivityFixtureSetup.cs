@@ -57,6 +57,7 @@ internal static class OptionSensitivityFixtureSetup
     internal static string ControlGroup<T>(INeuralNetworkModel<T> network, string option)
         => network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
+            : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
             : network is AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer<T> && IsMusicStructureFrontEndOption(option)
                 ? "music-structure-front-end"
@@ -2165,6 +2166,8 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (options is AiDotNet.TextToSpeech.Latest.MegaTTSOptions or AiDotNet.TextToSpeech.Latest.MegaTTS2Options)
             MegaTtsOptionFixture.Prepare(options, option);
+        if (options is AiDotNet.TextToSpeech.Classic.ProDiffOptions proDiff && option == "CosineScheduleOffset")
+            proDiff.NoiseSchedule = AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine;
         if (options is AiDotNet.TextToSpeech.Classic.NonAttentiveTacotronOptions nonAttentive)
             NonAttentiveTacotronOptionFixture.Prepare(nonAttentive, option);
         if (options is AiDotNet.TextToSpeech.CodecBased.VALLEOptions vallE && option == "PromptSeconds")

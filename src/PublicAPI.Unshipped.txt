@@ -4619,6 +4619,20 @@ AiDotNet.SpeechRecognition.LLMIntegrated.SeedASROptions.Vocabulary.get -> string
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.TeacherDiffusionSteps.get -> int
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.TeacherDiffusionSteps.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.CosineScheduleOffset.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Released = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffRecipe.Paper = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.VpSde = 0 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule.Cosine = 1 -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.get -> AiDotNet.TextToSpeech.Classic.ProDiffRecipe
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.Recipe.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.get -> AiDotNet.TextToSpeech.Classic.ProDiffNoiseSchedule
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.NoiseSchedule.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MinBeta.set -> void
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.get -> double
+AiDotNet.TextToSpeech.Classic.ProDiffOptions.MaxBeta.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.CosineScheduleOffset.set -> void
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.PrenetLayers.get -> int
 AiDotNet.TextToSpeech.Classic.ProDiffOptions.PrenetLayers.set -> void
@@ -31408,3 +31422,4 @@ override AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T>.TargetFftSize.get -> 
 override AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.TargetFftSize.get -> int
 override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.TargetFftSize.get -> int
+override AiDotNet.Initialization.GlorotUniformInitializationStrategy<T>.WithSeededRandom(System.Random! rng) -> AiDotNet.Initialization.IInitializationStrategy<T>!

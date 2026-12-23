@@ -38,13 +38,17 @@ public enum ProDiffTrainingPhase
 /// <para>
 /// The phoneme encoder and variance adaptor are FastSpeech 2's (§4.4): a pre-net, FFT blocks and a linear projection,
 /// then duration, pitch-spectrogram and energy predictors with a length regulator. The spectrogram denoiser
-/// f_θ(x_t | t, c) is a non-causal WaveNet conditioned on the adaptor output (<c>ProDiffDenoiser</c>). Diffusion uses a
-/// cosine schedule with α_t = √ᾱ_t and σ_t = √(1 − ᾱ_t). The teacher (<see cref="ProDiffTrainingPhase.Teacher"/>)
+/// f_θ(x_t | t, c) is a non-causal WaveNet conditioned on the adaptor output (<c>ProDiffDenoiser</c>). With
+/// α_t = √ᾱ_t and σ_t = √(1 − ᾱ_t), the paper's teacher (<see cref="ProDiffTrainingPhase.Teacher"/>)
 /// minimizes ‖f_θ(α_t x₀ + σ_t ε) − x₀‖² plus 1 − SSIM (Eq. 9, 11) with T₁ = 4 steps; the distillation phase
 /// (Algorithm 1) samples t ∈ S·{1..T₂}, S = T₁/T₂, runs two DDIM steps of the frozen teacher from x_t to x_{t−S},
 /// solves for the target x̂₀ that one student step would need, and minimizes ‖f_θ(x_t) − x̂₀‖² + 1 − SSIM (Eq. 10, 11).
 /// Both add the variance reconstruction losses with weight 0.1 (Eq. 12). Sampling (Algorithm 2) starts from N(0, I)
 /// and alternates x̂₀ = f_θ(x_t) with a draw from the posterior q(x_{t−S} | x_t, x̂₀).
+/// </para>
+/// <para>
+/// The released code numbers its steps, conditions its student and weighs its losses differently, and its weights work only
+/// that way; it is the default (<see cref="ProDiffOptions.Recipe"/>).
 /// </para>
 /// <para><b>For Beginners:</b> Diffusion models usually clean up a noisy spectrogram over hundreds of small steps.
 /// ProDiff predicts the clean spectrogram outright and learns from a slower teacher, so two steps suffice.</para>
@@ -166,6 +170,8 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         BuildFromConstructionSequence(() => _teacher = CreateDenoiser());
         CopyParameters(_denoiser, _teacher!);
         CurrentPhase = ProDiffTrainingPhase.Distillation;
+        // The student is trained as a run of its own: fresh moments, and the learning rate warms up again.
+        _optimizer?.Reset();
     }
 
     /// <summary>
@@ -215,7 +221,7 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         // Encoder (§4.4, Table 4): embedding, a 3-layer pre-net, FFT blocks and a final linear projection.
         var encoder = new List<ILayer<T>>
         {
-            new EmbeddingLayer<T>(o.VocabSize, o.EncoderDim),
+            TorchStart<T>.Embedding(o.VocabSize, o.EncoderDim, 1.0 / Math.Sqrt(o.EncoderDim), Math.Sqrt(o.EncoderDim)),
             new ResidualConvReluNormLayer<T>(o.EncoderDim, o.PrenetKernelSize, o.PrenetLayers, o.DropoutRate),
             new PositionalEncodingLayer<T>(o.MaxTextLength, o.EncoderDim),
         };
@@ -234,6 +240,9 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
 
     private bool HasPaperLayers => _denoiser is not null;
 
+    /// <summary>The denoiser being trained.</summary>
+    internal ProDiffDenoiser<T>? Denoiser => _denoiser;
+
     /// <inheritdoc />
     protected override bool UsesL1MelLoss => false;
 
@@ -245,21 +254,38 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
 
     // ---------------------------------------------------------------- noise schedule
 
-    /// <summary>ᾱ_t for t = 0..T₁ under the cosine schedule (Nichol and Dhariwal 2021, §4.4): ᾱ_t = f(t)/f(0) with
-    /// f(t) = cos²(((t/T₁) + s)/(1 + s) · π/2), each β_t clipped to 0.999.</summary>
-    private double[] CumulativeAlphas()
+    private bool FollowsRelease => _options.Recipe == ProDiffRecipe.Released;
+
+    /// <inheritdoc />
+    /// <remarks>The released student keeps the teacher's encoder and variance adaptor and trains the denoiser alone.</remarks>
+    private protected override bool TrainsEncoderAndAdaptor => !(FollowsRelease && CurrentPhase == ProDiffTrainingPhase.Distillation);
+
+    /// <summary>ᾱ_t for t = 0..T₁. In the paper step 0 is the clean spectrogram and T₁ values of β follow it; the released
+    /// code has T₁ + 1 values of β, the first of them at step 0.</summary>
+    internal double[] CumulativeAlphas()
     {
-        int steps = _options.TeacherDiffusionSteps;
-        double s = _options.CosineScheduleOffset;
-        double F(double t) => Math.Pow(Math.Cos((t / steps + s) / (1 + s) * Math.PI * 0.5), 2);
+        int steps = _options.TeacherDiffusionSteps, first = FollowsRelease ? 0 : 1;
+        int count = steps + 1 - first;
         var alphaBar = new double[steps + 1];
-        alphaBar[0] = 1.0;
-        for (int t = 1; t <= steps; t++)
+        double product = 1.0;
+        if (first == 1) alphaBar[0] = 1.0;
+        for (int i = 1; i <= count; i++)
         {
-            double beta = Math.Min(1.0 - F(t) / F(t - 1), 0.999);
-            alphaBar[t] = alphaBar[t - 1] * (1.0 - beta);
+            product *= 1.0 - Beta(i, count);
+            alphaBar[i - 1 + first] = product;
         }
         return alphaBar;
+    }
+
+    // β_i, i = 1..count, of the reference's get_noise_schedule_list.
+    private double Beta(int i, int count)
+    {
+        if (_options.NoiseSchedule == ProDiffNoiseSchedule.VpSde)
+            return 1.0 - Math.Exp(-_options.MinBeta / count
+                - 0.5 * (_options.MaxBeta - _options.MinBeta) * (2 * i - 1) / ((double)count * count));
+        double s = _options.CosineScheduleOffset;
+        double F(double t) => Math.Pow(Math.Cos((t / count + s) / (1 + s) * Math.PI * 0.5), 2);
+        return Math.Min(1.0 - F(i) / F(i - 1), 0.999);
     }
 
     private (double Alpha, double Sigma) Schedule(int t)
@@ -289,11 +315,13 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
 
     private sealed record TrainingDraw(int Step, Random Noise);
 
-    // t ~ S · Unif{1..T/S} (Algorithm 1 line 4; S = 1 for the teacher), and the source of ε.
+    // t ~ S · Unif{1..T/S} (Algorithm 1 line 4; S = 1 for the teacher), and the source of ε. The released teacher also draws step 0.
     private TrainingDraw Draw(Random random)
     {
         int stride = StepStride, count = _options.TeacherDiffusionSteps / stride;
-        return new TrainingDraw(stride * (1 + random.Next(count)), random);
+        return FollowsRelease && CurrentPhase == ProDiffTrainingPhase.Teacher
+            ? new TrainingDraw(random.Next(count + 1), random)
+            : new TrainingDraw(stride * (1 + random.Next(count)), random);
     }
 
     /// <inheritdoc />
@@ -340,9 +368,14 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     protected override Tensor<T> MelObjective(Tensor<T> expanded, Tensor<T>? decoderCondition, Tensor<T> mel)
     {
         var draw = _pendingDraw ?? throw new InvalidOperationException("ProDiff's objective runs inside a training or evaluation call.");
-        int t = draw.Step;
+        return DenoisingLoss(expanded, mel, draw.Step, draw.Noise);
+    }
+
+    /// <summary>The loss at step <paramref name="t"/> with ε drawn from <paramref name="random"/>.</summary>
+    internal Tensor<T> DenoisingLoss(Tensor<T> expanded, Tensor<T> mel, int t, Random random)
+    {
         var (alpha, sigma) = Schedule(t);
-        var noise = Gaussian(mel._shape, draw.Noise);
+        var noise = Gaussian(mel._shape, random);
         var xt = Engine.TensorAdd(Engine.TensorMultiplyScalar(mel, NumOps.FromDouble(alpha)), Engine.TensorMultiplyScalar(noise, NumOps.FromDouble(sigma)));
 
         Tensor<T> target = mel;
@@ -365,7 +398,20 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
             }
         }
 
-        var predicted = _denoiser!.Predict(xt, t, expanded);
+        var denoiser = _denoiser ?? throw new InvalidOperationException("ProDiff's denoiser is not built.");
+        if (FollowsRelease)
+        {
+            if (CurrentPhase == ProDiffTrainingPhase.Distillation)
+                return MeanAbsoluteError(denoiser.Predict(xt, t - StepStride, expanded), target);
+            var clean = denoiser.Predict(xt, t, expanded);
+            // The released SSIM loss shifts both log-mel spectrograms by 6 to make them positive.
+            T bias = NumOps.FromDouble(6.0);
+            var similarity = SpectrogramSsim.Ssim(Engine, Engine.TensorAddScalar(clean, bias), Engine.TensorAddScalar(target, bias));
+            return Engine.TensorMultiplyScalar(Engine.TensorAdd(MeanAbsoluteError(clean, target),
+                Engine.TensorAddScalar(Engine.TensorNegate(similarity), NumOps.One)), NumOps.FromDouble(0.5));
+        }
+
+        var predicted = denoiser.Predict(xt, t, expanded);
         var reconstruction = MeanSquaredError(predicted, target);
         var dissimilarity = Engine.TensorAddScalar(Engine.TensorNegate(SpectrogramSsim.Ssim(Engine, predicted, target)), NumOps.One);
         return Engine.TensorAdd(reconstruction, dissimilarity);
@@ -381,7 +427,8 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
 
     /// <inheritdoc />
     /// <remarks>Algorithm 2: encode and adapt with the predicted durations, pitch and energy, then from x ~ N(0, I) at
-    /// the last step alternate x̂₀ = f_θ(x_t | t, c) with a draw from q(x_{t−S} | x_t, x̂₀); the final step returns x̂₀.</remarks>
+    /// the last step alternate x̂₀ = f_θ(x_t | t, c) with a draw from q(x_{t−S} | x_t, x̂₀); the final step returns x̂₀. The released
+    /// code visits the steps S(T − 1), ..., S, 0 and always draws from q(x_{t−1} | x_t, x̂₀), also when it skips steps.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
@@ -398,20 +445,26 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         using var _ = new NoGradScope<T>();
         var condition = input;
         foreach (var layer in Layers) condition = layer.Forward(condition);       // encoder + variance adaptor
+        return Sample(condition, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed));
+    }
+
+    /// <summary>Denoises Gaussian noise from <paramref name="random"/> given the adaptor output <c>[frames, hidden]</c>.</summary>
+    internal Tensor<T> Sample(Tensor<T> condition, Random random)
+    {
         int frames = condition.Shape[0];
         var alphaBar = CumulativeAlphas();
         int stride = StepStride;
-        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         var x = Gaussian(new[] { frames, _options.MelChannels }, random);
         // q(x_s | x_t, x̂₀) for s = t − S: mean (√ᾱ_s β / (1 − ᾱ_t)) x̂₀ + (√a (1 − ᾱ_s) / (1 − ᾱ_t)) x_t with
         // a = ᾱ_t / ᾱ_s, β = 1 − a, and variance β (1 − ᾱ_s) / (1 − ᾱ_t); the coefficients of every step, in T.
         var timesteps = new List<int>();
         var coefficients = new List<double>();
-        for (int t = _options.TeacherDiffusionSteps; t > 0; t -= stride)
+        int last = FollowsRelease ? 0 : stride;                                   // the step whose prediction is the result
+        for (int t = _options.TeacherDiffusionSteps - stride + last; t >= last; t -= stride)
         {
             timesteps.Add(t);
-            int previous = t - stride;
-            if (previous == 0) break;
+            if (t == last) break;
+            int previous = FollowsRelease ? t - 1 : t - stride;
             double a = alphaBar[t] / alphaBar[previous], beta = 1 - a;
             coefficients.Add(Math.Sqrt(alphaBar[previous]) * beta / (1 - alphaBar[t]));
             coefficients.Add(Math.Sqrt(a) * (1 - alphaBar[previous]) / (1 - alphaBar[t]));
@@ -422,7 +475,7 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         for (int s = 0; s < timesteps.Count; s++)
         {
             var predicted = denoiser.Predict(x, timesteps[s], condition);
-            if (timesteps[s] - stride == 0)
+            if (timesteps[s] == last)
                 return predicted;
             x = Engine.TensorAdd(Engine.TensorAdd(
                     Engine.TensorMultiplyScalar(predicted, stepCoefficients[3 * s]),
@@ -484,6 +537,8 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
             throw new ArgumentException(
                 $"The teacher's steps ({options.TeacherDiffusionSteps}) must be an even multiple of the student's ({options.NumDiffusionSteps}).",
                 nameof(options));
+        if (!(options.MinBeta >= 0) || !(options.MaxBeta >= options.MinBeta) || double.IsInfinity(options.MaxBeta))
+            throw new ArgumentException($"MinBeta ({options.MinBeta}) and MaxBeta ({options.MaxBeta}) must satisfy 0 <= MinBeta <= MaxBeta.", nameof(options));
         if (options.FftKernelSizes is not { Length: 2 })
             throw new ArgumentException("FftKernelSizes must hold the two FFT-block kernels.", nameof(options));
     }
