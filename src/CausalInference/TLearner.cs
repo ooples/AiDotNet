@@ -52,7 +52,7 @@ namespace AiDotNet.CausalInference;
 /// var outcome = new Vector&lt;double&gt;(new double[] { 3.1, 7.2, 2.8, 8.0, 3.4, 7.6 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new TLearner&lt;double&gt;(lambda: 0.01))
+///     .ConfigureModel(new TLearner&lt;double&gt;())
 ///     .Build(covariates, treatment, outcome);
 ///
 /// // One effect per person, over the covariates alone.
@@ -89,39 +89,36 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// </summary>
     private T _biasControl;
 
+    /// <summary>The supplied outcome model, which every fit copies; null uses the linear models.</summary>
+    [ExternalState]
+    private IFullModel<T, Matrix<T>, Vector<T>>? _outcomeModel;
+
+    /// <summary>The copies of the supplied outcome model trained on the untreated and on the treated rows; empty with the linear models.</summary>
+    private List<IFullModel<T, Matrix<T>, Vector<T>>> _fittedOutcomeModels = new();
+
     /// <summary>
     /// Gets the L2 regularization strength.
     /// </summary>
     public double Lambda { get; private set; }
 
     /// <summary>
-    /// The removed gradient-descent signature, kept only so that a positional call such as <c>new TLearner&lt;T&gt;(100)</c>
-    /// fails to compile instead of silently binding the integer to <c>lambda</c>.
-    /// </summary>
-    /// <param name="maxIterations">No longer used: the outcome models are solved exactly.</param>
-    /// <remarks>
-    /// Only the one-integer form needs a guard: the old two- and three-argument calls match no constructor and
-    /// already fail to compile.
-    /// </remarks>
-    [Obsolete("The iteration count and learning rate are gone: the outcome models are ridge regressions solved " +
-        "exactly. Use TLearner(lambda: ...).", error: true)]
-    public TLearner(int maxIterations) : this()
-    {
-    }
-
-    /// <summary>
     /// Creates a new T-Learner.
     /// </summary>
-    /// <param name="lambda">L2 regularization of the two ridge outcome models (default: 0.01).</param>
+    /// <param name="outcomeModel">
+    /// Predicts the outcome from the covariates. Every fit trains one copy on the treated rows and one on the others. Null uses
+    /// linear regression.
+    /// </param>
+    /// <param name="lambda">L2 penalty of the linear regressions. The default, 0, is none.</param>
     /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
     /// <remarks>
-    /// Each outcome model is ridge regression solved exactly. It used to be approximated by a fixed number of
-    /// gradient steps, which diverged on unscaled covariates, and is why the iteration count and learning rate are
-    /// gone.
+    /// EconML has no default for these models; the ones here are the linear regression and the logistic regression of its
+    /// examples. Supply a more flexible model, such as a random forest, when effects or outcomes are not linear.
     /// </remarks>
-    public TLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
+    public TLearner(IFullModel<T, Matrix<T>, Vector<T>>? outcomeModel = null, double lambda = 0, int? randomSeed = null)
+        : base(randomSeed)
     {
-        Lambda = lambda;
+        Lambda = CheckedLambda(lambda, outcomeModel);
+        _outcomeModel = outcomeModel;
         _biasTreated = NumOps.Zero;
         _biasControl = NumOps.Zero;
     }
@@ -139,6 +136,23 @@ public partial class TLearner<T> : CausalModelBase<T>
         // Split data by treatment status
         var treatedIndices = GroupIndices(treatmentInt, 1);
         var controlIndices = GroupIndices(treatmentInt, 0);
+
+        if (_outcomeModel is not null)
+        {
+            _fittedOutcomeModels = new List<IFullModel<T, Matrix<T>, Vector<T>>>
+            {
+                TrainCopy(_outcomeModel, SelectRows(features, controlIndices), SelectElements(outcome, controlIndices)),
+                TrainCopy(_outcomeModel, SelectRows(features, treatedIndices), SelectElements(outcome, treatedIndices)),
+            };
+            _weightsTreated = new Vector<T>(NumFeatures);
+            _weightsControl = new Vector<T>(NumFeatures);
+            _biasTreated = NumOps.Zero;
+            _biasControl = NumOps.Zero;
+            IsFitted = true;
+            return;
+        }
+
+        _fittedOutcomeModels.Clear();
 
         // Train treatment model
         (_weightsTreated, _biasTreated) = FitRidgeRegression(
@@ -166,7 +180,7 @@ public partial class TLearner<T> : CausalModelBase<T>
     public override Vector<T> PredictTreated(Matrix<T> features)
     {
         EnsureFitted();
-        return PredictLinear(features, _weightsTreated, _biasTreated);
+        return _fittedOutcomeModels.Count > 0 ? _fittedOutcomeModels[1].Predict(features) : PredictLinear(features, _weightsTreated, _biasTreated);
     }
 
     /// <summary>
@@ -175,7 +189,7 @@ public partial class TLearner<T> : CausalModelBase<T>
     public override Vector<T> PredictControl(Matrix<T> features)
     {
         EnsureFitted();
-        return PredictLinear(features, _weightsControl, _biasControl);
+        return _fittedOutcomeModels.Count > 0 ? _fittedOutcomeModels[0].Predict(features) : PredictLinear(features, _weightsControl, _biasControl);
     }
 
     /// <summary>
@@ -248,8 +262,8 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     protected override Vector<T> EstimatePropensityScoresCore(Matrix<T> x)
     {
-        // T-Learner doesn't model propensity scores directly
-        return Tensor<T>.CreateDefault(new[] { x.Rows }, NumOps.FromDouble(0.5)).ToVector();
+        throw new NotSupportedException(
+            "The T-learner has no propensity model. Use XLearner, InverseProbabilityWeighting, PropensityScoreMatching or DoublyRobustEstimator for propensity scores.");
     }
 
     /// <inheritdoc />
@@ -300,7 +314,7 @@ public partial class TLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new TLearner<T>(Lambda, RandomSeed);
+        var copy = (TLearner<T>)DeepCopy();
         copy.SetParameters(parameters);
         return copy;
     }

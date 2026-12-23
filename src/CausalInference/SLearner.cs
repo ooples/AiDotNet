@@ -53,7 +53,7 @@ namespace AiDotNet.CausalInference;
 /// var outcome = new Vector&lt;double&gt;(new double[] { 3.1, 7.2, 2.8, 8.0, 3.4, 7.6 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new SLearner&lt;double&gt;(lambda: 0.01))
+///     .ConfigureModel(new SLearner&lt;double&gt;())
 ///     .Build(covariates, treatment, outcome);
 ///
 /// // One effect per person, over the covariates alone.
@@ -81,39 +81,34 @@ public partial class SLearner<T> : CausalModelBase<T>
     [TrainableParameter(Role = PersistentTensorRole.Biases)]
     private T _bias;
 
+    /// <summary>The supplied outcome model, which every fit copies; null uses the linear model.</summary>
+    [ExternalState]
+    private IFullModel<T, Matrix<T>, Vector<T>>? _outcomeModel;
+
+    /// <summary>The trained copy of the supplied outcome model; empty with the linear model.</summary>
+    private List<IFullModel<T, Matrix<T>, Vector<T>>> _fittedOutcomeModel = new();
+
     /// <summary>
     /// Gets the L2 regularization strength.
     /// </summary>
     public double Lambda { get; private set; }
 
     /// <summary>
-    /// The removed gradient-descent signature, kept only so that a positional call such as <c>new SLearner&lt;T&gt;(100)</c>
-    /// fails to compile instead of silently binding the integer to <c>lambda</c>.
-    /// </summary>
-    /// <param name="maxIterations">No longer used: the outcome models are solved exactly.</param>
-    /// <remarks>
-    /// Only the one-integer form needs a guard: the old two- and three-argument calls match no constructor and
-    /// already fail to compile.
-    /// </remarks>
-    [Obsolete("The iteration count and learning rate are gone: the outcome models are ridge regressions solved " +
-        "exactly. Use SLearner(lambda: ...).", error: true)]
-    public SLearner(int maxIterations) : this()
-    {
-    }
-
-    /// <summary>
     /// Creates a new S-Learner.
     /// </summary>
-    /// <param name="lambda">L2 regularization of the ridge outcome model (default: 0.01).</param>
+    /// <param name="outcomeModel">
+    /// Predicts the outcome from the covariates followed by the 0/1 treatment. Every fit trains a copy of it. Null uses linear
+    /// regression, which gives everyone the same effect; a model that can combine columns, such as a random forest, gives an
+    /// effect per person. EconML adds a second column that marks the untreated, which counts the treatment twice in models that
+    /// use distances, such as nearest neighbours.
+    /// </param>
+    /// <param name="lambda">L2 penalty of the linear regression. The default, 0, is none: a penalty also shrinks the effect.</param>
     /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
-    /// <remarks>
-    /// The outcome model is ridge regression on <c>[X, T]</c>, solved exactly. It used to be approximated by a fixed
-    /// number of gradient steps, which diverged on unscaled covariates (ages, incomes) and is why the iteration count
-    /// and learning rate are gone.
-    /// </remarks>
-    public SLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
+    public SLearner(IFullModel<T, Matrix<T>, Vector<T>>? outcomeModel = null, double lambda = 0, int? randomSeed = null)
+        : base(randomSeed)
     {
-        Lambda = lambda;
+        Lambda = CheckedLambda(lambda, outcomeModel);
+        _outcomeModel = outcomeModel;
         _bias = NumOps.Zero;
     }
 
@@ -131,13 +126,18 @@ public partial class SLearner<T> : CausalModelBase<T>
         var indicator = BinarizeTreatment(treatment);
         ValidateCausalData(features, indicator, outcome);
 
-        // Augmented feature matrix with treatment as the last column
-        var augmentedFeatures = Engine.TensorConcatenate(new[]
+        // The treatment is the last column.
+        var augmentedFeatures = WithTreatment(features, Engine.Reshape(indicator.AsTensor().Cast<T>(), new[] { n, 1 }));
+        if (_outcomeModel is not null)
         {
-            Tensor<T>.FromMatrix(features),
-            Engine.Reshape(indicator.AsTensor().Cast<T>(), new[] { n, 1 }),
-        }, 1).ToMatrix();
+            _fittedOutcomeModel = new List<IFullModel<T, Matrix<T>, Vector<T>>> { TrainCopy(_outcomeModel, augmentedFeatures, outcome) };
+            _weights = new Tensor<T>(new[] { p + 1 });
+            _bias = NumOps.Zero;
+            IsFitted = true;
+            return;
+        }
 
+        _fittedOutcomeModel.Clear();
         var (weights, bias) = FitRidgeRegression(augmentedFeatures, outcome, Lambda);
         _weights = Tensor<T>.FromVector(weights);
         _bias = bias;
@@ -149,13 +149,14 @@ public partial class SLearner<T> : CausalModelBase<T>
     /// Estimates the Conditional Average Treatment Effect (CATE).
     /// </summary>
     /// <remarks>
-    /// The outcome model is linear in the treatment indicator, so f(x, 1) − f(x, 0) is the treatment weight for every
-    /// subject.
+    /// The effect is f(x, 1) − f(x, 0). The built-in model is linear in the treatment, so there it is the treatment weight for
+    /// every subject.
     /// </remarks>
     public override Vector<T> EstimateTreatmentEffect(Matrix<T> features)
     {
         EnsureFitted();
         features = ExtractCovariates(features);
+        if (_fittedOutcomeModel.Count > 0) return Engine.Subtract(PredictTreated(features), PredictControl(features));
         return Tensor<T>.CreateDefault(new[] { features.Rows }, TreatmentWeight).ToVector();
     }
 
@@ -165,7 +166,7 @@ public partial class SLearner<T> : CausalModelBase<T>
     public override Vector<T> PredictTreated(Matrix<T> features)
     {
         EnsureFitted();
-        return PredictLinear(ExtractCovariates(features), CovariateWeights, NumOps.Add(_bias, TreatmentWeight));
+        return PredictOutcome(ExtractCovariates(features), NumOps.One);
     }
 
     /// <summary>
@@ -174,9 +175,25 @@ public partial class SLearner<T> : CausalModelBase<T>
     public override Vector<T> PredictControl(Matrix<T> features)
     {
         EnsureFitted();
-        // Treatment = 0, so the treatment weight is not added
-        return PredictLinear(ExtractCovariates(features), CovariateWeights, _bias);
+        return PredictOutcome(ExtractCovariates(features), NumOps.Zero);
     }
+
+    /// <summary>The outcome of every row with the same treatment.</summary>
+    private Vector<T> PredictOutcome(Matrix<T> covariates, T treatment)
+        => PredictOutcome(covariates, Tensor<T>.CreateDefault(new[] { covariates.Rows, 1 }, treatment));
+
+    /// <summary>The outcome of every row with its own treatment, a column of its own.</summary>
+    private Vector<T> PredictOutcome(Matrix<T> covariates, Tensor<T> treatment)
+    {
+        if (_fittedOutcomeModel.Count > 0) return _fittedOutcomeModel[0].Predict(WithTreatment(covariates, treatment));
+
+        var outcome = PredictLinear(covariates, CovariateWeights, _bias).AsTensor();
+        return Engine.TensorAdd(outcome, Engine.TensorMultiplyScalar(
+            Engine.Reshape(treatment, new[] { covariates.Rows }), TreatmentWeight)).ToVector();
+    }
+
+    private Matrix<T> WithTreatment(Matrix<T> covariates, Tensor<T> treatment)
+        => Engine.TensorConcatenate(new[] { Tensor<T>.FromMatrix(covariates), treatment }, 1).ToMatrix();
 
     /// <summary>
     /// Standard prediction — returns the predicted outcome for each input row.
@@ -219,15 +236,11 @@ public partial class SLearner<T> : CausalModelBase<T>
         {
             // Pure covariates with no treatment column — assume control (T=0)
             // so the user gets the no-treatment outcome prediction.
-            return PredictLinear(input, CovariateWeights, _bias);
+            return PredictOutcome(input, NumOps.Zero);
         }
 
-        // Layout: [treatment, covariate_0, covariate_1, ...]. The covariate weights
-        // _weights[0..p-1] map to columns 1..p of input, and _weights[p] is the treatment weight.
-        var layout = Tensor<T>.FromMatrix(input);
-        var treatment = Engine.Reshape(Engine.TensorNarrow(layout, 1, 0, 1), new[] { input.Rows });
-        var outcome = PredictLinear(DropLeadingColumn(input), CovariateWeights, _bias).AsTensor();
-        return Engine.TensorAdd(outcome, Engine.TensorMultiplyScalar(treatment, TreatmentWeight)).ToVector();
+        // Layout: [treatment, covariate_0, covariate_1, ...].
+        return PredictOutcome(DropLeadingColumn(input), Engine.TensorNarrow(Tensor<T>.FromMatrix(input), 1, 0, 1));
     }
 
     /// <inheritdoc />
@@ -277,9 +290,8 @@ public partial class SLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     protected override Vector<T> EstimatePropensityScoresCore(Matrix<T> x)
     {
-        // S-Learner doesn't model propensity scores directly
-        // Return uniform 0.5 probabilities
-        return Tensor<T>.CreateDefault(new[] { x.Rows }, NumOps.FromDouble(0.5)).ToVector();
+        throw new NotSupportedException(
+            "The S-learner has no propensity model. Use XLearner, InverseProbabilityWeighting, PropensityScoreMatching or DoublyRobustEstimator for propensity scores.");
     }
 
     /// <summary>The fitted covariate slopes, <c>_weights[0..p-1]</c>.</summary>
@@ -291,7 +303,7 @@ public partial class SLearner<T> : CausalModelBase<T>
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new SLearner<T>(Lambda, RandomSeed);
+        var copy = (SLearner<T>)DeepCopy();
         copy.SetParameters(parameters);
         return copy;
     }

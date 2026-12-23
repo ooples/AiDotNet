@@ -124,9 +124,9 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the InverseProbabilityWeighting class.
     /// </summary>
-    /// <param name="trimMin">Minimum propensity score (clips extreme values). Default is 0.01.</param>
-    /// <param name="trimMax">Maximum propensity score (clips extreme values). Default is 0.99.</param>
-    /// <param name="stabilizedWeights">Whether to use stabilized weights for variance reduction. Default is true.</param>
+    /// <param name="trimMin">Minimum propensity score (clips extreme values). Default is 0.05, as in DoWhy.</param>
+    /// <param name="trimMax">Maximum propensity score (clips extreme values). Default is 0.95, as in DoWhy.</param>
+    /// <param name="stabilizedWeights">Whether <see cref="ComputeWeights"/> returns stabilized weights. The effects are the same either way, because their weights are normalized per group. Default is false, as in DoWhy.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Parameters control weight behavior:
@@ -151,9 +151,9 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </para>
     /// </remarks>
     public InverseProbabilityWeighting(
-        double trimMin = 0.01,
-        double trimMax = 0.99,
-        bool stabilizedWeights = true,
+        double trimMin = 0.05,
+        double trimMax = 0.95,
+        bool stabilizedWeights = false,
         int? randomSeed = null)
         : base(randomSeed)
     {
@@ -178,7 +178,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </summary>
     public void Fit(Matrix<T> x, Vector<int> treatment)
     {
-        ValidateFitData(x, treatment);
+        ValidateAssignment(x, treatment);
         NumFeatures = x.Columns;
 
         // Cache data for predictions
@@ -325,17 +325,6 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         }
 
         return mean.ToVector();
-    }
-
-    private void ValidateFitData(Matrix<T> x, Vector<int> treatment)
-    {
-        if (x.Rows != treatment.Length)
-        {
-            throw new ArgumentException(
-                $"Number of samples in X ({x.Rows}) must match number of treatments ({treatment.Length}).");
-        }
-
-        CountTreatedRequiringBinary(treatment);
     }
 
     /// <summary>
@@ -568,7 +557,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </summary>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new InverseProbabilityWeighting<T>(_trimMin, _trimMax, _stabilizedWeights);
+        var newModel = new InverseProbabilityWeighting<T>(_trimMin, _trimMax, _stabilizedWeights, RandomSeed);
         newModel.SetParameters(parameters);
         return newModel;
     }
@@ -592,6 +581,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
             data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
         }
 
+        SaveTrainingRows(data, _cachedFeatures, _cachedTreatment, _cachedOutcome);
         return data;
     }
 
@@ -616,6 +606,8 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         var seedToken = modelDataObj["RandomSeed"];
         if (seedToken is not null)
             RestoreRandomSeed(seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seedToken.ToObject<int>() : null);
+
+        (_cachedFeatures, _cachedTreatment, _cachedOutcome) = LoadTrainingRows(modelDataObj);
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)

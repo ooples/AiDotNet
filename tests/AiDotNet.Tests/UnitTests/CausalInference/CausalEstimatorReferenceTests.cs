@@ -163,41 +163,6 @@ public class CausalEstimatorReferenceTests
     }
 
     [Fact]
-    public void CausalForest_HonestSamples_AreDisjointSubsamples()
-    {
-        var forest = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
-
-        for (int draw = 0; draw < 20; draw++)
-        {
-            var (structure, estimation) = forest.DrawTreeSamples(N);
-            var structureRows = structure.ToArray();
-            var estimationRows = estimation.ToArray();
-
-            // Without replacement: no subject twice, and none in both halves (the bootstrap put copies in both).
-            Assert.Equal(structureRows.Length, structureRows.Distinct().Count());
-            Assert.Equal(estimationRows.Length, estimationRows.Distinct().Count());
-            Assert.Empty(structureRows.Intersect(estimationRows));
-            Assert.Equal(N / 2, structureRows.Length + estimationRows.Length);
-        }
-    }
-
-    [Fact]
-    public void CausalForest_SameSeed_DrawsTheSameSamples()
-    {
-        // Disjointness alone would hold if the seed were ignored; two instances with one seed must agree draw by draw.
-        var first = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
-        var second = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
-
-        for (int draw = 0; draw < 20; draw++)
-        {
-            var (firstStructure, firstEstimation) = first.DrawTreeSamples(N);
-            var (secondStructure, secondEstimation) = second.DrawTreeSamples(N);
-            Assert.Equal(firstStructure.ToArray(), secondStructure.ToArray());
-            Assert.Equal(firstEstimation.ToArray(), secondEstimation.ToArray());
-        }
-    }
-
-    [Fact]
     public void CausalForest_PartitionsTooSmallForBothGroups_AreRejected()
     {
         // 40 rows at sampleFraction 0.05 is a 2-row subsample, one row per honest partition: no partition can hold a
@@ -232,10 +197,10 @@ public class CausalEstimatorReferenceTests
     [Fact]
     public void CausalForest_SplitsBetweenAdjacentDoubles()
     {
-        // Feature values a = 1 + 2^-52 and b = 1 + 2^-51 are adjacent doubles: (a + b) / 2 rounds to b, which puts
+        // Feature values a = 2^30 + 2^-22 and b = 2^30 + 2^-21 are adjacent doubles: (a + b) / 2 rounds to b, which puts
         // every row on the left and leaves no split, so every effect was 0. The threshold must fall back to a.
-        // Rows at a have effect +10 and rows at b effect -10.
-        double a = 1.0 + Math.Pow(2, -52), b = 1.0 + Math.Pow(2, -51);
+        // Rows at a have effect +10 and rows at b effect -10. Both folds hold the same rows, so their models agree.
+        double a = Math.Pow(2, 30) + Math.Pow(2, -22), b = Math.Pow(2, 30) + Math.Pow(2, -21);
         var x = new Matrix<double>(N, 1);
         var t = new Vector<int>(N);
         var y = new Vector<double>(N);
@@ -248,72 +213,12 @@ public class CausalEstimatorReferenceTests
         }
 
         var forest = new CausalForest<double>(numTrees: 1, maxDepth: 1, minSamplesLeaf: 1, maxFeatures: 1,
-            honest: false, seed: 3, sampleFraction: 1.0);
-        forest.Fit(x, t, y);
+            honest: false, seed: 3, sampleFraction: 1.0, minSamplesSplit: 2);
+        var rows = Enumerable.Range(0, N).ToArray();
+        forest.FitForest(x, t, y, rows.Select(i => i / 2 % 2).ToArray(), new[] { (rows, rows) }, new[] { 1 });
         var effects = forest.PredictTreatmentEffect(x);
 
         for (int i = 0; i < N; i++) Assert.Equal(i < N / 2 ? 10.0 : -10.0, effects[i], 9);
-    }
-
-    [Theory]
-    [InlineData(typeof(SLearner<double>))]
-    [InlineData(typeof(TLearner<double>))]
-    [InlineData(typeof(XLearner<double>))]
-    public void MetaLearners_RemovedIterationConstructor_IsACompileError(Type learner)
-    {
-        // new TLearner<double>(100) used to bind 100 to lambda; the guard constructor must be an error, not a warning.
-        var constructor = learner.GetConstructor(new[] { typeof(int) });
-        Assert.NotNull(constructor);
-        var obsolete = Attribute.GetCustomAttribute(constructor, typeof(ObsoleteAttribute)) as ObsoleteAttribute;
-        Assert.NotNull(obsolete);
-        Assert.True(obsolete.IsError);
-    }
-
-    [Fact]
-    public void CausalForest_HonestLeavesNeverKeepTheStructureEstimate()
-    {
-        // A twin forest with the same seed replays the first tree's structure/estimation draw, so the data can be
-        // built around it. Structure rows split at x = 0.5 with effects +50 (x = 0) and -50 (x = 1); every
-        // estimation row has x = 0 and y = 1 + 5t, so the right leaf receives no estimation row. Honest estimation
-        // (grf) prunes that split and predicts the estimation contrast, 5, everywhere. The old leaf re-estimation
-        // skipped the empty leaf, which kept the structure estimate -50 for x = 1.
-        const int seed = 7;
-        var twin = new CausalForest<double>(numTrees: 1, maxDepth: 1, minSamplesLeaf: 1, maxFeatures: 1,
-            honest: true, honestFraction: 0.5, seed: seed, sampleFraction: 1.0);
-        var (structure, estimation) = twin.DrawTreeSamples(N);
-
-        var x = new Matrix<double>(N, 1);
-        var t = new Vector<int>(N);
-        var y = new Vector<double>(N);
-        var structureRows = structure.ToArray().OrderBy(r => r).ToArray();
-        for (int k = 0; k < structureRows.Length; k++)
-        {
-            int row = structureRows[k];
-            bool right = k >= structureRows.Length / 2;
-            x[row, 0] = right ? 1.0 : 0.0;
-            t[row] = k % 2;
-            y[row] = (right ? -50.0 : 50.0) * t[row];
-        }
-
-        var estimationRows = estimation.ToArray().OrderBy(r => r).ToArray();
-        for (int k = 0; k < estimationRows.Length; k++)
-        {
-            int row = estimationRows[k];
-            x[row, 0] = 0.0;
-            t[row] = k % 2;
-            y[row] = 1.0 + (5.0 * t[row]);
-        }
-
-        var forest = new CausalForest<double>(numTrees: 1, maxDepth: 1, minSamplesLeaf: 1, maxFeatures: 1,
-            honest: true, honestFraction: 0.5, seed: seed, sampleFraction: 1.0);
-        forest.Fit(x, t, y);
-
-        var probe = new Matrix<double>(2, 1);
-        probe[0, 0] = 0.0;
-        probe[1, 0] = 1.0;
-        var effects = forest.PredictTreatmentEffect(probe);
-        Assert.Equal(5.0, effects[0], 9);
-        Assert.Equal(5.0, effects[1], 9);
     }
 
     [Fact]
@@ -349,48 +254,19 @@ public class CausalEstimatorReferenceTests
     }
 
     [Fact]
-    public void DoublyRobust_ParameterVectorMustSplitIntoThreeBlocks()
+    public void DoublyRobust_ParameterVectorMustHaveOneValuePerCoefficient()
     {
-        // Propensity, treated-outcome and control-outcome blocks of NumFeatures + 1 each: 9 values here. Ten
-        // values used to be zero-padded to 12, silently zeroing the trailing control-outcome coefficients.
+        // Three models with an intercept and two slopes each, one of them with a slope for the treatment too. A longer vector
+        // used to be padded with zeros, which silently cleared the last coefficients.
         var (x, t, y) = Data();
         var estimator = new DoublyRobustEstimator<double>();
         estimator.Fit(x, t, y);
         var parameters = estimator.GetParameters();
-        Assert.Equal(9, parameters.Length);
+        Assert.Equal(10, parameters.Length);
 
-        var tooLong = new Vector<double>(10);
-        for (int i = 0; i < 9; i++) tooLong[i] = parameters[i];
+        var tooLong = new Vector<double>(11);
+        for (int i = 0; i < 10; i++) tooLong[i] = parameters[i];
         Assert.Throws<ArgumentException>(() => estimator.SetParameters(tooLong));
-    }
-
-    [Fact]
-    public void CausalForest_SubjectSamples_KeepEveryCopyOfASubjectOnOneSide()
-    {
-        // A bootstrap resample of the 40 subjects: rows repeat subjects. Splitting its rows into the honest halves put
-        // one copy of a subject in the structure half and another in the estimation half.
-        var subjects = Enumerable.Range(0, N).Select(i => (3 * i * i + 5) % N).ToArray();
-        Assert.True(subjects.Distinct().Count() < N);
-        var forest = new CausalForest<double>(numTrees: 1, honest: true, honestFraction: 0.5, seed: 5);
-
-        for (int draw = 0; draw < 50; draw++)
-        {
-            var (structure, estimation) = forest.DrawSubjectTreeSamples(subjects);
-            var structureSubjects = structure.Select(row => subjects[row]).ToArray();
-            var estimationSubjects = estimation.Select(row => subjects[row]).ToArray();
-
-            Assert.Empty(structureSubjects.Intersect(estimationSubjects));
-            Assert.Equal(structure.Length + estimation.Length, structure.Concat(estimation).Distinct().Count());
-            // Each drawn subject brings all its rows.
-            foreach (int subject in structureSubjects.Concat(estimationSubjects).Distinct())
-            {
-                int copies = subjects.Count(s => s == subject);
-                Assert.Equal(copies, structure.Concat(estimation).Count(row => subjects[row] == subject));
-            }
-
-            Assert.True(structure.Length >= N / 4 && estimation.Length > 0);
-            Assert.True(structure.Length + estimation.Length >= N / 2);
-        }
     }
 
     public static IEnumerable<object[]> SeededLearners()
@@ -402,9 +278,9 @@ public class CausalEstimatorReferenceTests
 
     private static CausalModelBase<double> Learner(string name, int? seed, double lambda = 0.01) => name switch
     {
-        "SLearner" => new SLearner<double>(lambda, seed),
-        "TLearner" => new TLearner<double>(lambda, seed),
-        _ => new XLearner<double>(lambda, seed),
+        "SLearner" => new SLearner<double>(lambda: lambda, randomSeed: seed),
+        "TLearner" => new TLearner<double>(lambda: lambda, randomSeed: seed),
+        _ => new XLearner<double>(lambda: lambda, randomSeed: seed),
     };
 
     private static (double Ate, double Att) StandardErrors(CausalModelBase<double> model, Matrix<double> x, Vector<int> t, Vector<double> y)
@@ -535,11 +411,10 @@ public class CausalEstimatorReferenceTests
         var (x2, t2, y2) = Data();
         Assert.Equal(original, StandardErrors(forest, x2, t2, y2));
 
-        // Edited in place, the data used to return the errors of its old values, unvalidated: a forest refitted on
-        // the edited values is the reference.
+        // Edited in place, the data used to return the errors of its old values, unvalidated: another copy of the
+        // forest that never saw the old values judge them is the reference.
+        var fresh = (CausalForest<double>)forest.DeepCopy();
         y[0] += 5;
-        var fresh = new CausalForest<double>(numTrees: 4, seed: 3);
-        fresh.Fit(x, AsDouble(t), y);
         var edited = StandardErrors(fresh, x, t, y);
         Assert.NotEqual(original, edited);
         Assert.Equal(edited, StandardErrors(forest, x, t, y));
@@ -575,30 +450,4 @@ public class CausalEstimatorReferenceTests
         Assert.Equal(forest.PredictTreatmentEffect(x), forest.Predict(withTreatment));
     }
 
-    [Fact]
-    public void CausalForest_StandardError_FailsWhenTooFewResamplesRefit()
-    {
-        var (x, t, y) = Data();
-        var forest = new CausalForest<double>(seed: 3);
-        forest.Fit(x, AsDouble(t), y);
-
-        // Four rows estimate fine on the fitted forest, but a default honest forest cannot be grown on four rows, so
-        // every bootstrap refit failed and the standard error came back as 0, an exact estimate.
-        int[] rows = Enumerable.Range(0, N).Where(i => t[i] == 1).Take(2)
-            .Concat(Enumerable.Range(0, N).Where(i => t[i] == 0).Take(2)).ToArray();
-        var xSmall = new Matrix<double>(rows.Length, 2);
-        var tSmall = new Vector<int>(rows.Length);
-        var ySmall = new Vector<double>(rows.Length);
-        for (int i = 0; i < rows.Length; i++)
-        {
-            xSmall[i, 0] = x[rows[i], 0];
-            xSmall[i, 1] = x[rows[i], 1];
-            tSmall[i] = t[rows[i]];
-            ySmall[i] = y[rows[i]];
-        }
-
-        var ex = Assert.Throws<InvalidOperationException>(() => forest.EstimateATE(xSmall, tSmall, ySmall));
-        Assert.Contains("refit", ex.Message);
-        Assert.IsType<ArgumentException>(ex.InnerException);
-    }
 }

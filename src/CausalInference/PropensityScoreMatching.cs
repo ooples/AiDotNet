@@ -60,7 +60,7 @@ namespace AiDotNet.CausalInference;
 /// var outcome = new Vector&lt;double&gt;(new double[] { 3.1, 7.2, 2.8, 8.0, 3.4, 7.6 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new PropensityScoreMatching&lt;double&gt;(caliper: 0.2, matchRatio: 1))
+///     .ConfigureModel(new PropensityScoreMatching&lt;double&gt;())
 ///     .Build(covariates, treatment, outcome);
 ///
 /// var (att, se) = result.EstimateATT(covariates, treatment, outcome);
@@ -97,9 +97,9 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     private Vector<T>? _propensityCoefficients;
 
     /// <summary>
-    /// The caliper width for matching (maximum allowed propensity score difference).
+    /// The largest allowed difference of a match, in standard deviations of the logit of the propensity score; null allows any.
     /// </summary>
-    private double _caliper;
+    private double? _caliper;
 
     /// <summary>
     /// Whether to use replacement in matching.
@@ -112,9 +112,9 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     private int _matchRatio;
 
     /// <summary>
-    /// Random number generator for tie-breaking.
+    /// Draws the order in which matching without replacement serves the units. Drawn once, so that every call matches alike.
     /// </summary>
-    private Random _random;
+    private int _orderSeed;
 
     /// <summary>
     /// Cached treatment vector from fitting.
@@ -141,7 +141,11 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// <summary>
     /// Initializes a new instance of the PropensityScoreMatching class.
     /// </summary>
-    /// <param name="caliper">Maximum allowed propensity score difference for matching. Default is 0.2.</param>
+    /// <param name="caliper">
+    /// The largest allowed difference between two matched units, in standard deviations of the logit of the propensity score
+    /// (the root of the mean variance of the two groups); 0.2 is a common choice (Austin 2011). Units without a match that
+    /// close are left out. Default is null, no limit, as in DoWhy.
+    /// </param>
     /// <param name="withReplacement">Whether a control can be matched to multiple treated. Default is true.</param>
     /// <param name="matchRatio">Number of controls to match per treated. Default is 1.</param>
     /// <param name="seed">Random seed for reproducibility.</param>
@@ -150,7 +154,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// <b>For Beginners:</b> Parameters control how strict matching is:
     ///
     /// - caliper: How similar propensity scores must be. Smaller = stricter matching.
-    ///   If caliper=0.05, only pairs with propensity scores within 0.05 of each other match.
+    ///   If caliper=0.2, pairs further apart than a fifth of the usual spread don't match.
     ///
     /// - withReplacement: If true, one control can match multiple treated individuals.
     ///   Useful when treated outnumber controls, but reduces effective sample size.
@@ -163,19 +167,19 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// var features = new Matrix&lt;double&gt;(new double[,] { { 1.0, 2.0 }, { 3.0, 4.0 }, { 5.0, 6.0 }, { 7.0, 8.0 } });
     /// var outcome = new Vector&lt;double&gt;(new double[] { 0.0, 1.0, 0.0, 1.0 });
     /// var treatment = new Vector&lt;int&gt;(new int[] { 0, 1, 0, 1 });   // who was treated
-    /// var psm = new PropensityScoreMatching&lt;double&gt;(caliper: 0.1, matchRatio: 2);
+    /// var psm = new PropensityScoreMatching&lt;double&gt;(caliper: 0.2, matchRatio: 2);
     /// var (ate, se) = psm.EstimateATE(features, treatment, outcome);
     /// </code>
     /// </para>
     /// </remarks>
     public PropensityScoreMatching(
-        double caliper = 0.2,
+        double? caliper = null,
         bool withReplacement = true,
         int matchRatio = 1,
         int? seed = null)
         : base(seed)
     {
-        if (caliper <= 0)
+        if (caliper is { } width && !(width > 0))
         {
             throw new ArgumentOutOfRangeException(nameof(caliper),
                 "Caliper must be positive. A negative caliper would prevent any matches.");
@@ -190,9 +194,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         _caliper = caliper;
         _withReplacement = withReplacement;
         _matchRatio = matchRatio;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _orderSeed = seed ?? RandomHelper.CreateSecureRandom().Next();
     }
 
     /// <summary>
@@ -206,7 +208,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </remarks>
     public void Fit(Matrix<T> x, Vector<int> treatment)
     {
-        ValidateFitData(x, treatment);
+        ValidateAssignment(x, treatment);
         NumFeatures = x.Columns;
 
         // Fit logistic regression for propensity scores
@@ -301,8 +303,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             throw new InvalidOperationException("Model must be fitted with outcome data for treated predictions.");
         }
 
-        // Inverse-distance weighted outcomes of the treated individuals within the caliper
-        return CaliperWeightedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 1, "treated");
+        return NearestOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 1, "treated");
     }
 
     /// <summary>
@@ -325,71 +326,62 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             throw new InvalidOperationException("Model must be fitted with outcome data for control predictions.");
         }
 
-        // Inverse-distance weighted outcomes of the control individuals within the caliper
-        return CaliperWeightedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 0, "control");
+        return NearestOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 0, "control");
     }
 
-    /// <summary>
-    /// For each query row, the outcomes of the cached rows in <paramref name="group"/> whose propensity score is
-    /// within the caliper, weighted by 1 / (distance + ε) with ε the larger of 1e-8 and T's resolution.
-    /// </summary>
-    private Vector<T> CaliperWeightedOutcome(
+    /// <summary>The mean outcome of the <c>matchRatio</c> rows of a group with the propensity nearest to each query's.</summary>
+    private Vector<T> NearestOutcome(
         Matrix<T> features, Matrix<T> cachedFeatures, Vector<int> cachedTreatment, Vector<T> cachedOutcome,
         int group, string groupName)
     {
-        var queryScores = EstimatePropensityScores(features).AsTensor();
-        var referenceScores = EstimatePropensityScores(cachedFeatures).AsTensor();
-        int m = queryScores.Length;
-        int n = referenceScores.Length;
-        if (m == 0)
-            return new Vector<T>(0);
+        var reference = Score(cachedFeatures, cachedTreatment);
+        var query = Score(features, null);
+        var groupRows = GroupIndices(cachedTreatment, group).ToArray();
+        var (sources, targets) = MatchWithReplacement(
+            query, Enumerable.Range(0, features.Rows).ToArray(), reference, groupRows, reference.Width);
 
-        var inGroup = Engine.Reshape(Engine.TensorEquals(cachedTreatment.AsTensor(), group).Cast<T>(), new[] { 1, n });
-        T outcomeScale = PeakMagnitude(cachedOutcome.AsTensor());
-        var scaledOutcome = Engine.Reshape(Engine.TensorDivideScalar(cachedOutcome.AsTensor(), outcomeScale), new[] { n, 1 });
-        var reference = Engine.Reshape(referenceScores, new[] { 1, n });
-        T caliper = NumOps.FromDouble(_caliper);
-        T epsilon = NumOps.FromDouble(Math.Max(1e-8, Math.Pow(2.0, -NumOps.PrecisionBits)));
-
-        // Queries are processed in blocks so the [block, n] weights stay a bounded size.
-        int blockRows = Math.Max(1, (1 << 22) / Math.Max(1, n));
-        var weightBlocks = new List<Tensor<T>>();
-        var outcomeBlocks = new List<Tensor<T>>();
-        for (int start = 0; start < m; start += blockRows)
+        var sum = new T[features.Rows];
+        var count = new int[features.Rows];
+        for (int row = 0; row < sum.Length; row++) sum[row] = NumOps.Zero;
+        for (int k = 0; k < sources.Length; k++)
         {
-            int rows = Math.Min(blockRows, m - start);
-            var query = Engine.Reshape(Engine.TensorNarrow(queryScores, 0, start, rows), new[] { rows, 1 });
-            var distance = Engine.TensorAbs(Engine.TensorSubtract(
-                Engine.TensorBroadcastTo(query, new[] { rows, n }), Engine.TensorBroadcastTo(reference, new[] { rows, n })));
-            var withinCaliper = Engine.TensorSubtract(Engine.TensorOnesLike(distance), Engine.TensorGreaterThan(distance, caliper));
-            var eligible = Engine.TensorMultiply(withinCaliper, Engine.TensorBroadcastTo(inGroup, new[] { rows, n }));
-            var weight = Engine.TensorMultiply(eligible, Engine.TensorReciprocal(Engine.TensorAddScalar(distance, epsilon)));
+            count[sources[k]]++;
 
-            weightBlocks.Add(Engine.ReduceSum(weight, new[] { 1 }, false));
-            outcomeBlocks.Add(Engine.Reshape(Engine.TensorMatMul(weight, scaledOutcome), new[] { rows }));
+            // A running mean, which cannot overflow a narrow T.
+            T difference = NumOps.Subtract(cachedOutcome[targets[k]], sum[sources[k]]);
+            sum[sources[k]] = NumOps.Add(sum[sources[k]], NumOps.Divide(difference, NumOps.FromDouble(count[sources[k]])));
         }
 
-        var sumWeight = Engine.TensorConcatenate(weightBlocks.ToArray(), 0);
-        var empty = Engine.TensorNonzero(Engine.TensorEquals(sumWeight, NumOps.Zero));
-        if (empty.Length > 0)
-        {
-            throw new InvalidOperationException(
-                $"No {groupName} matches found within caliper {_caliper} for query at index {empty[0, 0]}.");
-        }
-
-        var sumOutcome = Engine.TensorConcatenate(outcomeBlocks.ToArray(), 0);
-        return Engine.TensorMultiplyScalar(Engine.TensorDivide(sumOutcome, sumWeight), outcomeScale).ToVector();
+        int unmatched = Array.IndexOf(count, 0);
+        if (unmatched >= 0)
+            throw new InvalidOperationException($"No {groupName} matches found within caliper {_caliper} for query at index {unmatched}.");
+        return new Vector<T>(sum);
     }
 
-    private void ValidateFitData(Matrix<T> x, Vector<int> treatment)
+    /// <summary>What the units are matched on.</summary>
+    /// <param name="Propensity">The propensity scores, whose differences rank the matches.</param>
+    /// <param name="Logit">Their logits, which the caliper limits. Taken before the sigmoid, so a score that rounds to 1 keeps its own.</param>
+    /// <param name="Width">The largest allowed difference of the logits.</param>
+    private readonly record struct Scores(double[] Propensity, double[] Logit, double Width);
+
+    private Scores Score(Matrix<T> x, Vector<int>? treatment)
     {
-        if (x.Rows != treatment.Length)
+        var coefficients = _propensityCoefficients ?? throw new InvalidOperationException("Model must be fitted first.");
+        var propensity = Doubles(EstimatePropensityScores(x));
+        var logit = Doubles(PredictLinear(x, coefficients.GetSubVector(1, x.Columns), coefficients[0]));
+        if (_caliper is not { } caliper || treatment is null) return new Scores(propensity, logit, double.PositiveInfinity);
+
+        double variance = 0;
+        for (int group = 0; group < 2; group++)
         {
-            throw new ArgumentException(
-                $"Number of samples in X ({x.Rows}) must match number of treatments ({treatment.Length}).");
+            var values = logit.Where((_, row) => treatment[row] == group).ToArray();
+            double mean = values.Average();
+            variance += values.Length > 1 ? values.Sum(v => (v - mean) * (v - mean)) / (values.Length - 1) / 2 : 0;
         }
 
-        CountTreatedRequiringBinary(treatment);
+        return new Scores(propensity, logit, caliper * Math.Sqrt(variance));
+
+        double[] Doubles(Vector<T> values) => values.ToArray().Select(NumOps.ToDouble).ToArray();
     }
 
     /// <summary>
@@ -441,7 +433,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
     private T EstimateATEInternal(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        var propensityScores = Score(x, treatment);
 
         // Treated matched to controls give the ATT, controls matched to treated the ATC; the ATE is their average
         // weighted by the matched units of each group (DoWhy's propensity-score matching estimator).
@@ -464,7 +456,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// <summary>The ATT from matching each treated individual to controls.</summary>
     private T EstimateATTInternal(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        var att = MatchedEffect(EstimatePropensityScores(x).AsTensor(), treatment, outcome, 1);
+        var att = MatchedEffect(Score(x, treatment), treatment, outcome, 1);
         if (att.MatchedUnits == 0)
         {
             throw new InvalidOperationException(
@@ -480,7 +472,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// individuals, treated outcome minus control outcome (the matches' outcomes averaged first).
     /// </summary>
     private (T Effect, int MatchedUnits, Tensor<T> UnitEffect, Tensor<T> Matched) MatchedEffect(
-        Tensor<T> propensityScores, Vector<int> treatment, Vector<T> outcome, int group)
+        Scores propensityScores, Vector<int> treatment, Vector<T> outcome, int group)
     {
         int n = treatment.Length;
         var (sources, targets) = PerformMatching(propensityScores, treatment, group);
@@ -556,7 +548,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
 
         ValidateCausalData(x, treatment, outcome);
 
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        var propensityScores = Score(x, treatment);
         var treatedSide = MatchedEffect(propensityScores, treatment, outcome, 1);
         var controlSide = MatchedEffect(propensityScores, treatment, outcome, 0);
 
@@ -609,95 +601,106 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </para>
     /// </remarks>
     private (Tensor<int> Sources, Tensor<int> Targets) PerformMatching(
-        Tensor<T> propensityScores, Vector<int> treatment, int group)
+        Scores scores, Vector<int> treatment, int group)
     {
-        // Get indices of the matched group and of the other group
-        var assignment = treatment.AsTensor();
-        var sourceCoordinates = Engine.TensorNonzero(Engine.TensorEquals(assignment, group));
-        var targetCoordinates = Engine.TensorNonzero(Engine.TensorNotEquals(assignment, group));
-        var sourceIndices = Engine.Reshape(sourceCoordinates, new[] { sourceCoordinates.Length });
-        var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
-
-        // Shuffle the sources for random matching order (one draw per source, as before)
-        var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
-        var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
-        var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
-
-        var (sources, targets) = MatchInOrder(
-            sourceScores.ToArray(), targetScores.ToArray(), targetIndices.ToArray(), shuffled);
-
+        var sourceRows = GroupIndices(treatment, group).ToArray();
+        var targetRows = GroupIndices(treatment, 1 - group).ToArray();
+        var (sources, targets) = _withReplacement
+            ? MatchWithReplacement(scores, sourceRows, scores, targetRows, scores.Width)
+            : MatchWithoutReplacement(scores, sourceRows, targetRows);
         return (new Tensor<int>(sources, new[] { sources.Length }), new Tensor<int>(targets, new[] { targets.Length }));
     }
 
     /// <summary>
-    /// Greedy caliper matching in source order: each source takes its <c>matchRatio</c> nearest still-available
-    /// targets with |score difference| not above the caliper, nearest first and the earlier target on a tie (the order
-    /// of a stable ascending argsort, NaN last), and without replacement a taken target is no longer available.
+    /// The <c>matchRatio</c> targets nearest to each source, the first row on a tie. The targets are sorted once, and the search
+    /// walks outward from the source's place among them.
     /// </summary>
-    /// <remarks>
-    /// The per-source search was a dozen tensor operations over every target plus a full argsort, for each source in
-    /// turn; on a refitting bootstrap (a matching per resample) that took minutes. This walks the scores directly and
-    /// makes the same choices.
-    /// </remarks>
-    [AiDotNet.Attributes.ScalarKernel("Greedy matching is sequential: each source's choice changes which targets the next one may take, and only the matchRatio nearest of each source are wanted, not a sort of every target.")]
-    private (int[] Sources, int[] Targets) MatchInOrder(T[] sourceScores, T[] targetScores, int[] targetIndices, int[] sourceRows)
+    [AiDotNet.Attributes.ScalarKernel("A walk outward from a binary search per source visits only the few targets it takes, instead of every pair.")]
+    private (int[] Sources, int[] Targets) MatchWithReplacement(
+        Scores source, int[] sourceRows, Scores target, int[] targetRows, double width)
     {
-        T caliper = NumOps.FromDouble(_caliper);
-        int targetCount = targetScores.Length;
-        var available = new bool[targetCount];
-        for (int j = 0; j < targetCount; j++) available[j] = true;
-        var distance = new T[targetCount];
-        var taken = new bool[targetCount];
+        var order = targetRows.OrderBy(row => target.Propensity[row]).ThenBy(row => row).ToArray();
+        var keys = Array.ConvertAll(order, row => target.Propensity[row]);
         var sources = new List<int>();
         var targets = new List<int>();
-
-        for (int k = 0; k < sourceScores.Length && targetCount > 0; k++)
+        foreach (int row in sourceRows)
         {
-            int candidates = 0;
-            for (int j = 0; j < targetCount; j++)
-            {
-                distance[j] = NumOps.Abs(NumOps.Subtract(sourceScores[k], targetScores[j]));
-                if (available[j] && !NumOps.GreaterThan(distance[j], caliper)) candidates++;
-            }
+            double score = source.Propensity[row], logit = source.Logit[row];
+            int right = FirstAtLeast(keys, score);
 
-            if (candidates == 0)
-                continue;
-
-            // The argsort ranked ineligible targets at T's maximum, so with a NaN distance (sorted last) among the
-            // eligible ones an ineligible target could rank ahead of it; the same ranking is kept here.
-            int take = Math.Min(_matchRatio, candidates);
-            Array.Clear(taken, 0, targetCount);
-            for (int pick = 0; pick < take; pick++)
+            // Equal scores form a run that is walked from its first row, also on the way down.
+            int runStart = right > 0 ? FirstAtLeast(keys, keys[right - 1]) : 0, runEnd = right, left = runStart;
+            for (int pick = 0; pick < _matchRatio; pick++)
             {
-                int best = -1;
-                for (int j = 0; j < targetCount; j++)
+                bool hasLeft = left < runEnd && Math.Abs(logit - target.Logit[order[left]]) <= width;
+                bool hasRight = right < order.Length && Math.Abs(logit - target.Logit[order[right]]) <= width;
+                if (!hasLeft && !hasRight) break;
+
+                double below = hasLeft ? score - keys[left] : double.PositiveInfinity;
+                double above = hasRight ? keys[right] - score : double.PositiveInfinity;
+                bool takeLeft = hasLeft && (!hasRight || below < above || (below == above && order[left] < order[right]));
+                sources.Add(row);
+                targets.Add(order[takeLeft ? left : right]);
+                if (!takeLeft)
                 {
-                    if (taken[j]) continue;
-                    if (best < 0 || RanksBefore(Key(j), Key(best))) best = j;
+                    right++;
+                    continue;
                 }
 
-                taken[best] = true;
-                sources.Add(sourceRows[k]);
-                targets.Add(targetIndices[best]);
-                if (!_withReplacement) available[best] = false;
+                if (++left < runEnd) continue;
+                runEnd = runStart;
+                runStart = runEnd > 0 ? FirstAtLeast(keys, keys[runEnd - 1]) : 0;
+                left = runStart;
             }
-
-            T Key(int j) => available[j] && !NumOps.GreaterThan(distance[j], caliper) ? distance[j] : NumOps.MaxValue;
         }
 
         return (sources.ToArray(), targets.ToArray());
+
+        static int FirstAtLeast(double[] sorted, double value)
+        {
+            int low = 0, high = sorted.Length;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (sorted[middle] < value) low = middle + 1;
+                else high = middle;
+            }
+
+            return low;
+        }
     }
 
-    /// <summary>
-    /// Whether <paramref name="a"/> sorts strictly before <paramref name="b"/> ascending, NaN last (a tie keeps the
-    /// earlier index, so it is not "before").
-    /// </summary>
-    private bool RanksBefore(T a, T b)
+    /// <summary>Greedy matching: in a random order, each source takes the nearest targets nobody has taken.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Greedy matching is sequential: each source's choice changes which targets the next one may take.")]
+    private (int[] Sources, int[] Targets) MatchWithoutReplacement(Scores scores, int[] sourceRows, int[] targetRows)
     {
-        bool aNaN = NumOps.IsNaN(a);
-        bool bNaN = NumOps.IsNaN(b);
-        if (aNaN || bNaN) return !aNaN && bNaN;
-        return NumOps.LessThan(a, b);
+        var random = RandomHelper.CreateSeededRandom(_orderSeed);
+        var available = targetRows.ToList();
+        var sources = new List<int>();
+        var targets = new List<int>();
+        foreach (int row in sourceRows.OrderBy(_ => random.Next()).ToArray())
+        {
+            for (int pick = 0; pick < _matchRatio; pick++)
+            {
+                int best = -1;
+                double bestDistance = double.PositiveInfinity;
+                for (int k = 0; k < available.Count; k++)
+                {
+                    if (!(Math.Abs(scores.Logit[row] - scores.Logit[available[k]]) <= scores.Width)) continue;
+                    double distance = Math.Abs(scores.Propensity[row] - scores.Propensity[available[k]]);
+                    if (distance >= bestDistance) continue;
+                    best = k;
+                    bestDistance = distance;
+                }
+
+                if (best < 0) break;
+                sources.Add(row);
+                targets.Add(available[best]);
+                available.RemoveAt(best);
+            }
+        }
+
+        return (sources.ToArray(), targets.ToArray());
     }
 
     /// <summary>
@@ -726,7 +729,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </summary>
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var newModel = new PropensityScoreMatching<T>(_caliper, _withReplacement, _matchRatio);
+        var newModel = new PropensityScoreMatching<T>(_caliper, _withReplacement, _matchRatio, RandomSeed);
         newModel.SetParameters(parameters);
         return newModel;
     }
@@ -738,7 +741,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     {
         var data = new Dictionary<string, object>
         {
-            { "Caliper", _caliper },
+            { "Caliper", _caliper ?? (object)string.Empty },
+            { "OrderSeed", _orderSeed },
             { "WithReplacement", _withReplacement },
             { "MatchRatio", _matchRatio },
             { "RandomSeed", RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty }
@@ -749,6 +753,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
         }
 
+        SaveTrainingRows(data, _cachedFeatures, _cachedTreatment, _cachedOutcome);
         return data;
     }
 
@@ -760,7 +765,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         // Restore matching hyperparameters
         var caliperToken = modelDataObj["Caliper"];
         if (caliperToken is not null)
-            _caliper = caliperToken.ToObject<double>();
+            _caliper = caliperToken.Type == Newtonsoft.Json.Linq.JTokenType.String ? null : caliperToken.ToObject<double>();
 
         var withReplacementToken = modelDataObj["WithReplacement"];
         if (withReplacementToken is not null)
@@ -770,17 +775,16 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         if (matchRatioToken is not null)
             _matchRatio = matchRatioToken.ToObject<int>();
 
-        // The generator's internal state cannot be restored, but the seed can — and the seed is what
-        // makes a standard error reproducible, so a round-tripped model keeps producing the same one.
+        // The seed makes a standard error reproducible, so a round-tripped model keeps producing the same one.
         var seedToken = modelDataObj["RandomSeed"];
         int? restoredSeed = seedToken is not null
             && seedToken.Type == Newtonsoft.Json.Linq.JTokenType.Integer
                 ? seedToken.ToObject<int>()
                 : null;
         RestoreRandomSeed(restoredSeed);
-        _random = restoredSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(restoredSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        if (modelDataObj["OrderSeed"] is { } orderSeed) _orderSeed = orderSeed.ToObject<int>();
+
+        (_cachedFeatures, _cachedTreatment, _cachedOutcome) = LoadTrainingRows(modelDataObj);
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)
@@ -809,7 +813,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             Fit(x, treatment);
         }
 
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        var propensityScores = Score(x, treatment);
         return PerformMatching(propensityScores, treatment, 1).Sources.Length;
     }
 
@@ -833,7 +837,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             Fit(x, treatment);
         }
 
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        var propensityScores = Score(x, treatment);
         var (sources, targets) = PerformMatching(propensityScores, treatment, 1);
         int n = x.Rows;
 
@@ -843,43 +847,52 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var columnScale = Engine.TensorWhere(Engine.TensorEquals(peak, NumOps.Zero), Engine.TensorOnesLike(peak), peak);
         var scaled = Engine.TensorDivide(features, Engine.TensorBroadcastTo(columnScale, new[] { n, x.Columns }));
 
-        // Calculate SMD before matching: every treated against every other individual
+        // Both differences are divided by the spread before matching: matching also changes the spread, and a difference that
+        // only looks smaller because its unit grew would pass for balance.
         var treated = Engine.TensorEquals(treatment.AsTensor(), 1).Cast<T>();
         var control = Engine.TensorSubtract(Engine.TensorOnesLike(treated), treated);
-        var beforeSMD = StandardizedMeanDifference(scaled, treated, control);
+        var spread = PooledSpread(scaled, treated, control);
+        var beforeSMD = StandardizedMeanDifference(scaled, treated, control, spread);
 
-        // Calculate SMD after matching: the treated with a match against the distinct matched controls
-        var ones = Tensor<T>.CreateDefault(new[] { sources.Length }, NumOps.One);
-        var matchedTreated = Engine.TensorGreaterThan(Engine.TensorScatterAdd(new Tensor<T>(new[] { n }), sources, ones, 0), NumOps.Zero);
-        var matchedControls = Engine.TensorGreaterThan(Engine.TensorScatterAdd(new Tensor<T>(new[] { n }), targets, ones, 0), NumOps.Zero);
-        var afterSMD = StandardizedMeanDifference(scaled, matchedTreated, matchedControls);
+        // A matched treated unit counts once and shares that weight among its matches, so a control counts as often as the
+        // effect uses it.
+        var uses = new double[n];
+        foreach (int source in sources.ToArray()) uses[source]++;
+        var weights = new double[n];
+        for (int k = 0; k < sources.Length; k++) weights[targets[k]] += 1 / uses[sources[k]];
+        var matchedTreated = new Tensor<T>(uses.Select(u => u > 0 ? NumOps.One : NumOps.Zero).ToArray(), new[] { n });
+        var matchedControls = new Tensor<T>(weights.Select(NumOps.FromDouble).ToArray(), new[] { n });
+        var afterSMD = StandardizedMeanDifference(scaled, matchedTreated, matchedControls, spread);
 
         return (beforeSMD, afterSMD);
     }
 
-    /// <summary>
-    /// Per-column (mean₁ − mean₀) / √((s₁² + s₀²) / 2) between the rows in two 0/1 masks, with n − 1 sample
-    /// variances (0 for a group of one); all zeros when either group is empty, and 0 for a column with no spread.
-    /// </summary>
-    private Vector<T> StandardizedMeanDifference(Tensor<T> features, Tensor<T> first, Tensor<T> second)
+    /// <summary>The difference of two groups' weighted means per covariate, in units of <paramref name="spread"/>; zero without a spread.</summary>
+    private Vector<T> StandardizedMeanDifference(Tensor<T> features, Tensor<T> first, Tensor<T> second, Tensor<T> spread)
     {
-        int n = features.Shape[0];
-        int p = features.Shape[1];
-        int firstCount = Engine.TensorCountNonzero(first);
-        int secondCount = Engine.TensorCountNonzero(second);
+        T firstWeight = Engine.TensorSum(first), secondWeight = Engine.TensorSum(second);
 
         // Guard against divide-by-zero when a group has zero samples
-        if (firstCount == 0 || secondCount == 0)
-            return new Vector<T>(p);
+        if (!NumOps.GreaterThan(firstWeight, NumOps.Zero) || !NumOps.GreaterThan(secondWeight, NumOps.Zero))
+            return new Vector<T>(features.Shape[1]);
 
-        var (meanFirst, varianceFirst) = GroupMoments(features, first, firstCount, n, p);
-        var (meanSecond, varianceSecond) = GroupMoments(features, second, secondCount, n, p);
+        var hasSpread = Engine.TensorGreaterThan(spread, NumOps.Zero);
+        var difference = Engine.TensorDivide(
+            Engine.TensorSubtract(Mean(first, firstWeight), Mean(second, secondWeight)),
+            Engine.TensorWhere(hasSpread, spread, Engine.TensorOnesLike(spread)));
+        return Engine.TensorMultiply(hasSpread, difference).ToVector();
 
-        var pooledStd = Engine.TensorSqrt(Engine.TensorMultiplyScalar(Engine.TensorAdd(varianceFirst, varianceSecond), NumOps.FromDouble(0.5)));
-        var spread = Engine.TensorGreaterThan(pooledStd, NumOps.Zero);
-        var safeStd = Engine.TensorWhere(spread, pooledStd, Engine.TensorOnesLike(pooledStd));
-        var difference = Engine.TensorDivide(Engine.TensorSubtract(meanFirst, meanSecond), safeStd);
-        return Engine.TensorMultiply(spread, difference).ToVector();
+        Tensor<T> Mean(Tensor<T> weights, T total) => Engine.TensorDivideScalar(Engine.Reshape(
+            Engine.TensorMatMul(Engine.Reshape(weights, new[] { 1, weights.Length }), features), new[] { features.Shape[1] }), total);
+    }
+
+    /// <summary>The root of the mean of the two groups' variances, per covariate.</summary>
+    private Tensor<T> PooledSpread(Tensor<T> features, Tensor<T> treated, Tensor<T> control)
+    {
+        int n = features.Shape[0], p = features.Shape[1];
+        var (_, first) = GroupMoments(features, treated, Engine.TensorCountNonzero(treated), n, p);
+        var (_, second) = GroupMoments(features, control, Engine.TensorCountNonzero(control), n, p);
+        return Engine.TensorSqrt(Engine.TensorMultiplyScalar(Engine.TensorAdd(first, second), NumOps.FromDouble(0.5)));
     }
 
     /// <summary>Column means and n − 1 sample variances (0 for one row) of the masked rows.</summary>

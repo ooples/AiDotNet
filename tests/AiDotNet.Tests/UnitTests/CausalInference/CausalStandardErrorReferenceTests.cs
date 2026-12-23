@@ -59,87 +59,6 @@ public class CausalStandardErrorReferenceTests
     }
 
     /// <summary>
-    /// #2842: the causal forest's standard error regrows the forest on every resample, so a seeded forest reports the
-    /// same positive standard error twice, and it is not the spread of one fitted forest's CATE.
-    /// </summary>
-    [Fact(Timeout = 1800000)]
-    public async Task CausalForest_StandardError_RefitsTheForest()
-    {
-        await Task.Yield();
-        var (x, t, y) = Data();
-        var forest = new CausalForest<double>(numTrees: 20, seed: 3);
-        forest.Fit(x, t, y);
-        var (ate, se) = forest.EstimateATE(x, t, y);
-        var (_, again) = forest.EstimateATE(x, t, y);
-
-        Assert.Equal(se, again);
-        Assert.True(se > 0, $"Standard error {se:R}.");
-        var cate = forest.EstimateCATEPerIndividual(x, t, y);
-        double mean = Enumerable.Range(0, cate.Length).Average(i => cate[i]);
-        Assert.Equal(mean, ate, 12);
-    }
-
-    /// <summary>
-    /// #2842: the causal forest at its defaults against two reference forests (scripts/reference-fixtures/causal.py
-    /// documents both). Its bootstrap standard errors are checked against econml's causal forest, with every setting
-    /// matched to AiDotNet's defaults and the tree-average prediction that matches AiDotNet's aggregation. Its ATE
-    /// and ATT are checked against the exact-criterion reference forest, because econml grows its trees on a
-    /// gradient approximation of the criterion that lands about 0.1 lower on this data. The forests draw from
-    /// different generators, so each check is the approved band: the median over five AiDotNet seeds must lie
-    /// within the 5th..95th percentile of the reference's 50 seeds. Before the fix the standard error resampled one
-    /// fitted forest's CATE and left out the forest's own estimation error.
-    /// </summary>
-    [Fact(Timeout = 3600000)]
-    public async Task CausalForest_EstimatesAndStandardErrors_MatchTheReferenceForests()
-    {
-        await Task.Yield();
-        var (x, t, y) = Data();
-        var econml = (JObject)Fixture.Value["cases"]!["CausalForest"]!;
-        var exact = (JObject)Fixture.Value["cases"]!["CausalForestExact"]!;
-        const int forests = 5;
-        var ates = new double[forests];
-        var atts = new double[forests];
-        var ateErrors = new double[forests];
-        var attErrors = new double[forests];
-        for (int seed = 0; seed < forests; seed++)
-        {
-            var forest = new CausalForest<double>(seed: seed);
-            forest.Fit(x, t, y);
-            (ates[seed], ateErrors[seed]) = forest.EstimateATE(x, t, y);
-            (atts[seed], attErrors[seed]) = forest.EstimateATT(x, t, y);
-        }
-
-        AssertWithinReference("CausalForest ATE", ates, (JArray)exact["ates"]!);
-        AssertWithinReference("CausalForest ATT", atts, (JArray)exact["atts"]!);
-        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)econml["ateStandardErrors"]!);
-        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)econml["attStandardErrors"]!);
-    }
-
-    /// <summary>
-    /// One tree on every row with all three features as candidates has no randomness left, so it must reproduce the
-    /// exact-criterion reference tree row for row. It caught the split search scoring every candidate feature but
-    /// the first in the first feature's sort order (TensorGather where take_along_dim was meant): the tree's effects
-    /// were off by up to 11.
-    /// </summary>
-    [Fact(Timeout = 600000)]
-    public async Task CausalForest_SingleTree_MatchesTheExactCriterion()
-    {
-        await Task.Yield();
-        var (x, t, y) = Data();
-        var expected = ((JArray)Fixture.Value["cases"]!["CausalForestExact"]!["fullTreeEffects"]!)
-            .Select(v => (double)v).ToArray();
-        var tree = new CausalForest<double>(numTrees: 1, maxFeatures: 3, honest: false, sampleFraction: 1.0, seed: 0);
-        tree.Fit(x, t, y);
-        var effects = tree.PredictTreatmentEffect(x);
-
-        for (int i = 0; i < expected.Length; i++)
-        {
-            Assert.True(Math.Abs(effects[i] - expected[i]) <= 1e-9,
-                $"Row {i}: effect {effects[i]:R}, reference {expected[i]:R}.");
-        }
-    }
-
-    /// <summary>
     /// A seeded meta-learner draws the same bootstrap resamples every time: two separately built learners with seed 7
     /// report the same ATE and ATT standard errors, bit for bit, and those are the values recorded here. .NET Framework
     /// rounds the ridge solves differently in the last bits (its runtime lacks the vector paths), so each runtime has
@@ -160,9 +79,9 @@ public class CausalStandardErrorReferenceTests
         await Task.Yield();
         var (x, t, y) = Data();
         var treatment = new Vector<double>(t.Select(v => (double)v).ToArray());
-        var first = Create(name, 7);
+        var first = Create(name, 7, lambda: 0.01);
         first.Fit(x, treatment, y);
-        var second = Create(name, 7);
+        var second = Create(name, 7, lambda: 0.01);
         second.Fit(x, treatment, y);
 
         var (_, ateSe) = first.EstimateATE(x, t, y);
@@ -175,13 +94,13 @@ public class CausalStandardErrorReferenceTests
             $"{name} ATT standard error {attSe:R}, expected {expectedAttSe:R}.");
     }
 
-    private static CausalModelBase<double> Create(string name, int run) => name switch
+    private static CausalModelBase<double> Create(string name, int run, double lambda = 0) => name switch
     {
-        "SLearner" => new SLearner<double>(randomSeed: run),
-        "TLearner" => new TLearner<double>(randomSeed: run),
-        "XLearner" => new XLearner<double>(randomSeed: run),
+        "SLearner" => new SLearner<double>(lambda: lambda, randomSeed: run),
+        "TLearner" => new TLearner<double>(lambda: lambda, randomSeed: run),
+        "XLearner" => new XLearner<double>(lambda: lambda, randomSeed: run),
         "InverseProbabilityWeighting" => new InverseProbabilityWeighting<double>(randomSeed: run),
-        "DoublyRobustEstimator" => new DoublyRobustEstimator<double>(randomSeed: run),
+        "DoublyRobustEstimator" => new DoublyRobustEstimator<double>(useCrossFitting: false, randomSeed: run),
         "PropensityScoreMatching" => new PropensityScoreMatching<double>(seed: run),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };

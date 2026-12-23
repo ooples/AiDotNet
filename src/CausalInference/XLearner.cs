@@ -58,7 +58,7 @@ namespace AiDotNet.CausalInference;
 /// var outcome = new Vector&lt;double&gt;(new double[] { 3.1, 7.2, 2.8, 8.0, 3.4, 7.6 });
 ///
 /// var result = new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-///     .ConfigureModel(new XLearner&lt;double&gt;(lambda: 0.01))
+///     .ConfigureModel(new XLearner&lt;double&gt;())
 ///     .Build(covariates, treatment, outcome);
 ///
 /// // One effect per person, over the covariates alone.
@@ -113,45 +113,56 @@ public partial class XLearner<T> : CausalModelBase<T>
     private Vector<T> WeightRow(int model)
         => Engine.Reshape(Engine.TensorNarrow(_weights, 0, model, 1), new[] { _weights.Shape[1] }).ToVector();
 
+    /// <summary>The supplied models, which every fit copies; null uses the built-in ones.</summary>
+    [ExternalState]
+    private IFullModel<T, Matrix<T>, Vector<T>>? _outcomeModel;
+    [ExternalState]
+    private IFullModel<T, Matrix<T>, Vector<T>>? _effectModel;
+    [ExternalState]
+    private IFullModel<T, Matrix<T>, Vector<T>>? _propensityModel;
+
+    /// <summary>The trained copies of the supplied models, untreated rows before treated ones; empty with the built-in models.</summary>
+    private List<IFullModel<T, Matrix<T>, Vector<T>>> _fittedOutcomeModels = new();
+    private List<IFullModel<T, Matrix<T>, Vector<T>>> _fittedEffectModels = new();
+    private List<IFullModel<T, Matrix<T>, Vector<T>>> _fittedPropensityModel = new();
+
     /// <summary>
     /// Gets the L2 regularization strength.
     /// </summary>
     public double Lambda { get; private set; }
 
     /// <summary>
-    /// The removed gradient-descent signature, kept only so that a positional call such as <c>new XLearner&lt;T&gt;(100)</c>
-    /// fails to compile instead of silently binding the integer to <c>lambda</c>.
-    /// </summary>
-    /// <param name="maxIterations">No longer used: the outcome models are solved exactly.</param>
-    /// <remarks>
-    /// Only the one-integer form needs a guard: the old two- and three-argument calls match no constructor and
-    /// already fail to compile.
-    /// </remarks>
-    [Obsolete("The iteration count and learning rate are gone: the outcome models are ridge regressions solved " +
-        "exactly. Use XLearner(lambda: ...).", error: true)]
-    public XLearner(int maxIterations) : this()
-    {
-    }
-
-    /// <summary>
     /// Creates a new X-Learner.
     /// </summary>
-    /// <param name="lambda">L2 regularization of the ridge outcome and effect models (default: 0.01).</param>
+    /// <param name="outcomeModel">
+    /// Predicts the outcome from the covariates. Every fit trains one copy on the treated rows and one on the others. Null uses
+    /// linear regression.
+    /// </param>
+    /// <param name="effectModel">
+    /// Predicts the imputed effects from the covariates, with one copy per group. Null uses the same kind of model as the outcome.
+    /// </param>
+    /// <param name="propensityModel">
+    /// Gives the probability of treatment from the covariates: a classifier with probabilities, or a model that predicts the
+    /// probability. Null uses logistic regression with scikit-learn's default penalty.
+    /// </param>
+    /// <param name="lambda">L2 penalty of the linear regressions. The default, 0, is none.</param>
     /// <param name="randomSeed">Seed of the bootstrap that resamples the rows for the standard errors of EstimateATE and EstimateATT; null draws a fresh one each call. The same seed gives the same standard error, bit for bit.</param>
     /// <remarks>
-    /// The outcome and effect models are ridge regressions solved exactly and the propensity model is the base
-    /// logistic regression (scikit-learn's default L2 fit, as DoWhy uses). They used to be approximated by a fixed
-    /// number of gradient steps, which diverged on unscaled covariates, and is why the iteration count and learning
-    /// rate are gone.
+    /// EconML has no default for these models; the ones here are the linear regression and the logistic regression of its
+    /// examples. Supply a more flexible model, such as a random forest, when effects or outcomes are not linear.
     /// </remarks>
-    public XLearner(double lambda = 0.01, int? randomSeed = null) : base(randomSeed)
+    public XLearner(
+        IFullModel<T, Matrix<T>, Vector<T>>? outcomeModel = null,
+        IFullModel<T, Matrix<T>, Vector<T>>? effectModel = null,
+        IFullModel<T, Matrix<T>, Vector<T>>? propensityModel = null,
+        double lambda = 0,
+        int? randomSeed = null)
+        : base(randomSeed)
     {
-        Lambda = lambda;
-        BiasControl = NumOps.Zero;
-        BiasTreated = NumOps.Zero;
-        BiasTau0 = NumOps.Zero;
-        BiasTau1 = NumOps.Zero;
-        BiasPropensity = NumOps.Zero;
+        Lambda = CheckedLambda(lambda, outcomeModel);
+        _outcomeModel = outcomeModel;
+        _effectModel = effectModel;
+        _propensityModel = propensityModel;
     }
 
     /// <summary>
@@ -173,39 +184,62 @@ public partial class XLearner<T> : CausalModelBase<T>
         var treatedOutcome = SelectElements(outcome, treatedIndices);
         var controlOutcome = SelectElements(outcome, controlIndices);
 
-        // Stage 1: Train outcome models (T-Learner style)
-        var (weightsTreated, biasTreated) = FitRidgeRegression(treatedFeatures, treatedOutcome, Lambda);
-        var (weightsControl, biasControl) = FitRidgeRegression(controlFeatures, controlOutcome, Lambda);
-
-        // Stage 2: Compute imputed treatment effects
-        // For treated: D₁ = Y₁ - μ₀(X₁) (actual outcome minus predicted control outcome)
-        var imputedTreated = Engine.Subtract(treatedOutcome, PredictLinear(treatedFeatures, weightsControl, biasControl));
-
-        // For control: D₀ = μ₁(X₀) - Y₀ (predicted treated outcome minus actual outcome)
-        var imputedControl = Engine.Subtract(PredictLinear(controlFeatures, weightsTreated, biasTreated), controlOutcome);
-
-        // Stage 3: Train treatment effect models
-        var (weightsTau1, biasTau1) = FitRidgeRegression(treatedFeatures, imputedTreated, Lambda);
-        var (weightsTau0, biasTau0) = FitRidgeRegression(controlFeatures, imputedControl, Lambda);
-
-        // Stage 4: Train propensity score model (logistic regression; intercept first)
-        var propensity = FitLogisticRegression(features, treatmentInt);
-
         var rows = new Vector<T>[ModelCount];
-        rows[ControlModel] = weightsControl;
-        rows[TreatedModel] = weightsTreated;
-        rows[Tau0Model] = weightsTau0;
-        rows[Tau1Model] = weightsTau1;
-        rows[PropensityModel] = propensity.GetSubVector(1, p);
+        for (int model = 0; model < ModelCount; model++) rows[model] = new Vector<T>(p);
+        _fittedOutcomeModels = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
+        _fittedEffectModels = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
+        _fittedPropensityModel = new List<IFullModel<T, Matrix<T>, Vector<T>>>();
+
+        // Stage 1: the outcome of each group
+        FitPair(_outcomeModel, _fittedOutcomeModels, ControlModel, TreatedModel, controlOutcome, treatedOutcome);
         _weights = StackRows(rows);
-        BiasControl = biasControl;
-        BiasTreated = biasTreated;
-        BiasTau0 = biasTau0;
-        BiasTau1 = biasTau1;
-        BiasPropensity = propensity[0];
+
+        // Stage 2: the imputed effects, the treated outcome minus the untreated prediction, and for the others the treated
+        // prediction minus the outcome
+        var imputedTreated = Engine.Subtract(treatedOutcome, PredictWith(treatedFeatures, _fittedOutcomeModels, 0, ControlModel));
+        var imputedControl = Engine.Subtract(PredictWith(controlFeatures, _fittedOutcomeModels, 1, TreatedModel), controlOutcome);
+
+        // Stage 3: the effect in each group
+        FitPair(_effectModel ?? _outcomeModel, _fittedEffectModels, Tau0Model, Tau1Model, imputedControl, imputedTreated);
+
+        // Stage 4: the propensity
+        if (_propensityModel is not null)
+        {
+            _fittedPropensityModel.Add(TrainCopy(_propensityModel, features, treatmentInt.AsTensor().Cast<T>().ToVector()));
+            BiasPropensity = NumOps.Zero;
+        }
+        else
+        {
+            // The intercept comes first.
+            var propensity = FitLogisticRegression(features, treatmentInt);
+            rows[PropensityModel] = propensity.GetSubVector(1, p);
+            BiasPropensity = propensity[0];
+        }
+
+        _weights = StackRows(rows);
+
+        void FitPair(IFullModel<T, Matrix<T>, Vector<T>>? template, List<IFullModel<T, Matrix<T>, Vector<T>>> fitted,
+            int controlRow, int treatedRow, Vector<T> controlTarget, Vector<T> treatedTarget)
+        {
+            if (template is not null)
+            {
+                fitted.Add(TrainCopy(template, controlFeatures, controlTarget));
+                fitted.Add(TrainCopy(template, treatedFeatures, treatedTarget));
+                _biases[controlRow] = NumOps.Zero;
+                _biases[treatedRow] = NumOps.Zero;
+                return;
+            }
+
+            (rows[controlRow], _biases[controlRow]) = FitRidgeRegression(controlFeatures, controlTarget, Lambda);
+            (rows[treatedRow], _biases[treatedRow]) = FitRidgeRegression(treatedFeatures, treatedTarget, Lambda);
+        }
 
         IsFitted = true;
     }
+
+    /// <summary>The prediction of a trained copy of a supplied model, or of the linear model in a row of the weights.</summary>
+    private Vector<T> PredictWith(Matrix<T> x, List<IFullModel<T, Matrix<T>, Vector<T>>> fitted, int copy, int row)
+        => fitted.Count > 0 ? fitted[copy].Predict(x) : PredictLinear(x, WeightRow(row), _biases[row]);
 
     /// <summary>Stacks the five models' slopes into the [5, p] weight tensor.</summary>
     private Tensor<T> StackRows(Vector<T>[] rows)
@@ -231,9 +265,9 @@ public partial class XLearner<T> : CausalModelBase<T>
         features = NormalizeFeatureInput(features, nameof(features));
 
         // Propensity score e(X), and τ₀(X), τ₁(X) estimated from the control and treated groups
-        var propensity = Engine.Sigmoid(PredictLinear(features, WeightRow(PropensityModel), BiasPropensity)).AsTensor();
-        var tau0 = PredictLinear(features, WeightRow(Tau0Model), BiasTau0).AsTensor();
-        var tau1 = PredictLinear(features, WeightRow(Tau1Model), BiasTau1).AsTensor();
+        var propensity = EstimatePropensityScoresCore(features).AsTensor();
+        var tau0 = PredictWith(features, _fittedEffectModels, 0, Tau0Model).AsTensor();
+        var tau1 = PredictWith(features, _fittedEffectModels, 1, Tau1Model).AsTensor();
 
         // Combine: τ(X) = e(X)·τ₀(X) + (1-e(X))·τ₁(X) = τ₁(X) + e(X)·(τ₀(X) − τ₁(X))
         return Engine.TensorAdd(tau1, Engine.TensorMultiply(propensity, Engine.TensorSubtract(tau0, tau1))).ToVector();
@@ -246,7 +280,7 @@ public partial class XLearner<T> : CausalModelBase<T>
     {
         EnsureFitted();
         features = NormalizeFeatureInput(features, nameof(features));
-        return PredictLinear(features, WeightRow(TreatedModel), BiasTreated);
+        return PredictWith(features, _fittedOutcomeModels, 1, TreatedModel);
     }
 
     /// <summary>
@@ -256,7 +290,7 @@ public partial class XLearner<T> : CausalModelBase<T>
     {
         EnsureFitted();
         features = NormalizeFeatureInput(features, nameof(features));
-        return PredictLinear(features, WeightRow(ControlModel), BiasControl);
+        return PredictWith(features, _fittedOutcomeModels, 0, ControlModel);
     }
 
     /// <summary>
@@ -329,13 +363,14 @@ public partial class XLearner<T> : CausalModelBase<T>
     protected override Vector<T> EstimatePropensityScoresCore(Matrix<T> x)
     {
         x = NormalizeFeatureInput(x, nameof(x));
+        if (_fittedPropensityModel.Count > 0) return PredictProbability(_fittedPropensityModel[0], x);
         return Engine.Sigmoid(PredictLinear(x, WeightRow(PropensityModel), BiasPropensity));
     }
 
     /// <inheritdoc />
     public override IFullModel<T, Matrix<T>, Vector<T>> WithParameters(Vector<T> parameters)
     {
-        var copy = new XLearner<T>(Lambda, RandomSeed);
+        var copy = (XLearner<T>)DeepCopy();
         copy.SetParameters(parameters);
         return copy;
     }

@@ -24642,20 +24642,24 @@ AiDotNet.CausalInference.CausalModelBase<T>.FitLogisticRegression(AiDotNet.Tenso
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.SLearner<T>.SLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.SLearner<T>.SLearner(double lambda = 0.01, int? randomSeed = null) -> void
-AiDotNet.CausalInference.SLearner<T>.SLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.TLearner<T>.TLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.TLearner<T>.TLearner(double lambda = 0.01, int? randomSeed = null) -> void
-AiDotNet.CausalInference.TLearner<T>.TLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.LearningRate.get -> double
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.MaxIterations.get -> int
 *REMOVED*AiDotNet.CausalInference.XLearner<T>.XLearner(int maxIterations = 100, double learningRate = 0.1, double lambda = 0.01) -> void
-AiDotNet.CausalInference.XLearner<T>.XLearner(double lambda = 0.01, int? randomSeed = null) -> void
-AiDotNet.CausalInference.XLearner<T>.XLearner(int maxIterations) -> void
 *REMOVED*AiDotNet.CausalInference.CausalForest<T>.CausalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 5, int? maxFeatures = null, bool honest = true, double honestFraction = 0.5, int? seed = null) -> void
-AiDotNet.CausalInference.CausalForest<T>.CausalForest(int numTrees = 100, int maxDepth = 10, int minSamplesLeaf = 5, int? maxFeatures = null, bool honest = true, double honestFraction = 0.5, int? seed = null, double sampleFraction = 0.5) -> void
+AiDotNet.CausalInference.SLearner<T>.SLearner(AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? outcomeModel = null, double lambda = 0, int? randomSeed = null) -> void
+AiDotNet.CausalInference.TLearner<T>.TLearner(AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? outcomeModel = null, double lambda = 0, int? randomSeed = null) -> void
+AiDotNet.CausalInference.XLearner<T>.XLearner(AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? outcomeModel = null, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? effectModel = null, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? propensityModel = null, double lambda = 0, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.CausalInference.DoublyRobustEstimator<T>.DoublyRobustEstimator(double trimMin = 0.01, double trimMax = 0.99, bool useCrossFitting = false, int numFolds = 5, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.CausalInference.InverseProbabilityWeighting<T>.InverseProbabilityWeighting(double trimMin = 0.01, double trimMax = 0.99, bool stabilizedWeights = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.CausalInference.PropensityScoreMatching<T>.PropensityScoreMatching(double caliper = 0.2, bool withReplacement = true, int matchRatio = 1, int? seed = null) -> void
+AiDotNet.CausalInference.DoublyRobustEstimator<T>.DoublyRobustEstimator(double trimMin = 1E-06, double trimMax = 0.999999, bool useCrossFitting = true, int numFolds = 2, int? randomSeed = null, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? outcomeModel = null, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? propensityModel = null) -> void
+AiDotNet.CausalInference.InverseProbabilityWeighting<T>.InverseProbabilityWeighting(double trimMin = 0.05, double trimMax = 0.95, bool stabilizedWeights = false, int? randomSeed = null) -> void
+AiDotNet.CausalInference.PropensityScoreMatching<T>.PropensityScoreMatching(double? caliper = null, bool withReplacement = true, int matchRatio = 1, int? seed = null) -> void
+AiDotNet.CausalInference.CausalForest<T>.CausalForest(int numTrees = 100, int? maxDepth = null, int minSamplesLeaf = 5, int? maxFeatures = null, bool honest = true, double honestFraction = 0.5, int? seed = null, double sampleFraction = 0.45, int minSamplesSplit = 10, double maxSplitImbalance = 0.45, int residualFolds = 2, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? outcomeModel = null, AiDotNet.Interfaces.IFullModel<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? treatmentModel = null) -> void
+AiDotNet.CausalInference.CausalForest<T>.PredictTreatmentEffectInterval(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, double confidenceLevel = 0.95) -> (AiDotNet.Tensors.LinearAlgebra.Vector<T>! lower, AiDotNet.Tensors.LinearAlgebra.Vector<T>! upper)
 override AiDotNet.Video.Matting.RVM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.NeuralNetworks.Layers.VarianceTargets<T>
 AiDotNet.NeuralNetworks.Layers.VarianceTargets<T>.VarianceTargets() -> void
@@ -30241,6 +30245,8 @@ AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.get -> bool?
 AiDotNet.Models.Options.CausalDiscoveryOptions.CentreSeries.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.get -> double?
 AiDotNet.Models.Options.CausalDiscoveryOptions.LaggedSparsityPenalty.set -> void
+AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.get -> bool?
+AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.get -> int[]?
 AiDotNet.Models.Options.CausalDiscoveryOptions.SeriesLengths.set -> void
 AiDotNet.Models.Options.CausalDiscoveryOptions.MaxExplanatoryVariables.get -> int?
@@ -30356,5 +30362,5 @@ AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationMod
 AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.TimeSeriesFoundationModelOptions(AiDotNet.Models.Options.TimeSeriesFoundationModelOptions! other) -> void
 override AiDotNet.Models.Options.TESTOptions<T>.Validate() -> void
 virtual AiDotNet.Models.Options.TimeSeriesFoundationModelOptions.Validate() -> void
-AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.get -> bool?
-AiDotNet.Models.Options.CausalDiscoveryOptions.RisingConceptStart.set -> void
+override AiDotNet.CausalInference.CausalForest<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+override AiDotNet.CausalInference.TLearner<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void

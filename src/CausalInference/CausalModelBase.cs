@@ -436,16 +436,23 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     /// </summary>
     protected void ValidateCausalData(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        if (x.Rows != treatment.Length)
-        {
-            throw new ArgumentException(
-                $"Number of samples in X ({x.Rows}) must match number of treatments ({treatment.Length}).");
-        }
-
         if (x.Rows != outcome.Length)
         {
             throw new ArgumentException(
                 $"Number of samples in X ({x.Rows}) must match number of outcomes ({outcome.Length}).");
+        }
+
+        ValidateAssignment(x, treatment);
+        CheckFinite(outcome.ToArray(), index => $"the outcome of row {index}", nameof(outcome));
+    }
+
+    /// <summary>Checks the covariates and the treatment, which is all that a propensity model is fitted on.</summary>
+    private protected void ValidateAssignment(Matrix<T> x, Vector<int> treatment)
+    {
+        if (x.Rows != treatment.Length)
+        {
+            throw new ArgumentException(
+                $"Number of samples in X ({x.Rows}) must match number of treatments ({treatment.Length}).");
         }
 
         // Check treatment is binary
@@ -461,6 +468,43 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         {
             throw new ArgumentException("No control individuals in the data.");
         }
+
+        CheckFinite(Tensor<T>.FromMatrix(x).ToArray(), index => $"covariate {index % x.Columns} of row {index / x.Columns}", nameof(x));
+    }
+
+    private void CheckFinite(T[] values, Func<int, string> describe, string name)
+    {
+        int bad = Array.FindIndex(values, value => NumOps.IsNaN(value) || NumOps.IsInfinity(value));
+        if (bad >= 0) throw new ArgumentException($"The data must be finite, but {describe(bad)} is {values[bad]}.", name);
+    }
+
+    /// <summary>
+    /// A random fold for each row, with the treated and the untreated rows each spread evenly over the folds.
+    /// </summary>
+    private protected int[] StratifiedFolds(Vector<int> treatment, int count, Random random)
+    {
+        var folds = new int[treatment.Length];
+        for (int group = 0; group < 2; group++)
+        {
+            var members = GroupIndices(treatment, group).ToArray().OrderBy(_ => random.Next()).ToArray();
+            if (members.Length < count)
+            {
+                throw new ArgumentException(
+                    $"{count} folds need at least {count} {(group == 1 ? "treated" : "untreated")} rows, but there are "
+                    + $"{members.Length}. Use fewer folds or more rows.", nameof(treatment));
+            }
+
+            for (int k = 0; k < members.Length; k++) folds[members[k]] = k % count;
+        }
+
+        return folds;
+    }
+
+    /// <summary>The rows for which <paramref name="chosen"/> holds, in order.</summary>
+    private protected static Tensor<int> RowsWhere(int count, Func<int, bool> chosen)
+    {
+        var rows = Enumerable.Range(0, count).Where(chosen).ToArray();
+        return new Tensor<int>(rows, new[] { rows.Length });
     }
 
     /// <summary>
@@ -910,6 +954,44 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     /// <param name="modelDataObj">The deserialized model data object.</param>
     protected virtual void LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject modelDataObj) { }
 
+    /// <summary>
+    /// Adds the rows a model was fitted on to its saved data. A model that predicts by comparing with those rows needs them
+    /// after loading, as a nearest-neighbour model does; they are not parameters, so they are saved by name.
+    /// </summary>
+    private protected static void SaveTrainingRows(
+        Dictionary<string, object> data, Matrix<T>? features, Vector<int>? treatment, Vector<T>? outcome)
+    {
+        if (features is null || treatment is null) return;
+
+        data["TrainingRowCount"] = features.Rows;
+        data["TrainingFeatures"] = Tensor<T>.FromMatrix(features).ToArray();
+        data["TrainingTreatment"] = treatment.ToArray();
+        if (outcome is not null) data["TrainingOutcome"] = outcome.ToArray();
+    }
+
+    /// <summary>Reads what <see cref="SaveTrainingRows"/> wrote; every part is null when the saved model has none.</summary>
+    private protected static (Matrix<T>? Features, Vector<int>? Treatment, Vector<T>? Outcome) LoadTrainingRows(
+        Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        if (modelDataObj["TrainingRowCount"] is not { } count
+            || modelDataObj["TrainingFeatures"]?.ToObject<T[]>() is not { } features
+            || modelDataObj["TrainingTreatment"]?.ToObject<int[]>() is not { } treatment)
+        {
+            return (null, null, null);
+        }
+
+        int rows = count.ToObject<int>();
+        if (rows < 1 || features.Length % rows != 0 || treatment.Length != rows)
+            throw new InvalidOperationException("Deserialization failed: the saved training rows do not fit together.");
+
+        var outcome = modelDataObj["TrainingOutcome"]?.ToObject<T[]>();
+        if (outcome is not null && outcome.Length != rows)
+            throw new InvalidOperationException("Deserialization failed: the saved training rows do not fit together.");
+
+        return (new Tensor<T>(features, new[] { rows, features.Length / rows }).ToMatrix(), new Vector<int>(treatment),
+            outcome is null ? null : new Vector<T>(outcome));
+    }
+
     #endregion
 
     #region Helper Methods
@@ -1188,13 +1270,15 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         if (!(inverseRegularization > 0))
             throw new ArgumentOutOfRangeException(nameof(inverseRegularization), "The inverse regularization strength must be positive.");
 
-        // Work on columns scaled into [-1, 1] (so X'WX cannot overflow a narrow T) with the whole objective divided by
+        // Work on centred columns (the free intercept takes up the means, and a column far from zero is no longer nearly a
+        // copy of the intercept) scaled into [-1, 1] (so X'WX cannot overflow a narrow T) with the whole objective divided by
         // n; the penalty ½Σβ² becomes ½Σ v²/s² in the scaled coefficients v = β·s.
-        var columnScale = ColumnScale(Tensor<T>.FromMatrix(x));
+        var (centered, columnMean) = CenterColumns(Tensor<T>.FromMatrix(x));
+        var columnScale = ColumnScale(centered);
         var design = Engine.TensorConcatenate(new[]
         {
             Tensor<T>.CreateDefault(new[] { n, 1 }, NumOps.One),
-            Engine.TensorDivide(Tensor<T>.FromMatrix(x), Engine.TensorBroadcastTo(columnScale, new[] { n, p })),
+            Engine.TensorDivide(centered, Engine.TensorBroadcastTo(columnScale, new[] { n, p })),
         }, 1);
         var designTransposed = Engine.TensorTranspose(design);
         var labels = Engine.Reshape(treatment.AsTensor().Cast<T>(), new[] { n, 1 });
@@ -1231,13 +1315,15 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
                 break;
         }
 
-        // Back to the original covariate scale: β = v / s (the intercept is unscaled).
+        // Back to the original covariates: β = v / s, and the intercept gives back what the means took.
         var unscale = Engine.TensorConcatenate(new[]
         {
             Tensor<T>.CreateDefault(new[] { 1 }, NumOps.One),
             Engine.Reshape(columnScale, new[] { p }),
         }, 0);
-        return Engine.TensorDivide(Engine.Reshape(coefficients, new[] { p + 1 }), unscale).ToVector();
+        var result = Engine.TensorDivide(Engine.Reshape(coefficients, new[] { p + 1 }), unscale).ToVector();
+        if (p > 0) result[0] = NumOps.Subtract(result[0], Engine.DotProduct(columnMean, result.GetSubVector(1, p)));
+        return result;
     }
 
     /// <summary>
@@ -1268,7 +1354,7 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
     /// <remarks>
     /// This is the minimiser that the earlier fixed-step gradient descent was approaching; solving it directly means
     /// the fit no longer diverges (or stalls) with the scale of the covariates. It equals scikit-learn's
-    /// <c>Ridge(alpha = n·λ)</c>.
+    /// <c>Ridge(alpha = n·λ)</c>, and its <c>LinearRegression</c> for λ = 0.
     /// </remarks>
     private protected (Vector<T> Weights, T Bias) FitRidgeRegression(Matrix<T> x, Vector<T> y, double lambda)
     {
@@ -1286,10 +1372,14 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         if (p == 0)
             return (new Vector<T>(0), targetMean);
 
-        var features = Tensor<T>.FromMatrix(x);
-        var columnMean = Engine.ReduceMean(features, new[] { 0 }, true);
-        var centered = Engine.TensorSubtract(features, Engine.TensorBroadcastTo(columnMean, new[] { n, p }));
+        var (centered, columnMean) = CenterColumns(Tensor<T>.FromMatrix(x));
         var centeredTarget = Engine.TensorSubtractScalar(target, targetMean);
+
+        if (lambda == 0)
+        {
+            var leastSquares = LeastSquaresWeights(centered, centeredTarget);
+            return (leastSquares, NumOps.Subtract(targetMean, Engine.DotProduct(columnMean, leastSquares)));
+        }
 
         // Pre-scale so nothing squared can overflow a narrow T: X_c = √n·Z·S and y_c = √n·m·t, so the slopes are
         // w = m·S⁻¹v with (Z'Z + λS⁻²)v = Z't.
@@ -1305,8 +1395,97 @@ public abstract partial class CausalModelBase<T> : ICausalModel<T>, IModelShape,
         var v = LinalgDispatch<T>.Solve(Engine.TensorAdd(Engine.TensorMatMul(zTransposed, z), ridge), Engine.TensorMatMul(zTransposed, t));
 
         var weights = Engine.TensorMultiplyScalar(Engine.TensorDivide(Engine.Reshape(v, new[] { p }), scale), targetScale).ToVector();
-        T bias = NumOps.Subtract(targetMean, Engine.DotProduct(Engine.Reshape(columnMean, new[] { p }).ToVector(), weights));
+        T bias = NumOps.Subtract(targetMean, Engine.DotProduct(columnMean, weights));
         return (weights, bias);
+    }
+
+    /// <summary>
+    /// The columns minus their means, and the means. A constant column becomes exactly zero: the rounding of its mean would
+    /// otherwise pass for a very small covariate with a very large weight.
+    /// </summary>
+    private (Tensor<T> Centered, Vector<T> Mean) CenterColumns(Tensor<T> columns)
+    {
+        int n = columns.Shape[0], p = columns.Shape[1];
+        if (p == 0) return (columns, new Vector<T>(0));
+        var mean = Engine.ReduceMean(columns, new[] { 0 }, true);
+        var centered = Engine.TensorSubtract(columns, Engine.TensorBroadcastTo(mean, new[] { n, p }));
+
+        // The mean itself is rounded, which matters when the values differ in their last digits only.
+        var rest = Engine.ReduceMean(centered, new[] { 0 }, true);
+        var varies = Engine.TensorGreaterThan(
+            Engine.ReduceMax(columns, new[] { 0 }, true),
+            Engine.TensorNegate(Engine.ReduceMax(Engine.TensorNegate(columns), new[] { 0 }, true)));
+        centered = Engine.TensorMultiply(
+            Engine.TensorSubtract(centered, Engine.TensorBroadcastTo(rest, new[] { n, p })), Engine.TensorBroadcastTo(varies, new[] { n, p }));
+        return (centered, Engine.Reshape(Engine.TensorAdd(mean, rest), new[] { p }).ToVector());
+    }
+
+    /// <summary>
+    /// The weights of the ordinary least-squares fit of centred data, and the smallest such weights when columns are constant
+    /// or depend on each other, as scikit-learn's <c>LinearRegression</c> gives them.
+    /// </summary>
+    private Vector<T> LeastSquaresWeights(Tensor<T> centered, Tensor<T> centeredTarget)
+    {
+        int n = centered.Shape[0], p = centered.Shape[1];
+
+        // One scale for all columns: a scale per column would change which of the equally good weights are the smallest.
+        T scale = PeakMagnitude(centered.ToVector().AsTensor());
+        T targetScale = PeakMagnitude(centeredTarget);
+        var (u, s, vh) = LinalgDispatch<T>.Svd(Engine.TensorDivideScalar(centered, scale), fullMatrices: false);
+        int count = s.Length;
+        T largest = count == 0 ? NumOps.Zero : Engine.TensorMaxValue(s);
+        T cutoff = NumOps.Multiply(largest, NumOps.FromDouble(Math.Max(n, p) * Math.Pow(2, 1 - NumOps.PrecisionBits)));
+        var kept = Engine.TensorGreaterThan(s, cutoff);
+        var inverse = Engine.TensorMultiply(kept, Engine.TensorReciprocal(Engine.TensorWhere(kept, s, Engine.TensorOnesLike(s))));
+        var target = Engine.Reshape(Engine.TensorDivideScalar(centeredTarget, targetScale), new[] { n, 1 });
+        var rotated = Engine.TensorMultiply(Engine.TensorMatMul(Engine.TensorTranspose(u), target), Engine.Reshape(inverse, new[] { count, 1 }));
+        var weights = Engine.Reshape(Engine.TensorMatMul(Engine.TensorTranspose(vh), rotated), new[] { p });
+        return Engine.TensorMultiplyScalar(weights, NumOps.Divide(targetScale, scale)).ToVector();
+    }
+
+    /// <summary>A copy of a supplied model, trained on the given rows. The supplied model itself stays as it is.</summary>
+    private protected static IFullModel<T, Matrix<T>, Vector<T>> TrainCopy(
+        IFullModel<T, Matrix<T>, Vector<T>> template, Matrix<T> x, Vector<T> y)
+    {
+        var copy = template.Clone();
+        copy.Train(x, y);
+        return copy;
+    }
+
+    /// <summary>
+    /// The probability of treatment a supplied model gives each row: the second column of a probabilistic classifier's
+    /// probabilities, or the prediction of a model whose output is the probability.
+    /// </summary>
+    private protected Vector<T> PredictProbability(IFullModel<T, Matrix<T>, Vector<T>> model, Matrix<T> x)
+    {
+        var scores = model is IProbabilisticClassifier<T> classifier
+            ? classifier.PredictProbabilities(x).GetColumn(1)
+            : model.Predict(x);
+        for (int i = 0; i < scores.Length; i++)
+        {
+            double score = NumOps.ToDouble(scores[i]);
+            if (!(score >= 0 && score <= 1))
+            {
+                throw new InvalidOperationException(
+                    $"The propensity model gave {score} for row {i}. It must give the probability of treatment, between 0 and 1.");
+            }
+        }
+
+        return scores;
+    }
+
+    /// <summary>Checks the penalty of the built-in linear model, which a supplied outcome model does not use.</summary>
+    private protected static double CheckedLambda(double lambda, IFullModel<T, Matrix<T>, Vector<T>>? outcomeModel)
+    {
+        if (!(lambda >= 0) || double.IsInfinity(lambda))
+            throw new ArgumentOutOfRangeException(nameof(lambda), lambda, "The penalty must be zero or a positive number.");
+        if (outcomeModel is not null && lambda != 0)
+        {
+            throw new ArgumentException(
+                "lambda is the penalty of the built-in linear model. Set the penalty on the supplied outcome model instead.", nameof(lambda));
+        }
+
+        return lambda;
     }
 
     /// <summary>Linear predictions <c>X·w + b</c>.</summary>
