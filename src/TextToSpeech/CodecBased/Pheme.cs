@@ -190,6 +190,8 @@ public partial class Pheme<T> : TtsModelBase<T>, ITtsModel<T>
         _options = options ?? new PhemeOptions();
         Options = _options;
         _useNativeMode = true;
+        // Each stage's optimizer clips as its script does: text-to-semantic at 1, semantic-to-acoustic not at all.
+        MaxGradNorm = NumOps.Zero;
         _suppliedOptimizer = optimizer;
         _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
         (_tokens, _semanticIds) = BuildVocabulary(_tokenIds, _options.SemanticCodes);

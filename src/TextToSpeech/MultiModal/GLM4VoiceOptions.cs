@@ -228,9 +228,9 @@ public class GLM4VoiceOptions : TtsModelOptions
     /// <inheritdoc cref="InferenceCfgRate"/>
     public double TrainingCfgRate { get; set; } = 0.2;
 
-    /// <summary>The flow-matching loss: CosyVoice's paper's absolute error (the release's config also names
-    /// <c>l1</c>), or its code's squared error.</summary>
-    public CosyVoiceFlowLoss FlowLoss { get; set; } = CosyVoiceFlowLoss.AbsoluteError;
+    /// <summary>The flow-matching loss: the released code's squared error (its <c>flow_matching.py</c> never reads the configuration's
+    /// <c>l1</c>), or CosyVoice's paper's absolute error.</summary>
+    public CosyVoiceFlowLoss FlowLoss { get; set; } = CosyVoiceFlowLoss.SquaredError;
 
     /// <summary>HiFT's base channels (512) and F0 predictor channels (512).</summary>
     public int HiftBaseChannels { get; set; } = 512;

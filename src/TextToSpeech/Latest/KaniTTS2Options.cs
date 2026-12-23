@@ -21,6 +21,7 @@ public class KaniTTS2Options : KaniTTSOptions
     {
         VocabSize = 80538;
         MaxNewTokens = 3000;
+        Temperature = 1.0;
         FrameLevelPositions = true;
         LearnableRope = true;
         SpeakerEmbeddingDim = 128;

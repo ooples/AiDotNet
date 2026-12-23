@@ -38,6 +38,22 @@ public class KaniTTS2ModelTests
         return (string)JObject.Parse(File.ReadAllText(path))["tokenizer"]!;
     }
 
+    [Fact]
+    public void EmbedSpeaker_NeedsTheReleasedWeights()
+    {
+        using var model = Model(Reference());
+        var error = Assert.Throws<InvalidOperationException>(() => model.EmbedSpeaker(new Tensor<double>(new[] { 16000 })));
+        Assert.Contains(nameof(model.LoadSpeakerEmbedderWeights), error.Message);
+    }
+
+    /// <summary>The releases sample at 0.6 and 1.0.</summary>
+    [Fact]
+    public void Temperature_IsEachReleasesOwn()
+    {
+        Assert.Equal(0.6, new KaniTTSOptions().Temperature);
+        Assert.Equal(1.0, new KaniTTS2Options().Temperature);
+    }
+
     private static int[] Ints(JToken t) => t.Select(v => (int)v).ToArray();
 
     private static KaniTTS2<double> Model(JObject f, double audioStep = 1.0)

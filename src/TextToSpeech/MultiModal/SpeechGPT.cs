@@ -128,6 +128,8 @@ public partial class SpeechGPT<T> : TtsModelBase<T>
         _useNativeMode = true;
         base.SampleRate = _options.SampleRate;
         base.HiddenDim = _options.HiddenDim;
+        // Each optimizer clips as its own recipe says: the language model's at MaxGradientNorm, the vocoder's not at all.
+        MaxGradNorm = NumOps.Zero;
         SpeechGptCore<T>.Validate(_options);
         InitializeLayers();
     }

@@ -348,6 +348,7 @@ public partial class NaturalSpeech2<T>
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = o.LearningRate, WeightDecay = o.WeightDecay, MaskParameters = parameters,
+                EnableGradientClipping = o.GradientClipNorm > 0, MaxGradientNorm = o.GradientClipNorm > 0 ? o.GradientClipNorm : 1.0,
                 LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.LearningRate, schedule),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
             }));

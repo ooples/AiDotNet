@@ -37,6 +37,21 @@ public class MeloTTSModelTests
         { RandomSeed = 5 },
         TinyOptions());
 
+    /// <summary>train.py calls <c>clip_grad_value_(…, None)</c>, which clips nothing.</summary>
+    [Fact]
+    public void Training_DoesNotClipGradients()
+    {
+        using var model = CreateModel();
+        var create = typeof(MeloTTS<double>).GetMethod("OptimizerFor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(nameof(MeloTTS<double>), "OptimizerFor");
+        foreach (string group in new[] { "generator", "discriminator" })
+        {
+            var optimizer = Assert.IsAssignableFrom<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(create.Invoke(model, [group]));
+            var options = Assert.IsAssignableFrom<AiDotNet.Models.Options.GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+            Assert.False(options.EnableGradientClipping);
+        }
+    }
+
     private static JsonElement Load(string name)
     {
         string relative = Path.Combine("TextToSpeech", "ReferenceData", name);

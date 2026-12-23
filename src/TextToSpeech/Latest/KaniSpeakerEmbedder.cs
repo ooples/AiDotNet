@@ -79,6 +79,10 @@ internal sealed class KaniSpeakerEmbedder<T>
     /// <summary>The layers that hold the embedder's weights and statistics, all frozen.</summary>
     internal IEnumerable<BiasFreeLinearLayer<T>> Statistics => new[] { FirstMean, FirstVariance, SecondMean, SecondVariance };
 
+    /// <summary>Whether a checkpoint was read, now or before the model was saved: batch norms still at PyTorch's start mean none was.</summary>
+    internal bool IsTrained => !FirstMean.Weights.ToArray().All(v => NumOps.Equals(v, NumOps.Zero))
+        || !FirstVariance.Weights.ToArray().All(v => NumOps.Equals(v, NumOps.One));
+
     /// <summary>The L2-normalized speaker embedding <c>[EmbeddingSize]</c> of a 16 kHz waveform.</summary>
     public Tensor<T> Embed(Tensor<T> audio16k)
     {

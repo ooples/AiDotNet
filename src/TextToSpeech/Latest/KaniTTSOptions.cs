@@ -187,8 +187,8 @@ public class KaniTTSOptions : AiDotNet.Models.Options.ModelOptions
     /// fills (LFM2's tokenizer comes under its own license, so none is built in); null until then.</summary>
     public string? TokenizerJson { get; set; }
 
-    /// <summary>Sampling temperature (1; 0 samples greedily).</summary>
-    public double Temperature { get; set; } = 1.0;
+    /// <summary>Sampling temperature (0.6 in KaniTTS's release, 1 in KaniTTS 2's; 0 samples greedily).</summary>
+    public double Temperature { get; set; } = 0.6;
 
     /// <summary>Top-k (50, Hugging Face generate()'s default, which the release keeps).</summary>
     public int TopK { get; set; } = 50;
@@ -251,7 +251,8 @@ public class KaniTTSOptions : AiDotNet.Models.Options.ModelOptions
     /// <summary>The share of <see cref="TrainingSteps"/> the learning rate warms up over linearly (0.1).</summary>
     public double WarmupRatio { get; set; } = 0.1;
 
-    /// <summary>Optimizer steps the cosine schedule spans (0: a constant rate). Set it to your run's length.</summary>
+    /// <summary>Optimizer steps the cosine schedule spans. Set it to your run's length: at 0 the rate stays constant after the
+    /// <see cref="WarmupSteps"/>.</summary>
     public int TrainingSteps { get; set; }
 
     /// <summary>Samples whose gradients make one optimizer step (4).</summary>

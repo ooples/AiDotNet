@@ -67,8 +67,9 @@ public abstract class CosyVoiceConformerOptions : CosyVoiceFamilyOptions
     /// <summary>The flow's guidance weight at inference.</summary>
     public double InferenceCfgRate { get; set; } = 0.7;
 
-    /// <summary>The flow-matching loss: the paper's absolute error (eq. 10) or the code's squared error.</summary>
-    public CosyVoiceFlowLoss FlowLoss { get; set; } = CosyVoiceFlowLoss.AbsoluteError;
+    /// <summary>The flow-matching loss: the released code's squared error (<c>F.mse_loss</c> in <c>flow_matching.py</c>, which never
+    /// reads the configuration's <c>reg_loss_type: 'l1'</c>), or the paper's absolute error (eq. 10).</summary>
+    public CosyVoiceFlowLoss FlowLoss { get; set; } = CosyVoiceFlowLoss.SquaredError;
 
     /// <summary>The S3 speech tokenizer's width (1,280 in every release).</summary>
     public virtual int SpeechTokenizerState { get; set; } = 1280;

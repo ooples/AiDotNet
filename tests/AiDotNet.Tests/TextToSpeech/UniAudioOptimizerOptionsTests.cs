@@ -49,4 +49,23 @@ public sealed class UniAudioOptimizerOptionsTests
         Assert.Equal(0.95, configured.Beta2);
         Assert.NotNull(configured.LearningRateScheduler);
     }
+
+    /// <summary>train.py clips at 2, twice the library's own limit; the smaller of the network's and the optimizer's norm applies.</summary>
+    [Theory]
+    [InlineData(2.0)]
+    [InlineData(0.0)]
+    public void GradientClipNorm_ReachesTheNetworkAndTheOptimizer(double norm)
+    {
+        Assert.Equal(2.0, new UniAudioOptions().GradientClipNorm);
+        using var template = UniAudioNativeFixture.Create<double>();
+        var options = new UniAudioOptions((UniAudioOptions)template.GetOptions()) { GradientClipNorm = norm };
+        using var model = new UniAudio<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Generative, inputSize: 4, outputSize: 64) { RandomSeed = 2294 }, options);
+        var optimizer = Assert.IsAssignableFrom<IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(
+            PrivateState.Required(typeof(UniAudio<double>), "_optimizer", model));
+        var configured = Assert.IsType<AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal(norm, model.MaxGradNormValue);
+        Assert.Equal(norm > 0, configured.EnableGradientClipping);
+        if (norm > 0) Assert.Equal(norm, configured.MaxGradientNorm);
+    }
 }

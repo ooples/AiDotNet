@@ -62,6 +62,8 @@ internal static class KaniTTSFixture
     {
         var state = (JObject)Speaking2.Value["lm_state"]!;
         model.LoadLanguageModel(name => ProjectionWeights(state, name));
+        // Any statistics but PyTorch's start stand for a loaded speaker embedder.
+        model.Embedder.FirstMean.Weights.Fill(AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>().FromDouble(0.01));
     }
 
     public static KaniTTS<T> Create<T>()

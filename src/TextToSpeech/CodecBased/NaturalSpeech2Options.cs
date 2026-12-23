@@ -298,6 +298,6 @@ public class NaturalSpeech2Options : TtsModelOptions
     /// <summary>The cosine schedule's length (800000; Amphion's).</summary>
     public int TrainingSteps { get; set; } = 800000;
 
-    /// <summary>The gradient-norm clip (0.5; Amphion's, the paper's is unstated).</summary>
+    /// <summary>The gradient-norm clip (0.5; Amphion's, the paper's is unstated). 0 switches it off.</summary>
     public double GradientClipNorm { get; set; } = 0.5;
 }

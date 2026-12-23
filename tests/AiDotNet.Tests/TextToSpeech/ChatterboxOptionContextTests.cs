@@ -165,7 +165,7 @@ public class ChatterboxOptionContextTests
         switch (option)
         {
             case "TrainingCfgRate": alternative.TrainingCfgRate = 1; break;
-            case "FlowLoss": alternative.FlowLoss = CosyVoiceFlowLoss.SquaredError; break;
+            case "FlowLoss": alternative.FlowLoss = CosyVoiceFlowLoss.AbsoluteError; break;
             case "FlowAttentionDropoutRate": alternative.FlowAttentionDropoutRate = 0.5; break;
             case "DropoutRate": alternative.DropoutRate = 0.5; break;
             default: throw new ArgumentOutOfRangeException(nameof(option));

@@ -71,6 +71,7 @@ public class UniAudioOptions : CodecTtsOptions
     {
         Validation.Guard.NotNull(other);
         GlobalFeedForwardDim = other.GlobalFeedForwardDim;
+        GradientClipNorm = other.GradientClipNorm;
         PrefixLanguageModel = other.PrefixLanguageModel;
         LocalFeedForwardDim = other.LocalFeedForwardDim;
         MaxContextPatches = other.MaxContextPatches;
@@ -296,4 +297,8 @@ public class UniAudioOptions : CodecTtsOptions
 
     /// <summary>Gets or sets deterministic sampling's seed.</summary>
     public int SamplingSeed { get; set; } = 888;
+
+    /// <summary>The norm the language model's gradients are clipped to (2.0, the released <c>--grad_clip</c>); 0 switches it off. The
+    /// codec's own training does not clip.</summary>
+    public double GradientClipNorm { get; set; } = 2.0;
 }

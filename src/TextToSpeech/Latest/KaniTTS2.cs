@@ -113,10 +113,14 @@ public partial class KaniTTS2<T> : KaniTTSBase<T>
     /// The speaker embedding of a recording at the model's sample rate (kani_tts's <c>SpeakerEmbedder.embed_audio</c>:
     /// resampled to 16 kHz by torchaudio's resampler, at most 30 seconds, through the WavLM-Large embedder).
     /// </summary>
+    /// <exception cref="InvalidOperationException">The embedder has no trained weights yet.</exception>
     public Tensor<T> EmbedSpeaker(Tensor<T> recording)
     {
         if (!HasPaperLayers) throw NotNative();
         Validation.Guard.NotNull(recording);
+        if (!Embedder.IsTrained)
+            throw new InvalidOperationException(
+                $"The speaker embedder has no trained weights, so its embedding would be noise. Call {nameof(LoadSpeakerEmbedderWeights)} first.");
         using var _ = new NoGradScope<T>();
         var audio = Engine.Reshape(recording, new[] { recording.Length });
         var audio16k = KaniOptions.SampleRate == 16000 ? audio

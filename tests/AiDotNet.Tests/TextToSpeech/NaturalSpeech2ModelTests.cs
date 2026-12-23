@@ -36,6 +36,24 @@ public class NaturalSpeech2ModelTests
 
     private static Tensor<double> Ids(params int[] ids) => new(new[] { ids.Length }, new Vector<double>(ids.Select(i => (double)i).ToArray()));
 
+    /// <summary>Amphion clips at 0.5; another norm, above 1 too, reaches the network and the optimizer.</summary>
+    [Theory]
+    [InlineData(0.5, true)]
+    [InlineData(4.0, true)]
+    [InlineData(0.0, false)]
+    public void GradientClipNorm_ReachesBothPlaces(double norm, bool clips)
+    {
+        using var model = new NaturalSpeech2<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+            inputSize: 1, outputSize: 1), Tiny(new NaturalSpeech2Options { GradientClipNorm = norm }));
+        var create = typeof(NaturalSpeech2<double>).GetMethod("Optimizer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new MissingMethodException(nameof(NaturalSpeech2<double>), "Optimizer");
+        var optimizer = Assert.IsAssignableFrom<AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>>(create.Invoke(model, null));
+        var options = Assert.IsAssignableFrom<AiDotNet.Models.Options.GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal(norm, model.MaxGradNormValue);
+        Assert.Equal(clips, options.EnableGradientClipping);
+        if (clips) Assert.Equal(norm, options.MaxGradientNorm);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(-1)]

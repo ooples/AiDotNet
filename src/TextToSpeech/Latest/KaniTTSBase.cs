@@ -740,6 +740,11 @@ public abstract partial class KaniTTSBase<T> : TtsModelBase<T>, ICodecTts<T>
             options.LearningRateScheduler = new LinearWarmupScheduler(o.LearningRate, warmup, o.TrainingSteps, 0.0, LinearWarmupScheduler.DecayMode.Cosine);
             options.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
         }
+        else if (o.WarmupSteps > 0)
+        {
+            options.LearningRateScheduler = new LinearWarmupScheduler(o.LearningRate, o.WarmupSteps, 0, 0.0, LinearWarmupScheduler.DecayMode.Constant);
+            options.SchedulerStepMode = SchedulerStepMode.StepPerBatch;
+        }
         return _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options));
     }
 

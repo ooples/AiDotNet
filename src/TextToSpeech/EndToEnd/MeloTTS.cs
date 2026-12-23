@@ -526,6 +526,7 @@ public partial class MeloTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
                     Beta2 = o.Beta2,
                     Epsilon = o.Epsilon,
                     WeightDecay = o.WeightDecay,
+                    EnableGradientClipping = false, // train.py calls clip_grad_value_(…, None).
                     LearningRateScheduler = scheduler,
                     SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
                 }), group);

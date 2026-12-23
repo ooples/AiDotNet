@@ -398,6 +398,7 @@ public partial class GPTSoVITS<T>
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = o.SynthesizerLearningRate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
+                    EnableGradientClipping = false, // s2_train.py calls clip_grad_value_(…, None).
                     MaskParameters = parameters, LearningRateMask = rateMask,
                     LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.SynthesizerLearningRate,
                         s => perEpoch is int n && n > 0 ? Math.Pow(o.LearningRateDecay, Math.Truncate(s / (double)n)) : 1.0),

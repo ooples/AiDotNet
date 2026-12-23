@@ -164,7 +164,8 @@ public partial class EmotiVoice<T>
             Speaker = sample.SpeakerId ?? 0,
         };
         p.Style = StyleEmbedding(DescriptionIds(sample.Description ?? throw new ArgumentException($"{GetType().Name} trains with the emotion prompt; set Description.", nameof(sample))));
-        p.Content = StyleEmbedding(sample.Transcript is null ? StyleTokens(string.Empty) : DescriptionIds(sample.Transcript));
+        // The content embedding reads the utterance's text, as synthesis does.
+        p.Content = StyleEmbedding(sample.Transcript is null ? StyleTokens(sample.Text ?? string.Empty) : DescriptionIds(sample.Transcript));
         _targetMel ??= new TacotronSpectrogram(o.SampleRate, o.FftSize, o.HopSize, o.WindowLength, o.MelChannels, o.MelMinFrequency, o.MelMaxFrequency);
         p.Mel = _targetMel.LogMel(audio);                                      // [frames, mels]
         int frames = p.Mel.Shape[0];

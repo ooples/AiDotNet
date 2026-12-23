@@ -199,6 +199,7 @@ public partial class MaskGCT<T>
         var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = o.LearningRate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
+            EnableGradientClipping = false,
             // The inverse-square-root schedule peaking at the learning rate after the warmup (a Noam schedule of unit width).
             LearningRateScheduler = new NoamSchedule(1, o.WarmupSteps, o.LearningRate * Math.Sqrt(o.WarmupSteps)),
             SchedulerStepMode = SchedulerStepMode.StepPerBatch,

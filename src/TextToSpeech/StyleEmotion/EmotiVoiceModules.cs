@@ -375,6 +375,8 @@ internal sealed class EmotiVoiceAlignment<T>
     public Tensor<T> ForwardSumLoss(Tensor<T> logP)
     {
         int frames = logP.Shape[0], n = logP.Shape[1], states = 2 * n + 1;
+        // Fewer frames than phonemes have no alignment: F.ctc_loss(…, zero_infinity=True) gives 0 and no gradient.
+        if (frames < n) return _engine.TensorMultiplyScalar(_engine.ReduceSum(logP, new[] { 0, 1 }, keepDims: false), NumOps.Zero);
         var blank = Tensor<T>.CreateDefault(new[] { frames, 1 }, NumOps.FromDouble(-1.0));
         var padded = _engine.TensorLogSoftmax(_engine.TensorConcatenate(new[] { blank, logP }, 1), axis: 1);   // [T, N + 1]
         // Extended labels: blank, 1, blank, 2, …, N, blank; the label states (odd, from 3) may skip from s − 2.

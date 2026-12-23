@@ -49,10 +49,10 @@ namespace AiDotNet.TextToSpeech.CodecBased;
     Year = 2024,
     Authors = "Yang et al.")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1e-4, Beta1 = 0.9, Beta2 = 0.95, Epsilon = 1e-8,
-    WeightDecay = 1e-3, WarmupSteps = 10000, Schedule = LearningRateSchedulerType.Noam,
+    WeightDecay = 1e-3, MaxGradientNorm = 2.0, WarmupSteps = 10000, Schedule = LearningRateSchedulerType.Noam,
     Provenance = RecipeProvenance.ReleasedCode,
     Source = "Yang et al. 2024, App. A.3 gives peak LR 1e-4 and 10k warmup under Noam decay; the released train.py "
-        + "uses AdamW betas (0.9, 0.95), epsilon 1e-8 and weight decay 1e-3.")]
+        + "uses AdamW betas (0.9, 0.95), epsilon 1e-8, weight decay 1e-3 and --grad_clip 2.0.")]
 public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
 {
     private readonly UniAudioOptions _options;
@@ -91,6 +91,13 @@ public partial class UniAudio<T> : TtsModelBase<T>, ICodecTts<T>
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
                 learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        // The smaller of the network's and the optimizer's norm applies, so the option sets both.
+        MaxGradNorm = NumOps.FromDouble(_options.GradientClipNorm);
+        if (optimizer is null && _optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> settings)
+        {
+            settings.EnableGradientClipping = _options.GradientClipNorm > 0;
+            if (_options.GradientClipNorm > 0) settings.MaxGradientNorm = _options.GradientClipNorm;
+        }
         ConfigureBaseProperties();
         InitializeLayers();
     }
