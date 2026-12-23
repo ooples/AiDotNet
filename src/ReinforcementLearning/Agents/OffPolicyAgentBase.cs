@@ -331,7 +331,10 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
         {
             RandomSeed = NextNetworkInitializationSeed(),
         };
-        var network = new NeuralNetwork<T>(architecture, optimizer: optimizer, lossFunction: LossFunction);
+        // A network clips gradients to a norm of 1 unless told otherwise; here only the optimizer's own bound applies.
+        var network = new NeuralNetwork<T>(
+            architecture, optimizer: optimizer, lossFunction: LossFunction,
+            options: new NeuralNetworks.Options.NeuralNetworkDefaultOptions { MaxGradNorm = 0.0 });
         _optimizerOf[network] = optimizer;
         return network;
     }
