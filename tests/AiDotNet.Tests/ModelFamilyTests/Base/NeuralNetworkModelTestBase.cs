@@ -2850,6 +2850,48 @@ public abstract class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     // out as orders-of-magnitude divergent.
     // =====================================================
 
+    /// <summary>
+    /// A saved network must come back from its bytes alone, computing what it computed. When it was built with something a
+    /// file cannot hold, loading must say so instead of returning a different network.
+    /// </summary>
+    [ScaledFact(120000)]
+    public async Task SavedNetwork_IsRebuiltFromItsBytesAlone()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var network = CreateNetwork();
+        SetEvalMode(network);
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var original = network.Predict(input);
+        byte[] saved = network.Serialize();
+
+        AiDotNet.Interfaces.IModelSerializer rebuilt;
+        try
+        {
+            using var payload = new System.IO.MemoryStream(saved, writable: false);
+            rebuilt = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.GetType(), payload);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("which a file cannot hold", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        using var restored = Assert.IsAssignableFrom<INeuralNetworkModel<T>>(rebuilt);
+        using (AiDotNet.NeuralNetworks.SerializedArchitectureAdoption.Begin()) restored.Deserialize(saved);
+        SetEvalMode(restored);
+        var actual = restored.Predict(input);
+        Assert.Equal(original.Shape.ToArray(), actual.Shape.ToArray());
+        bool isFloat = typeof(T) == typeof(float);
+        for (int i = 0; i < original.Length; i++)
+        {
+            double a = ConvertToDouble(original[i]);
+            double b = ConvertToDouble(actual[i]);
+            Assert.True(Math.Abs(a - b) <= (isFloat ? 1e-4 : 1e-10) + ((isFloat ? 1e-3 : 0.0) * Math.Abs(a)),
+                $"Output[{i}] changed after loading: {a} -> {b}");
+        }
+    }
+
     [ScaledFact(120000)]
     public async Task Clone_AfterTraining_ShouldPreserveLearnedWeights()
     {

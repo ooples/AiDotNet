@@ -6264,6 +6264,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 ContractResolver = new AiModelResultContractResolver()
             };
 
+            // Files saved before networks were written by reference hold the network's JSON. A supplied model takes its
+            // place, so not being able to build that one does not matter.
+            if (Model is not null) settings.Error = SkipSavedNetwork;
+
             // Deserialize the object
             var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
 
@@ -6337,6 +6341,14 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                     modelBytes = ModelMetaData?.ModelData ?? [];
                 }
 
+                if (Model is null && OptimizationResult.SavedNetwork is { } network)
+                {
+                    using var saved = new MemoryStream(modelBytes, writable: false);
+                    Model = AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<T>(network.Resolve(), saved) as IFullModel<T, TInput, TOutput>
+                        ?? throw new InvalidOperationException(
+                            $"The saved {network.TypeName} does not take {typeof(TInput).Name} and return {typeof(TOutput).Name}.");
+                }
+
                 if (Model != null && modelBytes.Length > 0)
                 {
                     // Model is the JSON skeleton built from the type's defaults, so it adopts the saved architecture.
@@ -6388,6 +6400,12 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             throw new InvalidOperationException($"Failed to deserialize the model: {ex.Message}", ex);
         }
+    }
+
+    private static void SkipSavedNetwork(object? sender, Newtonsoft.Json.Serialization.ErrorEventArgs e)
+    {
+        if (e.ErrorContext.Path.StartsWith("OptimizationResult.BestSolution", StringComparison.Ordinal))
+            e.ErrorContext.Handled = true;
     }
 
     /// <summary>
@@ -6566,7 +6584,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             TypeNameHandling = TypeNameHandling.Auto,
             SerializationBinder = new SafeSerializationBinder(),
             Converters = JsonConverterRegistry.GetAllConverters(),
-            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor
+            ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
+            ContractResolver = new AiModelResultContractResolver(),
+            // Only the metadata is read here, so a network this file cannot rebuild is no reason to fail.
+            Error = SkipSavedNetwork
         };
         var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
         return deserializedObject?.ModelMetaData ?? new();
