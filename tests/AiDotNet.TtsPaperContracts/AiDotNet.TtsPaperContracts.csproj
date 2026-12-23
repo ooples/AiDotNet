@@ -22,6 +22,11 @@
     <Compile Include="../AiDotNet.Tests/GlobalUsings.cs" Link="GlobalUsings.cs" />
     <Compile Include="../AiDotNet.Tests/ModuleInitializer.cs" Link="ModuleInitializer.cs" />
     <Compile Include="../AiDotNet.Tests/Helpers/LicenseTestSupport.cs" Link="LicenseTestSupport.cs" />
+    <Compile Include="../AiDotNet.Tests/ModelDone/CoversAttribute.cs" />
+    <Compile Include="../AiDotNet.Tests/ModelDone/ModelDoneEvidence.cs" />
+    <Compile Include="../AiDotNet.Tests/ModelDone/TrainingStepComparison.cs" />
+    <Compile Include="../AiDotNet.Tests/ModelDone/WeightStartComparison.cs" />
+    <Compile Include="../AiDotNet.Tests/ModelFamilyTests/Base/PaperFidelityResultLog.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/CosyVoice*Tests.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/CosyVoice3Fixture.cs" />
     <Compile Include="../AiDotNet.Tests/TextToSpeech/VallEXCloneFixture.cs" />

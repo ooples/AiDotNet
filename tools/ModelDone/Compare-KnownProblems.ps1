@@ -100,7 +100,8 @@ function Get-MoveKey([string] $Key) {
 }
 
 $acceptedPath = '.github/accepted-option-exemptions.json'
-$exemptPaths = @('--', 'src/*.cs', ':!src/AiDotNet.Generators', ':!src/Attributes/OptionBehaviourExemptAttribute.cs')
+# Outside Windows, PowerShell expands a passed variable's 'src/*.cs' to the files of the current directory; it leaves this form alone.
+$exemptPaths = @('--', ':(glob)src/**/*.cs', ':!src/AiDotNet.Generators', ':!src/Attributes/OptionBehaviourExemptAttribute.cs')
 
 function Get-ExemptionFiles([string] $Commit) {
     # Exit code 1 means no match.

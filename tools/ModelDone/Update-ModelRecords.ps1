@@ -207,7 +207,7 @@ function Get-SpeedPoint([string] $Model) {
     if ($receipt.gpu -cne $speedGpu) { $missing.Add("measured on $($receipt.gpu), not on $speedGpu") }
 
     $class = $Model.Split('.')[-1].Split('`')[0]
-    $files = @(& git -C $Repository grep -lE "\bclass $class<" -- 'src/*.cs')
+    $files = @(& git -C $Repository grep -lE "\bclass $class<" -- ':(glob)src/**/*.cs')
     if ($LASTEXITCODE -gt 1) { throw "git grep exited $LASTEXITCODE" }
     $measured = @($receipt.sources.PSObject.Properties | ForEach-Object { $_.Name })
     $changed = @($files + $measured | Sort-Object -Unique | Where-Object {
