@@ -382,6 +382,9 @@ def run_case(model, decoder_name, text_dim, grounding_queries):
 
 def main():
     args = ref._fixture.parse_args(__doc__.splitlines()[0])
+    # The decoder divides integer pixel coordinates, which torch does in the default type: without this the spatial
+    # prompts would be positioned in float32 inside an otherwise float64 run.
+    torch.set_default_dtype(torch.float64)
     data = {"sample_stride": SAMPLE_STRIDE, "image": [1, 3, HEIGHT, WIDTH], "seem_commit": SEEM_COMMIT,
             "biomedparse_commit": BIOMEDPARSE_COMMIT, "text_dim": TEXT_DIM, "tokens": TOKENS, "cases": {}}
     specs = (
