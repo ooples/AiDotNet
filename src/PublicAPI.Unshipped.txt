@@ -31382,6 +31382,9 @@ AiDotNet.Audio.Enhancement.SpikingFullSubNetOptions.SynapticOperationWeight.set 
 *REMOVED*AiDotNet.Audio.Enhancement.CMGANOptions.UseDiscriminator.set -> void
 *REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.get -> double
 *REMOVED*AiDotNet.Audio.SourceSeparation.BandSplitRNNOptions.WeightDecay.set -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Diffusion.DDPMModel<T>.IsBatchedTrainingSample(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! sample) -> bool
 override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Audio.VoiceActivity.MarbleNet<T>.ResetState() -> void
 AiDotNet.Audio.Speaker.TitaNetOptions.EpilogDim.get -> int
