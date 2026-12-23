@@ -136,6 +136,11 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.SpeedySpeech(new FrontEnd.TextTable(nameof(SpeedySpeech<T>), _options.TextSymbols ?? FrontEnd.TextSymbolTables.SpeedySpeech,
+            _options.VocabSize, MaxTextTokens), text);
     /// <inheritdoc />
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc />
@@ -152,6 +157,7 @@ public partial class SpeedySpeech<T> : TtsModelBase<T>, IAcousticModel<T>
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(SpeedySpeechOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

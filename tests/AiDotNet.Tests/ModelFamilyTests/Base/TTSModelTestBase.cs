@@ -393,6 +393,9 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
     /// </summary>
     protected virtual string? SynthesisUnavailableReason => null;
 
+    /// <summary>Whether the model reads token ids only; text must then give a clear error instead of made-up tokens.</summary>
+    protected virtual bool ReadsTokenIdsOnly => false;
+
     private ITtsModel<T> RequireTtsModel(object network)
     {
         Skip.IfNot(network is ITtsModel<T>, "This fixture's model does not implement ITtsModel, so it has no Synthesize entry point.");
@@ -407,6 +410,11 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (ReadsTokenIdsOnly)
+        {
+            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+            return;
+        }
 
         var output = tts.Synthesize(SynthesisText);
 
@@ -424,6 +432,11 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (ReadsTokenIdsOnly)
+        {
+            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+            return;
+        }
 
         var first = tts.Synthesize(SynthesisText);
         var second = tts.Synthesize(SynthesisText);
@@ -439,6 +452,11 @@ public abstract class TTSModelTestBase<T> : NeuralNetworkModelTestBase<T>
         await Task.Yield();
         using var _arena = TensorArena.Create();
         var tts = RequireTtsModel(CreateNetwork());
+        if (ReadsTokenIdsOnly)
+        {
+            Assert.Throws<NotSupportedException>(() => tts.Synthesize(SynthesisText));
+            return;
+        }
 
         var a = tts.Synthesize(SynthesisText);
         var b = tts.Synthesize("a completely different sentence");

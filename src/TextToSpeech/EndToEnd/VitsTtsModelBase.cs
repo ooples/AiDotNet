@@ -114,6 +114,12 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
     /// <summary>Gets the longest text the model accepts.</summary>
     public int MaxTextLength => _vits.MaxTextLength;
 
+    /// <inheritdoc/>
+    /// <remarks>VITS's symbols and cleaning; Piper has its own.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Vits(new FrontEnd.TextTable(GetType().Name.Split('`')[0], _vits.TextSymbols ?? FrontEnd.TextSymbolTables.Vits,
+            _vits.VocabSize, MaxTextTokens), text, _vits.TextPhonemizer);
+
     /// <summary>Gets the text encoder's width.</summary>
     public new int HiddenDim => _vits.HiddenDim;
 
@@ -206,6 +212,7 @@ public abstract partial class VitsTtsModelBase<T> : TtsModelBase<T>, IEndToEndTt
     /// <inheritdoc />
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(_vits.GetType().Name, _vits.TextSymbols, _vits.VocabSize, exact: this is not Piper<T>);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

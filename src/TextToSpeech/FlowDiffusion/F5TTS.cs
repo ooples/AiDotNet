@@ -116,6 +116,11 @@ public partial class F5TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.ModelText.Pinyin(new FrontEnd.TextTable(nameof(F5TTS<T>), _options.TextSymbols ?? FrontEnd.PinyinCharacters.Symbols,
+            _options.VocabSize, MaxTextTokens), text);
     /// <inheritdoc/>
     public new int MelChannels => _options.MelChannels;
     /// <inheritdoc/>
@@ -140,6 +145,7 @@ public partial class F5TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(F5TTSOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

@@ -130,6 +130,12 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
     int ITtsModel<T>.SampleRate => _options.SampleRate;
     /// <inheritdoc />
     public int MaxTextLength => _options.MaxTextLength;
+
+    /// <inheritdoc/>
+    /// <remarks>As in the official code, symbol 0 goes between and around the text's symbols.</remarks>
+    private protected override List<int> ReadText(string text)
+        => FrontEnd.SymbolTextEncoder.Intersperse(FrontEnd.ModelText.Vits(new FrontEnd.TextTable(nameof(MatchaTTS<T>),
+            _options.TextSymbols ?? FrontEnd.TextSymbolTables.Vits, _options.VocabSize, MaxTextTokens), text, _options.TextPhonemizer, removeBrackets: true), 0);
     /// <inheritdoc />
     public new int HiddenDim => _options.HiddenDim;
     /// <inheritdoc />
@@ -146,6 +152,7 @@ public partial class MatchaTTS<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcousticM
 
     protected override void InitializeLayers()
     {
+        FrontEnd.SymbolTextEncoder.Validate(nameof(MatchaTTSOptions), _options.TextSymbols, _options.VocabSize);
         if (!_useNativeMode)
             return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0)

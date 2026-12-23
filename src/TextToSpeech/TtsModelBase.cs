@@ -275,55 +275,27 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     }
 
     /// <summary>
-    /// Converts text to the token tensor the model's first layer reads, one token per character.
+    /// Converts text to the token ids the model reads, with the symbols and the cleaning of its official implementation.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// The input domain the network declares decides the encoding. A model whose first layer is an embedding
-    /// declares integer token indices in <c>[min, max)</c>; each character becomes <c>min + code % (max - min)</c>,
-    /// so every token is a valid row of that embedding (character input, which FastSpeech 2 notes its method
-    /// applies to directly, Ren et al. 2021 §2.2 fn. 2). A model with a continuous front end gets character codes
-    /// scaled by 1/128, the encoding these models used before tokenization moved here.
-    /// </para>
-    /// <para>Text longer than the model's maximum text length is truncated.</para>
+    /// <para>Text longer than the model's maximum text length is truncated. A symbol the model's table lacks is left out, or
+    /// read as the table's unknown symbol, and reported once through <see cref="System.Diagnostics.Trace"/>.</para>
     /// </remarks>
+    /// <exception cref="NotSupportedException">This model cannot read text as it is configured; give it token ids.</exception>
     protected virtual Tensor<T> PreprocessText(string text)
     {
         Guard.NotNull(text);
-        int length = Math.Min(text.Length, MaxTextTokens);
-        if (length <= 0)
+        if (text.Length == 0 || MaxTextTokens <= 0)
             throw new ArgumentException("Text must contain at least one character.", nameof(text));
-
-        var domain = GetInputDomain(new[] { length });
-        bool integerIndices = domain.IsResolved && domain.Kind == LayerInputDomainKind.IntegerIndices;
-        if (!integerIndices) return ScaledCharacterCodes(Engine, text, length);
-        int range = Math.Max(1, domain.MaxExclusive - domain.MinInclusive);
-        var codes = new int[length];
-        for (int i = 0; i < length; i++)
-            codes[i] = domain.MinInclusive + text[i] % range;
-        return new Tensor<int>(codes, new[] { length }).Cast<T>();
+        var ids = ReadText(text) ?? throw new NotSupportedException($"{GetType().Name.Split('`')[0]} has no text front end in this configuration, "
+            + "so it cannot turn text into the token ids it was trained on. Give the token ids to Predict.");
+        if (ids.Count == 0)
+            throw new ArgumentException("The text has no symbol that the model's symbol table contains.", nameof(text));
+        return new Tensor<int>(ids.ToArray(), new[] { ids.Count }).Cast<T>();
     }
 
-    /// <summary>
-    /// The first <paramref name="length"/> character codes of <paramref name="text"/> scaled by 1/128, <c>[length]</c>.
-    /// Each code c is formed as ⌊c / 128⌋ + (c mod 128) / 128: both parts are exact in every T and their sum rounds once,
-    /// so a code above a narrow T's range (Half's 65,504; U+FFFD is 65,533) is never cast to infinity before the scaling.
-    /// </summary>
-    internal static Tensor<T> ScaledCharacterCodes(AiDotNet.Tensors.Engines.IEngine engine, string text, int length)
-    {
-        Guard.NotNull(engine);
-        Guard.NotNull(text);
-        var whole = new int[length];
-        var fraction = new int[length];
-        for (int i = 0; i < length; i++)
-        {
-            whole[i] = text[i] >> 7;
-            fraction[i] = text[i] & 127;
-        }
-        var ops = MathHelper.GetNumericOperations<T>();
-        return engine.TensorAdd(new Tensor<int>(whole, new[] { length }).Cast<T>(),
-            engine.TensorDivideScalar(new Tensor<int>(fraction, new[] { length }).Cast<T>(), ops.FromDouble(128.0)));
-    }
+    /// <summary>The token ids of <paramref name="text"/>, or null when the model has no text front end.</summary>
+    private protected virtual List<int>? ReadText(string text) => null;
 
     /// <summary>Longest text, in tokens, the model reads.</summary>
     protected virtual int MaxTextTokens =>

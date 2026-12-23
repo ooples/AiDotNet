@@ -30415,3 +30415,60 @@ AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Pr
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.DeepVoice3Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.Classic.ForwardTacotronOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GlowTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.GradTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.Tacotron2Options.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TacotronOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TacotronOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.Classic.TransformerTTSOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.AddBlank.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.get -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextCleaner.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.get -> bool
+AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.UsePronunciationDictionary.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.get -> System.Func<string!, string!>?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextPhonemizer.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.get -> string![]?
+AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTSOptions.TextSymbols.set -> void
+AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Basic = 1 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.English = 3 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.None = 0 -> AiDotNet.TextToSpeech.TextCleaner
+AiDotNet.TextToSpeech.TextCleaner.Transliteration = 2 -> AiDotNet.TextToSpeech.TextCleaner
