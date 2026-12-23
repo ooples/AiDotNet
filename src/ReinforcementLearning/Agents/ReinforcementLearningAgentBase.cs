@@ -528,8 +528,9 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
-        writer.Write(AgentSerializationMagicV2);
+        writer.Write(SavedLayoutVersion > 1 ? AgentSerializationMagicV3 : AgentSerializationMagicV2);
         writer.Write(GetType().FullName ?? GetType().Name);
+        if (SavedLayoutVersion > 1) writer.Write(SavedLayoutVersion);
         writer.Write(parameters.Length);
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -560,7 +561,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
 
         int magic = reader.ReadInt32();
-        if (magic != AgentSerializationMagicV1 && magic != AgentSerializationMagicV2)
+        if (magic != AgentSerializationMagicV1 && magic != AgentSerializationMagicV2 && magic != AgentSerializationMagicV3)
         {
             throw new InvalidDataException(
                 $"{GetType().Name}: payload is not an AiDotNet reinforcement-learning agent state block.");
@@ -572,6 +573,14 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         {
             throw new InvalidDataException(
                 $"State was saved from '{savedType}' and is being loaded into '{liveType}'.");
+        }
+
+        int savedLayout = magic == AgentSerializationMagicV3 ? reader.ReadInt32() : 1;
+        if (savedLayout != SavedLayoutVersion)
+        {
+            throw new InvalidDataException(
+                $"This {GetType().Name} was saved by a different version of AiDotNet (layout {savedLayout}, this version " +
+                $"reads layout {SavedLayoutVersion}), and its networks have changed since. Train the agent again and save it.");
         }
 
         int count = reader.ReadInt32();
@@ -602,7 +611,7 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
         // Keys and shapes are state, not values. Recreate them before generated state and the flat
         // vector are restored so sparse/tabular sources expose the same slots as the checkpoint.
         OnParametersRestoring();
-        if (magic == AgentSerializationMagicV2)
+        if (magic != AgentSerializationMagicV1)
         {
             _ = Components;
             _parameterRegistry.ReadParameterTopologies(reader);
@@ -654,8 +663,15 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRLAgent<T>, I
     protected virtual string? DescribeIncompatibleCheckpoint(int savedParameterCount, long currentParameterCount)
         => null;
 
+    /// <summary>
+    /// The version of what this kind of agent saves. An agent whose networks changed in a way older files can't fill
+    /// raises it, so that loading such a file says so instead of failing somewhere inside.
+    /// </summary>
+    private protected virtual int SavedLayoutVersion => 1;
+
     private const int AgentSerializationMagicV1 = unchecked((int)0xA1D0A63E);
     private const int AgentSerializationMagicV2 = unchecked((int)0xA1D0A63F);
+    private const int AgentSerializationMagicV3 = unchecked((int)0xA1D0A640); // V2 with a layout version after the type
 
     /// <summary>
     /// Gets the agent's parameters.

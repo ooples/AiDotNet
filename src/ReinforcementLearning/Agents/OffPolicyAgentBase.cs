@@ -87,6 +87,9 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     /// <inheritdoc/>
     internal override long? WeightUpdates => _updates;
 
+    // Version 1 had other networks and no replay buffer, optimizer state or step counts.
+    private protected override int SavedLayoutVersion => 2;
+
     /// <summary>Whether the action is still drawn uniformly at random, because the warm-up lasts.</summary>
     private protected bool DrawsWarmupAction(bool training)
         => training && _offPolicyOptions.RandomWarmupActions && _environmentSteps < _warmupSteps;

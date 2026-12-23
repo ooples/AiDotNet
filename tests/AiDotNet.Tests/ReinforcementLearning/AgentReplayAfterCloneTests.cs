@@ -94,4 +94,20 @@ public class AgentReplayAfterCloneTests
         Assert.Equal(expectedWeights.Length, actualWeights.Length);
         for (int i = 0; i < expectedWeights.Length; i++) Assert.Equal(expectedWeights[i], actualWeights[i], 12);
     }
+
+    /// <summary>The networks of the off-policy agents changed, so a file from an earlier version is refused by name.</summary>
+    [Fact]
+    public void FileFromAnEarlierVersion_SaysToTrainAgain()
+    {
+        using var file = new System.IO.MemoryStream();
+        using (var writer = new System.IO.BinaryWriter(file, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(unchecked((int)0xA1D0A63F)); // the marker earlier versions wrote
+            writer.Write(typeof(CQLAgent<double>).FullName ?? string.Empty);
+            writer.Write(0);
+        }
+
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => CreateFilled("CQL").Deserialize(file.ToArray()));
+        Assert.Contains("Train the agent again", error.Message);
+    }
 }
