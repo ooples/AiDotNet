@@ -1,3 +1,4 @@
+using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.DistanceMetrics;
@@ -81,10 +82,14 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The SOM options.</param>
     public SelfOrganizingMap(SOMOptions<T>? options = null)
-        : base(options ??= new SOMOptions<T>())
+        : base(options ?? new SOMOptions<T>())
     {
-        _options = options;
+        _options = (SOMOptions<T>)Options;
+        OptionsGiven = options is not null;
     }
+
+    /// <inheritdoc/>
+    private protected override string OptionsNeededAfterLoading => "GridWidth, GridHeight and Topology";
 
     /// <summary>
     /// Gets the neuron weight vectors (GridHeight x GridWidth x NumFeatures).
@@ -112,15 +117,15 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
         x = TrainingColumns(x);
         int n = x.Rows;
         int d = x.Columns;
+        ValidateFit(x);
         NumFeatures = d;
 
         int width = _options.GridWidth;
         int height = _options.GridHeight;
         int numNeurons = width * height;
 
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
         // SOM_PAK's random initialization: every codebook component uniform within that component's data range
         // (a range below 1e-10 spans one unit). Matrix.CreateRandom draws rand.NextDouble() row by row (neuron
@@ -148,8 +153,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
         }
         _weights = map.Codebook.ToMatrix();
 
-        // Cluster the neurons using K-Means on weight vectors
-        ClusterNeurons(width, height, d);
+        var neuronCenters = ClusterNeurons(FittedWeights, rand.Next());
 
         // Set labels for each training sample
         var bmus = FindBMUs(x);
@@ -158,10 +162,10 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             ? ClusteringTensorOps.FromIntArray<T>(bmus.Select(b => trainedNeuronLabels[b]).ToArray())
             : new Vector<T>(n);
 
-        // Cluster centers are the means of the training rows each cluster holds (not the neuron weights).
-        ClusterCenters = NumClusters > 0
-            ? ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out _)
-            : new Matrix<T>(0, d);
+        // Cluster centers are the means of the training rows each cluster holds. A cluster of neurons that no row is nearest to
+        // has the mean of its neurons.
+        var means = ClusteringTensorOps.ClusterMeans(x, Labels, NumClusters, out var counts);
+        ClusterCenters = ClusteringTensorOps.RowsWherePositive(counts, means, neuronCenters);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
 
@@ -187,62 +191,36 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             : ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(x, FittedWeights));
     }
 
-    private void ClusterNeurons(int width, int height, int d)
+    private void ValidateFit(Matrix<T> x)
     {
-        int numNeurons = width * height;
-        var neuronWeights = FittedWeights;
-
-        // Determine optimal number of clusters using simple heuristic
-        int k = Math.Min((int)Math.Sqrt(numNeurons), 10);
-        NumClusters = k;
-
-        // K-means of the codebook (the usual second stage of SOM clustering, Vesanto and Alhoniemi 2000): k-means++
-        // seeding and Lloyd iterations to convergence, best of 10 starts by inertia. A single random start on a small
-        // codebook often stops in a poor local minimum.
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-        var centers = new Matrix<T>(0, d);
-        _neuronLabels = new int[numNeurons];
-        double bestInertia = double.PositiveInfinity;
-        for (int start = 0; start < 10 && k > 0; start++)
+        if (x.Rows == 0 || x.Columns == 0) throw new ArgumentException("Input data cannot be empty.");
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
+        if (_options.GridWidth < 1 || _options.GridHeight < 1)
         {
-            var chosen = new int[k];
-            chosen[0] = rand.Next(numNeurons);
-            Vector<T>? nearest = null;
-            for (int c = 1; c < k; c++)
-            {
-                var toLast = ClusteringTensorOps.SquaredDistances(
-                    neuronWeights, ClusteringTensorOps.SelectRows(neuronWeights, new[] { chosen[c - 1] })).GetColumn(0);
-                nearest = nearest is null ? toLast : Engine.Min(nearest, toLast);
-                chosen[c] = ClusteringTensorOps.SampleProportional(nearest, rand);
-            }
-
-            var startCenters = ClusteringTensorOps.SelectRows(neuronWeights, chosen);
-            var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
-            for (int iter = 0; iter < 300; iter++)
-            {
-                // Update centers (empty clusters keep their center), then reassign (squared Euclidean, first on ties)
-                var means = ClusteringTensorOps.ClusterMeans(
-                    neuronWeights, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);
-                startCenters = ClusteringTensorOps.RowsWherePositive(counts, means, startCenters);
-                var next = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
-                bool unchanged = next.SequenceEqual(labels);
-                labels = next;
-                if (unchanged) break;
-            }
-
-            double inertia = NumOps.ToDouble(ClusteringTensorOps.Inertia(neuronWeights, labels, startCenters));
-            if (inertia < bestInertia)
-            {
-                bestInertia = inertia;
-                centers = startCenters;
-                _neuronLabels = labels;
-            }
+            throw new ArgumentException($"The grid must have at least one neuron, not {_options.GridHeight}x{_options.GridWidth}.");
         }
 
-        // Set cluster centers
-        ClusterCenters = centers;
+        if (_options.MaxIterations < 1) throw new ArgumentException($"MaxIterations must be at least 1, not {_options.MaxIterations}.");
+        if (!(_options.InitialLearningRate > 0)) throw new ArgumentException($"InitialLearningRate must be above 0, not {_options.InitialLearningRate}.");
+        int neurons = _options.GridWidth * _options.GridHeight;
+        if (_options.NumClusters is { } clusters && (clusters < 1 || clusters > neurons))
+        {
+            throw new ArgumentException($"NumClusters must be between 1 and the number of neurons ({neurons}), not {clusters}.");
+        }
+    }
+
+    // k-means of the codebook, the usual second stage of SOM clustering (Vesanto and Alhoniemi 2000).
+    private Matrix<T> ClusterNeurons(Matrix<T> weights, int seed)
+    {
+        var model = new KMeans<T>(new KMeansOptions<T>
+        {
+            NumClusters = _options.NumClusters ?? Math.Min((int)Math.Sqrt(weights.Rows), 10),
+            NumInitializations = _options.NumInitializations ?? 10, Tolerance = _options.Tolerance, Seed = seed
+        });
+        model.Train(weights);
+        NumClusters = model.NumClusters;
+        _neuronLabels = ClusteringTensorOps.ToIntArray(model.Labels ?? throw new InvalidOperationException("k-means returned no labels."));
+        return model.ClusterCenters ?? throw new InvalidOperationException("k-means returned no centers.");
     }
 
     /// <summary>
@@ -264,7 +242,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     /// <summary>
     /// Gets the U-Matrix (unified distance matrix) for visualization.
     /// </summary>
-    /// <returns>Matrix (GridHeight x GridWidth) of average Euclidean distances to the up to 8 grid neighbors.</returns>
+    /// <returns>Matrix (GridHeight x GridWidth) of average Euclidean distances to the up to 8 grid neighbors (6 on a hexagonal grid).</returns>
     public Matrix<T> GetUMatrix()
     {
         ValidateIsTrained();
@@ -291,6 +269,10 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
                 {
                     int nr = i / width + dr;
                     int nc = i % width + dc;
+
+                    // Odd rows of a hexagonal grid are half a cell to the right, so each neuron has two neighbors in the
+                    // rows above and below.
+                    if (_options.Topology == SOMTopology.Hexagonal && dr != 0 && dc == (i / width % 2 == 1 ? -1 : 1)) continue;
 
                     if (_options.Topology == SOMTopology.Toroidal)
                     {
@@ -325,10 +307,6 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     {
         x = SelectedColumns(x);
         ValidateIsTrained();
-
-        // Return stored labels for in-sample prediction (preserves merge results)
-        if (Labels is not null && ReferenceEquals(x, TrainingDataRef))
-            return new Vector<T>(Labels);
 
         if (_neuronLabels is null || x.Rows == 0)
         {

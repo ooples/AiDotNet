@@ -127,6 +127,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
             throw new ArgumentException($"The model has {_centers.Columns} columns, the new rows {x.Columns}.", nameof(x));
         }
 
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
         x = TrainingColumns(x, continues: true);
         for (int i = 0; i < x.Rows; i++) AddPoint(x.GetRow(i));
         FinishFit(x);
@@ -136,15 +137,16 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
     {
         if (x.Rows == 0) throw new ArgumentException("Online k-means needs at least one row to choose its centers.", nameof(x));
         x = TrainingColumns(x);
+        HostDoubles.RequireFinite(HostDoubles.Of(x), "Input data contains NaN or Infinity values.");
+        ValidateOptions();
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
         NumFeatures = d;
         NumClusters = k;
 
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
         // Train fits from scratch like every other model (PartialFit is the warm-start path): fresh centers,
         // fresh per-center counts and a fresh point counter.
@@ -169,6 +171,17 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
         }
 
         FinishFit(x);
+    }
+
+    private void ValidateOptions()
+    {
+        if (_options.NumClusters < 1) throw new ArgumentException($"NumClusters must be at least 1, not {_options.NumClusters}.");
+        if (_options.LearningRate is { } rate && !(rate > 0 && rate <= 1))
+        {
+            throw new ArgumentException($"LearningRate must be above 0 and at most 1, not {rate}.");
+        }
+
+        if (!(_options.MinLearningRate >= 0)) throw new ArgumentException($"MinLearningRate must be zero or more, not {_options.MinLearningRate}.");
     }
 
     private void FinishFit(Matrix<T> x)
@@ -292,6 +305,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
     /// <param name="maxValues">Maximum values for each feature.</param>
     public void InitializeWithRandom(int numFeatures, T[]? minValues = null, T[]? maxValues = null)
     {
+        ValidateOptions();
         int k = _options.NumClusters;
         if (minValues is not null) minValues = SelectedColumns(new Vector<T>(minValues)).ToArray();
         if (maxValues is not null) maxValues = SelectedColumns(new Vector<T>(maxValues)).ToArray();
@@ -302,9 +316,8 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
         _clusterCounts = new int[k];
         _totalPointsSeen = 0;
 
-        var rand = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        var rand = FitSeed.Start(_options.Seed, out int seed);
+        UsedSeed = seed;
 
         for (int c = 0; c < k; c++)
         {
@@ -316,6 +329,9 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>, IPartialFitModel<Matri
                 _centers[c, j] = NumOps.Add(min, NumOps.Multiply(NumOps.FromDouble(rand.NextDouble()), range));
             }
         }
+
+        ClusterCenters = _centers.Clone();
+        Labels = null;
 
         IsTrained = true;
     }

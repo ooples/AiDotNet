@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -40,6 +41,15 @@ public class SOMOptions<T> : IterativeClusteringOptions<T>
     }
 
     /// <summary>
+    /// Gets or sets the number of clusters that the neurons are grouped into by k-means.
+    /// </summary>
+    /// <value>
+    /// Default is null: the square root of the number of neurons, at most 10. The inherited NumInitializations (10 if unset)
+    /// and Tolerance are those of this k-means.
+    /// </value>
+    public int? NumClusters { get; set; }
+
+    /// <summary>
     /// Gets or sets the width of the SOM grid.
     /// </summary>
     /// <value>Grid width. Default is 10.</value>
@@ -80,6 +90,7 @@ public class SOMOptions<T> : IterativeClusteringOptions<T>
     /// Gets or sets the neighborhood function type.
     /// </summary>
     /// <value>Neighborhood function. Default is Gaussian.</value>
+    [PaperDefault(NeighborhoodFunction.Gaussian, Source = "Kohonen 1990, equation 6: a Gaussian neighborhood")]
     public NeighborhoodFunction NeighborhoodType { get; set; } = NeighborhoodFunction.Gaussian;
 
     /// <summary>
