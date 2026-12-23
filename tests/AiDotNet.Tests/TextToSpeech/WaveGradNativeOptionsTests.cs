@@ -33,13 +33,12 @@ public class WaveGradNativeOptionsTests
     { Tokens = new Tensor<double>(new[] { 1 }), Audio = Audio() };
 
     [Fact]
-    public void PaperDefaults_KeepAllFiveUBlocksAndTheirPublishedDilations_WithoutDropout()
+    public void PaperDefaults_KeepAllFiveUBlocksAndTheirPublishedDilations()
     {
         var options = new WaveGradOptions();
         Assert.Equal(300, options.HopSize);
         Assert.Equal(new[] { 5, 5, 3, 2, 2 }, options.UpsampleFactors);
         Assert.Equal(new[] { 512, 512, 256, 128, 128 }, options.UpsampleChannels);
-        Assert.Equal(0, options.DropoutRate);
         for (int i = 0; i < 5; i++)
             Assert.Equal(i < 3 ? new[] { 1, 2, 4, 8 } : new[] { 1, 2, 1, 2 }, options.UpsampleDilations[i]);
         var large = WaveGradOptions.Large();
@@ -55,7 +54,7 @@ public class WaveGradNativeOptionsTests
     public void SharedHop_ConfiguresEveryNativeResolution_AndSurvivesCopiesAndJson(int hop)
     {
         var options = WaveGradPaperTests.Options();
-        TtsModelOptions shared = options;
+        VocoderOptions shared = options;
         shared.HopSize = hop;
         Assert.Equal(hop, options.UpsampleFactors.Aggregate(1, (a, b) => a * b));
         Assert.Equal(4, options.UpsampleFactors.Length);
@@ -87,17 +86,6 @@ public class WaveGradNativeOptionsTests
         foreach (var type in new[] { typeof(WaveGradOptions), typeof(DerivedOptions) })
             Assert.Equal(300, ((WaveGradOptions)JsonConvert.DeserializeObject(json, type)!).HopSize);
         Assert.Equal(150, JsonConvert.DeserializeObject<WaveGradOptions>("{\"HopSize\":150}")!.HopSize);
-    }
-
-    [Theory]
-    [InlineData(.1)]
-    [InlineData(-.1)]
-    [InlineData(double.NaN)]
-    public void UnsupportedDropout_IsRejectedByTheNativePaperNetwork(double rate)
-    {
-        var options = WaveGradPaperTests.Options(); options.DropoutRate = rate;
-        var error = Assert.Throws<ArgumentException>(() => Create(options));
-        Assert.Equal("DropoutRate", error.ParamName);
     }
 
     [Theory]

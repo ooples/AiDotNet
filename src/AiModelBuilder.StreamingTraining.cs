@@ -292,7 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> gbo)
         {
-            neuralNet.SetBaseTrainOptimizer(gbo);
+            InstallTrainingOptimizer(neuralNet, gbo);
         }
 
         if (distBackend is null || distBackend.WorldSize <= 1)
@@ -1586,6 +1586,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         List<(Tensor<T> Input, Tensor<T> Target)> microBatchBuffer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? gboTrain)
     {
+        // The accumulated step minimizes the plain prediction error of its micro-batches.
+        if (neuralNet.MayTrainOwnObjective)
+        {
+            string? refusal = microBatchBuffer.Count == 0 ? null
+                : neuralNet.DescribeIgnoredObjective(microBatchBuffer[0].Input, microBatchBuffer[0].Target,
+                    "gradient accumulation, or a distributed step without the compiled data-parallel update");
+            // A process without rows cannot tell, and would wait for the others' gradients: all of them stop together.
+            bool accepted = refusal is null;
+            if (!(neuralNet.DistributedCoordinator?.AllRanks(accepted) ?? accepted))
+                throw new NotSupportedException(refusal
+                    ?? $"Another process cannot train {neuralNet.GetType().Name} with this setting; its error names the reason.");
+        }
+
         neuralNet.TrainWithTapeAccumulated(microBatchBuffer, optimizer: gboTrain);
         microBatchBuffer.Clear();
     }
@@ -2180,27 +2193,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-        try
-        {
-            IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
-                ? calibrationSamples
-                : null;
+        IEnumerable<TInput>? calibrationData = calibrationSamples is not null && calibrationSamples.Count > 0
+            ? calibrationSamples
+            : null;
 
-            var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
-                optimizationResult.BestSolution,
-                _quantizer,
-                calibrationData,
-                skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
+        var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
+            optimizationResult.BestSolution,
+            _quantizer,
+            calibrationData,
+            skipPostTrainingQatSimulation: skipPostTrainingQatSimulation);
 
-            if (quantizedModel is not null && quantizationInfo is not null)
-            {
-                optimizationResult.BestSolution = quantizedModel;
-                return (quantizationInfo, retentionReport);
-            }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+        if (quantizedModel is not null && quantizationInfo is not null)
         {
-            System.Diagnostics.Trace.TraceWarning($"Warning: Streaming quantization failed: {ex}. Model will use original precision.");
+            optimizationResult.BestSolution = quantizedModel;
+            return (quantizationInfo, retentionReport);
         }
 
         return (null, null);

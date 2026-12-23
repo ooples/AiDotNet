@@ -159,7 +159,7 @@ public class ClassicNetworkReferenceTests
     [Fact]
     public void Pix2Pix_CallerOptimizer_StepsBothObjectiveOwners()
     {
-        // An optimizer driving the model (TryTrainStepWithOptimizer, as Optimize does) takes every step, including
+        // An optimizer driving the model (TrainStepWithOptimizer, as Optimize does) takes every step, including
         // the objectives the generator and the discriminator own. A learning rate of 1e-300 leaves both networks
         // where they were; their own Adam optimizers would move them.
         NeuralNetworkArchitecture<double> Dense(AiDotNet.Enums.NeuralNetworkTaskType task, int input, int hidden, int output,
@@ -197,7 +197,7 @@ public class ClassicNetworkReferenceTests
                 EnableGradientClipping = false,
             });
 
-        Assert.True(pix2pix.TryTrainStepWithOptimizer(Rows(4, 16, 41), Rows(4, 4, 42), frozen, out string? reason), reason);
+        pix2pix.TrainStepWithOptimizer(Rows(4, 16, 41), Rows(4, 4, 42), frozen);
 
         foreach (var (name, before, network) in new[]
         {
