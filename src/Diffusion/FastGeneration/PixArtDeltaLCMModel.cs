@@ -97,7 +97,9 @@ public partial class PixArtDeltaLCMModel<T> : LatentDiffusionModelBase<T>
                 BetaEnd = 0.02,
                 BetaSchedule = BetaSchedule.Linear
             },
-            scheduler ?? new LCMScheduler<T>(SchedulerConfig<T>.CreateLCM()),
+            // PixArt-alpha/PixArt-LCM-XL-2-1024-MS scheduler_config.json: LCMScheduler on PixArt's own process,
+            // linear 0.0001 to 0.02, epsilon (not the Stable Diffusion LCM's scaled_linear 0.00085 to 0.012).
+            scheduler ?? new LCMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
             architecture)
     {
         _conditioner = conditioner;
