@@ -29,9 +29,9 @@ public class RecurrentNetworkReferenceTests
     private const int Batch = 3, Steps = 6, Inputs = 4, Outputs = 3;
     private static readonly Lazy<JObject> Fixture = new(() => JObject.Parse(File.ReadAllText(FixturePath())));
 
-    private static string FixturePath()
+    private static string FixturePath(string file = "recurrent_network_reference.json")
     {
-        string relative = Path.Combine("NeuralNetworks", "ReferenceData", "recurrent_network_reference.json");
+        string relative = Path.Combine("NeuralNetworks", "ReferenceData", file);
         string path = Path.Combine(AppContext.BaseDirectory, relative);
         if (File.Exists(path)) return path;
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -163,6 +163,34 @@ public class RecurrentNetworkReferenceTests
         GatedRecurrentNetworkBase<double> loaded = model is LSTMNeuralNetwork<double> ? new LSTMNeuralNetwork<double>() : new GRUNeuralNetwork<double>();
         loaded.Deserialize(model.Serialize());
         Same(expected, loaded.Predict(Input(name)).ToArray(), "loaded");
+    }
+
+    /// <summary>Files written by release 0.236.1, with the predictions that release made. Its networks began with an input
+    /// layer, gave one output per step and read a flat batch as one sequence; a loaded one keeps doing so.</summary>
+    [Theory]
+    [InlineData("lstm_flat")]
+    [InlineData("lstm_classes")]
+    [InlineData("gru_flat")]
+    [InlineData("gru_both")]
+    [InlineData("gru_deep")]
+    public void AFileOfRelease0236_PredictsAsItDid(string name)
+    {
+        var saved = Get(JObject.Parse(File.ReadAllText(FixturePath("recurrent_0.236.1.json"))), name);
+        using var packed = new MemoryStream(Convert.FromBase64String((string?)Get(saved, "file") ?? string.Empty));
+        using var bytes = new MemoryStream();
+        using (var unpack = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionMode.Decompress)) unpack.CopyTo(bytes);
+
+        GatedRecurrentNetworkBase<double> model = name.StartsWith("lstm", StringComparison.Ordinal)
+            ? new LSTMNeuralNetwork<double>() : new GRUNeuralNetwork<double>();
+        model.Deserialize(bytes.ToArray());
+        var shape = Get(saved, "input_shape").Select(value => (int)value).ToArray();
+        var input = new Tensor<double>(Enumerable.Range(0, shape.Aggregate(1, (a, b) => a * b)).Select(i => Math.Sin(0.7 * i)).ToArray(), shape);
+        foreach (var network in new IFullModel<double, Tensor<double>, Tensor<double>>[] { model, model.Clone() })
+        {
+            var output = network.Predict(input);
+            Assert.Equal(Get(saved, "output_shape").Select(value => (int)value).ToArray(), output.Shape.ToArray());
+            Same(Values(Get(saved, "output")), output.ToArray(), name);
+        }
     }
 
     [Theory]

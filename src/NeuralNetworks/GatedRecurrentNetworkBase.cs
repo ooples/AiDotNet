@@ -32,18 +32,20 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
 
     private protected abstract IEnumerable<ILayer<T>> CreateDefaultLayers();
 
-    private bool HasOwnLayers => Architecture.Layers is { Count: > 0 };
+    /// <summary>Whether the layers take the input as given: the caller's own, or those of a file from before release 0.238.0,
+    /// whose generated networks began with an input layer.</summary>
+    private bool RunsAsWritten => Architecture.Layers is { Count: > 0 } || (Layers.Count > 0 && Layers[0] is InputLayer<T>);
 
     /// <summary>
     /// Whether the generated layers end in a softmax, so the output is a probability distribution.
     /// </summary>
-    internal bool WritesDistribution => !HasOwnLayers && !TakesLogits(LossFunction)
+    internal bool WritesDistribution => !RunsAsWritten && !TakesLogits(LossFunction)
         && NeuralNetworkHelper<T>.GetDefaultLossFunction(Architecture.TaskType) is CategoricalCrossEntropyLoss<T>;
 
     private protected static bool TakesLogits(ILossFunction<T> loss)
         => loss is CrossEntropyWithLogitsLoss<T> or BinaryCrossEntropyWithLogitsLoss<T>;
 
-    private protected override int? UnbatchedInputRank => HasOwnLayers ? null : TakesSingleSteps ? 1 : 2;
+    private protected override int? UnbatchedInputRank => RunsAsWritten ? null : TakesSingleSteps ? 1 : 2;
 
     private bool TakesSingleSteps => Architecture.InputType == InputType.OneDimensional
         && !LayerHelper<T>.ReturnsSequences(Architecture, Settings);
@@ -51,7 +53,7 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        if (HasOwnLayers && Architecture.Layers is { } own)
+        if (Architecture.Layers is { Count: > 0 } own)
         {
             Layers.AddRange(own);
             ValidateCustomLayers(Layers);
@@ -65,7 +67,7 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
     /// <summary>
     /// Gives the generated layers the <c>[batch, time, features]</c> input they are built for.
     /// </summary>
-    private Tensor<T> AsSequences(Tensor<T> input) => HasOwnLayers ? input : input.Rank switch
+    private Tensor<T> AsSequences(Tensor<T> input) => RunsAsWritten ? input : input.Rank switch
     {
         1 => Engine.Reshape(input, [1, 1, input.Shape[0]]),
         2 when TakesSingleSteps => Engine.Reshape(input, [input.Shape[0], 1, input.Shape[1]]),
@@ -94,7 +96,7 @@ public abstract class GatedRecurrentNetworkBase<T> : SequenceModelLayoutBase<T>
         var sequences = AsSequences(input);
         var output = Accelerate(sequences, () => RunLayers(sequences));
 
-        bool oneSample = !HasOwnLayers && (input.Rank == 1 || (input.Rank == 2 && !TakesSingleSteps));
+        bool oneSample = !RunsAsWritten && (input.Rank == 1 || (input.Rank == 2 && !TakesSingleSteps));
         if (!oneSample) return output;
         return input.Rank == 1
             ? output.Reshape([output.Length])
