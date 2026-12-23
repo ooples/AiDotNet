@@ -75,6 +75,11 @@ public static class CompiledStepRandom<T>
     [ThreadStatic]
     private static int t_skipDrawsDepth;
 
+    // Depth of scopes that evaluate a step's objective without taking the step: the forward draws what a step would,
+    // but per-step state (running statistics, mask counters) must not advance.
+    [ThreadStatic]
+    private static int t_holdStateDepth;
+
     private static readonly ConditionalWeakTable<object, RecordedDraw[]> DrawsByPlan = new();
 
     /// <summary>A tensor of independent standard-normal samples, redrawn on every compiled replay.</summary>
@@ -478,7 +483,7 @@ public static class CompiledStepRandom<T>
     /// check a plan against the eager tape. Per-step state other than random draws (a batch norm's running
     /// statistics) must not advance in it either, or the step that follows sees it advanced twice.
     /// </summary>
-    internal static bool InNonStepForward => t_suppressDepth > 0;
+    internal static bool InNonStepForward => t_suppressDepth > 0 || t_holdStateDepth > 0;
 
     /// <summary>
     /// Whether this thread is tracing a compiled plan, capturing closure draws, or replaying captured draws.
@@ -524,6 +529,29 @@ public static class CompiledStepRandom<T>
             if (_disposed) return;
             _disposed = true;
             t_skipDrawsDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Marks a forward on this thread as an evaluation of the training objective rather than a training step: it draws
+    /// what a step draws, but per-step state does not advance (<see cref="InNonStepForward"/> is true), so evaluating
+    /// the objective leaves a BatchNorm's running statistics and a dropout's mask counter as the next step finds them.
+    /// Dispose to restore.
+    /// </summary>
+    internal static StateHoldScope HoldStepState() => new StateHoldScope();
+
+    /// <summary>A scope in which per-step state does not advance while draws still run.</summary>
+    internal sealed class StateHoldScope : IDisposable
+    {
+        private bool _disposed;
+
+        internal StateHoldScope() => t_holdStateDepth++;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            t_holdStateDepth--;
         }
     }
 
