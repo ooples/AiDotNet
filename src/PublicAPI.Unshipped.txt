@@ -30852,7 +30852,7 @@ AiDotNet.Models.Options.BayesianRegressionOptions<T>.Tolerance.set -> void
 override AiDotNet.Regression.BayesianRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.BayesianRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
 *REMOVED*AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.NonLinearRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
-AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.IsotonicRegressionOptions? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.IsotonicRegression<T>.IsotonicRegression(AiDotNet.Models.Options.IsotonicRegressionOptions? options = null) -> void
 AiDotNet.Enums.IsotonicDirection
 AiDotNet.Enums.IsotonicOutOfRange
 AiDotNet.Enums.IsotonicDirection.Increasing = 0 -> AiDotNet.Enums.IsotonicDirection
@@ -30874,3 +30874,7 @@ AiDotNet.Models.Options.IsotonicRegressionOptions.OutOfRange.set -> void
 override AiDotNet.Regression.IsotonicRegression<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!
 override AiDotNet.Regression.IsotonicRegression<T>.SupportsSampleWeights.get -> bool
 override AiDotNet.Regression.IsotonicRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Regression.BayesianRegression<T>.BayesianRegression(AiDotNet.Models.Options.BayesianRegressionOptions<T>? bayesianOptions = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null) -> void
+AiDotNet.Regression.BayesianRegression<T>.BayesianRegression(AiDotNet.Models.Options.BayesianRegressionOptions<T>? bayesianOptions = null) -> void
+AiDotNet.Regression.BayesianRegression<T>.NoisePrecision.get -> double?
+AiDotNet.Regression.BayesianRegression<T>.PriorPrecision.get -> double?

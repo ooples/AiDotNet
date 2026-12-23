@@ -99,13 +99,12 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     private Vector<T> _precisions = new(0);
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="BayesianRegression{T}"/> class with the specified options and regularization.
+    /// Initializes a new instance of the <see cref="BayesianRegression{T}"/> class with the specified options.
     /// </summary>
     /// <param name="bayesianOptions">The options for configuring the Bayesian regression algorithm. If null, default options are used.</param>
-    /// <param name="regularization">Optional regularization to prevent overfitting.</param>
     /// <remarks>
     /// <para>
-    /// The constructor initializes the Bayesian regression model with the specified options and regularization.
+    /// The constructor initializes the Bayesian regression model with the specified options. The prior is the regularization.
     /// The options control parameters such as the prior precision (alpha), noise precision (beta),
     /// kernel type, and kernel-specific parameters.
     /// </para>
@@ -117,17 +116,12 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// - KernelType: Specifies what kind of relationship pattern to look for (linear, curved, etc.)
     /// - DecompositionType: Technical setting for how certain matrix operations are performed
     /// 
-    /// The regularization parameter helps prevent "overfitting" - a situation where the model works well
-    /// on training data but poorly on new data because it's too closely tailored to the specific examples
-    /// it was trained on.
-    /// 
     /// If you're not sure what values to use, the default options typically provide a good starting point
     /// for many regression problems.
     /// </para>
     /// </remarks>
-    public BayesianRegression(BayesianRegressionOptions<T>? bayesianOptions = null,
-                              IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(bayesianOptions ??= new BayesianRegressionOptions<T>(), regularization)
+    public BayesianRegression(BayesianRegressionOptions<T>? bayesianOptions = null)
+        : base(bayesianOptions ??= new BayesianRegressionOptions<T>())
     {
         _bayesOptions = bayesianOptions;
         _posteriorCovariance = new Matrix<T>(0, 0);
@@ -172,6 +166,27 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     /// </para>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y) => TrainWeighted(x, y, null);
+
+    /// <summary>
+    /// Gets the precision (one over the variance) of the coefficients' prior that the model was fitted with: the estimate, or
+    /// <see cref="BayesianRegressionOptions{T}.Alpha"/> when that is set. Null before training.
+    /// </summary>
+    /// <remarks>
+    /// <para>It is <c>lambda_</c> of scikit-learn's <c>BayesianRidge</c>.</para>
+    /// <para><b>For Beginners:</b> A large value means the data gave little reason to move the coefficients away from zero.</para>
+    /// </remarks>
+    public double? PriorPrecision => _precisions.Length == 2 ? NumOps.ToDouble(_precisions[0]) : null;
+
+    /// <summary>
+    /// Gets the precision (one over the variance) of the noise in the targets that the model was fitted with: the estimate, or
+    /// <see cref="BayesianRegressionOptions{T}.Beta"/> when that is set. Null before training.
+    /// </summary>
+    /// <remarks>
+    /// <para>It is <c>alpha_</c> of scikit-learn's <c>BayesianRidge</c>.</para>
+    /// <para><b>For Beginners:</b> One over the square root of this value is the typical distance between a target and the
+    /// line.</para>
+    /// </remarks>
+    public double? NoisePrecision => _precisions.Length == 2 ? NumOps.ToDouble(_precisions[1]) : null;
 
     /// <inheritdoc/>
     public override bool SupportsSampleWeights => true;

@@ -70,22 +70,10 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// Initializes a new instance of the <see cref="IsotonicRegression{T}"/> class.
     /// </summary>
     /// <param name="options">The direction, the bounds and what to do outside the training range. If null, the defaults are used.</param>
-    /// <param name="regularization">Optional regularization strategy to prevent overfitting.</param>
     /// <remarks>
-    /// <para>
-    /// This constructor creates a new Isotonic Regression model with the specified options and regularization
-    /// strategy. If no options are provided, default values are used. If no regularization is specified, no regularization
-    /// is applied.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how you create a new Isotonic Regression model.
-    /// 
-    /// The constructor is quite simple because Isotonic Regression doesn't have many configuration options
-    /// compared to more complex models. You can specify:
-    /// - Options: Which way the line goes, its bounds and what to answer outside the training range
-    /// - Regularization: Helps prevent the model from being too sensitive to small variations in the data
-    /// 
-    /// If you don't specify these parameters, the model will use reasonable default settings.
-    /// 
+    /// <para><b>For Beginners:</b> This is how you create a new Isotonic Regression model. The options say which way the line
+    /// goes, its bounds and what to answer outside the training range.
+    ///
     /// Example:
     /// ```csharp
     /// // Create an Isotonic Regression model with default settings
@@ -93,8 +81,8 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public IsotonicRegression(IsotonicRegressionOptions? options = null, IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(null, regularization)
+    public IsotonicRegression(IsotonicRegressionOptions? options = null)
+        : base()
     {
         _options = options ?? new IsotonicRegressionOptions();
         _olsIntercept = NumOps.Zero;
@@ -466,6 +454,6 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new IsotonicRegression<T>(_options, Regularization);
+        return new IsotonicRegression<T>(_options);
     }
 }

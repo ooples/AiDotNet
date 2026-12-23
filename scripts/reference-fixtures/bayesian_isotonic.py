@@ -49,7 +49,8 @@ def bayesian():
                     mean, deviation = m.predict(at, return_std=True)
                     cases.append({
                         "dataset": name, "weighted": weighted, "intercept": intercept, "prior": prior, "noise": noise,
-                        "iterations": int(m.n_iter_), "coefficients": m.coef_.tolist(), "interceptValue": float(m.intercept_),
+                        "iterations": int(m.n_iter_), "priorPrecision": float(m.lambda_), "noisePrecision": float(m.alpha_),
+                        "coefficients": m.coef_.tolist(), "interceptValue": float(m.intercept_),
                         "predictions": mean.tolist(), "variances": (deviation ** 2).tolist(),
                     })
     return cases
