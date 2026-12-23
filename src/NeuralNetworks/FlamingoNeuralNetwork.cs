@@ -296,6 +296,7 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private void RebindNativeLayerReferences()
     {
         int gatedCrossAttnCount = _numLmLayers / 4;
+        CompleteGatedBlocksOfRelease0236(gatedCrossAttnCount);
         int requiredLayers = 1 + _numVisionLayers + (3 * _numPerceiverLayers)
             + (5 * gatedCrossAttnCount) + 1 + _numLmLayers + 1;
         // EXACTLY requiredLayers, NOT "at least". The distribution loop below consumes exactly
@@ -357,6 +358,25 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
 
         // Output projection
         _outputProjection = Layers[idx++];
+    }
+
+    /// <summary>
+    /// Completes the layers of a file from release 0.236.1 or earlier, whose gated blocks were the cross-attention alone,
+    /// added in full: a gate that is open (tanh(20) is 1), and a feed-forward part whose gate is closed, so the model
+    /// computes what that release computed.
+    /// </summary>
+    private void CompleteGatedBlocksOfRelease0236(int blocks)
+    {
+        int first = 1 + _numVisionLayers + (3 * _numPerceiverLayers);
+        if (blocks == 0 || Architecture.Layers is { Count: > 0 } || Layers.Count != first + blocks + 1 + _numLmLayers + 1) return;
+        for (int block = blocks - 1; block >= 0; block--)
+        {
+            var expand = new DenseLayer<T>(_lmHiddenDim * 4, (IActivationFunction<T>)new GELUActivation<T>());
+            var contract = new DenseLayer<T>(_lmHiddenDim, (IActivationFunction<T>?)null);
+            expand.ResolveFromShape(new[] { _lmHiddenDim });
+            contract.ResolveFromShape(new[] { _lmHiddenDim * 4 });
+            Layers.InsertRange(first + block + 1, new ILayer<T>[] { new TanhGateLayer<T>(20.0), expand, contract, new TanhGateLayer<T>(0.0) });
+        }
     }
 
     private void InitializePositionalEmbeddings(Tensor<T> embeddings)
