@@ -106,6 +106,38 @@ def flat(t):
     return [float(v) for v in torch.as_tensor(t).detach().reshape(-1).tolist()]
 
 
+def trim(w):
+    """The loader's trim (prompt_dataset.get_mel)."""
+    frac = 0.005
+    s = torch.where(torch.abs(w) > (torch.abs(w).max() * frac))[0][0]
+    e = torch.where(torch.abs(w) > (torch.abs(w).max() * frac))[0][-1]
+    return torch.nn.functional.pad(w[s:e], (SR // 20, SR // 20))
+
+
+def features(loaded, voice):
+    """The loader's features of a float32 recording, in float64: the mel [mels, frames], the pitch and the energy."""
+    feats, tacotron_stft = loaded[2], loaded[3]
+    out = {}
+    stft = tacotron_stft.TacotronSTFT(FFT, HOP, FFT, MELS, SR, 0.0, 8000.0)
+    voice_tensor = torch.from_numpy(voice).double()
+    # Precision patch: the release builds the mel basis and the windowed Fourier basis in float32; both are rebuilt in
+    # float64.
+    import librosa
+    from scipy.signal import get_window
+    stft = stft.double()
+    stft.mel_basis = torch.from_numpy(librosa.filters.mel(sr=SR, n_fft=FFT, n_mels=MELS, fmin=0.0, fmax=8000.0, dtype=np.float64))
+    fourier = np.fft.fft(np.eye(FFT))
+    fourier = np.vstack([np.real(fourier[:FFT // 2 + 1]), np.imag(fourier[:FFT // 2 + 1])])
+    stft.stft_fn.forward_basis = torch.from_numpy(fourier[:, None, :] * get_window("hann", FFT, fftbins=True))
+    out["mel"] = stft.mel_spectrogram(voice_tensor[None]).squeeze(0)
+    out["pitch"] = [float(v) for v in feats.Pitch(sr=SR, hop_length=HOP)._calculate_pitch(voice.astype(np.float64))]
+    # Precision patch: _calculate_energy casts the recording to float32; the same formula runs on it in float64.
+    energy = feats.Energy(sr=SR, n_fft=FFT, hop_length=HOP, win_length=FFT)
+    power = np.abs(energy._stft(voice.astype(np.float64))) ** 2
+    out["energy"] = [float(v) for v in np.sqrt(np.clip(np.sum(power, axis=0), a_min=1.0e-10, a_max=float("inf")))]
+    return out
+
+
 def run(loaded, model):
     JETSGenerator, loss, feats, tacotron_stft, mel_process = loaded
     mel, pitch, energy, style, content, wave, voice = inputs()
@@ -152,33 +184,15 @@ def run(loaded, model):
             out["inference_wave"] = flat(o2["wav_predictions"])
     finally:
         torch.set_default_dtype(previous)
-    # The data features.
-    stft = tacotron_stft.TacotronSTFT(FFT, HOP, FFT, MELS, SR, 0.0, 8000.0)
-    voice_tensor = torch.from_numpy(voice).double()
-    # Precision patch: the release builds the mel basis and the windowed Fourier basis in float32; both are rebuilt in
-    # float64.
-    import librosa
-    from scipy.signal import get_window
-    stft = stft.double()
-    stft.mel_basis = torch.from_numpy(librosa.filters.mel(sr=SR, n_fft=FFT, n_mels=MELS, fmin=0.0, fmax=8000.0, dtype=np.float64))
-    fourier = np.fft.fft(np.eye(FFT))
-    fourier = np.vstack([np.real(fourier[:FFT // 2 + 1]), np.imag(fourier[:FFT // 2 + 1])])
-    stft.stft_fn.forward_basis = torch.from_numpy(fourier[:, None, :] * get_window("hann", FFT, fftbins=True))
-    out["target_mel"] = flat(stft.mel_spectrogram(voice_tensor[None]).squeeze(0).T)
-    out["pitch"] = [float(v) for v in feats.Pitch(sr=SR, hop_length=HOP)._calculate_pitch(voice.astype(np.float64))]
-    # Precision patch: _calculate_energy casts the recording to float32; the same formula runs on it in float64.
-    energy = feats.Energy(sr=SR, n_fft=FFT, hop_length=HOP, win_length=FFT)
-    power = np.abs(energy._stft(voice.astype(np.float64))) ** 2
-    out["energy"] = [float(v) for v in np.sqrt(np.clip(np.sum(power, axis=0), a_min=1.0e-10, a_max=float("inf")))]
-    frac = 0.005
-    w = torch.from_numpy(voice)
-    s = torch.where(torch.abs(w) > (torch.abs(w).max() * frac))[0][0]
-    e = torch.where(torch.abs(w) > (torch.abs(w).max() * frac))[0][-1]
-    out["trimmed"] = flat(torch.nn.functional.pad(w[s:e], (SR // 20, SR // 20)))
+    f = features(loaded, voice)
+    out["target_mel"] = flat(f["mel"].T)
+    out["pitch"] = f["pitch"]
+    out["energy"] = f["energy"]
+    out["trimmed"] = flat(trim(torch.from_numpy(voice)))
     return out
 
 
-def bert_pooled(state=None):
+def bert_pooled(state=None, ids=STYLE_IDS):
     from transformers import BertConfig, BertModel
     torch.manual_seed(31)
     model = BertModel(BertConfig(**BERT))
@@ -186,7 +200,7 @@ def bert_pooled(state=None):
         model.load_state_dict(state, strict=True)
     model = model.eval().double()
     with torch.no_grad():
-        return model, flat(model(torch.tensor([STYLE_IDS]))["pooler_output"])
+        return model, flat(model(torch.tensor([ids]))["pooler_output"])
 
 
 PROMPTS = ["", "开心", "非常开心", "语速很快，音调很高！", "Happy, a bit SAD 123."]
