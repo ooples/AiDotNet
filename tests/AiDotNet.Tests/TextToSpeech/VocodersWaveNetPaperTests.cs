@@ -19,7 +19,7 @@ namespace AiDotNet.Tests.TextToSpeech;
 /// Before this change WaveNet's "synthesis" ran a generic layer stack once over the mel spectrogram: no μ-law
 /// classes, no causality and no autoregressive sampling.
 /// </remarks>
-public class WaveNetPaperTests
+public class VocodersWaveNetPaperTests
 {
     private static WaveNetOptions Options() => new()
     {

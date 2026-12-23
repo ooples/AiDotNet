@@ -15,6 +15,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// </para>
 /// <para><b>For Beginners:</b> These options configure the BigVGAN model. Default values follow the original paper settings.</para>
 /// </remarks>
+[AiDotNet.Attributes.DimensionDivisibility(nameof(UpsampleInitialChannels), nameof(UpsampleChannelDivisor))]
 public class BigVGANOptions : VocoderOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -23,7 +24,11 @@ public class BigVGANOptions : VocoderOptions
     public BigVGANOptions(BigVGANOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
+        UpsampleRates = (int[])other.UpsampleRates.Clone();
+        UpsampleInitialChannels = other.UpsampleInitialChannels;
+        ResblockKernelSizes = (int[])other.ResblockKernelSizes.Clone();
         UpsampleKernelSizes = (int[])other.UpsampleKernelSizes.Clone();
+        SnakeBeta = other.SnakeBeta;
         ResblockDilationSizes = other.ResblockDilationSizes.Select(d => (int[])d.Clone()).ToArray();
         DiscriminatorPeriods = (int[])other.DiscriminatorPeriods.Clone();
         DiscriminatorWidthDivisor = other.DiscriminatorWidthDivisor;
@@ -51,13 +56,28 @@ public class BigVGANOptions : VocoderOptions
         MelChannels = 100;
         HopSize = 256;
         FftSize = 1024;
-        UpsampleRates = [4, 4, 2, 2, 2, 2];
         UpsampleKernelSizes = [8, 8, 4, 4, 4, 4];
-        UpsampleInitialChannels = 1536;
-        ResblockKernelSizes = [3, 7, 11];
         LearningRate = 1e-4;
         WeightDecay = 0.01;
     }
+
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [4, 4, 2, 2, 2, 2];
+
+    /// <summary>Gets or sets the channels before the first upsampling stage.</summary>
+    public int UpsampleInitialChannels { get; set; } = 1536;
+
+    /// <summary>The factor the upsampling stages divide <see cref="UpsampleInitialChannels"/> by (2 per stage), which
+    /// it must be a multiple of for the last stage to keep a channel.</summary>
+    public int UpsampleChannelDivisor => 1 << UpsampleRates.Length;
+
+    /// <summary>Gets or sets whether the periodic activation is the released models' SnakeBeta, with a separate frequency
+    /// and magnitude per channel kept as logarithms (<c>activation: snakebeta</c>, <c>snake_logscale: true</c>), instead of
+    /// the paper's Snake with one parameter per channel (true).</summary>
+    public bool SnakeBeta { get; set; } = true;
+
+    /// <summary>Gets or sets the kernel size of each parallel residual block.</summary>
+    public int[] ResblockKernelSizes { get; set; } = [3, 7, 11];
 
     /// <summary>Gets or sets the transposed-convolution kernels (8, 8, 4, 4, 4, 4 for BigVGAN).</summary>
     public int[] UpsampleKernelSizes { get; set; } = [8, 8, 4, 4, 4, 4];
@@ -103,11 +123,11 @@ public class BigVGANOptions : VocoderOptions
     /// <summary>Gets or sets AdamW's β₂ (0.99).</summary>
     public double Beta2 { get; set; } = 0.99;
 
-    /// <summary>Gets or sets the per-epoch learning-rate decay (0.999).</summary>
-    public double LearningRateDecay { get; set; } = 0.999;
+    /// <summary>Gets or sets the learning-rate decay per <see cref="UpdatesPerEpoch"/> updates (0.9999996).</summary>
+    public double LearningRateDecay { get; set; } = 0.9999996;
 
-    /// <summary>Gets or sets the updates in one epoch (11,087: LibriTTS train-full's 354,780 utterances at a batch of 32).</summary>
-    public int UpdatesPerEpoch { get; set; } = 11087;
+    /// <summary>Gets or sets the updates between two learning-rate decays (1: the official code decays after every update).</summary>
+    public int UpdatesPerEpoch { get; set; } = 1;
 
     /// <summary>Gets or sets the gradient-norm clip of the generator and of each discriminator family (1000).</summary>
     public double GradientClipNorm { get; set; } = 1000.0;
