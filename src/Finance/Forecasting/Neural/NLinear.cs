@@ -130,17 +130,13 @@ public partial class NLinear<T> : ForecastingModelBase<T>
     /// <summary>Creates a model that forecasts with an ONNX file and cannot be trained.</summary>
     /// <param name="architecture">The architecture; its input size is the number of series.</param>
     /// <param name="onnxModelPath">The ONNX model file.</param>
-    /// <param name="options">The options the file was made with.</param>
-    /// <param name="optimizer">Not used by an ONNX model.</param>
-    /// <param name="lossFunction">The loss that evaluation reports.</param>
+    /// <param name="options">The options the file was made with; the authors' defaults when null.</param>
     /// <exception cref="FileNotFoundException">There is no such file.</exception>
     public NLinear(
         NeuralNetworkArchitecture<T> architecture,
         string onnxModelPath,
-        NLinearOptions<T>? options = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 0.0)
+        NLinearOptions<T>? options)
+        : base(architecture, options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), options?.GradientClipNorm ?? 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -152,7 +148,7 @@ public partial class NLinear<T> : ForecastingModelBase<T>
         _sequenceLength = _options.LookbackWindow;
         _predictionHorizon = _options.ForecastHorizon;
         _numFeatures = ArchitectureAgreement.SequenceFeatureCount(architecture);
-        _optimizer = optimizer ?? CreateForecastOptimizer(
+        _optimizer = CreateForecastOptimizer(
             _options.LearningRate, _options.GradientClipNorm, _options.Epochs, _options.BatchSize);
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
