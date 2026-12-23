@@ -100,29 +100,39 @@ public class CalibratedClassifierMaximumLikelihoodTests
     }
 
     [Fact(Timeout = 60000)]
-    public async System.Threading.Tasks.Task TooFewRowsForAModelPerFold_GiveATrainingNotice()
+    public async System.Threading.Tasks.Task TooFewRowsForAModelPerFold_CalibratesOneModel_AndGivesATrainingNotice()
     {
         await System.Threading.Tasks.Task.Yield();
-        var x = new Matrix<double>(23, 1);
-        var y = new Vector<double>(23);
-        for (int i = 0; i < 23; i++)
+
+        // Six rows of the second class: too few for ten folds, enough for three.
+        var x = new Matrix<double>(40, 1);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < 40; i++)
         {
-            x[i, 0] = i * 0.37 % 1.0 + (i % 2);
-            y[i] = i % 2;
+            y[i] = i % 7 == 6 || i == 0 ? 1.0 : 0.0;
+            x[i, 0] = i * 0.37 % 1.0 + 0.5 * y[i];
         }
 
-        var options = new CalibratedClassifierOptions<double>
-        {
-            CalibrationMethod = ProbabilityCalibrationMethod.IsotonicRegression,
-            CrossValidationFolds = 12,
-        };
-        var model = new CalibratedClassifier<double>(new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>(), options);
-        model.Train(x, y);
-        var notices = ((AiDotNet.Interfaces.ITrainingNoticeSource)model).TrainingNotices;
-        Assert.Contains("fewer than the 12 folds", Assert.Single(notices));
+        var (automatic, notices) = Fit(CalibrationEnsemble.Automatic, 10);
+        Assert.Contains("fewer than the 10 folds", Assert.Single(notices));
+        var (off, none) = Fit(CalibrationEnsemble.Off, 10);
+        Assert.Empty(none);
+        Assert.Equal(off, automatic);
+        Assert.Empty(Fit(CalibrationEnsemble.Automatic, 3).Notices);
 
-        options.CrossValidationFolds = 3;
-        model.Train(x, y);
-        Assert.Empty(((AiDotNet.Interfaces.ITrainingNoticeSource)model).TrainingNotices);
+        (double[] Probabilities, System.Collections.Generic.IReadOnlyList<string> Notices) Fit(CalibrationEnsemble ensemble, int folds)
+        {
+            var model = new CalibratedClassifier<double>(
+                new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>(),
+                new CalibratedClassifierOptions<double>
+                {
+                    CalibrationMethod = ProbabilityCalibrationMethod.IsotonicRegression,
+                    CrossValidationFolds = folds,
+                    Ensemble = ensemble,
+                    Seed = 1,
+                });
+            model.Train(x, y);
+            return (model.PredictProbabilities(x).GetColumn(1).ToArray(), ((ITrainingNoticeSource)model).TrainingNotices);
+        }
     }
 }
