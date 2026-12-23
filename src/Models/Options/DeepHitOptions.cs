@@ -29,7 +29,7 @@ namespace AiDotNet.Models.Options;
 /// DeepHit directly estimates these probabilities.
 /// </para>
 /// </remarks>
-public class DeepHitOptions<T> : ModelOptions
+public class DeepHitOptions<T>
 {
     /// <summary>
     /// Gets or sets the number of discrete time bins for survival prediction.
@@ -119,6 +119,11 @@ public class DeepHitOptions<T> : ModelOptions
     /// </summary>
     /// <value>Default is true.</value>
     public bool UseBatchNormalization { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the random seed for reproducibility.
+    /// </summary>
+    public int? Seed { get; set; }
 
     /// <summary>
     /// Gets or sets the patience for early stopping.

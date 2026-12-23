@@ -121,9 +121,6 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// </summary>
     private readonly MixedEffectsModelOptions _options;
 
-    /// <inheritdoc/>
-    public override ModelOptions GetOptions() => _options;
-
     /// <summary>
     /// Random number generator.
     /// </summary>
