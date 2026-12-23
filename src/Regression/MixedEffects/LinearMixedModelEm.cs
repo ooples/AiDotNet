@@ -231,8 +231,11 @@ internal static class LinearMixedModelEm<T>
             }
             middle = middle.Add(Outer(score));
         }
-        T inverse = NumOps.Divide(NumOps.One, fit.Sigma2);
-        return a.Multiply(middle.Multiply(NumOps.Multiply(inverse, inverse))).Multiply(a);
+
+        // The scores above lack their factor 1 / sigma^2. A carries a factor sigma^2, so dividing each A once keeps
+        // every number within range where 1 / sigma^4 would overflow or vanish.
+        var unscaled = AiDotNetEngine.Current.TensorDivideScalar(Tensor<T>.FromMatrix(a), fit.Sigma2).ToMatrix();
+        return unscaled.Multiply(middle).Multiply(unscaled);
     }
 
     /// <summary>

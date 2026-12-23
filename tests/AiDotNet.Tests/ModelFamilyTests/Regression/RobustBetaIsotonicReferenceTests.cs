@@ -108,6 +108,37 @@ public class RobustBetaIsotonicReferenceTests
     }
 
     [Fact]
+    public void RobustRegressionOptions_CopiedWithDefaults_KeepFollowingTheWeightFunction()
+    {
+        var copy = Copy(new RobustRegressionOptions<double>());
+        copy.WeightFunction = WeightFunction.Bisquare;
+        Assert.Equal(4.685, copy.TuningConstant);
+
+        var chosen = Copy(new RobustRegressionOptions<double> { TuningConstant = 2.0 });
+        chosen.WeightFunction = WeightFunction.Bisquare;
+        Assert.Equal(2.0, chosen.TuningConstant);
+
+        static RobustRegressionOptions<double> Copy(RobustRegressionOptions<double> options)
+            => Assert.IsType<RobustRegressionOptions<double>>(AiDotNet.Models.CloneEngine.CopyConfiguration(options));
+    }
+
+    [Fact]
+    public void IsotonicRegression_InterpolatesBetweenValuesFurtherApartThanTheLargestDouble()
+    {
+        var tall = new IsotonicRegression<double>();
+        tall.Train(Column(new[] { 0.0, 1.0 }), new Vector<double>(new[] { -1e308, 1e308 }));
+        var predicted = tall.Predict(Column(new[] { 0.0, 0.25, 0.5, 1.0 }));
+        Assert.Equal(-1e308, predicted[0]);
+        Assert.Equal(-0.5, predicted[1] / 1e308, 12);
+        Assert.Equal(0.0, predicted[2] / 1e308, 12);
+        Assert.Equal(1e308, predicted[3]);
+
+        var wide = new IsotonicRegression<double>();
+        wide.Train(Column(new[] { -1e308, 1e308 }), new Vector<double>(new[] { 1.0, 3.0 }));
+        Assert.Equal(2.5, wide.Predict(Column(new[] { 0.5e308 }))[0], 12);
+    }
+
+    [Fact]
     public void IsotonicRegression_InterpolatesBetweenTrainingPoints()
     {
         var data = Reference.Value.GetProperty("isotonic");

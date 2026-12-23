@@ -219,7 +219,7 @@ internal static class PenalizedLeastSquares
         // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
         bool dual = columns > rows && ridgeSolver is null;
         var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
-        for (int k = 0; k < gram.Rows; k++) gram[k, k] += l2;
+        gram = RegressionEngineOps2.AddDiagonal(gram, l2);
         var right = dual ? targetVector : transposed.Multiply(targetVector);
 
         double[]? solution = ridgeSolver is null
@@ -245,6 +245,7 @@ internal static class PenalizedLeastSquares
     private static double[]? SolveCholesky(Matrix<double> a, Vector<double> b)
     {
         int n = a.Rows;
+        double[] entries = Tensor<double>.FromMatrix(a).ToArray();
         var lower = new double[n][];
         for (int i = 0; i < n; i++)
         {
@@ -252,14 +253,15 @@ internal static class PenalizedLeastSquares
             for (int j = 0; j < i; j++)
             {
                 var other = lower[j];
-                double sum = a[i, j];
+                double sum = entries[i * n + j];
                 for (int k = 0; k < j; k++) sum -= row[k] * other[k];
                 row[j] = sum / other[j];
             }
 
-            double pivot = a[i, i];
+            double diagonal = entries[i * n + i];
+            double pivot = diagonal;
             for (int k = 0; k < i; k++) pivot -= row[k] * row[k];
-            if (!(pivot > n * MachineEpsilon * a[i, i])) return null;
+            if (!(pivot > n * MachineEpsilon * diagonal)) return null;
             row[i] = Math.Sqrt(pivot);
             lower[i] = row;
         }
@@ -290,25 +292,37 @@ internal static class PenalizedLeastSquares
         if (rows <= columns)
         {
             // X' = W V', with the columns of W orthogonal, gives X+ y = sum_k W_k (V_k . y) / |W_k|^2.
+            double unit = SafeUnit(design.Max(v => Math.Abs(v)));
             var samples = new double[rows][];
             for (int i = 0; i < rows; i++)
             {
                 samples[i] = new double[columns];
-                Array.Copy(design, i * columns, samples[i], 0, columns);
+                for (int j = 0; j < columns; j++) samples[i][j] = design[i * columns + j] / unit;
             }
 
             var rotation = Orthogonalize(samples);
-            return CombineByInverseSquare(samples, rotation, samples, target, cutoff, columns);
+            return DivideAll(CombineByInverseSquare(samples, rotation, samples, target, cutoff, columns), unit);
         }
 
         // Columns of unit length, so that a feature's units cannot make it look negligible in the rank test.
+        var largest = new double[columns];
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) largest[j] = Math.Max(largest[j], Math.Abs(design[i * columns + j]));
+        }
+
+        var units = largest.Select(SafeUnit).ToArray();
         var norms = new double[columns];
         for (int i = 0; i < rows; i++)
         {
-            for (int j = 0; j < columns; j++) norms[j] += design[i * columns + j] * design[i * columns + j];
+            for (int j = 0; j < columns; j++)
+            {
+                double value = design[i * columns + j] / units[j];
+                norms[j] += value * value;
+            }
         }
 
-        for (int j = 0; j < columns; j++) norms[j] = norms[j] > 0.0 ? Math.Sqrt(norms[j]) : 1.0;
+        for (int j = 0; j < columns; j++) norms[j] = norms[j] > 0.0 ? Math.Sqrt(norms[j]) * units[j] : 1.0;
         var scaled = new double[design.Length];
         for (int i = 0; i < rows; i++)
         {
@@ -323,15 +337,35 @@ internal static class PenalizedLeastSquares
         }
 
         // Rank deficient: the smallest-norm solution depends on the units, so it is taken in the caller's.
+        double common = SafeUnit(largest.Max());
         var factor = new double[columns][];
         for (int j = 0; j < columns; j++)
         {
             factor[j] = new double[columns];
-            for (int i = 0; i <= j; i++) factor[j][i] = r[i * columns + j] * norms[j];
+            for (int i = 0; i <= j; i++) factor[j][i] = r[i * columns + j] * (norms[j] / common);
         }
 
         var right = Orthogonalize(factor);
-        return CombineByInverseSquare(factor, factor, right, projected, cutoff, columns);
+        return DivideAll(CombineByInverseSquare(factor, factor, right, projected, cutoff, columns), common);
+    }
+
+    /// <summary>
+    /// What to divide values up to <paramref name="largest"/> by so that sums of their squares neither overflow nor
+    /// vanish: 1 for ordinary values, else a power of two, which leaves the digits as they are.
+    /// </summary>
+    private static double SafeUnit(double largest)
+        => largest == 0.0 || (largest > 1e-100 && largest < 1e100)
+            ? 1.0
+            : Math.Pow(2.0, Math.Floor(Math.Log(largest, 2.0)));
+
+    private static double[] DivideAll(double[] values, double divisor)
+    {
+        if (divisor != 1.0)
+        {
+            for (int i = 0; i < values.Length; i++) values[i] /= divisor;
+        }
+
+        return values;
     }
 
     /// <summary>
