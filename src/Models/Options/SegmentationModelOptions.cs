@@ -27,7 +27,7 @@ namespace AiDotNet.Models.Options;
 /// type to declare; the variant stays a property on the leaf options class.
 /// </para>
 /// </remarks>
-public abstract class SegmentationModelOptions : ModelHyperparameterOptions
+public abstract class SegmentationModelOptions : ModelHyperparameterOptions, AiDotNet.Models.IConfigurationCopyCompletion
 {
     /// <summary>
     /// Gets or sets the number of classes the model predicts per pixel.
@@ -166,4 +166,11 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions
                 OptionsParameterName);
         }
     }
+
+    /// <summary>
+    /// Carries every derived type's non-public settings (test-scale widths, architecture overrides, internal loss
+    /// weights), which the generated property-based options copy does not see.
+    /// </summary>
+    void AiDotNet.Models.IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => AiDotNet.Models.NonPublicConfigurationCopy.Copy(source, this);
 }
