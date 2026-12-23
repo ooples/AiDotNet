@@ -32,7 +32,7 @@ namespace AiDotNet.Preprocessing;
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type after transformation.</typeparam>
 [JsonObject(MemberSerialization.Fields, ItemRequired = Required.AllowNull)]
-public abstract class TransformerBase<T, TInput, TOutput> : IDataTransformer<T, TInput, TOutput>
+public abstract class TransformerBase<T, TInput, TOutput> : IRecordsUsedSeed, IDataTransformer<T, TInput, TOutput>
 {
     // Static, so that a transformer restored without its constructor has it too.
     private static readonly INumericOperations<T> Operations = MathHelper.GetNumericOperations<T>();
@@ -43,6 +43,14 @@ public abstract class TransformerBase<T, TInput, TOutput> : IDataTransformer<T, 
 
     [JsonProperty(nameof(ColumnIndices))]
     private readonly int[]? _columnIndices;
+
+    /// <summary>
+    /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+    /// </summary>
+    /// <remarks>
+    /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run.
+    /// </remarks>
+    public int? UsedSeed { get; private protected set; }
 
     /// <summary>
     /// Gets the numeric operations helper for type T.

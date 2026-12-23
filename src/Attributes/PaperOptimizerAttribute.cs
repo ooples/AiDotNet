@@ -318,7 +318,8 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// <para>
     /// Defaults to <c>StepPerBatch</c>, which is the cadence every schedule these recipes express is
     /// written in -- StepSize, WarmupSteps, Noam's t and milestone fractions all count steps. Set
-    /// <c>StepPerEpoch</c> whenever the paper counts in epochs.
+    /// <c>StepPerEpoch</c> whenever the paper counts in epochs. <c>ReduceOnPlateau</c> always steps per epoch, because it
+    /// follows the epoch's monitored error.
     /// </para>
     /// <para>
     /// This is NOT the library default: <c>GradientBasedOptimizerOptions.SchedulerStepMode</c>
