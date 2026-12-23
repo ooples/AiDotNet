@@ -365,7 +365,11 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     /// </remarks>
     public IFunctionOptimizer<T> CreateGradientDescentSolver()
         => GradientDescentOptimizer<T, Matrix<T>, Vector<T>>.CreateForFunction(
-            new GradientDescentOptimizerOptions<T, Matrix<T>, Vector<T>> { InitialLearningRate = _options.LearningRate });
+            new GradientDescentOptimizerOptions<T, Matrix<T>, Vector<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                EnableGradientClipping = false,
+            });
 
     /// <summary>
     /// Computes the linear score of every row, before it is turned into a probability.
