@@ -869,7 +869,6 @@ internal static class DefectBaselines
             "global::AiDotNet.MetaLearning.Algorithms.MetaSGDAlgorithm<T, TInput, TOutput>",
             "global::AiDotNet.MetaLearning.Algorithms.MetaTaskAlgorithm<T, TInput, TOutput>",
             "global::AiDotNet.MetaLearning.Algorithms.NPAlgorithm<T, TInput, TOutput>",
-            "global::AiDotNet.MetaLearning.Algorithms.NPBMLAlgorithm<T, TInput, TOutput>",
             "global::AiDotNet.MetaLearning.Algorithms.NTMAlgorithm<T, TInput, TOutput>",
             "global::AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>",
             "global::AiDotNet.MetaLearning.Algorithms.OMLAlgorithm<T, TInput, TOutput>",
