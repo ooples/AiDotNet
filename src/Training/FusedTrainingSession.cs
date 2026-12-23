@@ -44,6 +44,16 @@ internal enum ClosureGraphBreakPolicy
 /// <summary>One training step as the fused session sees it: what to train, on what, and how.</summary>
 internal sealed class FusedTrainingStepRequest<T>
 {
+    // A rejected closure's draws belong only to this request's immediate eager retry.
+    internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
+
+    internal IDisposable? BeginEagerRetry()
+    {
+        var draws = RetryDraws;
+        RetryDraws = null;
+        return draws is null ? null : CompiledStepRandom<T>.ReplayDraws(draws);
+    }
+
     public required IReadOnlyList<ITrainableLayer<T>> Layers { get; init; }
 
     /// <summary>
@@ -380,6 +390,7 @@ internal sealed class FusedTrainingSession<T>
     public FusedStepOutcome TryStep(FusedTrainingStepRequest<T> request, out T loss, out Tensor<T>? lossTensor)
     {
         Guard.NotNull(request);
+        request.RetryDraws = null;
         // Mixed precision rides the compiled plan (PyTorch's autocast + GradScaler): every matmul of the step -- the
         // trace, the replay and the replay-agreement forward -- multiplies in the configured precision, and the plan
         // scales and unscales the loss gradient itself. The FP32 master weights are the plan's parameters.
@@ -666,6 +677,8 @@ internal sealed class FusedTrainingSession<T>
         // same batch reuses them instead of consuming the generators a second time.
         // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
         bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
+        // The trace may update running buffers before the signature check rejects it.
+        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
         var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
         var stepArena = TensorArena.Create(poolWhenNested: true);
@@ -706,6 +719,12 @@ internal sealed class FusedTrainingSession<T>
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
                 layersAfterLazyInitialization: request.LayersAfterLazyInitialization);
+            if (!ran && firstClosureStep && stepDraws is not null)
+            {
+                // Copy before releasing the trace arena. The caller can have an outer arena too.
+                using var suspend = TensorArena.Suspend();
+                request.RetryDraws = stepDraws.Detached();
+            }
         }
         finally
         {
@@ -715,6 +734,7 @@ internal sealed class FusedTrainingSession<T>
 
         if (!ran)
         {
+            if (closureState is { Length: > 0 }) RestoreTrainedTensors(closureState);
             if (isDistributed && CompiledTapeTrainingStep<T>.TryConsumeDistributedReplayDisagreement(out string? disagreeReason))
             {
                 Warn(disagreeReason);
@@ -732,8 +752,6 @@ internal sealed class FusedTrainingSession<T>
                 return FusedStepOutcome.CommittedFailure;
             // Nothing has trained compiled yet, so the whole run can still train on the eager tape.
             IsDisabled = true;
-            if (firstClosureStep && stepDraws is not null)
-                CompiledStepRandom<T>.ArmReplay(stepDraws.Detached(), this);
             return Decline("compiled plan declined the step ("
                 + (LastFallbackException is null ? "no exception" : LastFallbackException.GetType().Name + ": " + LastFallbackException.Message)
                 + ")");
