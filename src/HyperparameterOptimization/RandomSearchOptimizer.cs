@@ -33,7 +33,8 @@ public class RandomSearchOptimizer<T, TInput, TOutput> : HyperparameterOptimizer
     /// <param name="seed">Random seed for reproducibility. If null, uses a random seed.</param>
     public RandomSearchOptimizer(bool maximize = true, int? seed = null) : base(maximize)
     {
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
     }
 
     /// <summary>

@@ -57,13 +57,13 @@ public class PoolBasedSplitter<T> : DataSplitterBase<T>
     /// <param name="minLabeledSamples">Minimum number of labeled samples. Default is 10.</param>
     /// <param name="strategy">Strategy for selecting initial labeled samples. Default is Random.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public PoolBasedSplitter(
         double initialLabeledRatio = 0.1,
         int minLabeledSamples = 10,
         SelectionStrategy strategy = SelectionStrategy.Random,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (initialLabeledRatio <= 0 || initialLabeledRatio >= 1)
@@ -163,6 +163,7 @@ public class PoolBasedSplitter<T> : DataSplitterBase<T>
         var points = Tensor<T>.FromMatrix(X);
 
         // Start with a random sample
+        UsedSeed = _randomSeed;
         int first = _random.Next(nSamples);
 
         // Half and BFloat16 coordinates are compared in float: the difference of two finite Half coordinates
