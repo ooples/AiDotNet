@@ -444,6 +444,7 @@ public partial class PATEGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(_studentLayers.Cast<ILayer<T>>().ToList()),
             () => CrossEntropy(Classify(_studentLayers, fake), labels),
             _studentOptimizer);
+        return true;
     }
 
     /// <summary>Line 24: the generator descends Σ log(1 − S(G(z))).</summary>
