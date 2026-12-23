@@ -112,6 +112,7 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
     {
         _options = options ?? new SlimSAMOptions(); Options = _options;
         _options.Validate();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 1024;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 1024;
         InitializeLayers();
@@ -146,6 +147,10 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         (new DiceLoss<T>(), options.MaskDiceWeight));
 
     /// <summary>AdamW with the learning rate and weight decay of <see cref="SlimSAMOptions"/>.</summary>
+    /// <remarks>The official scripts step Adam without clipping the gradient
+    /// (https://github.com/czg1225/SlimSAM/blob/master/prune_distill_step1.py#L136 and
+    /// https://github.com/czg1225/SlimSAM/blob/master/prune_distill_step2.py#L179), so the clip follows
+    /// <see cref="SlimSAMOptions"/>' MaxGradNorm, 0 (off) by default.</remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
         => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
@@ -153,6 +158,8 @@ public partial class SlimSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
             {
                 InitialLearningRate = _options.LearningRate,
                 WeightDecay = _options.WeightDecay,
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),
             });
 
     /// <summary>

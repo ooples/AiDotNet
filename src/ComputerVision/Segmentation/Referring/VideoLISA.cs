@@ -83,10 +83,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Referring;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("One Token to Seg Them All: Language Instructed Reasoning Segmentation in Videos", "https://arxiv.org/abs/2409.19603", Year = 2024, Authors = "Zechen Bai, Tong He, Haiyang Mei, Pichao Wang, Ziteng Gao, Joya Chen, Lei Liu, Zheng Zhang, Mike Zheng Shou")]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0003, WeightDecay = 0,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0003, WeightDecay = 0, MaxGradientNorm = 1.0,
                 Source = "Bai et al. 2024, Sec. 4: AdamW with the learning rate and weight decay set to "
                         + "0.0003 and 0 respectively. The zero weight decay is the paper value, not an "
-                        + "omission.")]
+                        + "omission. The official training clips the gradient norm at 1 (DeepSpeed "
+                        + "gradient_clipping 1.0, https://github.com/showlab/VideoLISA/blob/main/train_joint.py#L306).")]
 public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
 {
     /// <inheritdoc />
@@ -152,6 +153,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     {
         _options = new VideoLISAOptions(options);
         Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         if (architecture.InputHeight <= 0) _height = _options.SamImageSize;
         if (architecture.InputWidth <= 0) _width = _options.SamImageSize;
         InitializeLayers();
@@ -180,6 +182,7 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     {
         _options = new VideoLISAOptions(options);
         Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         if (architecture.InputHeight <= 0) _height = _options.SamImageSize;
         if (architecture.InputWidth <= 0) _width = _options.SamImageSize;
         InitializeLayers();
@@ -401,6 +404,8 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
                     InitialLearningRate = _options.LearningRate,
                     WeightDecay = _options.WeightDecay,
                     UseAdaptiveLearningRate = false,
+                    EnableGradientClipping = _options.MaxGradNorm > 0,
+                    MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),
                 }));
     #endregion
 

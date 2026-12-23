@@ -145,6 +145,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _channels = _options.InputChannels;
         InitializeLayers();
     }
@@ -172,6 +173,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options; Options = _options;
         _options.Validate();
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _channels = _options.InputChannels;
         InitializeLayers();
     }
@@ -235,7 +237,12 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
             this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
+                InitialLearningRate = _options.LearningRate,
+                // The official pretraining clips at norm 3 (clip_grad = 3.0,
+                // https://github.com/Pointcept/Pointcept/blob/main/configs/concerto/pretrain-concerto-v1m1-0-base.py#L11),
+                // carried by ConcertoOptions.MaxGradNorm.
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm)
             });
 
         var teacher = new Vector<T>(GetParameters().ToArray());

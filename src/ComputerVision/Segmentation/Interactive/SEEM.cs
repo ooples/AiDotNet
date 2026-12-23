@@ -100,6 +100,12 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     /// weight decay survive re-parenting. Resolution is lazy, so <c>_options</c> is already
     /// assigned by the time this runs.
     /// </para>
+    /// <para>
+    /// The gradient is clipped at <see cref="SEEMOptions"/>' MaxGradNorm, 5 by default: the official config clips
+    /// the full model at norm 5
+    /// (https://github.com/UX-Decoder/Segment-Everything-Everywhere-All-At-Once/blob/main/configs/seem/focall_unicl_lang_v1.yaml#L396-L400,
+    /// applied in trainer/xdecoder_trainer.py#L145).
+    /// </para>
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
         => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
@@ -108,6 +114,8 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
             {
                 InitialLearningRate = _options.LearningRate,
                 WeightDecay = _options.WeightDecay,
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),
             });
 
     #region Constructors
@@ -138,6 +146,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, optimizer, lossFunction, (options ??= new SEEMOptions()).NumClasses)
     {
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         InitializeLayers();
     }
@@ -160,6 +169,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
     {
         _textEncoder = textEncoder ?? throw new ArgumentNullException(nameof(textEncoder));
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         InitializeLayers();
     }
@@ -188,6 +198,7 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, onnxModelPath, (options ??= new SEEMOptions()).NumClasses)
     {
         _options = options; Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         InitializeLayers();
     }

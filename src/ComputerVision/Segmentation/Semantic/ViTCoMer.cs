@@ -126,6 +126,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         _dropRate = _options.DropRate;
 
@@ -152,7 +153,12 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
-                UseAdaptiveLearningRate = false
+                UseAdaptiveLearningRate = false,
+                // The official configs set no grad_clip (optimizer_config = dict(),
+                // https://github.com/Traffic-X/ViT-CoMer/blob/main/segmentation/configs/_base_/schedules/schedule_160k.py#L3),
+                // so the clip follows ViTCoMerOptions.MaxGradNorm, 0 (off) by default.
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm)
             });
 
     /// <summary>
@@ -176,6 +182,7 @@ public partial class ViTCoMer<T> : Common.SemanticSegmentationBase<T>
     {
         _options = options;
         Options = _options;
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _modelSize = _options.ModelSize;
         _dropRate = _options.DropRate;
 

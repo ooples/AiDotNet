@@ -22,6 +22,8 @@ public class SEEMOptions : SegmentationModelOptions
         NumClasses = 133;
         DropRate = 0.0;
         ModelSize = SEEMModelSize.Tiny;
+        // SEEM's training configs clip the full model's gradient norm at 5.
+        MaxGradNorm = 5.0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

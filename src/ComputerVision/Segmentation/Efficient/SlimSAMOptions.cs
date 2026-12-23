@@ -15,6 +15,8 @@ public class SlimSAMOptions : SegmentationModelOptions
     {
         NumClasses = 1;
         DropRate = 0;
+        // The official pruning-distillation scripts never clip the gradient.
+        MaxGradNorm = 0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

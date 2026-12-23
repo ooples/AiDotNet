@@ -33,6 +33,8 @@ public class ConcertoOptions : PointTransformerV3EncoderOptions
         EncoderDepths = new[] { 3, 3, 3, 12, 3 };
         EncoderChannels = new[] { 48, 96, 192, 384, 512 };
         EncoderNumHeads = new[] { 3, 6, 12, 24, 32 };
+        // The official base configs clip the gradient norm at 3 for pretraining and fine-tuning.
+        MaxGradNorm = 3.0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

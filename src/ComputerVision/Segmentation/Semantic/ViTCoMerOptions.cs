@@ -21,6 +21,8 @@ public class ViTCoMerOptions : SegmentationModelOptions
         NumClasses = 150;
         DropRate = 0.1;
         ModelSize = ViTCoMerModelSize.Small;
+        // The official segmentation configs never clip the gradient.
+        MaxGradNorm = 0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

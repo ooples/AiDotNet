@@ -20,6 +20,8 @@ public class SwinUNETROptions : SegmentationModelOptions
         DropRate = 0.0;
         ModelSize = SwinUNETRModelSize.Base;
         SpatialDimensions = 3;
+        // The official fine-tuning scripts never clip the gradient.
+        MaxGradNorm = 0;
     }
 
     /// <summary>Initializes a new instance by copying from another instance.</summary>

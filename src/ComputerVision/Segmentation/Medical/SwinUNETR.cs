@@ -143,6 +143,7 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
     {
         // GetOptions() returns a copy: the model runs on the validated snapshot, which callers cannot edit.
         _options = options; Options = new SwinUNETROptions(_options);
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         // Swin UNETR defaults to 96x96 crops, not the base's 512x512, so the fallback stays here.
         _height = architecture.InputHeight > 0 ? architecture.InputHeight : 96;
         _width = architecture.InputWidth > 0 ? architecture.InputWidth : 96;
@@ -185,6 +186,11 @@ public partial class SwinUNETR<T> : Common.MedicalSegmentationBase<T>
                         endLr: 0.0),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
                 WeightDecay = 1e-5,
+                // The official training steps AdamW without clipping
+                // (https://github.com/Project-MONAI/research-contributions/blob/main/SwinUNETR/BTCV/main.py#L214;
+                // BTCV/trainer.py has no clip), so the clip follows SwinUNETROptions.MaxGradNorm, 0 (off) by default.
+                EnableGradientClipping = _options.MaxGradNorm > 0,
+                MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),
             });
 
     /// <summary>
