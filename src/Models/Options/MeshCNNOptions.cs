@@ -122,9 +122,9 @@ public class MeshCNNOptions : NeuralNetworkOptions
     public double DropoutRate { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the initial learning rate for training.
+    /// Gets or sets the initial learning rate for training. Default: 0.0002, the paper's rate.
     /// </summary>
-    public double LearningRate { get; set; } = 0.001;
+    public double LearningRate { get; set; } = 0.0002;
 
     /// <summary>
     /// Gets or sets whether to use global average pooling before FC layers.

@@ -362,6 +362,71 @@ public class MeshCnnReferenceTests
             () => pool.Forward(new Tensor<double>(new[] { 1.0, 2.0, 3.0 }, new[] { 3, 1 })));
     }
 
+    private static MeshCNN<double> CreateSmallNetwork(string kind)
+    {
+        var network = new MeshCNN<double>(new MeshCNNOptions
+        {
+            NumClasses = 2,
+            InputFeatures = 2,
+            ConvChannels = new[] { 2 },
+            PoolTargets = kind == "pooled" ? new[] { 27 } : Array.Empty<int>(),
+            FullyConnectedSizes = new[] { 2 },
+            DropoutRate = 0,
+            UseBatchNorm = false,
+        });
+        network.SetEdgeAdjacency(ToAdjacency(IcosahedronGemm, Edges));
+        return network;
+    }
+
+    private static void AssertRefusedUntouched(MeshCNN<double> network, byte[] file)
+    {
+        var x = new Tensor<double>(Features.Take(2 * Edges).ToArray(), new[] { Edges, 2 });
+        var prediction = network.Predict(x).ToArray();
+        var parameters = network.GetParameters().ToArray();
+        int layers = network.Layers.Count;
+
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => network.Deserialize(file));
+
+        Assert.Contains("saved by AiDotNet 0.237.1 or earlier", error.Message);
+        Assert.Contains("train the model again", error.Message);
+        Assert.Equal(layers, network.Layers.Count);
+        Assert.Equal(parameters, network.GetParameters().ToArray());
+        Assert.Equal(prediction, network.Predict(x).ToArray());
+    }
+
+    // The files were saved by the released package 0.236.1 with the settings of CreateSmallNetwork.
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("pooled")]
+    public void MeshCnn_RefusesFilesOf0_236_1(string kind)
+    {
+        string file = MeshCnnReferenceFiles.Read("meshcnn_saved_by_0_236_1.json", kind);
+        AssertRefusedUntouched(CreateSmallNetwork(kind), Convert.FromBase64String(file));
+    }
+
+    [Fact]
+    public void MeshCnn_RefusesFilesWithoutItsLayoutVersionAndLoadsItsOwn()
+    {
+        var saved = CreateSmallNetwork("plain");
+        var x = new Tensor<double>(Features.Take(2 * Edges).ToArray(), new[] { Edges, 2 });
+        var expected = saved.Predict(x).ToArray();
+        var current = saved.Serialize();
+        // The name under which files have carried the version since the features changed; renaming it would refuse them.
+        Assert.Contains("MeshCNN._edgeConvFeatureBasis", System.Text.Encoding.ASCII.GetString(current));
+
+        // A file ends with the block of declared state, the length of the block and a magic number.
+        int block = BitConverter.ToInt32(current, current.Length - 8);
+        var withoutBlock = current.Take(current.Length - 8 - block).ToArray();
+        var emptyBlock = withoutBlock.Concat(BitConverter.GetBytes(0)).Concat(BitConverter.GetBytes(4))
+            .Concat(current.Skip(current.Length - 4)).ToArray();
+        var network = CreateSmallNetwork("plain");
+        AssertRefusedUntouched(network, withoutBlock);
+        AssertRefusedUntouched(network, emptyBlock);
+
+        network.Deserialize(current);
+        Assert.Equal(expected, network.Predict(x).ToArray());
+    }
+
     [Fact]
     public void MeshEdgeConv_RejectsCheckpointsOfTheLegacyFeatureBasis()
     {
@@ -388,5 +453,29 @@ public class MeshCnnReferenceTests
         var legacy = payload.Skip(8).ToArray();
         using (var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(legacy)))
             Assert.Throws<System.IO.InvalidDataException>(() => CreateReferenceConv().Deserialize(reader));
+    }
+}
+
+/// <summary>Reads files under NeuralNetworks/ReferenceData.</summary>
+internal static class MeshCnnReferenceFiles
+{
+    internal static string Read(string file, string name)
+    {
+        string relative = System.IO.Path.Combine("NeuralNetworks", "ReferenceData", file);
+        for (var folder = new System.IO.DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            foreach (string path in new[]
+            {
+                System.IO.Path.Combine(folder.FullName, relative),
+                System.IO.Path.Combine(folder.FullName, "tests", "AiDotNet.Tests", relative),
+            })
+            {
+                if (!System.IO.File.Exists(path)) continue;
+                using var document = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                return document.RootElement.GetProperty(name).GetString() ?? throw new System.IO.InvalidDataException(name);
+            }
+        }
+
+        throw new System.IO.FileNotFoundException(relative);
     }
 }

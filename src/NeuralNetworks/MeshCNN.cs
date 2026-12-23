@@ -86,16 +86,6 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
     private int[,]? _currentEdgeAdjacency;
 
     /// <summary>
-    /// Feature-basis version of this network's <see cref="MeshEdgeConvLayer{T}"/> weights
-    /// (<see cref="MeshEdgeConvLayer{T}.FeatureBasisVersion"/>). Checkpoints written before the convolution moved to
-    /// MeshCNN's order-invariant neighbour features have the same weight shapes but lack this entry, so loading one
-    /// throws <see cref="System.IO.InvalidDataException"/> (required state) instead of running raw-neighbour weights
-    /// on the symmetric features.
-    /// </summary>
-    [RequiredState]
-    private int _edgeConvFeatureBasis = MeshEdgeConvLayer<T>.FeatureBasisVersion;
-
-    /// <summary>
     /// Gets the number of output classes for classification.
     /// </summary>
     public int NumClasses => _options.NumClasses;
@@ -145,7 +135,7 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
         : base(
             CreateArchitecture(options),
             lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
-            1.0)
+            maxGradNorm: 0.0)
     {
         if (options == null)
             throw new ArgumentNullException(nameof(options));
@@ -155,14 +145,14 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
         _options = options;
         Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification);
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-        new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        { InitialLearningRate = _options.LearningRate });
+        // mesh_classifier.py: Adam at the configured rate, and no gradient clipping.
+        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate,
+                    EnableGradientClipping = false,
+                }));
 
         InitializeLayers();
     }
@@ -263,7 +253,18 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
                 _options.DropoutRate,
                 _options.UseGlobalAveragePooling));
         }
+
+        // Version 1 are MeshCNN's order-invariant edge features and its edge collapse. The name and the bytes are those of
+        // the entry that files saved since then carry; files without it are refused before any weight is replaced.
+        DeclaredState.DeclareLayoutVersion(FeatureEntry, MeshEdgeConvLayer<T>.FeatureBasisVersion, _ => { });
+        DeclaredState.RefuseLayoutsBelow(FeatureEntry, MeshEdgeConvLayer<T>.FeatureBasisVersion, _ =>
+            "This MeshCNN file was saved by AiDotNet 0.237.1 or earlier. Those versions convolved the raw features of the "
+            + "neighboring edges and pooled by a learned edge score; this version computes the features and the edge collapse of "
+            + "the MeshCNN paper, for which the old weights are not valid. The file cannot be converted: train the model again "
+            + "with this version and save it.");
     }
+
+    private const string FeatureEntry = "MeshCNN._edgeConvFeatureBasis";
 
     /// <summary>
     /// Sets the edge adjacency for the current mesh being processed.
@@ -348,11 +349,6 @@ public partial class MeshCNN<T> : GraphModelLayoutBase<T>
         {
             throw new InvalidOperationException(
                 "Edge adjacency must be set via SetEdgeAdjacency before calling Forward.");
-        }
-
-        if (_edgeConvFeatureBasis != MeshEdgeConvLayer<T>.FeatureBasisVersion)
-        {
-            throw new System.IO.InvalidDataException(MeshEdgeConvLayer<T>.LegacyFeatureBasisMessage);
         }
 
         // Guard the empty-mesh case up front: MeshCNN data is [numEdges, channels], and an

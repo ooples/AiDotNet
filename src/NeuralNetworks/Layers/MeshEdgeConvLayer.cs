@@ -37,7 +37,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// (<c>e, a + c, b + d, |a - c|, |b - d|</c>). The weight shape is unchanged, so a checkpoint saved by the earlier
 /// layer (which convolved the raw neighbour features) would load into the same shapes but compute a different
 /// operation. Checkpoints therefore record the feature-basis version (at the head of the layer payload, and as
-/// required state of <see cref="AiDotNet.NeuralNetworks.MeshCNN{T}"/>), and loading one without it throws
+/// the layout version of <see cref="AiDotNet.NeuralNetworks.MeshCNN{T}"/>), and loading one without it throws
 /// <see cref="System.IO.InvalidDataException"/> asking for the model to be retrained instead of silently running the
 /// old weights on the new features.
 /// </para>
