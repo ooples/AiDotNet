@@ -141,6 +141,9 @@ class ScheduleTests(unittest.TestCase):
     def test_every_family_is_selectable_and_nine_launches_is_the_default(self):
         self.assertEqual(rm.GROUPS["families"], list(rm.FAMILIES))
         self.assertTrue(set(rm.FAMILIES) <= set(rm.MODELS))
+        # The forecasting rows are opt-in: "all" is the set of rows the qualification run must contain.
+        self.assertEqual(rm.GROUPS["forecasters"], list(rm.FORECASTERS))
+        self.assertFalse(set(rm.FORECASTERS) & set(rm.MODELS))
         self.assertEqual(rm.DEFAULT_LAUNCHES, 9)
 
 

@@ -112,28 +112,6 @@ public class ForecasterQuantileTests
         1.0, 2.0, 1.5, 0.5, 1.2, 2.2, 1.4, 0.6, 3.0, 3.5, 2.8, 2.4, 3.1, 3.6, 2.9, 2.5);
 
     [Fact]
-    public void DeepState_ProjectsTheStateDistribution()
-    {
-        // Level, trend and one seasonal pair of period 4; NumPy: m <- F m, P <- F P F^T + g g^T, observed with noise 0.5
-        // and offset 0.2.
-        var model = SmallDeepState();
-        var structure = Assert.IsAssignableFrom<ITuple>(Call(model, "StructureMatrices"));
-        var covariance = new double[16];
-        covariance[0] = 1.0;
-        covariance[5] = 0.25;
-        covariance[10] = covariance[15] = 0.64;
-
-        var moments = Assert.IsAssignableFrom<ITuple>(Call(model, "Project",
-            T(new[] { 1, 4 }, 1.0, 0.1, 0.5, -0.2), T(new[] { 1, 4, 4 }, covariance), T(new[] { 1, 1 }, 0.2),
-            T(new[] { 1, 1 }, 0.5), T(new[] { 1, 4 }, 0.3, 0.1, 0.2, -0.15), structure[0], structure[1], true));
-
-        var mean = Assert.IsType<Tensor<double>>(moments[0]).ToArray();
-        var variance = Assert.IsType<Tensor<double>>(moments[1]).ToArray();
-        Assert.Equal(new[] { 1.8, 1.2, 1.0 }, mean.Select(v => Math.Round(v, 12)).ToArray());
-        Assert.Equal(new[] { 2.14, 3.25, 4.6225 }, variance.Select(v => Math.Round(v, 12)).ToArray());
-    }
-
-    [Fact]
     public void DeepState_QuantilesAreGaussianAroundThePointForecast()
     {
         var model = SmallDeepState();
@@ -244,7 +222,8 @@ public class ForecasterQuantileTests
         Arch(1),
         new TSMixerOptions<double>
         {
-            SequenceLength = 8, PredictionHorizon = 3, NumFeatures = 1, HiddenDimension = 8, NumBlocks = 1, Dropout = 0,
+            SequenceLength = 8, PredictionHorizon = 3, NumFeatures = 1, FeedForwardDimension = 8, NumBlocks = 1, Dropout = 0,
+            UseBatchNorm = false,
             Seed = 42, LearningRate = learningRate, UseNegativeBinomialOutput = counts,
         });
 

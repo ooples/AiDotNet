@@ -101,73 +101,72 @@ public class FinanceForecasterReferenceTests
         new DeepState<double>(Arch(1, 3), new DeepStateOptions<double>
         {
             LookbackWindow = 8, ForecastHorizon = 3, HiddenDimension = 4, NumRnnLayers = 1, DropoutRate = 0,
-            SeasonalPeriods = periods, UseTrend = trend, UseSeasonality = seasonality, Seed = 42,
+            SeasonalPeriods = periods, SeasonalStepSizes = periods.Select(_ => 1).ToArray(), UseTrend = trend, UseSeasonality = seasonality, Seed = 42,
         });
 
     [Fact]
     public void DeepState_kalman_filter_matches_statsmodels()
     {
-        // Level + trend + one seasonal pair of period 4: d = 4.
+        // Level + trend + four seasons of one step: d = 6.
         var model = SmallDeepState(new[] { 4 });
-        Assert.Equal(4, model.StateDimension);
-        var structure = Call(model, "StructureMatrices") as ITuple;
-        Assert.NotNull(structure);
-        if (structure is null) return;
-        var transitionT = (Tensor<double>?)structure[0];
-        var emission = (Tensor<double>?)structure[1];
-        Assert.NotNull(transitionT);
-        Assert.NotNull(emission);
+        Assert.Equal(6, model.StateDimension);
+        var transitionT = Assert.IsType<Tensor<double>>(Call(model, "TransitionTransposed"));
 
-        const int rows = 2, d = 4;
-        var g = new[] { 0.3, 0.1, 0.2, -0.15 };
-        var mu0 = new[] { 1.0, 0.1, 0.5, -0.2 };
-        var s0 = new[] { 1.0, 0.5, 0.8, 0.8 };
-        var innovation = T(new[] { rows, 1, d }, g.Concat(g).ToArray());
-        var noise = T(new[] { rows, 1, 1 }, 0.5, 0.5);
-        var residual = T(new[] { rows, 1, 1 }, 0.2, 0.2);
-        var priorMean = T(new[] { rows, d }, mu0.Concat(mu0).ToArray());
-        var priorScale = T(new[] { rows, d }, s0.Concat(s0).ToArray());
+        const int rows = 2, d = 6, steps = 11;
+        Tensor<double> EveryStep(double value) => T(new[] { rows, steps, 1 }, Enumerable.Repeat(value, rows * steps).ToArray());
+        var mu0 = new[] { 1.0, 0.1, 0.5, -0.2, 0.3, 0.0 };
+        var p0 = new[] { 1.0, 0.25, 0.64, 0.64, 0.36, 0.49 };
         var parametersType = typeof(DeepState<double>).GetNestedType("StateSpaceParameters", BindingFlags.NonPublic);
         Assert.NotNull(parametersType);
         if (parametersType is null) return;
         var closed = parametersType.IsGenericTypeDefinition ? parametersType.MakeGenericType(typeof(double)) : parametersType;
-        var parameters = Activator.CreateInstance(closed, innovation, noise, residual, priorMean, priorScale);
+        var parameters = Activator.CreateInstance(closed, EveryStep(0.3), EveryStep(0.5), EveryStep(0.2),
+            T(new[] { rows, d }, mu0.Concat(mu0).ToArray()), T(new[] { rows, d }, p0.Concat(p0).ToArray()));
 
         var observations = T(new[] { rows, 8 },
             1.2, 1.9, 1.1, 0.4, 1.6, 2.3, 1.5, 0.9,
             0.3, -0.4, 0.8, 1.1, 0.2, -0.6, 0.9, 1.4);
-        var result = Call(model, "Filter", observations, parameters, 1, transitionT, emission) as ITuple;
-        Assert.NotNull(result);
-        if (result is null) return;
-        var nll = ((Tensor<double>?)result[0])?.ToArray() ?? Array.Empty<double>();
-        var mean = ((Tensor<double>?)result[1])?.ToArray() ?? Array.Empty<double>();
+        var filtered = Assert.IsAssignableFrom<ITuple>(Call(model, "Filter", observations, parameters, transitionT));
+        var forecast = Assert.IsAssignableFrom<ITuple>(
+            Call(model, "Project", filtered[1], filtered[2], parameters, 8, 3, transitionT, true));
+        double[] Values(object? tensor) => Assert.IsType<Tensor<double>>(tensor).ToArray();
 
-        // statsmodels KalmanFilter(design = a, obs_intercept = b, obs_cov = sigma^2, transition = F, selection = g,
-        // state_cov = 1, initialize_known(mu0, diag(s0^2))): -llf_obs.sum() and predicted_state[:, -1].
-        AssertClose(new[] { 10.073483538910457, 10.343648347617332 }, nll, 1e-9);
+        // statsmodels KalmanFilter(design = a_t, obs_intercept = b, obs_cov = sigma^2, transition = F, selection = 0.3 a_t,
+        // state_cov = 1, initialize_known(mu0, diag(p0))): -llf_obs.sum(), predicted_state[:, 8], and the forecasts of
+        // three missing observations with their variances.
+        AssertClose(new[] { 11.410964733585601, 11.46017905862237 }, Values(filtered[0]), 1e-9);
         AssertClose(new[]
         {
-            1.5161911774292351, 0.09015321491481482, 0.24273415782170465, 0.7821787676715778,
-            0.33293393955255574, 0.016166920715206357, -0.3621363392722376, -0.8031906132712843,
-        }, mean, 1e-9);
+            1.1555297476892705, 0.01657194465288302, 0.37048641472619936, 0.6383881395387513, 0.10608486932401234, -0.4012662828533007,
+            0.5945097643637018, 0.16109116304854318, -0.06068953820831662, -0.7057470369980339, 0.4214078986777134, 0.503546287813827,
+        }, Values(filtered[1]), 1e-9);
+        AssertClose(new[]
+        {
+            1.7425881070683527, 2.0270617765337877, 1.5113304509719316, 0.8949113892039284, 0.4109450534627544, 1.6991911521870449,
+        }, Values(forecast[0]), 1e-9);
+        AssertClose(new[]
+        {
+            1.7754105244292038, 3.1492924755221825, 5.147314534772108, 1.7754105244292038, 3.1492924755221825, 5.147314534772108,
+        }, Values(forecast[1]), 1e-9);
     }
 
     [Fact]
     public void DeepState_structure_options_change_the_forecast_with_identical_weights()
     {
         var x = T(new[] { 1, 8, 1 }, 1.0, 2.0, 1.5, 0.5, 1.2, 2.2, 1.4, 0.6);
-        var a = SmallDeepState(new[] { 4 });
-        var b = SmallDeepState(new[] { 6 });   // same state dimension, different seasonal rotation
+        var a = SmallDeepState(new[] { 4, 6 });
+        var b = SmallDeepState(new[] { 6, 4 });   // same state dimension, different seasons
         b.SetParameters(a.GetParameters());
         var fa = a.Predict(x).ToArray();
         var fb = b.Predict(x).ToArray();
         Assert.Equal(3, fa.Length);
         Assert.All(fa, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
-        Assert.True(fa.Zip(fb, (p, q) => Math.Abs(p - q)).Max() > 1e-9, "SeasonalPeriods must shape the transition.");
+        Assert.True(fa.Zip(fb, (p, q) => Math.Abs(p - q)).Max() > 1e-9, "SeasonalPeriods must shape the emission.");
 
         var levelOnly = SmallDeepState(new[] { 4 }, trend: false, seasonality: false);
         Assert.Equal(1, levelOnly.StateDimension);
-        Assert.Equal(6, SmallDeepState(new[] { 24, 168 }).StateDimension);
+        // The defaults, as in GluonTS: a level, 24 hours of the day and 7 days of the week, no trend.
+        Assert.Equal(32, new DeepState<double>(Arch(1, 3), new DeepStateOptions<double> { HiddenDimension = 4 }).StateDimension);
     }
 
     [Fact]

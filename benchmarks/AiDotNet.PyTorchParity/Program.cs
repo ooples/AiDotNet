@@ -685,6 +685,11 @@ internal sealed class AiDotNetTensorBackend(int seed, HifiBenchmarkFixture? hifi
         "autoformer" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.Autoformer),
         "deepar" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.DeepAR),
         "nbeats" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.NBeats),
+        "patchtst" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.PatchTst),
+        "tsmixer" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.TSMixer),
+        "wavenet" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.WaveNet),
+        "deepstate" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.DeepState),
+        "tft" => new AiDotNetTimeSeriesModel(seed, TimeSeriesFamily.Tft),
         // More shipped families (MoreFamilyRows.cs): EfficientNet-B0 at CIFAR [3, 32, 32]; Kingma & Welling's MNIST VAE;
         // Velickovic et al.'s Cora GAT (batch size 1: one sample is the whole graph); Radford et al.'s 64x64 DCGAN.
         "efficientnet-b0" => new AiDotNetEfficientNetB0Model(seed),

@@ -9813,6 +9813,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "ForecastHorizon = 4, EmbeddingDim = 16, FeedForwardDim = 32, NumEncoderLayers = 2, " +
                     "NumDecoderLayers = 1, NumAttentionHeads = 2, SamplingFactor = 2, DropoutRate = 0.0 })";
             }
+            else if (model.ClassName == "TFT" && model.TypeParameterCount == 1)
+            {
+                // TFT has residual networks for every input column, so the scaffold's 512 columns alone would hold over
+                // 40 million parameters. Exercise the complete network over four series at CI scale.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TimeSeriesForecasting, " +
+                    "inputSize: 4, outputSize: 4), " +
+                    "new AiDotNet.Models.Options.TemporalFusionTransformerOptions<double> { LookbackWindow = 16, " +
+                    "ForecastHorizon = 4, HiddenSize = 16, NumAttentionHeads = 2, NumLayers = 1, DropoutRate = 0.0 })";
+            }
             else if (model.ClassName == "RWKVForecaster" && model.TypeParameterCount == 1)
             {
                 // RWKV's production options remain the published 512-context/96-horizon,
@@ -18993,8 +19004,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             bool usesReducedLlmTimeFixture = model.ClassName == "LLMTime";
             bool usesReducedTimeGptFixture = model.ClassName == "TimeGPT";
             bool usesReducedRwkvFixture = model.ClassName == "RWKVForecaster";
-            // Autoformer and Informer share the reduced [1, 16, 4] -> [1, 4, 4] fixture of their constructors below.
-            bool usesReducedAutoformerFixture = model.ClassName == "Autoformer" || model.ClassName == "Informer";
+            // Autoformer, Informer and TFT share the reduced [1, 16, 4] -> [1, 4, 4] fixture of their constructors below.
+            bool usesReducedAutoformerFixture = model.ClassName is "Autoformer" or "Informer" or "TFT";
             int paperCtx = usesReducedChronosFixture
                 ? 64
                 : usesReducedChronosBoltFixture

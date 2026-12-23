@@ -28951,7 +28951,6 @@ override AiDotNet.Finance.Forecasting.Neural.TCN<T>.GetNamedLayerActivations(AiD
 override AiDotNet.Finance.Forecasting.Neural.WaveNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1, int kernelSize = 2) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 virtual AiDotNet.Finance.Volatility.ClassicalVolatilityModelBase<T>.ForecastVariancePath(T nextVariance, AiDotNet.Tensors.LinearAlgebra.Vector<T>! natural, int steps) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Risk.NeuralCVaR<T>.CalculateCVaR(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! portfolioReturns, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! weights) -> T
@@ -29302,7 +29301,6 @@ AiDotNet.Models.Options.STGNNOptions<T>.ChebyshevOrder.set -> void
 *REMOVED*AiDotNet.Models.Options.DeepStateOptions<T>.StateDimension.set -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int stateDimension = 40, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int stateDimension = 40, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
-static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepStateLayers(int latentDimension = 6, int hiddenDimension = 50, int numRnnLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Graph.STGNN<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.Finance.Graph.STGNN<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
@@ -30399,3 +30397,50 @@ override AiDotNet.Finance.Forecasting.Neural.NBEATSFinance<T>.Evaluate(AiDotNet.
 *REMOVED*AiDotNet.Models.Options.STGNNOptions<T>.NumSamples.set -> void
 *REMOVED*AiDotNet.Models.Options.TemporalGCNOptions<T>.NumSamples.get -> int
 *REMOVED*AiDotNet.Models.Options.TemporalGCNOptions<T>.NumSamples.set -> void
+AiDotNet.Models.Options.TSMixerOptions<T>.FeedForwardDimension.get -> int
+AiDotNet.Models.Options.TSMixerOptions<T>.FeedForwardDimension.set -> void
+AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.get -> bool
+AiDotNet.Models.Options.TSMixerOptions<T>.UseAffineRevIN.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.TSMixer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.PadEnd.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.PadEnd.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseBatchNorm.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseBatchNorm.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseResidualAttention.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseResidualAttention.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.HeadDropout.get -> double
+AiDotNet.Models.Options.PatchTSTOptions<T>.HeadDropout.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseAffineScaling.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseAffineScaling.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.SubtractLast.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.SubtractLast.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.IndividualHead.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.IndividualHead.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.get -> bool
+AiDotNet.Models.Options.PatchTSTOptions<T>.UseDecomposition.set -> void
+AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.get -> int
+AiDotNet.Models.Options.PatchTSTOptions<T>.DecompositionKernelSize.set -> void
+override AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.WaveNetOptions<T>.NumKnownFutureFeatures.set -> void
+AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.get -> double
+AiDotNet.Models.Options.WaveNetOptions<T>.Temperature.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.SeasonalStepSizes.get -> int[]!
+AiDotNet.Models.Options.DeepStateOptions<T>.SeasonalStepSizes.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxNoiseStd.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxNoiseStd.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxPriorVariance.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxPriorVariance.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxInnovationStd.get -> double
+AiDotNet.Models.Options.DeepStateOptions<T>.MaxInnovationStd.set -> void
+AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.DeepStateOptions<T>.NumKnownFutureFeatures.set -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.NumKnownFutureFeatures.get -> int
+AiDotNet.Models.Options.TemporalFusionTransformerOptions<T>.NumKnownFutureFeatures.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultPatchTSTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int patchSize = 16, int stride = 8, int numLayers = 3, int numHeads = 4, int modelDimension = 128, int feedForwardDimension = 256) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTFTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 24, int predictionHorizon = 6, int numFeatures = 7, int hiddenSize = 128, int numHeads = 4, int numLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTFTLayers(int sequenceLength = 24, int predictionHorizon = 6, int numFeatures = 7, int hiddenSize = 128, int numHeads = 4, int numLayers = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTSMixerLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int hiddenDim = 64, int numBlocks = 4, double feedForwardExpansion = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTSMixerLayers(int sequenceLength = 96, int predictionHorizon = 24, int numFeatures = 7, int hiddenDim = 64, int numBlocks = 4, double feedForwardExpansion = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultWaveNetLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 128, int forecastHorizon = 24, int numFeatures = 1, int residualChannels = 32, int skipChannels = 256, int dilationDepth = 8, int numStacks = 2, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

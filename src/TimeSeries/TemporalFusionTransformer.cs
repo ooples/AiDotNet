@@ -151,6 +151,10 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
             throw new ArgumentException(
                 "This TemporalFusionTransformer forecasts a univariate series from its own history and has no static " +
                 "covariate input; StaticCovariateSize must be 0.", nameof(_options.StaticCovariateSize));
+        if (_options.NumKnownFutureFeatures != 0)
+            throw new ArgumentException(
+                "This TemporalFusionTransformer forecasts a univariate series from its own history and has no input for " +
+                "covariates; NumKnownFutureFeatures must be 0.", nameof(_options.NumKnownFutureFeatures));
         if (_options.NumLayers <= 0)
             throw new ArgumentException("NumLayers must be positive.", nameof(_options.NumLayers));
         if (!(_options.DropoutRate >= 0.0 && _options.DropoutRate < 1.0))

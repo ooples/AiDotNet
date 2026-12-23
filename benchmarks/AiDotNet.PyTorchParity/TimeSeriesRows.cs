@@ -7,7 +7,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 
-/// <summary>The time-series forecasting rows (informer, autoformer, deepar, nbeats).</summary>
+/// <summary>The time-series forecasting rows (informer, autoformer, deepar, nbeats, patchtst, tsmixer, wavenet, deepstate, tft).</summary>
 /// <remarks>
 /// <para>Each row wraps the shipped tensor-interface forecaster (<c>AiDotNet.Finance.Forecasting.*</c>, a
 /// <see cref="NeuralNetworkBase{T}"/>): its own <c>Train(input, target)</c> step, its own <c>Predict</c>. The
@@ -39,6 +39,25 @@ internal enum TimeSeriesFamily
     /// <summary>N-BEATS-G (Oreshkin et al. 2020): 30 generic blocks of 4 ReLU layers of 512 with backcast and forecast
     /// heads, plus the final forecast projection AiDotNet's NBEATSFinance adds; univariate, MSE.</summary>
     NBeats,
+
+    /// <summary>PatchTST (Nie et al. 2023) as the official supervised code builds it: patches of 16 with stride 8, 3
+    /// layers, d 128, 16 heads, d_ff 256, channel-independent; MSE.</summary>
+    PatchTst,
+
+    /// <summary>TSMixer (Chen et al. 2023, tsmixer_basic): 2 blocks, feed-forward width 2048, RevIN; MSE.</summary>
+    TSMixer,
+
+    /// <summary>WaveNet at the sizes of GluonTS's estimator: 24 residual and 32 skip channels, dilations 1 to 64, 256
+    /// mu-law classes. Trained on the cross-entropy of each value's class; a forecast is the median of 100 sampled paths.</summary>
+    WaveNet,
+
+    /// <summary>DeepState (Rangapuram et al. 2018) with GluonTS's network: 2 LSTM layers of 40, a level with hourly and
+    /// daily seasons (32 states). Trained on the Kalman filter's exact likelihood; a forecast is the exact mean.</summary>
+    DeepState,
+
+    /// <summary>TFT (Lim et al. 2021): h 128, 4 heads, one attention layer, quantiles 0.1, 0.5 and 0.9, no covariates.
+    /// Trained on the pinball loss; a forecast is the median.</summary>
+    Tft,
 }
 
 internal sealed class AiDotNetTimeSeriesModel : IBenchmarkModel
@@ -59,8 +78,13 @@ internal sealed class AiDotNetTimeSeriesModel : IBenchmarkModel
     {
         _random = new Random(seed);
         _channels = family == TimeSeriesFamily.NBeats ? 1 : Channels;
-        // Paper learning rates: Informer and Autoformer 1e-4, DeepAR and N-BEATS 1e-3.
-        double learningRate = family is TimeSeriesFamily.Informer or TimeSeriesFamily.Autoformer ? 1e-4 : 1e-3;
+        // The papers' or official code's learning rates.
+        double learningRate = family switch
+        {
+            TimeSeriesFamily.Informer or TimeSeriesFamily.Autoformer or TimeSeriesFamily.PatchTst or TimeSeriesFamily.TSMixer => 1e-4,
+            TimeSeriesFamily.WaveNet => 1e-2,
+            _ => 1e-3,
+        };
         var optimizer = new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null,
             new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -138,6 +162,64 @@ internal sealed class AiDotNetTimeSeriesModel : IBenchmarkModel
                 UseInterpretableBasis = false,
                 Seed = seed,
             }, optimizer),
+            TimeSeriesFamily.PatchTst => new PatchTST<float>(architecture, optimizer, options: new PatchTSTOptions<float>
+            {
+                SequenceLength = Lookback,
+                PredictionHorizon = Horizon,
+                NumFeatures = Channels,
+                PatchSize = 16,
+                Stride = 8,
+                NumLayers = 3,
+                NumHeads = 16,
+                ModelDimension = 128,
+                FeedForwardDimension = 256,
+                Dropout = 0.05,
+                Seed = seed,
+            }),
+            TimeSeriesFamily.TSMixer => new TSMixer<float>(architecture, new TSMixerOptions<float>
+            {
+                SequenceLength = Lookback,
+                PredictionHorizon = Horizon,
+                NumFeatures = Channels,
+                NumBlocks = 2,
+                FeedForwardDimension = 2048,
+                Dropout = 0.05,
+                Seed = seed,
+            }, optimizer),
+            TimeSeriesFamily.WaveNet => new WaveNet<float>(architecture, new WaveNetOptions<float>
+            {
+                LookbackWindow = Lookback,
+                ForecastHorizon = Horizon,
+                ResidualChannels = 24,
+                SkipChannels = 32,
+                DilationDepth = 7,
+                NumStacks = 1,
+                MuLawLevels = 256,
+                NumSamples = 100,
+                Seed = seed,
+            }, optimizer),
+            TimeSeriesFamily.DeepState => new DeepState<float>(architecture, new DeepStateOptions<float>
+            {
+                LookbackWindow = Lookback,
+                ForecastHorizon = Horizon,
+                HiddenDimension = 40,
+                NumRnnLayers = 2,
+                SeasonalPeriods = [24, 168],
+                SeasonalStepSizes = [1, 24],
+                DropoutRate = 0.1,
+                Seed = seed,
+            }, optimizer),
+            TimeSeriesFamily.Tft => new TFT<float>(architecture, new TemporalFusionTransformerOptions<float>
+            {
+                LookbackWindow = Lookback,
+                ForecastHorizon = Horizon,
+                HiddenSize = 128,
+                NumAttentionHeads = 4,
+                NumLayers = 1,
+                DropoutRate = 0.1,
+                QuantileLevels = [0.1, 0.5, 0.9],
+                Seed = seed,
+            }, optimizer),
             _ => throw new ArgumentOutOfRangeException(nameof(family)),
         };
 
@@ -184,7 +266,7 @@ internal sealed class AiDotNetTimeSeriesModel : IBenchmarkModel
 
     public void Backward()
     {
-        // The forecaster's Train is the whole step: forward, its loss (MSE, or DeepAR's likelihood), backward, update.
+        // The forecaster's Train is the whole step: forward, its own loss (MSE, a likelihood or the pinball loss), backward, update.
         _model.Train(_input, _label);
         _trained = true;
     }

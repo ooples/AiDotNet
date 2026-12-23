@@ -26,7 +26,7 @@ public class TSMixerHorizonProjectionTests
             inputSize: 7, outputSize: 7);
         var model = new TSMixer<double>(architecture, new TSMixerOptions<double>
         {
-            Seed = 42, HiddenDimension = 8, NumBlocks = 1, Dropout = 0.0,
+            Seed = 42, FeedForwardDimension = 8, NumBlocks = 1, Dropout = 0.0,
         });
 
         var x = Fill(new[] { 2, 96, 7 }, 0.0);

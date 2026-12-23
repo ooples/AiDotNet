@@ -30,6 +30,23 @@ internal static class ArchitectureAgreement
     }
 
     /// <summary>
+    /// The number of series to forecast when the last input columns are <paramref name="known"/> covariates that are also
+    /// known over the horizon, then <paramref name="constant"/> static covariates. An architecture that states no feature
+    /// count describes one series.
+    /// </summary>
+    internal static int TargetFeatureCount<T>(NeuralNetworkArchitecture<T> architecture, int known, int constant = 0)
+    {
+        int covariates = known + constant, stated = SequenceFeatureCount(architecture);
+        int columns = stated > 0 ? stated : 1 + covariates;
+        if (columns <= covariates)
+            throw new ArgumentException(
+                $"The architecture's input has {columns} column(s), but {covariates} of them are covariates (NumKnownFutureFeatures = "
+                + $"{known}, static = {constant}) and at least one more must be a series to forecast. Set the input size to "
+                + "targets + known features + static features.", nameof(architecture));
+        return columns - covariates;
+    }
+
+    /// <summary>
     /// Requires an architecture's input description to match a [batch, <paramref name="sequenceLength"/>,
     /// <paramref name="numFeatures"/>] model.
     /// </summary>

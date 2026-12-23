@@ -151,6 +151,7 @@
     <Content Include="ModelFamilyTests\Classification\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="ModelFamilyTests\Regression\ReferenceData\*.csv;ModelFamilyTests\Regression\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Pitch\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="UnitTests\Finance\ReferenceData\*.bin;UnitTests\Finance\ReferenceData\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\Codecs\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../catalog/v1/index.json" Link="catalog/v1/index.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Audio\ReferenceData\*.json" CopyToOutputDirectory="PreserveNewest" />

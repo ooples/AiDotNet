@@ -425,6 +425,8 @@ public sealed class ModelStateRegistry<T>
         public bool ReadOnly;
         // Every payload of the current format carries it; one without it is rejected on load.
         public bool Required;
+        // What a load says when a Required entry is missing; null for the general message.
+        public string? RefusalWhenMissing;
         // Installs the entry's meaning when a payload lacks it (a checkpoint written before it was declared). Runs in
         // the after-parameters phase only; null for entries that simply keep their current value.
         public Action? OnAbsent;
@@ -804,6 +806,39 @@ public sealed class ModelStateRegistry<T>
     }
 
     /// <summary>
+    /// Declares the version of a model's persisted layout when checkpoints of older layouts cannot be converted. They are
+    /// refused before anything of the checkpoint is installed, so the model stays as it was.
+    /// </summary>
+    /// <param name="name">A stable name, unique within the model.</param>
+    /// <param name="currentVersion">The layout this version writes; at least 1.</param>
+    /// <param name="refusal">
+    /// The message of the <see cref="InvalidDataException"/> for a checkpoint of an older layout, including those written
+    /// before the version was declared.
+    /// </param>
+    internal void DeclareLayoutVersion(string name, int currentVersion, string refusal)
+    {
+        if (string.IsNullOrWhiteSpace(refusal)) throw new ArgumentException("A refusal message is required.", nameof(refusal));
+        if (currentVersion < 1)
+            throw new ArgumentOutOfRangeException(nameof(currentVersion), "The current layout version must be at least 1.");
+
+        Add(name,
+            w => w.Write(currentVersion),
+            r =>
+            {
+                int saved = r.ReadInt32();
+                if (saved > currentVersion)
+                    throw new InvalidDataException(
+                        $"State '{name}': this checkpoint uses layout version {saved}, and this version reads layout " +
+                        $"version {currentVersion}. Load it with the library version that saved it.");
+                if (saved < currentVersion) throw new InvalidDataException(refusal);
+                return NoOp;
+            });
+        var entry = _entries[_entries.Count - 1];
+        entry.Required = true;
+        entry.RefusalWhenMissing = refusal;
+    }
+
+    /// <summary>
     /// Runs the absent-entry migrations of a payload that has no declared-state block at all, so a checkpoint written
     /// before any state was declared is migrated like one whose block lacks the entry.
     /// </summary>
@@ -816,6 +851,12 @@ public sealed class ModelStateRegistry<T>
     /// <param name="restoreAfterParameters">The phase: null for a single-phase restore.</param>
     internal void RestoreAbsent(bool? restoreAfterParameters)
     {
+        foreach (var entry in _entries)
+        {
+            if (entry.RefusalWhenMissing is { } refusal && InPhase(entry, restoreAfterParameters))
+                throw new InvalidDataException(refusal);
+        }
+
         foreach (var entry in _entries)
         {
             if (entry.ResetWhenAbsent is not null && InPhase(entry, restoreAfterParameters)) entry.ResetWhenAbsent();
@@ -3335,7 +3376,7 @@ public sealed class ModelStateRegistry<T>
             {
                 if (!entry.Required || present.Contains(entry.Name)) continue;
                 if (restoreAfterParameters.HasValue && entry.RestoreAfterParameters != restoreAfterParameters.Value) continue;
-                throw new InvalidDataException(
+                throw new InvalidDataException(entry.RefusalWhenMissing ??
                     $"State '{entry.Name}' is required but missing from the payload: it was not written by this " +
                     "version of the model. Refit the model and save it again.");
             }

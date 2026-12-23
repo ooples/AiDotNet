@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
@@ -64,26 +65,21 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
 {
     #region Native Mode Fields
 
-    /// <summary>
-    /// Patch embedding layer.
-    /// </summary>
-    private ILayer<T>? _patchEmbedding;
 
     /// <summary>
-    /// Transformer encoder layers.
+    /// The learned position encoding W_pos, [networks, patches, model dimension]. Null with layers supplied through the
+    /// architecture.
     /// </summary>
-    private readonly List<ILayer<T>> _encoderLayers = [];
+    [TrainableParameter]
+    private Tensor<T>? _positionEncoding;
 
-    /// <summary>
-    /// Final layer normalization.
-    /// </summary>
-    private ILayer<T>? _finalNorm;
+    /// <summary>The learned gain of the input scaling, [networks, features], null without it.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _scalingGain;
 
-    /// <summary>
-    /// Output projection layer.
-    /// </summary>
-    private ILayer<T>? _outputProjection;
-
+    /// <summary>The learned offset of the input scaling, [networks, features], null without it.</summary>
+    [TrainableParameter]
+    private Tensor<T>? _scalingOffset;
 
     /// <summary>
     /// Instance normalization mean (for RevIN).
@@ -106,6 +102,18 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private readonly PatchTSTOptions<T> _options;
+
+    private bool _padEnd;
+    private bool _individualHead;
+    private bool _useDecomposition;
+    private int _decompositionKernelSize;
+    private double _attentionDropout;
+    private double _headDropout;
+    private bool _useAffineScaling;
+    private bool _subtractLast;
+    private bool _usePreNorm;
+    private bool _useBatchNorm;
+    private bool _useResidualAttention;
 
     /// <summary>
     /// The patch size.
@@ -245,6 +253,17 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         _inputScaling = options.InputScaling;
         _distributionOutput = options.DistributionOutput;
         ValidateEnumOptions(options);
+        _padEnd = options.PadEnd;
+        _individualHead = options.IndividualHead;
+        _useDecomposition = options.UseDecomposition;
+        _decompositionKernelSize = options.DecompositionKernelSize;
+        _attentionDropout = options.AttentionDropout;
+        _headDropout = options.HeadDropout;
+        _useAffineScaling = options.UseAffineScaling && _inputScaling != ForecastInputScaling.None;
+        _subtractLast = options.SubtractLast;
+        _usePreNorm = options.UsePreNorm;
+        _useBatchNorm = options.UseBatchNorm;
+        _useResidualAttention = options.UseResidualAttention;
         _dropout = options.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -267,7 +286,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     /// <param name="patchSize">Patch size (default: 16).</param>
     /// <param name="stride">Stride between patches (default: 8).</param>
     /// <param name="numLayers">Number of transformer encoder layers (default: 3).</param>
-    /// <param name="numHeads">Number of attention heads (default: 4).</param>
+    /// <param name="numHeads">Number of attention heads (default: 16).</param>
     /// <param name="modelDimension">Model dimension (default: 128).</param>
     /// <param name="feedForwardDimension">Feedforward dimension (default: 256).</param>
     /// <param name="channelIndependent">Whether to use channel-independent mode (default: true).</param>
@@ -350,6 +369,17 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         _inputScaling = options.InputScaling;
         _distributionOutput = options.DistributionOutput;
         ValidateEnumOptions(options);
+        _padEnd = options.PadEnd;
+        _individualHead = options.IndividualHead;
+        _useDecomposition = options.UseDecomposition;
+        _decompositionKernelSize = options.DecompositionKernelSize;
+        _attentionDropout = options.AttentionDropout;
+        _headDropout = options.HeadDropout;
+        _useAffineScaling = options.UseAffineScaling && _inputScaling != ForecastInputScaling.None;
+        _subtractLast = options.SubtractLast;
+        _usePreNorm = options.UsePreNorm;
+        _useBatchNorm = options.UseBatchNorm;
+        _useResidualAttention = options.UseResidualAttention;
         _dropout = options.Dropout;
 
         // The rate this model publishes on its own options. Built bare, the optimizer
@@ -430,118 +460,90 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         }
         else if (UseNativeMode)
         {
-            // The default stack is PatchTST's backbone (Nie et al. 2023): a patch embedding W_P, the learnable position
-            // encoding, the Transformer encoder and the flatten head. Channel-independent (the paper's model) patches
-            // each channel's series on its own, so a patch token is patchSize values and the head forecasts one
-            // channel. Channel-mixing (the paper's CI-versus-CM comparison, Section 4.2) patches all channels together,
-            // so a token is the patchSize x numFeatures block of the window and the head forecasts every channel at
-            // once (horizon x numFeatures values).
-            var defaultLayers = LayerHelper<T>.CreateDefaultPatchTSTLayers(
-                Architecture, SequenceLength, PredictionHorizon, NumFeatures,
-                _patchSize, _stride, _numLayers, _numHeads, _modelDimension, _feedForwardDimension).ToList();
-            // A distribution output has one value per step for each of its parameters.
-            if (!_channelIndependent || _distributionOutput != ForecastDistribution.None)
-                defaultLayers[defaultLayers.Count - 1] = new DenseLayer<T>(
-                    outputSize: OutputsPerStep * PredictionHorizon * (_channelIndependent ? 1 : NumFeatures),
-                    activationFunction: (IActivationFunction<T>?)null);
+            for (int network = 0; network < NetworkCount; network++)
+                AddNetworkLayers();
 
-            // Use default layer configuration
-            Layers.AddRange(defaultLayers);
-
-            // Store references to specific layers for direct access
-            ExtractLayerReferences();
-
-            // The learnable position encoding W_pos is the layer after the patch embedding.
-            int numPatches = CalculateNumPatches();
-
-            // PatchTST knows every native layer shape at construction time. Resolve the
-            // otherwise-lazy Dense/Transformer chain now so the first user forecast runs
-            // through exactly the same materialized graph as every later forecast. Leaving
-            // resolution inside the first Forward produced a repeatable one-ULP first-call
-            // drift in float (the second and third calls were bit-identical), violating the
-            // deterministic inference contract even though weights never changed.
-            ResolveNativeLayerShapes(numPatches);
-        }
-    }
-
-    private void ResolveNativeLayerShapes(int numPatches)
-    {
-        int[] currentShape = [numPatches, PatchTokenWidth];
-        foreach (var layer in Layers)
-        {
-            if (layer is LayerBase<T> layerBase && !layerBase.IsShapeResolved)
+            // The official start values: positions uniform in [-0.02, 0.02], gain 1, offset 0.
+            var random = _options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+            var positions = new double[NetworkCount * CalculateNumPatches() * _modelDimension];
+            for (int i = 0; i < positions.Length; i++)
+                positions[i] = 0.04 * random.NextDouble() - 0.02;
+            _positionEncoding = new Tensor<double>(positions, new[] { NetworkCount, CalculateNumPatches(), _modelDimension }).Cast<T>();
+            if (_useAffineScaling)
             {
-                layerBase.ResolveFromShape(currentShape);
+                _scalingGain = Engine.TensorOnesLike(new Tensor<T>(new[] { NetworkCount, NumFeatures }));
+                _scalingOffset = new Tensor<T>(new[] { NetworkCount, NumFeatures });
             }
-
-            // The position encoding keeps the token grid, and the flatten head joins it into one row; both declare
-            // dynamic shapes, so the walk carries the concrete per-sample shape across them.
-            // A dense layer maps the last axis only and reports its output as that axis alone, which would drop the
-            // patch axis and size the flatten head for one patch (it then widened on the first forecast, drawing the
-            // new weight rows at random). Every other default layer keeps the token grid.
-            currentShape = layer switch
-            {
-                DenseLayer<T> => currentShape.Take(currentShape.Length - 1)
-                    .Concat(new[] { layer.GetOutputShape()[^1] }).ToArray(),
-                LearnedPositionalEmbeddingLayer<T> or TransformerEncoderLayer<T> or LayerNormalizationLayer<T>
-                    => currentShape,
-                FlattenLayer<T> => new[] { currentShape.Aggregate(1, (a, b) => a * b) },
-                _ => layer.GetOutputShape(),
-            };
         }
     }
+
+    /// <summary>One network, or one for the remainder and one for the trend.</summary>
+    private int NetworkCount => _useDecomposition ? 2 : 1;
+
+    /// <summary>Whether the layers were supplied through the architecture.</summary>
+    private bool UsesCustomLayers => Architecture.Layers is { Count: > 0 };
+
+    /// <summary>The layers before the encoder: the patch embedding W_P and its dropout.</summary>
+    private const int EmbeddingLayers = 2;
 
     /// <summary>
-    /// Extracts references to specific layers from the layer collection for direct access.
+    /// An encoder layer's parts in order: query, key, value, attention dropout, output projection, its dropout, residual
+    /// dropout, attention norm, wide dense, dropout, dense back, residual dropout, feed-forward norm.
+    /// </summary>
+    private const int LayersPerEncoder = 13;
+
+    private int HeadCount => _individualHead ? NumFeatures : 1;
+
+    /// <summary>The layers of one network: embedding, encoder, head dropout and one head, or one head per channel.</summary>
+    private int LayersPerNetwork => EmbeddingLayers + _numLayers * LayersPerEncoder + 1 + HeadCount;
+
+    /// <summary>
+    /// Adds the layers of one official <c>PatchTST_backbone</c> (github.com/yuqinie98/PatchTST). A patch token holds
+    /// PatchSize values of one channel, or of every channel when the channels are mixed (Nie et al. 2023, section 4.2);
+    /// the head then forecasts all channels together.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> PatchTST has several distinct components that need to be
-    /// accessed individually during the forward pass:
-    /// </para>
-    /// <para>
-    /// <list type="bullet">
-    /// <item><b>Patch Embedding:</b> The first layer that converts raw time series patches
-    /// into embeddings the transformer can understand.</item>
-    /// <item><b>Encoder Layers:</b> Multiple transformer encoder layers that process the
-    /// embedded patches using self-attention mechanisms.</item>
-    /// <item><b>Final Normalization:</b> Layer normalization applied after all encoder layers
-    /// to stabilize the outputs.</item>
-    /// <item><b>Output Projection:</b> The final layer that maps transformer outputs to
-    /// the actual forecast values.</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// This method organizes these layers so they can be accessed efficiently during inference.
-    /// </para>
+    /// Every shape is known here, so the lazy layers are resolved at once. The first forecast then runs the same graph as
+    /// the later ones, and the parameter count does not change on the first forecast.
     /// </remarks>
-    private void ExtractLayerReferences()
+    private void AddNetworkLayers()
     {
-        // Idempotent: runs in the ctor AND after deserialize; clear the encoder
-        // list first so the second call rebinds rather than appending a doubled
-        // stack (which would make a clone diverge from the original).
-        _encoderLayers.Clear();
-
-        // Extract layer references from the Layers collection
-        int idx = 0;
-        if (Layers.Count > idx)
-            _patchEmbedding = Layers[idx++];
-        if (Layers.Count > idx && Layers[idx] is LearnedPositionalEmbeddingLayer<T>)
-            idx++;
-
-        // Skip encoder layers - they're in the Layers collection
-        for (int i = 0; i < _numLayers && idx < Layers.Count; i++)
+        void Dense(int inputs, int outputs, IActivationFunction<T>? activation = null)
         {
-            _encoderLayers.Add(Layers[idx++]);
+            var layer = new DenseLayer<T>(outputs, activation);
+            layer.ResolveFromShape(new[] { 1, inputs });
+            Layers.Add(layer);
         }
 
-        if (Layers.Count > idx)
-            _finalNorm = Layers[idx++];
-        if (Layers.Count > idx && Layers[idx] is FlattenLayer<T>)
-            idx++;
+        // PyTorch's defaults: epsilon 1e-5, and running statistics that keep 0.9 of their old value.
+        void Norm() => Layers.Add(_useBatchNorm
+            ? new BatchNormalizationLayer<T>(_modelDimension, 1e-5, 0.9)
+            : new LayerNormalizationLayer<T>(_modelDimension, 1e-5));
 
-        if (Layers.Count > idx)
-            _outputProjection = Layers[idx];
+        int d = _modelDimension;
+        Dense(PatchTokenWidth, d);
+        Layers.Add(new DropoutLayer<T>(_dropout));
+        for (int i = 0; i < _numLayers; i++)
+        {
+            Dense(d, d);
+            Dense(d, d);
+            Dense(d, d);
+            Layers.Add(new DropoutLayer<T>(_attentionDropout));
+            Dense(d, d);
+            Layers.Add(new DropoutLayer<T>(_dropout));
+            Layers.Add(new DropoutLayer<T>(_dropout));
+            Norm();
+            Dense(d, _feedForwardDimension, new ExactGELUActivation<T>());
+            Layers.Add(new DropoutLayer<T>(_dropout));
+            Dense(_feedForwardDimension, d);
+            Layers.Add(new DropoutLayer<T>(_dropout));
+            Norm();
+        }
+
+        Layers.Add(new DropoutLayer<T>(_headDropout));
+        int outputs = OutputsPerStep * PredictionHorizon * (_channelIndependent ? 1 : NumFeatures);
+        for (int head = 0; head < HeadCount; head++)
+            Dense(CalculateNumPatches() * d, outputs);
     }
 
     /// <summary>
@@ -571,6 +573,10 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
 
         if (layers.Count < 3)
             throw new ArgumentException("PatchTST requires at least 3 layers: patch embedding, encoder(s), and output projection.");
+        if (_useDecomposition || _individualHead)
+            throw new ArgumentException(
+                "UseDecomposition and IndividualHead build their own networks, so they cannot be combined with layers supplied "
+                + "through the architecture.", nameof(layers));
     }
 
     #endregion
@@ -638,6 +644,19 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Declares the layout of the network. A model saved before it matched the official code (version 0) has other
+    /// layers, so it is refused.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("PatchTST.$officialBackbone", 1,
+            "This PatchTST model was saved by a version with a different network, so it cannot be loaded. Train the model again and "
+            + "save it with this version.");
+    }
+
     /// <summary>
     /// Gets metadata about the model for serialization and inspection.
     /// </summary>
@@ -701,10 +720,6 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
 
 
     #endregion
-
-
-
-
 
     #region IForecastingModel Implementation
 
@@ -939,17 +954,67 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
         if (_distributionOutput != ForecastDistribution.None)
             return Distribution(input).Mean;
 
-        var output = RunNetwork(input);
+        if (!_useDecomposition)
+            return ForecastSeries(input, 0);
+
+        // Each network scales and restores its own part of the window, and the forecast is the sum.
+        var trend = MovingAverage(input);
+        return Engine.TensorAdd(ForecastSeries(Engine.TensorSubtract(input, trend), 0), ForecastSeries(trend, 1));
+    }
+
+    /// <summary>One network's forecast in the units of its input, [batch, horizon, features].</summary>
+    private Tensor<T> ForecastSeries(Tensor<T> input, int network)
+    {
+        var output = RunNetwork(input, network);
         return _inputScaling == ForecastInputScaling.None ? output : ApplyRevIN(output, normalize: false);
+    }
+
+    /// <summary>
+    /// The moving average of every series over DecompositionKernelSize steps, with the first and last value repeated
+    /// beyond the window (the official <c>series_decomp</c>). The shape stays the same.
+    /// </summary>
+    private Tensor<T> MovingAverage(Tensor<T> input)
+    {
+        int batch = input.Rank == 3 ? input.Shape[0] : 1, half = (_decompositionKernelSize - 1) / 2;
+        var weights = new double[SequenceLength * SequenceLength];
+        for (int t = 0; t < SequenceLength; t++)
+            for (int k = -half; k <= half; k++)
+                weights[Math.Min(Math.Max(t + k, 0), SequenceLength - 1) * SequenceLength + t] += 1.0 / _decompositionKernelSize;
+
+        var window = Engine.Reshape(input.Contiguous(), new[] { batch, SequenceLength, NumFeatures });
+        var series = Engine.Reshape(
+            Engine.TensorPermute(window, new[] { 0, 2, 1 }).Contiguous(), new[] { batch * NumFeatures, SequenceLength });
+        var average = Engine.TensorMatMul(
+            series, new Tensor<double>(weights, new[] { SequenceLength, SequenceLength }).Cast<T>());
+        return Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(average, new[] { batch, NumFeatures, SequenceLength }), new[] { 0, 2, 1 }).Contiguous(),
+            input.Shape.ToArray());
     }
 
     /// <summary>
     /// The network on the scaled window, before the scaling is undone: [batch, outputs per step x horizon, features].
     /// </summary>
-    private Tensor<T> RunNetwork(Tensor<T> input)
+    private Tensor<T> RunNetwork(Tensor<T> input, int network = 0)
     {
-        var processed = _inputScaling == ForecastInputScaling.None ? input : ApplyRevIN(input, normalize: true);
-        return _channelIndependent ? ProcessChannelIndependent(processed) : ProcessAllChannels(processed);
+        int batch = input.Rank == 3 ? input.Shape[0] : 1;
+        var window = Engine.Reshape(input.Contiguous(), new[] { batch, SequenceLength, NumFeatures });
+        if (_inputScaling != ForecastInputScaling.None)
+            window = ApplyRevIN(window, normalize: true);
+        if (_scalingGain is not null && _scalingOffset is not null && _instanceMean is not null && _instanceStd is not null)
+        {
+            var one = new[] { 1, 1, NumFeatures };
+            var gain = Engine.Reshape(Engine.TensorNarrow(_scalingGain, 0, network, 1).Contiguous(), one);
+            var offset = Engine.Reshape(Engine.TensorNarrow(_scalingOffset, 0, network, 1).Contiguous(), one);
+            window = Engine.TensorBroadcastAdd(Engine.TensorBroadcastMultiply(window, gain), offset);
+
+            // Undoing it, (y - offset) / (gain + eps^2) * std + mean, is again one scale and one shift.
+            _instanceStd = Engine.TensorBroadcastDivide(
+                _instanceStd, Engine.TensorAddScalar(gain, NumOps.FromDouble(RevINEpsilon * RevINEpsilon)));
+            _instanceMean = Engine.TensorBroadcastSubtract(_instanceMean, Engine.TensorBroadcastMultiply(_instanceStd, offset));
+        }
+
+        return UsesCustomLayers ? RunCustomLayers(window) : RunBackbone(window, network);
     }
 
     /// <summary>The values the head gives per step and feature: one, or one per parameter of the distribution.</summary>
@@ -969,6 +1034,13 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
             or ForecastDistribution.Normal or ForecastDistribution.NegativeBinomial))
             throw new ArgumentOutOfRangeException(nameof(options), options.DistributionOutput,
                 "DistributionOutput must be None, StudentT, Normal or NegativeBinomial.");
+        if (options.IndividualHead && !options.ChannelIndependent)
+            throw new ArgumentException("IndividualHead needs ChannelIndependent.", nameof(options));
+        if (options.UseDecomposition && (options.DecompositionKernelSize < 1 || options.DecompositionKernelSize % 2 == 0))
+            throw new ArgumentException("DecompositionKernelSize must be an odd number of at least 1.", nameof(options));
+        if (options.UseDecomposition && options.DistributionOutput != ForecastDistribution.None)
+            throw new ArgumentException(
+                "UseDecomposition gives a point forecast, so it needs DistributionOutput = None.", nameof(options));
     }
 
     /// <summary>
@@ -998,25 +1070,33 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
 
         var shape = new[] { batch, PredictionHorizon, NumFeatures };
         bool scaled = _inputScaling != ForecastInputScaling.None && _instanceStd is not null;
-        Tensor<T> Stretch(Tensor<T> values) => scaled && _instanceStd is not null
-            ? Engine.TensorMultiply(values, Engine.TensorBroadcastTo(_instanceStd, shape)) : values;
+        // A learned gain can be negative. It mirrors the location, but a deviation or a count's scale stays positive.
+        var magnitude = scaled && _instanceStd is not null
+            ? _useAffineScaling ? Engine.TensorClampMin(Engine.TensorAbs(_instanceStd), NumOps.FromDouble(1e-10)) : _instanceStd
+            : null;
 
         if (_distributionOutput == ForecastDistribution.NegativeBinomial)
         {
             var totalCount = SquarePlus(Parameter(0));
             var logits = Parameter(1);
-            if (scaled && _instanceStd is not null)
-                logits = Engine.TensorAdd(logits, Engine.TensorBroadcastTo(Engine.TensorLog(_instanceStd), shape));
+            if (magnitude is not null)
+                logits = Engine.TensorAdd(logits, Engine.TensorBroadcastTo(Engine.TensorLog(magnitude), shape));
             return (NegativeBinomialForecast<T>.Mean(totalCount, logits), totalCount, logits);
         }
 
         bool studentT = _distributionOutput == ForecastDistribution.StudentT;
-        var location = Stretch(Parameter(studentT ? 1 : 0));
-        if (scaled && _instanceMean is not null)
-            location = Engine.TensorAdd(location, Engine.TensorBroadcastTo(_instanceMean, shape));
+        Tensor<T> location = Parameter(studentT ? 1 : 0), deviation = SquarePlus(Parameter(studentT ? 2 : 1));
+        if (magnitude is not null && _instanceStd is not null && _instanceMean is not null)
+        {
+            location = Engine.TensorAdd(
+                Engine.TensorMultiply(location, Engine.TensorBroadcastTo(_instanceStd, shape)),
+                Engine.TensorBroadcastTo(_instanceMean, shape));
+            deviation = Engine.TensorMultiply(deviation, Engine.TensorBroadcastTo(magnitude, shape));
+        }
+
         return (
             location,
-            Stretch(SquarePlus(Parameter(studentT ? 2 : 1))),
+            deviation,
             studentT ? Engine.TensorAddScalar(SquarePlus(Parameter(0)), NumOps.FromDouble(2.0)) : null);
     }
 
@@ -1197,194 +1277,153 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     #region Channel Processing
 
     /// <summary>
-    /// Processes each feature channel independently through the PatchTST network.
+    /// Width of one patch token: PatchSize values of one channel (channel-independent) or of every channel
+    /// (channel-mixing).
     /// </summary>
-    /// <param name="input">Input tensor with shape [batch_size, sequence_length, num_features].</param>
-    /// <returns>Output tensor with shape [batch_size, prediction_horizon, num_features].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Channel-independent processing is a key innovation in PatchTST that
-    /// often improves forecasting accuracy. Instead of processing all features together
-    /// (which can cause the model to memorize spurious correlations), each feature is processed
-    /// separately using the same model weights.
-    /// </para>
-    /// <para>
-    /// For example, if you have 7 features (price, volume, etc.):
-    /// <list type="number">
-    /// <item>Extract the price time series → process through PatchTST → get price forecast</item>
-    /// <item>Extract the volume time series → process through PatchTST → get volume forecast</item>
-    /// <item>... repeat for all 7 features</item>
-    /// <item>Combine all forecasts into the final output</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// This approach helps the model learn patterns that generalize across all features,
-    /// rather than overfitting to feature-specific quirks.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ProcessChannelIndependent(Tensor<T> input)
-    {
-        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
-        int numChannels = NumFeatures;
-        int steps = OutputsPerStep * PredictionHorizon;
-
-        // Assemble the per-channel forecasts into [batch, horizon, channels] with
-        // tape-connected Engine ops. The previous version wrote each channel's
-        // output into a flat T[] by hand, which detached the autodiff graph right
-        // before the loss — the per-channel layer passes recorded their weight ops,
-        // but the manual recombination dropped every gradient (params never moved).
-        var batchTensors = new List<Tensor<T>>(batchSize);
-        for (int b = 0; b < batchSize; b++)
-        {
-            var channelTensors = new List<Tensor<T>>(numChannels);
-            for (int c = 0; c < numChannels; c++)
-            {
-                var channelSeq = ExtractChannel(input, b, c);
-                var channelOutput = ProcessSingleChannel(channelSeq);
-
-                // Normalize each channel forecast to [1, horizon, 1] so they can be
-                // concatenated along the channel axis. ProcessSingleChannel usually
-                // yields exactly steps values, but a custom layer stack
-                // may emit a longer or shorter projection — narrow the surplus, and
-                // zero-pad a short tail rather than throwing inside TensorNarrow.
-                var flat = Engine.Reshape(channelOutput, new[] { channelOutput.Length });
-                if (flat.Length > steps)
-                {
-                    flat = Engine.TensorNarrow(flat, 0, 0, steps);
-                }
-                else if (flat.Length < steps)
-                {
-                    if (_distributionOutput != ForecastDistribution.None)
-                        throw new InvalidOperationException(
-                            $"PatchTST's {_distributionOutput} output needs {steps} values per channel, but the layers gave {flat.Length}.");
-                    var pad = new Tensor<T>(new[] { steps - flat.Length });
-                    flat = Engine.Concat(new[] { flat, pad }, 0);
-                }
-                channelTensors.Add(Engine.Reshape(flat, new[] { 1, steps, 1 }));
-            }
-
-            batchTensors.Add(numChannels == 1
-                ? channelTensors[0]
-                : Engine.Concat(channelTensors.ToArray(), 2));
-        }
-
-        return batchSize == 1
-            ? batchTensors[0]
-            : Engine.Concat(batchTensors.ToArray(), 0);
-    }
-
-    /// <summary>
-    /// Processes a single feature channel through the PatchTST layers.
-    /// </summary>
-    /// <param name="channelSeq">A single univariate time series of shape [sequence_length].</param>
-    /// <returns>Forecast for this channel of shape [prediction_horizon].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This is where the core PatchTST magic happens for a single variable.
-    /// The time series goes through several transformations:
-    /// </para>
-    /// <para>
-    /// <list type="number">
-    /// <item><b>Patching:</b> The sequence is divided into overlapping segments (patches).
-    /// For example, 96 time steps with patch_size=16 and stride=8 creates 11 patches.</item>
-    /// <item><b>Embedding:</b> Each patch is converted to a dense vector.</item>
-    /// <item><b>Transformer Encoding:</b> Self-attention learns which patches are most
-    /// relevant for predicting the future.</item>
-    /// <item><b>Projection:</b> The encoded representation is converted to the forecast.</item>
-    /// </list>
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ProcessSingleChannel(Tensor<T> channelSeq)
-    {
-        // Create patches as one batch row [1, numPatches, patchSize], so the flatten head maps the whole
-        // [numPatches, modelDimension] encoding (not each patch on its own) to the horizon.
-        var patches = CreatePatches(channelSeq);
-        var output = Engine.Reshape(patches, new[] { 1, patches.Shape[0], patches.Shape[1] });
-        foreach (var layer in Layers)
-        {
-            output = layer.Forward(output);
-        }
-
-        return output;
-    }
-
-    /// <summary>
-    /// Processes all feature channels together through the network (channel-dependent mode).
-    /// </summary>
-    /// <param name="input">Input tensor with all features.</param>
-    /// <returns>Output tensor with forecasts for all features.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In channel-dependent mode, all features are processed together
-    /// as a single multivariate time series. This allows the model to learn relationships
-    /// between features (e.g., how volume affects price), but can lead to overfitting
-    /// on datasets where such relationships are spurious.
-    /// </para>
-    /// <para>
-    /// Research has shown that for most forecasting tasks, channel-independent mode
-    /// (the default) performs better. Use channel-dependent mode only if you have strong
-    /// evidence that feature interactions are important for your specific use case.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ProcessAllChannels(Tensor<T> input)
-    {
-        if (Architecture.Layers is { Count: > 0 })
-        {
-            // Layers supplied through the architecture take the raw window, as they always have.
-            var output = input;
-            foreach (var layer in Layers)
-                output = layer.Forward(output);
-            return output;
-        }
-
-        // The default channel-mixing stack: one token per patch holding every channel's values in it, and a head that
-        // forecasts all channels together, read back as [1, horizon, channels].
-        int batchSize = input.Rank == 3 ? input.Shape[0] : 1;
-        var batchTensors = new List<Tensor<T>>(batchSize);
-        for (int b = 0; b < batchSize; b++)
-        {
-            var output = CreateMixedPatches(input, b);
-            foreach (var layer in Layers)
-                output = layer.Forward(output);
-            batchTensors.Add(Engine.Reshape(output, new[] { 1, OutputsPerStep * PredictionHorizon, NumFeatures }));
-        }
-
-        return batchSize == 1 ? batchTensors[0] : Engine.Concat(batchTensors.ToArray(), 0);
-    }
-
-    /// <summary>Width of one patch token: patchSize values per channel, of one channel (channel-independent) or of
-    /// every channel (channel-mixing).</summary>
     private int PatchTokenWidth => _channelIndependent ? _patchSize : _patchSize * NumFeatures;
 
     /// <summary>
-    /// The channel-mixing patches of sample <paramref name="batchIdx"/>: [1, numPatches, patchSize * numFeatures], where
-    /// token p holds time steps p * stride .. p * stride + patchSize - 1 of every channel, channel-major (all of channel
-    /// 0's patch, then channel 1's, and so on).
+    /// Cuts the window [batch, steps, features] into patch tokens. Channel-independent: [batch x features, patches,
+    /// PatchSize], so every channel is a row of its own through shared weights. Channel-mixing: [batch, patches,
+    /// features x PatchSize].
     /// </summary>
-    private Tensor<T> CreateMixedPatches(Tensor<T> input, int batchIdx)
+    private Tensor<T> CreatePatches(Tensor<T> window)
     {
-        // Tape-recorded slices, so the forecast's gradient reaches the input window.
-        var sample = SampleWindow(input, batchIdx);                                   // [SequenceLength, NumFeatures]
-        int numPatches = CalculateNumPatches();
-        var tokens = new Tensor<T>[numPatches];
-        for (int p = 0; p < numPatches; p++)
+        int batch = window.Shape[0], patches = CalculateNumPatches();
+        var series = Engine.TensorPermute(window, new[] { 0, 2, 1 }).Contiguous();                      // [B, F, L]
+        if (_padEnd)
         {
-            var block = Engine.TensorSlice(sample, new[] { p * _stride, 0 }, new[] { _patchSize, NumFeatures });
-            // Channel-major: [patchSize, channels] -> [channels, patchSize] -> one row.
-            tokens[p] = Engine.Reshape(Engine.TensorPermute(block, new[] { 1, 0 }).Contiguous(), new[] { 1, _patchSize * NumFeatures });
+            var last = Engine.TensorNarrow(series, 2, SequenceLength - 1, 1).Contiguous();
+            series = Engine.TensorConcatenate(
+                new[] { series, Engine.TensorBroadcastTo(last, new[] { batch, NumFeatures, _stride }).Contiguous() }, 2);
         }
 
-        return Engine.Reshape(Engine.TensorConcatenate(tokens, 0), new[] { 1, numPatches, _patchSize * NumFeatures });
+        var tokens = new Tensor<T>[patches];
+        for (int p = 0; p < patches; p++)
+            tokens[p] = Engine.Reshape(
+                Engine.TensorNarrow(series, 2, p * _stride, _patchSize).Contiguous(), new[] { batch, NumFeatures, 1, _patchSize });
+        var grid = Engine.TensorConcatenate(tokens, 2);                                                 // [B, F, N, P]
+        return _channelIndependent
+            ? Engine.Reshape(grid, new[] { batch * NumFeatures, patches, _patchSize })
+            : Engine.Reshape(
+                Engine.TensorPermute(grid, new[] { 0, 2, 1, 3 }).Contiguous(), new[] { batch, patches, PatchTokenWidth });
     }
 
-    /// <summary>Sample <paramref name="batchIdx"/> of a [batch, steps, features] or [steps, features] window, as [steps, features].</summary>
-    private Tensor<T> SampleWindow(Tensor<T> input, int batchIdx)
+    /// <summary>
+    /// The official backbone on a scaled window [batch, steps, features]: patch embedding plus positions, the encoder,
+    /// and the head on all patches of a series together. Gives [batch, outputs per step x horizon, features].
+    /// </summary>
+    private Tensor<T> RunBackbone(Tensor<T> window, int network)
     {
-        var window = input.IsContiguous ? input : input.Contiguous();
-        return input.Rank == 3
-            ? Engine.Reshape(Engine.TensorSlice(window, new[] { batchIdx, 0, 0 }, new[] { 1, SequenceLength, NumFeatures }),
-                new[] { SequenceLength, NumFeatures })
-            : Engine.Reshape(window, new[] { SequenceLength, NumFeatures });
+        if (_positionEncoding is null || Layers.Count != NetworkCount * LayersPerNetwork)
+            throw new InvalidOperationException("PatchTST's layers do not match its options.");
+
+        int first = network * LayersPerNetwork, batch = window.Shape[0], patches = CalculateNumPatches();
+        var x = Layers[first].Forward(CreatePatches(window));                                           // [R, N, d]
+        int rows = x.Shape[0];
+        x = Layers[first + 1].Forward(Engine.TensorBroadcastAdd(x, Engine.TensorNarrow(_positionEncoding, 0, network, 1).Contiguous()));
+
+        Tensor<T>? scores = null;
+        for (int i = 0; i < _numLayers; i++)
+            x = RunEncoderLayer(x, first + EmbeddingLayers + i * LayersPerEncoder, ref scores);
+
+        int headDropout = first + EmbeddingLayers + _numLayers * LayersPerEncoder;
+        int steps = OutputsPerStep * PredictionHorizon, width = patches * _modelDimension;
+        if (!_channelIndependent)
+        {
+            var mixed = Layers[headDropout + 1].Forward(Engine.Reshape(x.Contiguous(), new[] { rows, width }));
+            return Engine.Reshape(Layers[headDropout].Forward(mixed), new[] { batch, steps, NumFeatures });
+        }
+
+        Tensor<T> forecast;
+        if (_individualHead)
+        {
+            var encoded = Engine.Reshape(x.Contiguous(), new[] { batch, NumFeatures, width });
+            var channels = new Tensor<T>[NumFeatures];
+            for (int f = 0; f < NumFeatures; f++)
+                channels[f] = Engine.Reshape(
+                    Layers[headDropout + 1 + f].Forward(
+                        Engine.Reshape(Engine.TensorNarrow(encoded, 1, f, 1).Contiguous(), new[] { batch, width })),
+                    new[] { batch, 1, steps });
+            forecast = NumFeatures == 1 ? channels[0] : Engine.TensorConcatenate(channels, 1);
+        }
+        else
+        {
+            forecast = Engine.Reshape(
+                Layers[headDropout + 1].Forward(Engine.Reshape(x.Contiguous(), new[] { rows, width })),
+                new[] { batch, NumFeatures, steps });
+        }
+
+        return Engine.TensorPermute(Layers[headDropout].Forward(forecast), new[] { 0, 2, 1 }).Contiguous();
+    }
+
+    /// <summary>
+    /// The official <c>TSTEncoderLayer</c> on [rows, patches, model dimension]. With residual attention,
+    /// <paramref name="scores"/> carries the attention scores before the softmax from layer to layer.
+    /// </summary>
+    /// <remarks>
+    /// With pre-norm the residual adds the normalized input, not the raw one, as the official code does.
+    /// </remarks>
+    private Tensor<T> RunEncoderLayer(Tensor<T> x, int first, ref Tensor<T>? scores)
+    {
+        int rows = x.Shape[0], patches = x.Shape[1], width = _modelDimension / _numHeads;
+        Tensor<T> Normalize(int layer, Tensor<T> values) => Engine.Reshape(
+            Layers[first + layer].Forward(Engine.Reshape(values.Contiguous(), new[] { rows * patches, _modelDimension })),
+            new[] { rows, patches, _modelDimension });
+        Tensor<T> Heads(int layer, Tensor<T> values) => Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(Layers[first + layer].Forward(values), new[] { rows, patches, _numHeads, width }),
+                new[] { 0, 2, 1, 3 }).Contiguous(),
+            new[] { rows * _numHeads, patches, width });
+
+        if (_usePreNorm)
+            x = Normalize(7, x);
+        Tensor<T> query = Heads(0, x), key = Heads(1, x), value = Heads(2, x);
+        var current = Engine.TensorMultiplyScalar(
+            Engine.TensorBatchMatMul(query, Engine.TensorPermute(key, new[] { 0, 2, 1 }).Contiguous()),
+            NumOps.FromDouble(1.0 / Math.Sqrt(width)));
+        if (_useResidualAttention)
+        {
+            if (scores is not null)
+                current = Engine.TensorAdd(current, scores);
+            scores = current;
+        }
+
+        var attended = Engine.TensorBatchMatMul(Layers[first + 3].Forward(Engine.Softmax(current, axis: -1)), value);
+        var joined = Engine.Reshape(
+            Engine.TensorPermute(
+                Engine.Reshape(attended, new[] { rows, _numHeads, patches, width }), new[] { 0, 2, 1, 3 }).Contiguous(),
+            new[] { rows, patches, _modelDimension });
+        var update = Layers[first + 6].Forward(Layers[first + 5].Forward(Layers[first + 4].Forward(joined)));
+        x = Engine.TensorAdd(x, update);
+        x = Normalize(_usePreNorm ? 12 : 7, x);
+
+        update = x;
+        for (int layer = 8; layer < 12; layer++)
+            update = Layers[first + layer].Forward(update);
+        x = Engine.TensorAdd(x, update);
+        return _usePreNorm ? x : Normalize(12, x);
+    }
+
+    /// <summary>
+    /// Layers supplied through the architecture, run in order. Channel-independent they take the patches of every series
+    /// as one row each; channel-mixing they take the window itself.
+    /// </summary>
+    private Tensor<T> RunCustomLayers(Tensor<T> window)
+    {
+        var output = _channelIndependent ? CreatePatches(window) : window;
+        foreach (var layer in Layers)
+            output = layer.Forward(output);
+        if (!_channelIndependent)
+            return output;
+
+        int batch = window.Shape[0], rows = batch * NumFeatures, steps = OutputsPerStep * PredictionHorizon;
+        if (output.Length != rows * steps)
+            throw new InvalidOperationException(
+                $"PatchTST needs {steps} values per series from its layers, for {rows} series, but they gave "
+                + $"[{string.Join(", ", output.Shape.ToArray())}].");
+        return Engine.TensorPermute(
+            Engine.Reshape(output.Contiguous(), new[] { batch, NumFeatures, steps }), new[] { 0, 2, 1 }).Contiguous();
     }
 
     #endregion
@@ -1402,11 +1441,11 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     /// PatchTST groups consecutive time steps into "patches."
     /// </para>
     /// <para>
-    /// The formula is: numPatches = (sequenceLength - patchSize) / stride + 1
+    /// The formula is: numPatches = (sequenceLength - patchSize) / stride + 1, and one more with PadEnd.
     /// </para>
     /// <para>
     /// For example, with sequence_length=96, patch_size=16, stride=8:
-    /// numPatches = (96 - 16) / 8 + 1 = 11 patches
+    /// numPatches = (96 - 16) / 8 + 1 = 11 patches, and 12 with PadEnd
     /// </para>
     /// <para>
     /// Each patch becomes a "token" that the transformer processes, similar to how
@@ -1416,71 +1455,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
     /// </remarks>
     private int CalculateNumPatches()
     {
-        return (SequenceLength - _patchSize) / _stride + 1;
-    }
-
-    /// <summary>
-    /// Divides a time series sequence into overlapping patches.
-    /// </summary>
-    /// <param name="sequence">Input time series of shape [sequence_length].</param>
-    /// <returns>Tensor of patches with shape [num_patches, patch_size].</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method implements the "patching" operation that gives
-    /// PatchTST its name. Think of it like a sliding window moving across the time series.
-    /// </para>
-    /// <para>
-    /// Example with sequence [1,2,3,4,5,6,7,8], patch_size=4, stride=2:
-    /// <list type="bullet">
-    /// <item>Patch 0: [1,2,3,4] (positions 0-3)</item>
-    /// <item>Patch 1: [3,4,5,6] (positions 2-5, overlaps with patch 0)</item>
-    /// <item>Patch 2: [5,6,7,8] (positions 4-7, overlaps with patch 1)</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// The overlap (when stride &lt; patch_size) helps the model capture patterns that
-    /// might span patch boundaries. Without overlap, important patterns could be "cut in half."
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CreatePatches(Tensor<T> sequence)
-    {
-        int numPatches = CalculateNumPatches();
-        var patches = new Tensor<T>[numPatches];
-        for (int p = 0; p < numPatches; p++)
-            patches[p] = Engine.Reshape(Engine.TensorSlice(sequence, new[] { p * _stride }, new[] { _patchSize }), new[] { 1, _patchSize });
-
-        return Engine.TensorConcatenate(patches, 0);
-    }
-
-    /// <summary>
-    /// Extracts a single feature channel from the input tensor.
-    /// </summary>
-    /// <param name="input">Input tensor with all features.</param>
-    /// <param name="batchIdx">Index of the batch sample to extract from.</param>
-    /// <param name="channelIdx">Index of the feature channel to extract.</param>
-    /// <returns>Univariate time series for the specified channel.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> In multivariate time series, you have multiple variables tracked
-    /// over time (e.g., price, volume, moving averages). This method extracts just one of those
-    /// variables as a simple 1D time series.
-    /// </para>
-    /// <para>
-    /// For example, if your input has shape [batch=32, time=96, features=7]:
-    /// <list type="bullet">
-    /// <item>ExtractChannel(input, 0, 0) → price history for sample 0</item>
-    /// <item>ExtractChannel(input, 0, 1) → volume history for sample 0</item>
-    /// <item>ExtractChannel(input, 5, 3) → feature 3 history for sample 5</item>
-    /// </list>
-    /// </para>
-    /// <para>
-    /// This is used in channel-independent mode to process each feature separately.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> ExtractChannel(Tensor<T> input, int batchIdx, int channelIdx)
-    {
-        var column = Engine.TensorSlice(SampleWindow(input, batchIdx), new[] { 0, channelIdx }, new[] { SequenceLength, 1 });
-        return Engine.Reshape(column.Contiguous(), new[] { SequenceLength });
+        return (SequenceLength - _patchSize) / _stride + (_padEnd ? 2 : 1);
     }
 
     /// <summary>
@@ -1527,6 +1502,12 @@ public partial class PatchTST<T> : ForecastingModelBase<T>, ITrainingObjectivePr
                     MeanAbsoluteStatistics(input, out mean, out std);
                 else
                     NormalizePerInstanceFeatureOnTape(input, NumFeatures, RevINEpsilon, out mean, out std);
+                if (_subtractLast && _inputScaling == ForecastInputScaling.StandardDeviation)
+                {
+                    int steps = input.Length / mean.Length;
+                    mean = Engine.TensorNarrow(
+                        Engine.Reshape(input.Contiguous(), new[] { mean.Shape[0], steps, NumFeatures }), 1, steps - 1, 1).Contiguous();
+                }
             }
 
             _instanceMean = mean;

@@ -79,6 +79,8 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
         NumSamples = other.NumSamples;
         MuLawScaling = other.MuLawScaling;
         MuLawScalingRange = other.MuLawScalingRange;
+        Temperature = other.Temperature;
+        NumKnownFutureFeatures = other.NumKnownFutureFeatures;
     }
 
     /// <summary>
@@ -101,30 +103,29 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of residual channels.
     /// </summary>
-    /// <value>The number of residual channels, defaulting to 32.</value>
+    /// <value>The number of residual channels, defaulting to 24, as in GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The dimensionality of the main processing pathway.
     /// This determines the capacity of each layer to represent features.
     /// </para>
     /// </remarks>
-    public int ResidualChannels { get; set; } = 32;
+    public int ResidualChannels { get; set; } = 24;
 
     /// <summary>
     /// Gets or sets the number of skip channels.
     /// </summary>
-    /// <value>The number of skip channels, defaulting to 256.</value>
+    /// <value>The number of skip channels, defaulting to 32, as in GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Skip connections collect information from all layers
     /// and combine them before the output. More skip channels mean richer combinations.
-    /// Often larger than residual channels.
     /// </para>
     /// </remarks>
-    public int SkipChannels { get; set; } = 256;
+    public int SkipChannels { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the dilation depth (number of dilation doublings per stack).
     /// </summary>
-    /// <value>The dilation depth, defaulting to 8.</value>
+    /// <value>The dilation depth, defaulting to 7, so one stack of kernel size 2 sees the default window of 128 steps.</value>
     /// <remarks>
     /// <para>
     /// With dilation depth d, each stack has layers with dilations:
@@ -137,12 +138,12 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// field of 255 time steps per stack.
     /// </para>
     /// </remarks>
-    public int DilationDepth { get; set; } = 8;
+    public int DilationDepth { get; set; } = 7;
 
     /// <summary>
     /// Gets or sets the number of stacks (repetitions of the dilation pattern).
     /// </summary>
-    /// <value>The number of stacks, defaulting to 2.</value>
+    /// <value>The number of stacks, defaulting to 1, as in GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> WaveNet repeats its dilation pattern multiple times.
     /// With 2 stacks and depth 8, you get:
@@ -150,7 +151,7 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// This creates a very deep network with huge receptive field.
     /// </para>
     /// </remarks>
-    public int NumStacks { get; set; } = 2;
+    public int NumStacks { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the kernel size for dilated convolutions.
@@ -167,7 +168,7 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets whether to use gated activation units.
     /// </summary>
-    /// <value>True to use gated activations, defaulting to true.</value>
+    /// <value>True to use gated activations, defaulting to true. False uses the tanh alone and builds no gate layers.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Gated activations are WaveNet's secret sauce:
     /// output = tanh(Wf * x) * sigmoid(Wg * x)
@@ -182,19 +183,19 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the dropout rate for regularization.
     /// </summary>
-    /// <value>The dropout rate, defaulting to 0.1.</value>
+    /// <value>The dropout rate, defaulting to 0: neither the paper nor GluonTS uses dropout.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Dropout helps prevent overfitting.
     /// WaveNet often uses lower dropout than other architectures.
     /// </para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.1;
+    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the learning rate for training.
     /// </summary>
-    /// <value>The learning rate, defaulting to 0.001.</value>
-    public double LearningRate { get; set; } = 0.001;
+    /// <value>The learning rate, defaulting to 0.01, as in GluonTS.</value>
+    public double LearningRate { get; set; } = 0.01;
 
     /// <summary>
     /// Gets or sets the number of training epochs.
@@ -252,4 +253,36 @@ public class WaveNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public double MuLawScalingRange { get; set; } = 10.0;
+
+    /// <summary>
+    /// Gets or sets the temperature of the sampled paths. The class scores are divided by it before a value is drawn.
+    /// </summary>
+    /// <value>The temperature, defaulting to 1, which draws from the learned distribution.</value>
+    /// <remarks>
+    /// <para>
+    /// 0 always takes the most likely class. Any value but 1 makes the quantiles describe a narrower or wider
+    /// distribution than the learned one.
+    /// </para>
+    /// <para><b>For Beginners:</b> Lower values make the sampled futures more alike, higher values more varied.
+    /// </para>
+    /// </remarks>
+    public double Temperature { get; set; } = 1.0;
+
+    /// <summary>
+    /// Gets or sets the number of input columns whose future values are known, such as the day of the week or a planned
+    /// price. They are the last columns of the input.
+    /// </summary>
+    /// <value>The number of known columns, defaulting to 0.</value>
+    /// <remarks>
+    /// <para>
+    /// With a value above 0 the input also covers the horizon: [batch, LookbackWindow + ForecastHorizon, targets + known].
+    /// The target columns of the future rows are ignored, so any value can stand there. The architecture's input size
+    /// counts all columns. The known columns are used as given, so bring them to a range of about -1 to 1.
+    /// </para>
+    /// <para><b>For Beginners:</b> If tomorrow is a holiday, you know that today. Passing such facts to the model lets it
+    /// use them in the forecast.
+    /// </para>
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Widens the input by covariate columns and the horizon's rows, so it cannot vary on a fixed input; KnownFutureFeatureTests covers it.")]
+    public int NumKnownFutureFeatures { get; set; } = 0;
 }
