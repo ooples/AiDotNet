@@ -41,12 +41,12 @@ public class CovariateShiftSplitter<T> : DataSplitterBase<T>
     /// <param name="testSize">Proportion for test set. Default is 0.2 (20%).</param>
     /// <param name="shiftStrength">Strength of the distribution shift (0-1). Default is 0.5.</param>
     /// <param name="shiftDimension">Feature index to use for shift. Default is 0 (first feature).</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public CovariateShiftSplitter(
         double testSize = 0.2,
         double shiftStrength = 0.5,
         int shiftDimension = 0,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: true, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)

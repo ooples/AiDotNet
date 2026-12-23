@@ -19,8 +19,16 @@ namespace AiDotNet.AutoML
     /// <typeparam name="T">The numeric type used for calculations</typeparam>
     /// <typeparam name="TInput">The input data type</typeparam>
     /// <typeparam name="TOutput">The output data type</typeparam>
-    public abstract partial class AutoMLModelBase<T, TInput, TOutput> : IAutoMLModel<T, TInput, TOutput>, IModelShape
+    public abstract partial class AutoMLModelBase<T, TInput, TOutput> : IRecordsUsedSeed, IAutoMLModel<T, TInput, TOutput>, IModelShape
     {
+        /// <summary>
+        /// Gets the seed the last random draws came from, or null when nothing was drawn or no seed was recorded.
+        /// </summary>
+        /// <remarks>
+        /// With no seed set, a random one is drawn and kept here. Setting the seed to this value repeats the run. It is saved and loaded with the rest of the state.
+        /// </remarks>
+        public int? UsedSeed { get; private protected set; }
+
         // --- declared state (ModelStateRegistry) ---
         // Identical in every model base because these bases are siblings over the same interfaces rather
         // than one hierarchy; the logic itself lives once in ModelStateRegistry/ModelStateEnvelope.
@@ -37,6 +45,7 @@ namespace AiDotNet.AutoML
         /// <param name="state">The registry to declare into.</param>
         protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
         {
+            AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
             // The selected model, with its concrete type, so a fresh instance can rebuild it on load.
             state.DeclareChild<IFullModel<T, TInput, TOutput>>(
                 "AutoMLModelBase.BestModel", () => BestModel, model => BestModel = model, CreateBestModelForRestore);
