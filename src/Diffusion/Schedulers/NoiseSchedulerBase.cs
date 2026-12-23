@@ -103,6 +103,17 @@ public abstract class NoiseSchedulerBase<T> : INoiseScheduler<T>
     public int TrainTimesteps => Config.TrainTimesteps;
 
     /// <summary>
+    /// Whether <see cref="DiffusionModelBase{T}"/> created this scheduler itself: its fallback when a model passes no
+    /// scheduler, or the scheduler a checkpoint load rebuilt. Never set for a scheduler a caller constructed.
+    /// </summary>
+    /// <remarks>
+    /// A checkpoint load may replace a scheduler the base created, since no caller chose it. Any other scheduler that
+    /// differs from the checkpoint's makes the load throw rather than sample under the wrong process. Set explicitly
+    /// where the base creates the scheduler, so it holds under trimming and AOT.
+    /// </remarks>
+    internal bool CreatedByDiffusionModel { get; set; }
+
+    /// <summary>
     /// Initializes a new instance of the NoiseSchedulerBase class.
     /// </summary>
     /// <param name="config">Configuration for the scheduler including beta schedule parameters.</param>
