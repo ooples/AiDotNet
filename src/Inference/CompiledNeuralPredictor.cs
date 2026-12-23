@@ -58,6 +58,7 @@ internal sealed class CompiledNeuralPredictor<T>
         internal readonly object Gate = new();
         internal readonly JitValueStability<T> Stability = new();
         internal Tensor<T>? StagedInput;
+        internal int Failures;
     }
 
     private sealed class ParameterMutationStamp
@@ -652,6 +653,15 @@ internal sealed class CompiledNeuralPredictor<T>
             System.Diagnostics.Trace.TraceWarning(
                 $"JIT fallback for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
                 $"{ex.GetType().Name}: {ex.Message}");
+            // A plan that fails twice fails every time: building it again on each call made a prediction several times
+            // slower than the eager forward that then answered it. The shape is tried again once the model changes.
+            if (Interlocked.Increment(ref slot.Failures) >= 2 && stability.TryMarkPermanentlyDisabled())
+            {
+                System.Diagnostics.Trace.TraceWarning(
+                    $"JIT disabled for {_model.GetType().FullName} with input shape [{string.Join(", ", input.Shape)}]: " +
+                    "the compiled plan failed twice. Falling back to eager inference for this shape.");
+            }
+
             return new[] { EagerPredict(_model, input) };
         }
     }
