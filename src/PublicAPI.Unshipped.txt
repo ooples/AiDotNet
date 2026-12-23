@@ -31490,3 +31490,4 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
 AiDotNet.TextToSpeech.CodecBased.UniAudioOptions.GradientClipNorm.get -> double
 AiDotNet.TextToSpeech.CodecBased.UniAudioOptions.GradientClipNorm.set -> void
+AiDotNet.TextToSpeech.DescriptionBased.ParlerTTS<T>.LoadTextEncoderWeights(string! path) -> void

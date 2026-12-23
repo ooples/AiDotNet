@@ -348,6 +348,11 @@ public partial class ParlerTTS<T> : TtsModelBase<T>, ICodecTts<T>
         ThrowIfDisposed();
         if (IsOnnxMode)
             throw new NotSupportedException("Training is not supported in ONNX mode.");
+        if (_options.FreezeTextEncoder && HasPaperLayers && !_textEncoderLoaded && !_toldOfRandomTextEncoder)
+        {
+            _toldOfRandomTextEncoder = true;
+            FrontEnd.FrozenTextEncoder.WarnOfRandomWeights("Parler-TTS", "Flan-T5", nameof(LoadTextEncoderWeights), nameof(ParlerTTSOptions.FreezeTextEncoder));
+        }
         var objective = BuildObjective(sample, _trainingRandom, training: true);
         return TrainWithCustomObjective(sample.Tokens, sample.Tokens, objective, Optimizer());
     }
@@ -524,6 +529,32 @@ public partial class ParlerTTS<T> : TtsModelBase<T>, ICodecTts<T>
 
     // ---------------------------------------------------------------- pretrained weights
 
+    // Saved with the model, so that a reloaded model still knows whether its frozen encoder was loaded.
+    private bool _textEncoderLoaded;
+    [Scratch] private bool _toldOfRandomTextEncoder;
+
+    /// <summary>
+    /// Loads only the description encoder from a Hugging Face Flan-T5 checkpoint (safetensors or <c>.pt</c>;
+    /// <c>google/flan-t5-large</c> for the default options), as the official training starts: the decoder learns from its
+    /// starting weights and the encoder stays pretrained and frozen.
+    /// </summary>
+    /// <param name="path">The checkpoint file.</param>
+    public void LoadTextEncoderWeights(string path)
+    {
+        ThrowIfDisposed();
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("Checkpoint path required.", nameof(path));
+        if (!File.Exists(path)) throw new FileNotFoundException($"Checkpoint not found: {path}", path);
+        using var file = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path, strictAxes: true);
+        LoadTextEncoderWeights(file);
+    }
+
+    /// <summary>Loads only the description encoder from <paramref name="source"/>.</summary>
+    internal void LoadTextEncoderWeights(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        DescriptionEncoder.LoadHuggingFaceEncoderWeights(source, _options.TextEncoderVocabulary);
+        _textEncoderLoaded = true;
+    }
+
     /// <summary>
     /// Loads a <c>ParlerTTSForConditionalGeneration</c> state dict (safetensors or <c>.pt</c>): the decoder, the
     /// transcript embedding, the projection and the Flan-T5 encoder (<c>text_encoder.*</c>). The codec's weights load
@@ -543,7 +574,7 @@ public partial class ParlerTTS<T> : TtsModelBase<T>, ICodecTts<T>
     internal void LoadReferenceWeights(AiDotNet.ModelLoading.TorchTensorSource source, Func<string, bool> contains)
     {
         Core.LoadTorchWeights(source, contains);
-        DescriptionEncoder.LoadHuggingFaceEncoderWeights(source.WithPrefix("text_encoder."), _options.TextEncoderVocabulary);
+        LoadTextEncoderWeights(source.WithPrefix("text_encoder."));
     }
 
     // ---------------------------------------------------------------- housekeeping

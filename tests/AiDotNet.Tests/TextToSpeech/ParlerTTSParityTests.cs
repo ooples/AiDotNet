@@ -7,6 +7,7 @@ using AiDotNet.Audio.Effects;
 using AiDotNet.ComputerVision.Weights;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.TextToSpeech.DescriptionBased;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -120,6 +121,34 @@ public class ParlerTTSParityTests
     private static void Close(double expected, double actual, string what) =>
         Assert.True(Math.Abs(expected - actual) <= 1e-8 * Math.Max(1, Math.Abs(expected)),
             $"{what}: reference {expected:R}, port {actual:R}.");
+
+    /// <summary>A Flan-T5 file alone gives the description encoder the same states as the whole Parler-TTS checkpoint, and leaves
+    /// the decoder at its starting weights.</summary>
+    [Fact]
+    public void LoadTextEncoderWeights_LoadsOnlyTheDescriptionEncoder()
+    {
+        var (whole, fixture, testCase) = Load("released");
+        using var _ = whole;
+        using var model = new ParlerTTS<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1), Options(fixture, testCase));
+        string path = Path.Combine(Path.GetTempPath(), $"parler_encoder_{Guid.NewGuid():N}.safetensors");
+        File.WriteAllBytes(path, Convert.FromBase64String((string)testCase["safetensors_base64"]!));
+        try
+        {
+            using var file = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path, strictAxes: true);
+            model.LoadTextEncoderWeights(file.WithPrefix("text_encoder."));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+        Assert.Equal(Parameters(whole.DescriptionEncoderLayers), Parameters(model.DescriptionEncoderLayers));
+        Assert.NotEqual(Decoder(whole), Decoder(model));
+
+        static double[] Parameters(IEnumerable<LayerBase<double>> layers) => layers.SelectMany(layer => layer.GetParameters().ToArray()).ToArray();
+        static double[] Decoder(ParlerTTS<double> owner) =>
+            Parameters((IEnumerable<LayerBase<double>>)PrivateState.Required(typeof(ParlerTTS<double>), "_decoderLayers", owner));
+    }
 
     [Fact]
     public void CodebookWeightsProduceTheNormalizedWeightedReferenceLoss()

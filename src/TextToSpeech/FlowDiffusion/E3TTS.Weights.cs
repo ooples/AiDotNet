@@ -7,6 +7,10 @@ public sealed record E3TTSCheckpointPaths(string Bert, string ConvertedUnet);
 
 public partial class E3TTS<T>
 {
+    // Saved with the model, so that a reloaded model still knows whether its frozen encoder was loaded.
+    private bool _bertLoaded;
+    [AiDotNet.Attributes.Scratch] private bool _toldOfRandomBert;
+
     /// <summary>Loads a Hugging Face/Google bert-base-uncased checkpoint into E3's text encoder.</summary>
     public void LoadBertWeights(string path)
     {
@@ -15,6 +19,7 @@ public partial class E3TTS<T>
         using var file = Open(path);
         string prefix = file.Contains("bert.embeddings.word_embeddings.weight") ? "bert." : string.Empty;
         TextEncoder!.LoadHuggingFace(file, prefix);
+        _bertLoaded = true;
     }
 
     /// <summary>
