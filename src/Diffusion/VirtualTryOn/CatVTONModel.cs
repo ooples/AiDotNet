@@ -106,6 +106,10 @@ public partial class CatVTONModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "places the garment beside the person in the image, not in extra channels (arXiv:2407.15886), which is missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T> { Name = "CatVTON", Version = "1.0",

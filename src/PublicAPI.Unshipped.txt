@@ -30701,3 +30701,12 @@ AiDotNet.Models.Options.DiffusionInpaintingOptions.FullTrainingMaskProbability.g
 AiDotNet.Models.Options.DiffusionInpaintingOptions.FullTrainingMaskProbability.set -> void
 static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateFromImages<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, AiDotNet.Diffusion.DiffusionImageConditions<T>! images, string! prompt, string? negativePrompt = null, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 static AiDotNet.Diffusion.Extensions.AiModelResultDiffusionExtensions.GenerateFromText<T, TInput, TOutput>(this AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>! result, string! prompt, string? negativePrompt = null, int width = 512, int height = 512, int numInferenceSteps = 50, double? guidanceScale = null, int? seed = null) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>
+*REMOVED*AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.ReplaceAnythingModel(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>? architecture = null, AiDotNet.Models.Options.DiffusionModelOptions<T>? options = null, AiDotNet.Interfaces.INoiseScheduler<T>? scheduler = null, AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<T>? predictor = null, AiDotNet.Diffusion.VAE.StandardVAE<T>? vae = null, AiDotNet.Interfaces.IConditioningModule<T>? conditioner = null, int? seed = null) -> void
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.Conditioner.get -> AiDotNet.Interfaces.IConditioningModule<T>?
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.GetModelMetadata() -> AiDotNet.Models.ModelMetadata<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.LatentChannels.get -> int
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.NoisePredictor.get -> AiDotNet.Interfaces.INoisePredictor<T>!
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.RegisterComponents() -> void
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.RegisterGeneratedParameterComponents(AiDotNet.Models.Parameters.ParameterComponentRegistry<T>! registry) -> void
+*REMOVED*override AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>.VAE.get -> AiDotNet.Interfaces.IVAEModel<T>!

@@ -117,6 +117,10 @@ public partial class AnyEditModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "has experts, a task embedding and a visual prompt beside the source image (arXiv:2411.15738), which are missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>

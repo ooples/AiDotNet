@@ -465,6 +465,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     private Tensor<T> TrainingLatent(Tensor<T> input, Tensor<T> expectedOutput, out bool imageCondition)
     {
+        RequirePublishedModel();
         _trainingText = null;
         bool captioned = IsCaptioned(input, expectedOutput);
         imageCondition = !captioned && IsImageCondition(input, expectedOutput);
@@ -766,6 +767,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         double? guidanceScale = null,
         int? seed = null)
     {
+        RequirePublishedModel();
         if (images is null) throw new ArgumentNullException(nameof(images));
         RefuseUnreadImages(images);
         if (images.SourceImage is not { } source)
@@ -783,6 +785,18 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
     private string ModelName => GetType().Name.Split('`')[0];
 
+    /// <summary>
+    /// What the published model has and this class does not yet, as "it ...", or null when it computes what its paper describes.
+    /// </summary>
+    internal virtual string? MissingFromPaper => null;
+
+    // A result that is not the published model's must not look like one.
+    private void RequirePublishedModel()
+    {
+        if (MissingFromPaper is { } missing)
+            throw new NotSupportedException($"{ModelName} can't be used yet: the published model {missing}.");
+    }
+
     private void RefuseUnreadImages(DiffusionImageConditions<T> images)
     {
         foreach (var (name, image) in new[] { (nameof(images.ReferenceImage), images.ReferenceImage), (nameof(images.PoseImage), images.PoseImage) })
@@ -798,6 +812,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         double? guidanceScale,
         int? seed)
     {
+        RequirePublishedModel();
         if (Conditioner == null)
             throw new InvalidOperationException("Text-to-image generation requires a conditioning module.");
 
@@ -860,6 +875,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         double? guidanceScale = null,
         int? seed = null)
     {
+        RequirePublishedModel();
         if (Conditioner == null)
             throw new InvalidOperationException("Image-to-image generation requires a conditioning module.");
 
@@ -954,6 +970,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         double? guidanceScale = null,
         int? seed = null)
     {
+        RequirePublishedModel();
         if (Conditioner == null)
             throw new InvalidOperationException("Inpainting requires a conditioning module.");
         if (inputImage is null) throw new ArgumentNullException(nameof(inputImage));
@@ -1158,6 +1175,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <inheritdoc />
     public override Tensor<T> PredictNoise(Tensor<T> noisySample, int timestep)
     {
+        RequirePublishedModel();
         // Ensure the sample has proper 4D [B, C, H, W] shape for the UNet.
         // Every shape op must go through Engine so the gradient tape records it —
         // direct Tensor<T>.Reshape calls bypass the tape and snap the gradient
@@ -1555,6 +1573,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     /// <inheritdoc />
     public override Tensor<T> Generate(int[] shape, int numInferenceSteps = 50, int? seed = null)
     {
+        RequirePublishedModel();
         // For latent diffusion, shape should be image dimensions. The shared
         // helper preserves PyTorch's `pipeline(... output_type='latent')`
         // semantics when the caller passes a latent-channel shape: skip the

@@ -107,6 +107,10 @@ public partial class IDMVTONModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "reads 13 channels and has a second U-Net and an image encoder for the garment (arXiv:2403.05139), which are missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T> { Name = "IDM-VTON", Version = "1.0",

@@ -473,7 +473,6 @@ internal static class DefectBaselines
             "global::AiDotNet.Diffusion.ImageEditing.PowerPaintModel<T>",
             "global::AiDotNet.Diffusion.ImageEditing.PromptToPromptModel<T>",
             "global::AiDotNet.Diffusion.ImageEditing.RADModel<T>",
-            "global::AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel<T>",
             "global::AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel<T>",
             "global::AiDotNet.Diffusion.ImageEditing.SDEditModel<T>",
             "global::AiDotNet.Diffusion.ImageEditing.SDXLInpaintingModel<T>",

@@ -115,6 +115,10 @@ public partial class RADModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "adds noise to each pixel on a schedule of its own (RAD, arXiv:2412.09191), which is missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T>

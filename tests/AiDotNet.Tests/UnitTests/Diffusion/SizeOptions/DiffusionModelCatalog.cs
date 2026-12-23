@@ -298,7 +298,6 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.RADModel"] = 943189227L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-inpainting unet config (in_channels 9) (859,535,364) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
-        ["AiDotNet.Diffusion.ImageEditing.ReplaceAnythingModel"] = 943189227L,
         // The transformer has the 2,028,328,000 parameters of v2ray/stable-diffusion-3-medium-diffusers without its position table; the VAE's 83,821,011 are the default build's, not checked against a reference configuration.
         ["AiDotNet.Diffusion.ImageEditing.SD3InpaintingModel"] = 2112149011L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).

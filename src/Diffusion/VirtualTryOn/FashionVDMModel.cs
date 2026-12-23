@@ -104,6 +104,10 @@ public partial class FashionVDMModel<T> : LatentDiffusionModelBase<T>
 
 
     /// <inheritdoc />
+    internal override string? MissingFromPaper =>
+        "is a video network with separate encoders for the person and the garment (arXiv:2411.00225), which is missing here";
+
+    /// <inheritdoc />
     public override ModelMetadata<T> GetModelMetadata()
     {
         var m = new ModelMetadata<T> { Name = "FashionVDM", Version = "1.0",
