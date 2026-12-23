@@ -196,6 +196,10 @@ public partial class LLaVAOneVision15<T> : VisionLanguageModelBase<T>, IInstruct
         }
     }
 
+    /// <inheritdoc />
+    private protected override (int Layer, int Width)? ConnectorHidden =>
+        Architecture.Layers is { Count: > 0 } ? null : (_encoderLayerEnd - 3, _options.ProjectionDim);
+
     private void ComputeEncoderDecoderBoundary()
     {
         int lpb = _options.DropoutRate > 0 ? 6 : 5;

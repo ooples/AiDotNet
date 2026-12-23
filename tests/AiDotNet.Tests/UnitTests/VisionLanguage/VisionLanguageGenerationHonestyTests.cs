@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.VisionLanguage.Generative;
+using AiDotNet.VisionLanguage.InstructionTuned;
 using AiDotNet.VisionLanguage.Interfaces;
 using AiDotNet.VisionLanguage.Unified;
 using Xunit;
@@ -41,7 +43,7 @@ public class VisionLanguageGenerationHonestyTests
     public static IEnumerable<object[]> ImageModels() =>
         Models(typeof(IUnifiedVisionModel<>)).Where(t => t != typeof(Transfusion<>)).Select(t => new object[] { t.FullName ?? t.Name });
 
-    private static object Create(string typeName)
+    private static object Create(string typeName, int? projectionDim = null)
     {
         var assembly = typeof(GenerativeVLMOptions).Assembly;
         var open = assembly.GetType(typeName) ?? throw new InvalidOperationException($"{typeName} is missing.");
@@ -60,6 +62,7 @@ public class VisionLanguageGenerationHonestyTests
         options.VocabSize = 64;
         options.MaxSequenceLength = 16;
         options.DropoutRate = 0;
+        if (projectionDim is { } width) ((InstructionTunedVLMOptions)options).ProjectionDim = width;
         var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.Regression, inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16);
         var arguments = parameters.Select(p => p.ParameterType == optionsType ? options
@@ -103,5 +106,41 @@ public class VisionLanguageGenerationHonestyTests
         Assert.False(unified.SupportsGeneration);
         var error = Assert.Throws<NotSupportedException>(() => unified.GenerateImage("a red cube on a table"));
         Assert.Contains("image decoder", error.Message);
+    }
+
+    /// <summary>The models whose MLP connector <c>ProjectionDim</c> sizes.</summary>
+    public static IEnumerable<object[]> ConnectorModels() => new[]
+    {
+        typeof(AquilaVL<>), typeof(Aria<>), typeof(Cambrian1<>), typeof(Dragonfly<>), typeof(Eagle<>), typeof(Eagle25<>), typeof(LLaVA15<>),
+        typeof(LLaVAOneVision<>), typeof(LLaVAOneVision15<>), typeof(Mantis<>), typeof(Maya<>), typeof(MiniCPMo<>), typeof(MiniCPMV<>),
+        typeof(Molmo<>), typeof(Monkey<>), typeof(Moondream<>), typeof(NVLM<>), typeof(Ovis<>), typeof(VILA<>), typeof(VILAU<>),
+    }.Select(t => new object[] { t.FullName ?? t.Name });
+
+    [Theory]
+    [MemberData(nameof(ConnectorModels))]
+    public void LoadingAModelWithAnotherConnectorWidth_NamesProjectionDim(string typeName)
+    {
+        // A model saved before ProjectionDim set the connector's width: the connector is 4 x VisionDim = 96 wide, whatever
+        // the option said.
+        const int oldWidth = 96, option = 40;
+        var image = new Tensor<double>(new[] { 1, 3, 28, 28 });
+        for (int i = 0; i < image.Length; i++) image[i] = (i % 13) / 13.0;
+        var source = (NeuralNetworkBase<double>)Create(typeName, oldWidth);
+        using var _ = source;
+        var expected = source.Predict(image).ToArray();
+        var saved = (InstructionTunedVLMOptions)(source.GetOptions() ?? throw new InvalidOperationException("The model has no options."));
+        saved.ProjectionDim = option;
+        byte[] file = source.Serialize();
+
+        var other = (NeuralNetworkBase<double>)Create(typeName, option);
+        using var _1 = other;
+        var error = Assert.Throws<InvalidDataException>(() => other.Deserialize(file));
+        Assert.Contains($"ProjectionDim = {oldWidth}", error.Message);
+
+        // The way out the message names.
+        var matching = (NeuralNetworkBase<double>)Create(typeName, oldWidth);
+        using var _2 = matching;
+        matching.Deserialize(file);
+        Assert.Equal(expected, matching.Predict(image).ToArray());
     }
 }

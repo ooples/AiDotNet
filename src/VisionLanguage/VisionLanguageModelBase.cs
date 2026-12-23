@@ -274,6 +274,26 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         $"{GetType().Name} cannot generate images in native mode: its published image decoder is not implemented. "
         + "The ONNX constructor runs an exported model.");
 
+    /// <summary>
+    /// The first layer of the model's MLP connector and the hidden width its <c>ProjectionDim</c> option sets; null when the
+    /// model has no such layer.
+    /// </summary>
+    private protected virtual (int Layer, int Width)? ConnectorHidden => null;
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidDataException">The saved connector's hidden width is not the one <c>ProjectionDim</c> sets.</exception>
+    protected override void DeserializeNetworkSpecificData(BinaryReader reader)
+    {
+        base.DeserializeNetworkSpecificData(reader);
+        if (IsOnnxMode || ConnectorHidden is not { } connector || connector.Layer >= Layers.Count) return;
+        int saved = Layers[connector.Layer].GetOutputShape()[^1];
+        if (saved != connector.Width)
+            throw new InvalidDataException(
+                $"The saved {GetType().Name} has a connector {saved} wide, but the ProjectionDim option is {connector.Width}. "
+                + $"Create the model with ProjectionDim = {saved} and load the file into it. Models saved before ProjectionDim "
+                + "set this width have 4 x VisionDim.");
+    }
+
     /// <inheritdoc/>
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
