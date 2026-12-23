@@ -216,7 +216,9 @@ internal static class ArimaEstimation
 
     /// <summary>Converts a series to double precision in one bulk cast.</summary>
     internal static double[] ToDoubles<T>(Vector<T> values) =>
-        values.Length == 0 ? Array.Empty<double>() : Tensor<T>.FromVector(values).Contiguous().Cast<double>().ToArray();
+        values.Length == 0 ? Array.Empty<double>()
+        : values is Vector<double> doubles ? doubles.AsSpan().ToArray()
+        : Tensor<T>.FromVector(values).Contiguous().Cast<double>().ToArray();
 
     /// <summary>Converts double-precision values to the model's numeric type in one bulk cast.</summary>
     internal static Vector<T> ToVector<T>(double[] values) =>

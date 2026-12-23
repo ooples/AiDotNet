@@ -461,7 +461,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         // A few transforms go in one call.
         if ((nfft & (nfft - 1)) == 0)
         {
-            int block = (int)Math.Max(1, Math.Min(segments, 65536L / nfft));
+            int block = (int)Math.Max(1, Math.Min(segments, 8192L / nfft));
             for (int first = 0; first < segments; first += block)
             {
                 int count = Math.Min(block, segments - first);
