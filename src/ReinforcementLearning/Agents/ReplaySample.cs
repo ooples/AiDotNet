@@ -46,6 +46,9 @@ internal sealed class ReplaySample<T>
     /// <summary>The new priority of every entry before the constant is added; set by the agent when it can.</summary>
     internal List<double>? Priorities { get; set; }
 
+    /// <summary>The buffer slot of every experience, when the buffer tells.</summary>
+    internal IReadOnlyList<int>? Slots { get; init; }
+
     /// <summary>The index of the taken action, for one-hot actions.</summary>
     internal IReadOnlyList<int> TakenActions => Entries.Select(entry => RLTensorOps.ArgMax(entry.Action)).ToList();
 

@@ -1,188 +1,170 @@
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.ReinforcementLearning.Agents;
 
 namespace AiDotNet.Models.Options;
 
 /// <summary>
-/// Configuration options for MuZero agents.
+/// Configuration options for MuZero agents (Schrittwieser et al., 2020).
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// MuZero combines tree search (like AlphaZero) with learned models.
-/// It learns dynamics, rewards, and values without knowing environment rules.
+/// The defaults are the paper's Atari settings. The paper's networks read images and have 16 residual blocks; the ones
+/// here are perceptrons over a vector, whose sizes the paper does not give.
 /// </para>
-/// <para><b>For Beginners:</b>
-/// MuZero is DeepMind's breakthrough that mastered Atari, Go, Chess, and Shogi
-/// without being told the rules. It learns its own "internal model" of the game
-/// and uses tree search to plan ahead.
-///
-/// Key innovations:
-/// - **Learned Model**: No need for game rules, learns environment dynamics
-/// - **MCTS**: Uses Monte Carlo Tree Search for planning
-/// - **Three Networks**: Representation, dynamics, and prediction
-/// - **Planning**: Searches through imagined futures
-///
-/// Think of it like: Learning to play chess by watching games, figuring out
-/// the rules yourself, then planning moves by mentally simulating the game.
-///
-/// Famous for: Superhuman performance across Atari, board games, without rules
+/// <para><b>For Beginners:</b> MuZero learns a small model of the game: what a situation is worth, which moves look good
+/// and what each move leads to. Before every move it plays out many short futures inside that model and picks the move
+/// it looked at most. These options set the size of the model, how long it thinks (<see cref="NumSimulations"/>) and how
+/// it learns.
 /// </para>
 /// </remarks>
-public class MuZeroOptions<T> : ReinforcementLearningOptions<T>
+[PaperDefault(nameof(BatchSize), 1024, Source = "Schrittwieser et al. 2020, Appendix G")]
+[PaperDefault(nameof(ReplayBufferSize), 1000000, Source = "Schrittwieser et al. 2020, authors' pseudocode: window_size")]
+[PaperDefault(nameof(DiscountFactor), 0.997, Source = "Schrittwieser et al. 2020, Appendix G")]
+[PaperDefault(nameof(PriorityAlpha), 1.0, Source = "Schrittwieser et al. 2020, Appendix G")]
+[PaperDefault(nameof(PriorityBeta), 1.0, Source = "Schrittwieser et al. 2020, Appendix G")]
+public class MuZeroOptions<T> : OffPolicyAgentOptions<T>
 {
-    /// <summary>
-    /// Default constructor required for object-initializer syntax.
-    /// </summary>
+    /// <summary>Initializes the options with the paper's Atari values.</summary>
     public MuZeroOptions()
     {
-        // MuZero samples its replay by priority (Schrittwieser et al. 2020, Appendix G: alpha = beta = 1).
+        var numOps = MathHelper.GetNumericOperations<T>();
+        DiscountFactor = numOps.FromDouble(0.997);
+        LearningRate = numOps.FromDouble(0.05);
+        BatchSize = 1024;
+        ReplayBufferSize = 1_000_000;
         UsePrioritizedReplay = true;
+        PriorityAlpha = 1.0;
+        PriorityBeta = 1.0;
+        PriorityBetaFinal = 1.0;
     }
 
-    /// <summary>
-    /// Copy constructor required by the Options golden pattern so Clone()
-    /// faithfully preserves every property.
-    /// </summary>
-    public MuZeroOptions(MuZeroOptions<T> other)
+    /// <summary>Copies every option from <paramref name="other"/>.</summary>
+    public MuZeroOptions(MuZeroOptions<T> other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
-
         LearningRate = other.LearningRate;
-        DiscountFactor = other.DiscountFactor;
-        LossFunction = other.LossFunction;
-        BatchSize = other.BatchSize;
-        ReplayBufferSize = other.ReplayBufferSize;
-        TargetUpdateFrequency = other.TargetUpdateFrequency;
-        UsePrioritizedReplay = other.UsePrioritizedReplay;
-        EpsilonStart = other.EpsilonStart;
-        EpsilonEnd = other.EpsilonEnd;
-        EpsilonDecay = other.EpsilonDecay;
-        WarmupSteps = other.WarmupSteps;
-        MaxGradientNorm = other.MaxGradientNorm;
-        Seed = other.Seed;
-
-        ObservationSize = other.ObservationSize;
-        ActionSize = other.ActionSize;
+        LearningRateDecay = other.LearningRateDecay;
+        LearningRateDecaySteps = other.LearningRateDecaySteps;
+        Momentum = other.Momentum;
+        WeightDecay = other.WeightDecay;
+        ValueLossWeight = other.ValueLossWeight;
         LatentStateSize = other.LatentStateSize;
         RepresentationLayers = new List<int>(other.RepresentationLayers);
         DynamicsLayers = new List<int>(other.DynamicsLayers);
         PredictionLayers = new List<int>(other.PredictionLayers);
+        SupportSize = other.SupportSize;
         NumSimulations = other.NumSimulations;
         PUCTConstant = other.PUCTConstant;
+        PUCTBase = other.PUCTBase;
         RootDirichletAlpha = other.RootDirichletAlpha;
         RootExplorationFraction = other.RootExplorationFraction;
         VisitTemperature = other.VisitTemperature;
+        VisitTemperatureDecay = other.VisitTemperatureDecay;
+        VisitTemperatureDecaySteps = new List<int>(other.VisitTemperatureDecaySteps);
         UnrollSteps = other.UnrollSteps;
         TDSteps = other.TDSteps;
-        PriorityAlpha = other.PriorityAlpha;
         OptimizerFactory = other.OptimizerFactory;
     }
 
+    /// <summary>The learning rate at the start.</summary>
+    [PaperDefault(0.05, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public T LearningRate { get; set; }
+
     /// <summary>
-    /// Dimensionality of the environment's observation vector.
+    /// What the learning rate is multiplied by over <see cref="LearningRateDecaySteps"/> updates, a little at every update;
+    /// 1 keeps it constant.
     /// </summary>
-    /// <value>
-    /// Default 4: the canonical CartPole observation, which is the smallest
-    /// non-trivial RL benchmark shape used by the repository invariant tests.
-    /// </value>
-    /// <remarks>
-    /// Override for any other environment: Atari frame stacks, Go board state,
-    /// MuJoCo joint states, etc. The representation network's input layer reads
-    /// this dimension, so an incorrect value causes a first-forward shape
-    /// mismatch.
-    /// </remarks>
-    public int ObservationSize { get; init; } = 4;
+    [PaperDefault(0.1, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public double LearningRateDecay { get; set; } = 0.1;
+
+    /// <summary>The number of updates over which the learning rate falls by <see cref="LearningRateDecay"/>.</summary>
+    [PaperDefault(350000, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public int LearningRateDecaySteps { get; set; } = 350_000;
+
+    /// <summary>The momentum of stochastic gradient descent.</summary>
+    [PaperDefault(0.9, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public double Momentum { get; set; } = 0.9;
+
+    /// <summary>The L2 penalty c of the loss: c / 2 times every squared weight, so c times the weight in the gradient.</summary>
+    [PaperDefault(1e-4, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public double WeightDecay { get; set; } = 1e-4;
+
+    /// <summary>What the value loss counts for beside the policy and reward losses. The paper uses 0.25 for Reanalyze.</summary>
+    [PaperDefault(1.0, Source = "Schrittwieser et al. 2020, Equation 1")]
+    public double ValueLossWeight { get; set; } = 1.0;
+
+    /// <summary>The number of values in the model's own state.</summary>
+    public int LatentStateSize { get; set; } = 256;
+
+    /// <summary>The widths of the hidden layers of the representation function (observation to model state).</summary>
+    public List<int> RepresentationLayers { get; set; } = new List<int> { 256, 256 };
+
+    /// <summary>The widths of the hidden layers of the dynamics function (model state and action to the next, with its reward).</summary>
+    public List<int> DynamicsLayers { get; set; } = new List<int> { 256, 256 };
+
+    /// <summary>The widths of the hidden layers of the prediction function (model state to policy and value).</summary>
+    public List<int> PredictionLayers { get; set; } = new List<int> { 256, 256 };
 
     /// <summary>
-    /// Number of discrete actions the agent can choose from.
-    /// </summary>
-    /// <value>
-    /// Default 2: the CartPole action set (push-left, push-right) and the
-    /// smallest non-degenerate discrete action space.
-    /// </value>
-    /// <remarks>
-    /// Override for environments with more actions. The prediction network's
-    /// policy head reads this dimension, and the MCTS tree branches on this
-    /// many children per node.
-    /// </remarks>
-    public int ActionSize { get; init; } = 2;
-
-    // Network architecture
-    /// <summary>Size of the latent state the model plans in.</summary>
-    public int LatentStateSize { get; init; } = 256;
-    /// <summary>Hidden layer sizes of the representation network (observation to latent state).</summary>
-    public List<int> RepresentationLayers { get; init; } = new List<int> { 256, 256 };
-    /// <summary>Hidden layer sizes of the dynamics network (next latent state and reward).</summary>
-    public List<int> DynamicsLayers { get; init; } = new List<int> { 256, 256 };
-    /// <summary>Hidden layer sizes of the prediction network (policy and value).</summary>
-    public List<int> PredictionLayers { get; init; } = new List<int> { 256, 256 };
-
-    // MCTS parameters
-    /// <summary>Number of Monte Carlo tree search simulations per action.</summary>
-    public int NumSimulations { get; init; } = 50;
-    /// <summary>Exploration constant of the pUCT rule that balances prior and value during tree search.</summary>
-    public double PUCTConstant { get; init; } = 1.25;
-    /// <summary>Concentration of the Dirichlet noise added to the root prior.</summary>
-    public double RootDirichletAlpha { get; init; } = 0.3;
-    /// <summary>Fraction of the root prior replaced by Dirichlet noise during search, for exploration.</summary>
-    public double RootExplorationFraction { get; init; } = 0.25;
-
-    /// <summary>
-    /// Gets or sets the temperature T of the visit-count distribution that training-time actions are sampled from.
+    /// The largest scaled value and reward S: both are predicted as probabilities of the whole numbers from -S to S, after
+    /// the scaling h(x) = sign(x) (sqrt(|x| + 1) - 1) + 0.001 x. 0 predicts plain numbers and trains them with a squared
+    /// error, as the paper does for board games.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// While acting in training, MuZero samples the action from p(a) = N(a)^(1/T) / sum_b N(b)^(1/T) over the
-    /// root's visit counts N (Schrittwieser et al. 2020, Appendix D). The paper's Atari schedule uses T = 1, then
-    /// 0.5, then 0.25 as training proceeds. The value is fixed for the agent's lifetime (the options are
-    /// init-only), so following such a schedule means building the agent for each stage with that stage's value and
-    /// carrying the trained parameters over. T = 0 picks the most visited action. Inference (<c>training: false</c>) always takes the policy's most likely action.
-    /// </para>
-    /// <para><b>For Beginners:</b> After the search, the agent knows how often it explored each action. A
-    /// temperature of 1 picks actions in proportion to those counts, which keeps exploring; smaller values favour the
-    /// most-explored action more strongly, and 0 always takes it.
+    /// <para><b>For Beginners:</b> 300 covers returns up to about 60,000. With small rewards, 10 (returns up to about 119) is
+    /// enough and trains faster.
     /// </para>
     /// </remarks>
-    /// <value>A non-negative temperature. Default: 1.0, the paper's initial value.</value>
-    public double VisitTemperature { get; init; } = 1.0;
+    [PaperDefault(300, Source = "Schrittwieser et al. 2020, Appendix F: a support of 601 from -300 to 300")]
+    public int SupportSize { get; set; } = 300;
 
-    // Training parameters
-    // Number of recurrent unroll steps K used to build training targets (Schrittwieser et al. 2020
-    // use K=5). MuZeroAgent.Train unrolls the learned model K steps from a real trajectory window and
-    // backpropagates one joint loss through the recurrence (#1756), so the paper default is honored.
-    // (Supersedes the interim K=1 default from #1755, which existed only while K>1 was unimplemented.)
-    /// <summary>Number of steps (K) the dynamics network is unrolled during training.</summary>
-    public int UnrollSteps { get; init; } = 5;
-    /// <summary>Number of steps (n) in the n-step bootstrapped value target.</summary>
-    public int TDSteps { get; init; } = 10;
-    /// <summary>
-    /// Prioritization exponent of the replay buffer: a window is drawn with probability proportional to p^alpha, where
-    /// p = |v(o0) - z0| is the gap between the predicted root value and its n-step target (0 samples uniformly).
-    /// </summary>
-    public double PriorityAlpha { get; init; } = 1.0;
+    /// <summary>The number of simulations of the search before every action.</summary>
+    [PaperDefault(50, Source = "Schrittwieser et al. 2020, Appendix D")]
+    public int NumSimulations { get; set; } = 50;
+
+    /// <summary>The constant c1 of the search's pUCT rule: how much the policy counts beside the values found.</summary>
+    [PaperDefault(1.25, Source = "Schrittwieser et al. 2020, Appendix B")]
+    public double PUCTConstant { get; set; } = 1.25;
+
+    /// <summary>The constant c2 of the search's pUCT rule: the number of visits at which the policy starts to count more.</summary>
+    [PaperDefault(19652.0, Source = "Schrittwieser et al. 2020, Appendix B")]
+    public double PUCTBase { get; set; } = 19652.0;
+
+    /// <summary>The concentration of the Dirichlet noise mixed into the root's policy while training.</summary>
+    [PaperDefault(0.25, Source = "Schrittwieser et al. 2020, authors' pseudocode for Atari: dirichlet_alpha")]
+    public double RootDirichletAlpha { get; set; } = 0.25;
+
+    /// <summary>The share of that noise in the root's policy.</summary>
+    [PaperDefault(0.25, Source = "Schrittwieser et al. 2020, authors' pseudocode: root_exploration_fraction")]
+    public double RootExplorationFraction { get; set; } = 0.25;
 
     /// <summary>
-    /// Gets or sets a factory for the optimizer of the agent's joint training step.
+    /// The temperature t at the start of training: an action is drawn with probability proportional to its visits to the
+    /// power 1 / t. 0 takes the most visited action.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// MuZero trains its representation, dynamics and prediction networks with one loss in one step
-    /// (Schrittwieser et al. 2020), so the agent invokes the factory once and steps all three networks with
-    /// that optimizer. When this is <c>null</c>, the step uses Adam at the agent's learning rate.
-    /// </para>
-    /// <para>
-    /// The factory must create a new optimizer instance on each call, so agents built from copies of these
-    /// options never share moment buffers or a step counter.
-    /// </para>
-    /// <para><b>For Beginners:</b> The optimizer is the rule that turns the training loss's gradients into weight
-    /// changes for all three networks at once. Leave this unset to get Adam at the agent's learning rate; supply a
-    /// factory to choose a different optimizer or its settings. Return a new optimizer from every call.
-    /// </para>
-    /// </remarks>
-    /// <value>A delegate that returns a new optimizer on each call, or <c>null</c> (the default) for Adam at the
-    /// agent's learning rate.</value>
-    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; init; }
+    [PaperDefault(1.0, Source = "Schrittwieser et al. 2020, Appendix D")]
+    public double VisitTemperature { get; set; } = 1.0;
+
+    /// <summary>What the temperature is multiplied by at each of <see cref="VisitTemperatureDecaySteps"/>.</summary>
+    [PaperDefault(0.5, Source = "Schrittwieser et al. 2020, Appendix D: 1, then 0.5, then 0.25")]
+    public double VisitTemperatureDecay { get; set; } = 0.5;
+
+    /// <summary>The numbers of updates after which the temperature falls; none keeps it constant.</summary>
+    [PaperDefault(new[] { 500000, 750000 }, Source = "Schrittwieser et al. 2020, Appendix D")]
+    public List<int> VisitTemperatureDecaySteps { get; set; } = new List<int> { 500_000, 750_000 };
+
+    /// <summary>The number of steps K the model is unrolled in training.</summary>
+    [PaperDefault(5, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public int UnrollSteps { get; set; } = 5;
+
+    /// <summary>The number of rewards n in a value target before the search's value of the state n steps on.</summary>
+    [PaperDefault(10, Source = "Schrittwieser et al. 2020, Appendix G")]
+    public int TDSteps { get; set; } = 10;
+
+    /// <summary>
+    /// Makes the optimizer that trains the three functions together; null uses stochastic gradient descent with
+    /// <see cref="LearningRate"/>, <see cref="Momentum"/> and <see cref="WeightDecay"/>. It must return a new optimizer on
+    /// every call.
+    /// </summary>
+    public Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? OptimizerFactory { get; set; }
 }

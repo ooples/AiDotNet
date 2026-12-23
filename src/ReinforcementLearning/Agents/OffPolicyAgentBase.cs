@@ -162,13 +162,19 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
 
     private T UpdateOnBatch(int batchSize)
     {
+        if (_replay is UniformReplayBuffer<T, Vector<T>, Vector<T>> uniform)
+        {
+            var (drawn, indices) = uniform.SampleWithIndices(batchSize);
+            return Update(Lay(drawn, null, indices));
+        }
+
         if (_replay is not PrioritizedReplayBuffer<T> prioritized)
-            return Update(Lay(_replay.Sample(batchSize), null));
+            return Update(Lay(_replay.Sample(batchSize), null, null));
 
         double progress = Math.Min(1.0, _environmentSteps / (double)_priorityBetaSteps);
         double beta = _priorityBeta + (_priorityBetaFinal - _priorityBeta) * progress;
         var (entries, slots, weights) = prioritized.Sample(batchSize, prioritized.Alpha, beta);
-        var sample = Lay(entries, new Vector<double>(weights).AsTensor().Cast<T>().ToVector());
+        var sample = Lay(entries, new Vector<double>(weights).AsTensor().Cast<T>().ToVector(), slots);
         T loss = Update(sample);
         prioritized.UpdatePriorities(
             slots,
@@ -177,8 +183,31 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
         return loss;
     }
 
-    private ReplaySample<T> Lay(IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, Vector<T>? weights)
-        => new(entries, weights, _offPolicyOptions.StateSize, _offPolicyOptions.ActionSize, DiscountFactor);
+    private ReplaySample<T> Lay(
+        IReadOnlyList<Experience<T, Vector<T>, Vector<T>>> entries, Vector<T>? weights, IReadOnlyList<int>? slots)
+        => new(entries, weights, _offPolicyOptions.StateSize, ReplayActionSize, DiscountFactor) { Slots = slots };
+
+    /// <summary>The number of values in a stored action.</summary>
+    private protected virtual int ReplayActionSize => _offPolicyOptions.ActionSize;
+
+    /// <summary>
+    /// The experience in <paramref name="slot"/> and those that followed it in its episode, at most
+    /// <paramref name="length"/>.
+    /// </summary>
+    private protected List<Experience<T, Vector<T>, Vector<T>>> StoredSequence(int slot, int length)
+        => ReplayBufferSequences.From(SequentialReplay, slot, length);
+
+    /// <summary>The buffer slots of <paramref name="sample"/>'s experiences.</summary>
+    private protected IReadOnlyList<int> SlotsOf(ReplaySample<T> sample)
+        => sample.Slots ?? throw new NotSupportedException(SequenceNeeded);
+
+    private string SequenceNeeded
+        => $"{GetType().Name} learns from sequences of experiences, which {_replay.GetType().Name} does not give in order. " +
+           "Use UniformReplayBuffer or PrioritizedReplayBuffer.";
+
+    /// <summary>The buffer, which has to keep the order its experiences came in.</summary>
+    private IReplayBufferState<T, Vector<T>, Vector<T>> SequentialReplay
+        => _replay as IReplayBufferState<T, Vector<T>, Vector<T>> ?? throw new NotSupportedException(SequenceNeeded);
 
     /// <summary>Makes one update on <paramref name="sample"/> and returns its loss.</summary>
     private protected abstract T Update(ReplaySample<T> sample);
@@ -308,13 +337,25 @@ public abstract partial class OffPolicyAgentBase<T> : DeepReinforcementLearningA
     private protected NeuralNetwork<T> CreateMlp(
         int inputSize, IEnumerable<int> hiddenSizes, int outputSize, IActivationFunction<T> outputActivation,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
-    {
-        var layers = hiddenSizes
+        => CreateNetwork(inputSize, outputSize, MlpLayers(hiddenSizes, outputSize, outputActivation), optimizer);
+
+    /// <summary>The layers of a multilayer perceptron with ReLU hidden layers and PyTorch's default initial weights.</summary>
+    private protected List<ILayer<T>> MlpLayers(IEnumerable<int> hiddenSizes, int outputSize, IActivationFunction<T> outputActivation)
+        => hiddenSizes
             .Select(width => (ILayer<T>)new DenseLayer<T>(
                 width, (IActivationFunction<T>)new ReLUActivation<T>(), new TorchDefaultInitializationStrategy<T>(Random)))
             .Append(new DenseLayer<T>(outputSize, outputActivation, new TorchDefaultInitializationStrategy<T>(Random)))
             .ToList();
-        return CreateNetwork(inputSize, outputSize, layers, optimizer);
+
+    /// <summary>
+    /// Several chains of layers that one optimizer trains together on one loss, seeded from the agent's seed.
+    /// </summary>
+    private protected NetworkGroup<T> CreateGroup(
+        IReadOnlyList<(int InputSize, IReadOnlyList<ILayer<T>> Layers)> parts, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        var group = new NetworkGroup<T>(parts, NextNetworkInitializationSeed(), optimizer);
+        _optimizerOf[group] = optimizer;
+        return group;
     }
 
     /// <summary>A network of <paramref name="layers"/>, seeded from the agent's seed.</summary>

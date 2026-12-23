@@ -8,7 +8,7 @@ namespace AiDotNet.ReinforcementLearning.ReplayBuffers;
 /// </summary>
 internal static class ReplayBufferPersistence
 {
-    // Per row: state, action, next state, then reward, done, truncated, steps, priority and the legal-action marks.
+    // Per row: state, action, next state, then reward, done, truncated, steps, priority, the legal-action marks and the annotation.
     private const int Scalars = 5;
 
     /// <summary>
@@ -34,12 +34,13 @@ internal static class ReplayBufferPersistence
 
     private static int[] Layout<T>(IReplayBufferState<T, Vector<T>, Vector<T>> owned)
     {
-        if (owned.Entries.Count == 0) return [owned.Cursor, 0, 0, 0];
+        if (owned.Entries.Count == 0) return [owned.Cursor, 0, 0, 0, 0];
         var first = owned.Entries[0];
         return
         [
             owned.Cursor, first.State.Length, first.Action.Length,
             owned.Entries.Max(entry => entry.NextLegalActions?.Length ?? 0),
+            owned.Entries.Max(entry => entry.Annotation?.Length ?? 0),
         ];
     }
 
@@ -47,7 +48,10 @@ internal static class ReplayBufferPersistence
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int states = layout[1], actions = layout[2], legal = layout[3];
-        int width = 2 * states + actions + Scalars + 2 * legal;
+        int notes = layout[4], notesAt = Scalars + 2 * legal;
+        int width = Width(layout);
+        var annotations = new Tensor<double>(
+            [entries.Count, notes + 1], new Vector<double>(entries.SelectMany(entry => Annotated(entry.Annotation, notes)).ToArray())).Cast<T>().AsSpan();
         var rows = new Tensor<T>([entries.Count, width]);
         var target = rows.AsWritableSpan();
         var counts = new Tensor<double>(
@@ -67,6 +71,7 @@ internal static class ReplayBufferPersistence
             rest[1] = entry.Done ? one : zero;
             rest[2] = entry.Truncated ? one : zero;
             counts.Slice(2 * i, 2).CopyTo(rest.Slice(3));
+            if (notes > 0) annotations.Slice(i * (notes + 1), notes + 1).CopyTo(rest.Slice(notesAt));
             if (entry.NextLegalActions is not { } mask) continue;
             for (int a = 0; a < mask.Length; a++)
             {
@@ -81,9 +86,11 @@ internal static class ReplayBufferPersistence
     private static List<Experience<T, Vector<T>, Vector<T>>> Unpack<T>(Tensor<T>? rows, int[] layout)
     {
         var entries = new List<Experience<T, Vector<T>, Vector<T>>>();
-        if (rows is null || layout.Length != 4 || layout[1] == 0) return entries;
+        if (layout.Length == 4) layout = [.. layout, 0]; // Saved before annotations existed.
+        if (rows is null || layout.Length != 5 || layout[1] == 0) return entries;
         int states = layout[1], actions = layout[2], legal = layout[3];
-        int width = 2 * states + actions + Scalars + 2 * legal;
+        int notes = layout[4], notesAt = Scalars + 2 * legal;
+        int width = Width(layout);
         if (rows.Rank != 2 || rows.Shape[1] != width)
             throw new InvalidDataException($"The saved replay buffer has rows of {rows.Length} values in total; {width} per row were expected.");
         var flat = rows.ToVector();
@@ -100,6 +107,9 @@ internal static class ReplayBufferPersistence
                 Truncated = numbers[rest + 2] != 0.0,
                 Steps = (int)numbers[rest + 3],
                 Priority = numbers[rest + 4],
+                Annotation = notes > 0 && numbers[rest + notesAt] != 0.0
+                    ? numbers.Skip(rest + notesAt + 1).Take(notes).ToArray()
+                    : null,
                 NextLegalActions = marks == 0
                     ? null
                     : Enumerable.Range(0, marks).Select(a => numbers[rest + Scalars + a] != 0.0).ToArray(),
@@ -108,4 +118,12 @@ internal static class ReplayBufferPersistence
 
         return entries;
     }
+
+    // The columns of a row: the transition, its scalars, the legal-action marks and, when any row has one, a mark that
+    // the annotation is present followed by its numbers.
+    private static int Width(int[] layout)
+        => 2 * layout[1] + layout[2] + Scalars + 2 * layout[3] + (layout[4] > 0 ? layout[4] + 1 : 0);
+
+    private static IEnumerable<double> Annotated(double[]? annotation, int length)
+        => annotation is null ? new double[length + 1] : new[] { 1.0 }.Concat(annotation);
 }

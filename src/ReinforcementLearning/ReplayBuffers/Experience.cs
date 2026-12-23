@@ -85,6 +85,12 @@ public record Experience<T, TState, TAction>(
     /// <see cref="NextState"/> is discounted by gamma to this power.
     /// </summary>
     public int Steps { get; init; } = 1;
+
+    /// <summary>
+    /// Numbers the agent keeps with a transition for its own update, such as the result of the search that chose the
+    /// action; null when it keeps none. Every annotated experience of a buffer has the same number of them.
+    /// </summary>
+    internal double[]? Annotation { get; init; }
 }
 
 /// <summary>
