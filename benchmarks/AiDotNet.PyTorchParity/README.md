@@ -15,7 +15,7 @@ python -m pip install torch==2.14.1 torchvision==0.29.1 --index-url https://down
 python -m pip install psutil==7.2.2 numpy==2.5.4
 ```
 
-PyTorch publishes Triton, which compiles its GPU kernels, only for Linux. On Windows with CUDA, also install the community build: `python -m pip install triton-windows==3.9.0.post30`. For a machine without an NVIDIA GPU, install from `https://download.pytorch.org/whl/cpu` and pass `--devices cpu`. The A-6 family rows also need `python -m pip install transformers` (the whisper-tiny twin), and `--classical` needs `python -m pip install scikit-learn xgboost lightgbm`. From the repository root, run:
+PyTorch publishes Triton, which compiles its GPU kernels, only for Linux. On Windows with CUDA, also install the community build: `python -m pip install triton-windows==3.9.0.post30`. For a machine without an NVIDIA GPU, install from `https://download.pytorch.org/whl/cpu` and pass `--devices cpu`. The A-6 family rows also need `python -m pip install transformers` (the whisper-tiny twin) and `python -m pip install torch_geometric==2.8.1` (the `gcn-cora`, `gat`, `graphsage` and `gin` twins), and `--classical` needs `python -m pip install scikit-learn xgboost lightgbm`. From the repository root, run:
 
 ```shell
 python benchmarks/AiDotNet.PyTorchParity/run_matrix.py
@@ -72,7 +72,7 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 
 ### A-6 family rows (#2395)
 
-`--models families` (or `all`, or any of the row names) adds eight rows. Each runs at its paper's input shape, so it carries its own batch sizes; the heavy rows time fewer updates and inference calls per launch:
+`--models families` (or `all`, or any of the row names) adds eleven rows. Each runs at its paper's input shape, so it carries its own batch sizes; the heavy rows time fewer updates and inference calls per launch:
 
 | Row | Family | Training batch | Inference batches | Updates per epoch | Inference calls |
 | --- | --- | ---: | --- | ---: | ---: |
@@ -83,7 +83,10 @@ By default the build uses the AiDotNet.Tensors NuGet package pinned in `Director
 | `hifigan-v1` | TTS vocoder (GAN) | 1 | 1 | 5 | 10 |
 | `faster-rcnn` | detection (ResNet-50 FPN, vs torchvision) | 1 | 1 | 10 | 10 |
 | `gcn` | GNN, graph convolution | 64 | 1, 8, 16 | 20 | 100 |
-| `gat` | GNN, graph attention (Cora-sized graph) | 1 | 1 | 20 | 100 |
+| `gcn-cora` | GNN, the authors' GCN (Cora-sized graph) | 1 | 1 | 20 | 100 |
+| `gat` | GNN, the authors' GAT (Cora-sized graph) | 1 | 1 | 20 | 100 |
+| `graphsage` | GNN, the authors' GraphSAGE (Cora-sized graph) | 1 | 1 | 20 | 100 |
+| `gin` | GNN, the authors' GIN (graphs of 18 nodes) | 32 | 1, 8, 32 | 20 | 100 |
 
 Every row's table entry carries both parameter counts and the median first and last training loss of both sides. The summary flags `parameters-differ` and `loss-not-falling`. Both faster-rcnn models use two objectness logits per anchor. The PyTorch twin feeds their foreground-minus-background logit to torchvision’s sigmoid and binary cross-entropy. Each model has 41,809,177 trainable parameters.
 
@@ -429,10 +432,13 @@ Four more rows wrap shipped model classes (`MoreFamilyRows.cs`), each against a 
 |-----|----------------|-------|-----------:|
 | `efficientnet-b0` | `EfficientNetNetwork` (B0 scaling) | CIFAR `[3, 32, 32]`, 10 classes | 4,020,358 |
 | `vae` | `VariationalAutoencoder` | MNIST 784 -> 400 -> 20 -> 400 -> 784 | 652,824 |
-| `gat` | `GraphAttentionNetwork` | Cora-sized graph: 2,708 nodes, 1,433 features, 8x8 heads, 7 classes | 92,373 |
+| `gcn-cora` | `GraphNeuralNetwork` | Cora-sized graph: 2,708 nodes, 1,433 features, 16 hidden, 7 classes | 23,040 |
+| `gat` | `GraphAttentionNetwork` | the same graph, 8x8 heads | 92,391 |
+| `graphsage` | `GraphSAGENetwork` | the same graph, mean aggregator, 128 + 128 per layer | 434,183 |
+| `gin` | `GraphIsomorphismNetwork` | graphs of 18 nodes, 7 features, 5 layers of 64, 2 classes | 31,192 |
 | `dcgan` | `DCGAN` | 64x64 images, latent 100, one D + one G update per step | 6,350,852 |
 
-`gat` treats the whole graph as one sample: run it with `--batch-size 1 --inference-batches 1` on both sides. Both sides evaluate attention over the graph's 13,540 stored entries: AiDotNet's layer through its CSR kernel, the twin through `EdgeGATLayer` (gather, per-row softmax by scatter, aggregation by `index_add`, as PyG's `GATConv`). `test_gat_twin.py` checks the edge layer's outputs and gradients against the dense masked reference. The first A-6 run used that dense reference as the twin, which computed every one of the 2,708² node pairs (542x the attention work), and reported a 45.5x training ratio that measured dense against sparse. The gat rows above are a re-run on 2026-11-25 with the edge twin (flagged `busy-cpu`: other processes held the CPU during some launches; no CI job ran). Under
+The four graph rows (`GraphRows.cs`, `pytorch/graph_models.py`) train the shipped networks with their default options, which are the settings of the authors' programs, against PyTorch Geometric twins with the same settings: Adam, the authors' dropout and L2 term, and value clipping for GraphSAGE. `gcn-cora`, `gat` and `graphsage` treat the whole graph as one sample: run them with `--batch-size 1 --inference-batches 1` on both sides. `test_graph_twins.py` checks the twins' parameter counts and the attention layer against `GATConv`. The `gat` results above are from 2026-11-25, when the row had one dropout instead of the authors' three, no score biases and AdamW at 1e-3; it has not been measured since. Under
 `--compile`, a twin with its own objective (`training_loss`, or the GAN's `train_step` networks) is compiled too, so
 compiled training is what gets timed.
 
