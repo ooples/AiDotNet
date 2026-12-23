@@ -15,7 +15,7 @@ namespace AiDotNet.ModelLoading;
 /// <para><see cref="Read"/> remains for loaders that compute on values (splitting a fused projection, scaling); it
 /// allocates.</para>
 /// </remarks>
-internal abstract class TorchTensorSource
+internal abstract partial class TorchTensorSource
 {
     /// <summary>Whether a tensor of this name exists.</summary>
     public abstract bool Contains(string name);

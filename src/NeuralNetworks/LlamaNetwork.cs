@@ -147,6 +147,10 @@ internal sealed record LlamaConfiguration
     /// <c>wqkv</c>.</summary>
     public bool FusedGateUpLora { get; init; } = true;
 
+    /// <summary>A checkpoint's <c>rope_scaling</c> block, any rule it names, in place of the <c>RopeScaling…</c> and
+    /// <c>LongRope…</c> settings above; null for none.</summary>
+    public RotaryScaling? RotaryScaling { get; init; }
+
     /// <summary>
     /// Qwen2-VL's multimodal rotary positions (<c>mrope_section</c>): how many consecutive frequencies turn by each axis of
     /// a position (time, height, width, and around again); they add up to half the rotary dimensions. Null for one axis.
@@ -238,6 +242,14 @@ internal sealed class LlamaNetwork<T>
         if ((c.LongRopeShortFactors is not null && c.LongRopeShortFactors.Length != c.RotaryDim / 2)
             || (c.LongRopeLongFactors is not null && c.LongRopeLongFactors.Length != c.RotaryDim / 2))
             throw new ArgumentException("LongRoPE needs one factor per rotary frequency.", nameof(configuration));
+        if (c.RotaryScaling is { } scaling)
+        {
+            if (c.RopeScalingFactor > 0 || c.LongRopeShortFactors is not null || c.LongRopeLongFactors is not null)
+                throw new ArgumentException("Set RotaryScaling or the separate rotary scaling settings, not both.", nameof(configuration));
+            // Reads both of LongRoPE's lists, so one of the wrong length is refused here and not in a forward pass.
+            scaling.InverseFrequencies(c.RopeTheta, c.RotaryDim, 1);
+            scaling.InverseFrequencies(c.RopeTheta, c.RotaryDim, scaling.MaxPositions + 1);
+        }
         if (c.RotarySections is { } sections && (sections.Any(size => size < 0) || sections.Sum() != c.RotaryDim / 2))
             throw new ArgumentException($"The rotary sections must add up to {c.RotaryDim / 2}.", nameof(configuration));
         if (c.TieWordEmbeddings && (c.VocabSize <= 0 || !c.IncludeHead))
@@ -482,7 +494,8 @@ internal sealed class LlamaNetwork<T>
         }
 
         // Rotary tables per (batch, position): cos and sin of position times the inverse frequencies, repeated for both halves.
-        var frequencies = InverseFrequencies(total);
+        // Rules that depend on the length read it from the last position, as transformers does, so padding does not count.
+        var frequencies = InverseFrequencies(axisPositions is null ? positionIds.Cast<int>().Max() + 1 : total);
         var axes = axisPositions is null ? null
             : (c.RotarySections ?? Array.Empty<int>()).SelectMany((size, section) => Enumerable.Repeat(section % 3, size)).ToArray();
         double attentionScale = LongRopeScale();
@@ -539,6 +552,7 @@ internal sealed class LlamaNetwork<T>
     {
         var c = Configuration;
         int rd = c.RotaryDim;
+        if (c.RotaryScaling is { } scaling) return scaling.InverseFrequencies(c.RopeTheta, rd, sequenceLength);
         var factors = sequenceLength > c.RopeOriginalMaxPositions && c.LongRopeLongFactors is not null ? c.LongRopeLongFactors : c.LongRopeShortFactors;
         // One implementation with the pretrained loaders' rope_scaling (RotaryFrequencies): the unscaled rule with
         // LongRoPE's divisors, or the Llama 3 rule (float32 like transformers' _compute_default_rope_parameters).
@@ -552,6 +566,7 @@ internal sealed class LlamaNetwork<T>
     private double LongRopeScale()
     {
         var c = Configuration;
+        if (c.RotaryScaling is { } scaling) return scaling.AttentionScaling;
         if (c.LongRopeShortFactors is null && c.LongRopeLongFactors is null) return 1.0;
         return RotaryFrequencies.LongRopeAttentionFactor((double)c.LongRopeMaxPositions / c.RopeOriginalMaxPositions, c.RopeOriginalMaxPositions);
     }
