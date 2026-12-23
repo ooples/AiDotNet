@@ -286,16 +286,16 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <returns>A vector of predicted values corresponding to each input sample.</returns>
     /// <remarks>
     /// <para>
-    /// This method predicts target values for new input data by finding the nearest support vector for each input
-    /// sample and retrieving the corresponding fitted value. Since Isotonic Regression typically works with 1D input,
+    /// This method interpolates linearly between the fitted values of the two training points around each input, as
+    /// scikit-learn does. Below the first and above the last training point it returns the first or last fitted value. Since Isotonic Regression typically works with 1D input,
     /// only the first column of the input matrix is used for predictions.
     /// </para>
     /// <para><b>For Beginners:</b> This method uses your trained model to make predictions on new data.
     /// 
     /// To make a prediction for a new input value, the model:
     /// 1. Looks at the input value (typically just one number)
-    /// 2. Finds the closest value from the training data
-    /// 3. Returns the corresponding output value from the fitted "stair-step" function
+    /// 2. Finds the training values just below and just above it
+    /// 3. Returns the point on the straight line between their fitted values
     /// 
     /// This approach ensures that predictions follow the same monotonic (never decreasing) pattern
     /// that was learned during training.
@@ -339,45 +339,57 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
-    /// Looks up the fitted isotonic value for every projected input at once.
+    /// The fitted value at every projected input: linear interpolation between the training points on either side, and
+    /// the first or last fitted value outside their range.
     /// </summary>
-    /// <remarks>
-    /// For each value the upper-bound position p (the number of support points &lt;= x, capped at the last
-    /// point) is found with a sorted search. Point p wins when p &gt; 0 and point p-1 is strictly farther
-    /// away; otherwise point max(0, p-1) wins.
-    /// </remarks>
     private Vector<T> PredictProjected(Vector<T> xs)
     {
         var engine = AiDotNetEngine.Current;
-        int n = SupportVectors.Rows;
-        int lastAlpha = Alphas.Length - 1;
+        int last = SupportVectors.Rows - 1;
         var supportPoints = SupportVectors.GetColumn(0);
 
-        int[] upper = engine.TensorSearchSorted(
+        // The first training point above each input. Tied points share one fitted value, so any of them will do below.
+        int[] above = engine.TensorSearchSorted(
             Tensor<T>.FromVector(supportPoints), Tensor<T>.FromVector(xs), right: true).ToArray();
-        var current = new int[upper.Length];
-        var previous = new int[upper.Length];
-        var hasPrevious = new bool[upper.Length];
-        for (int k = 0; k < upper.Length; k++)
+        int[] lower = above.Select(k => Math.Max(k - 1, 0)).ToArray();
+        int[] upper = above.Select(k => Math.Min(k, last)).ToArray();
+        bool[] between = above.Select(k => k > 0 && k <= last).ToArray();
+
+        var lowerX = RegressionEngineOps.Gather(supportPoints, lower);
+        var lowerY = RegressionEngineOps.Gather(Alphas, lower);
+        var upperX = RegressionEngineOps.Gather(supportPoints, upper);
+        var upperY = RegressionEngineOps.Gather(Alphas, upper);
+        var width = engine.Subtract(upperX, lowerX);
+        var rise = engine.Subtract(upperY, lowerY);
+
+        // Outside the range both neighbours are the same point: divide by one there and keep its value.
+        var safeWidth = engine.TensorWhere(
+            between, Tensor<T>.FromVector(width), Tensor<T>.FromVector(engine.Fill(width.Length, NumOps.One))).ToVector();
+        var share = engine.Divide(engine.Subtract(xs, lowerX), safeWidth);
+        var interpolated = engine.Add(lowerY, engine.Multiply(share, rise));
+
+        // Two neighbours can be further apart than the type's largest value. Halves of them are not, and a weighted
+        // mean needs no difference between the fitted values.
+        if (!RegressionEngineOps2.AllFinite(width) || !RegressionEngineOps2.AllFinite(rise))
         {
-            int left = n == 1 ? 0 : Math.Min(upper[k], n - 1);
-            current[k] = left;
-            previous[k] = Math.Max(0, left - 1);
-            hasPrevious[k] = left > 0;
+            T half = NumOps.FromDouble(0.5);
+            var halfLowerX = engine.Multiply(lowerX, half);
+            var halfWidth = engine.Subtract(engine.Multiply(upperX, half), halfLowerX);
+            var wide = engine.TensorGreaterThan(
+                engine.TensorAbs(Tensor<T>.FromVector(width)), NumOps.MaxValue);
+            var high = engine.TensorGreaterThan(engine.TensorAbs(Tensor<T>.FromVector(rise)), NumOps.MaxValue);
+            var safeHalf = engine.TensorWhere(
+                wide, Tensor<T>.FromVector(halfWidth), Tensor<T>.FromVector(engine.Fill(width.Length, NumOps.One))).ToVector();
+            var wideShare = engine.Divide(engine.Subtract(engine.Multiply(xs, half), halfLowerX), safeHalf);
+            share = engine.TensorWhere(wide, Tensor<T>.FromVector(wideShare), Tensor<T>.FromVector(share)).ToVector();
+            var mean = Tensor<T>.FromVector(engine.Add(
+                engine.Multiply(lowerY, engine.Subtract(engine.Fill(share.Length, NumOps.One), share)),
+                engine.Multiply(upperY, share)));
+            interpolated = engine.TensorWhere(
+                high, mean, engine.TensorWhere(wide, mean, Tensor<T>.FromVector(interpolated))).ToVector();
         }
 
-        var currentDistance = engine.Abs(engine.Subtract(RegressionEngineOps.Gather(supportPoints, current), xs));
-        var previousDistance = engine.Abs(engine.Subtract(RegressionEngineOps.Gather(supportPoints, previous), xs));
-        var takeCurrent = engine.TensorGreaterThan(
-            Tensor<T>.FromVector(previousDistance), Tensor<T>.FromVector(currentDistance));
-
-        var currentAlpha = Tensor<T>.FromVector(
-            RegressionEngineOps.Gather(Alphas, current.Select(i => Math.Min(i, lastAlpha)).ToArray()));
-        var previousAlpha = Tensor<T>.FromVector(
-            RegressionEngineOps.Gather(Alphas, previous.Select(i => Math.Min(i, lastAlpha)).ToArray()));
-
-        var nearest = engine.TensorWhere(takeCurrent, currentAlpha, previousAlpha);
-        return engine.TensorWhere(hasPrevious, nearest, previousAlpha).ToVector();
+        return engine.TensorWhere(between, Tensor<T>.FromVector(interpolated), Tensor<T>.FromVector(lowerY)).ToVector();
     }
 
     /// <summary>
@@ -388,15 +400,15 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// <remarks>
     /// <para>
     /// This method predicts the target value for a single input feature vector by extracting the first element
-    /// (since Isotonic Regression typically works with 1D input), finding the nearest support vector, and
-    /// retrieving the corresponding fitted value.
+    /// (since Isotonic Regression typically works with 1D input) and interpolating between the fitted values of the two
+    /// training points around it.
     /// </para>
     /// <para><b>For Beginners:</b> This is the method that makes a prediction for a single input value.
     /// 
     /// For a given input:
     /// 1. It takes just the first feature (Isotonic Regression usually works with one input variable)
-    /// 2. It finds the closest matching point from the training data
-    /// 3. It returns the corresponding output value from the fitted function
+    /// 2. It finds the training points just below and just above it
+    /// 3. It returns the point on the straight line between their fitted values
     /// 
     /// This ensures that the prediction follows the monotonic relationship learned during training.
     /// </para>

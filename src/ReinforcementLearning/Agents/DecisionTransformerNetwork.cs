@@ -188,7 +188,7 @@ internal sealed partial class DecisionTransformerNetwork<T> : NeuralNetworkBase<
     {
         var copy = new DecisionTransformerNetwork<T>(_stateSize, _actionSize, _embeddingDim, _numLayers, _numHeads,
             _contextLength, _maxEpisodeLength, _dropoutRate, _continuous);
-        copy.ResolveLazyLayerShapes();
+        copy.ProbeLazyLayerShapes();
         copy.UpdateParameters(parameters);
         return copy;
     }
