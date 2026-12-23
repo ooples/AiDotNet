@@ -169,58 +169,12 @@ public class NeuralNetworkSweepReferenceTests
         Assert.InRange(f1, expected - 2e-3, expected + 2e-3);
     }
 
-    private static TabROptions<double> SmallTabROptions(int neighbors) => new TabROptions<double>
-    {
-        // The reference architecture at its smallest: one encoder block and one predictor block (the old fixture's
-        // one encoder layer and one context layer), d_block = d_main, and no normalization layers (the old
-        // UseLayerNorm = false).
-        EmbeddingDimension = 2,
-        BlockWidthMultiplier = 1.0,
-        EncoderNumBlocks = 1,
-        PredictorNumBlocks = 1,
-        NumNeighbors = neighbors,
-        Normalization = TabRNormalization.Identity,
-        NormalizeEmbeddings = false,
-        DropoutRate = 0,
-        ContextDropoutRate = 0
-    };
-
     private static Tensor<double> ThreeSamples() =>
         new Tensor<double>(new[] { 3, 2 }, new Vector<double>(new[] { 0.4, 0.7, 1.1, 0.2, 0.6, 0.9 }));
 
     private static void SetDistinctParameters(Vector<double> parameters)
     {
         for (int i = 0; i < parameters.Length; i++) parameters[i] = 0.3 + 0.04 * (i % 7);
-    }
-
-    [Fact]
-    public void TabRExplanations_UseTheNeighboursActuallyRetrieved()
-    {
-        // NumNeighbors 5 over an index of 3 retrieves 3 neighbours per sample.
-        var model = new TabRClassifier<double>(2, 2, SmallTabROptions(neighbors: 5));
-        model.BuildIndex(ThreeSamples(), new[] { 0, 1, 1 });
-
-        var explanations = model.GetPredictionExplanations(ThreeSamples());
-
-        Assert.Equal(3, explanations.Count);
-        Assert.All(explanations, sample => Assert.Equal(3, sample.Count));
-    }
-
-    [Fact]
-    public void TabRIndex_KeepsItsOwnCopyOfTheTargets()
-    {
-        var model = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2));
-        var parameters = model.GetParameters();
-        SetDistinctParameters(parameters);
-        model.SetParameters(parameters);
-        var targets = new Tensor<double>(new[] { 3, 1 }, new Vector<double>(new[] { 0.1, 0.5, 0.9 }));
-        model.BuildIndex(ThreeSamples(), targets);
-        var before = model.Predict(ThreeSamples()).ToArray();
-
-        for (int i = 0; i < targets.Length; i++) targets[i] = 100.0;
-        var after = model.Predict(ThreeSamples()).ToArray();
-
-        Assert.Equal(before, after);
     }
 
     private static TabPFNOptions<T> SmallTabPFNOptions<T>() => new TabPFNOptions<T>

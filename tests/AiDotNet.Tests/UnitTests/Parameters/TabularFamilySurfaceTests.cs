@@ -40,7 +40,6 @@ public class TabularFamilySurfaceTests
         yield return Row("Mambular", () => new MambularRegression<double>(4));
         yield return Row("TabDPT", () => new TabDPTRegression<double>(4));
         yield return Row("TabPFN", () => new TabPFNRegression<double>(4));
-        yield return Row("TabR", () => new TabRRegression<double>(4));
     }
 
     private static object[] Row(string name, Func<IParameterSource<double>> factory)
@@ -52,7 +51,6 @@ public class TabularFamilySurfaceTests
         yield return Pair("Mambular", () => new MambularRegression<double>(4), () => new MambularClassifier<double>(4, 3));
         yield return Pair("TabDPT", () => new TabDPTRegression<double>(4), () => new TabDPTClassifier<double>(4, 3));
         yield return Pair("TabPFN", () => new TabPFNRegression<double>(4), () => new TabPFNClassifier<double>(4, 3));
-        yield return Pair("TabR", () => new TabRRegression<double>(4), () => new TabRClassifier<double>(4, 3));
     }
 
     private static object[] Pair(
@@ -70,14 +68,6 @@ public class TabularFamilySurfaceTests
             model => _ = ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return WarmupRow("TabPFN", () => new TabPFNRegression<double>(4),
             model => _ = ((TabPFNRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return WarmupRow("TabR", () => new TabRRegression<double>(4),
-            model =>
-            {
-                var tabR = (TabRRegression<double>)model;
-                var features = CreateNumericalFeatures();
-                tabR.BuildIndex(features);
-                _ = tabR.Predict(features);
-            });
     }
 
     private static object[] WarmupRow(
@@ -252,14 +242,6 @@ public class TabularFamilySurfaceTests
             model => ((TabDPTRegression<double>)model).Predict(CreateNumericalFeatures()));
         yield return PredictRow("TabPFN", () => new TabPFNRegression<double>(4),
             model => ((TabPFNRegression<double>)model).Predict(CreateNumericalFeatures()));
-        yield return PredictRow("TabR", () => new TabRRegression<double>(4),
-            model =>
-            {
-                var tabR = (TabRRegression<double>)model;
-                var features = CreateNumericalFeatures();
-                tabR.BuildIndex(features);
-                return tabR.Predict(features);
-            });
     }
 
     private static object[] PredictRow(

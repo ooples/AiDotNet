@@ -99,7 +99,7 @@ internal sealed class TabularColumnLayout<T>
         return engine.TensorEmbeddingLookup<T, int>(table, codes);
     }
 
-    private Tensor<T> Select(IEngine engine, Tensor<T> rows, int[] columns)
+    internal Tensor<T> Select(IEngine engine, Tensor<T> rows, int[] columns)
     {
         if (rows.Rank != 2 || rows.Shape[1] != ColumnCount)
             throw new ArgumentException(

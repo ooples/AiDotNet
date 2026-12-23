@@ -508,5 +508,73 @@ class Node(TableModel):
             yield from parts
 
 
+
+class TabR(TableModel):
+    """TabR-S (Gorishniy et al. 2024) with the authors' default settings: width 265, one block after the lookup, 96 neighbours. The
+    known rows are as many as the training rows of the Adult data set. As in the authors' code, the keys of all known rows are
+    computed for every batch, and the search compares every pair; theirs calls faiss for the same."""
+
+    def __init__(self, columns=14, categorical=tuple(range(6, 14)), cardinalities=ADULT_CATEGORIES, outputs=2, width=265, multiplier=2.0,
+                 blocks=1, neighbors=96, dropout=0.38852797479169876, context_dropout=0.38920071545944357, known=26_048) -> None:
+        super().__init__(columns, categorical, cardinalities)
+        hidden, self.neighbors = int(width * multiplier), neighbors
+        self.categories = sum(self.cardinalities)
+        self.targets = nn.Embedding(outputs, width)
+        nn.init.uniform_(self.targets.weight, -1.0, 1.0)
+        self.encoder = nn.Linear(self.numeric.numel() + self.categories, width)
+        self.key = nn.Linear(width, width)
+        self.value = nn.Sequential(nn.Linear(width, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, width, bias=False))
+        self.context_dropout = nn.Dropout(context_dropout)
+        self.blocks = nn.ModuleList(
+            nn.Sequential(nn.LayerNorm(width), nn.Linear(width, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, width))
+            for _ in range(blocks))
+        self.head = nn.Sequential(nn.LayerNorm(width), nn.ReLU(), nn.Linear(width, outputs))
+        if known:
+            rows, classes = self.make_batch(known, torch.device("cpu"))
+            self.register_buffer("known", rows, persistent=False)
+            self.register_buffer("known_classes", classes, persistent=False)
+
+    def encode(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        numbers, codes = self.split(x)
+        marks = F.one_hot(codes + self.offsets, self.categories).sum(1) if self.categories else codes
+        encoded = self.encoder(torch.cat([numbers, marks.to(x.dtype)], 1))
+        return encoded, self.key(encoded)
+
+    def look_up(self, x: torch.Tensor, classes: torch.Tensor | None, known: torch.Tensor, known_classes: torch.Tensor) -> torch.Tensor:
+        """classes are those of x when it is a training batch, whose rows look at each other but not at themselves."""
+        keys = self.encode(known)[1]
+        encoded, query = self.encode(x)
+        if classes is not None:
+            keys, known_classes = torch.cat([query, keys]), torch.cat([classes, known_classes])
+        with torch.no_grad():
+            distances = keys.square().sum(1) - 2 * query @ keys.T
+            if classes is not None:
+                distances.fill_diagonal_(torch.inf)
+            nearest = distances.topk(self.neighbors, largest=False).indices
+        difference = query[:, None] - keys[nearest]
+        weights = self.context_dropout(F.softmax(-difference.square().sum(-1), dim=-1))
+        values = self.targets(known_classes[nearest]) + self.value(difference)
+        encoded = encoded + (weights[:, None] @ values).squeeze(1)
+        for block in self.blocks:
+            encoded = encoded + block(encoded)
+        return self.head(encoded)
+
+    def scores(self, x: torch.Tensor) -> torch.Tensor:
+        return self.look_up(x, None, self.known, self.known_classes)
+
+    def training_loss(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return F.cross_entropy(self.look_up(x, y, self.known, self.known_classes), y)
+
+    def library_order(self):
+        yield self.targets.weight
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                yield module.weight.T
+                if module.bias is not None:
+                    yield module.bias
+            elif isinstance(module, nn.LayerNorm):
+                yield from module.parameters()
+
+
 TABULAR_MODELS = {"ft-transformer": FTTransformer, "autoint": AutoInt, "gandalf": Gandalf, "tab-transformer": TabTransformer, "saint": Saint,
-                  "tabnet": TabNet, "node": Node}
+                  "tabnet": TabNet, "node": Node, "tabr": TabR}

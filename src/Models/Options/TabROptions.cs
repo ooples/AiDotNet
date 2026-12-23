@@ -36,15 +36,64 @@ namespace AiDotNet.Models.Options;
 ///     EncoderNumBlocks = 0,
 ///     PredictorNumBlocks = 1
 /// };
-/// var model = new TabRClassifier&lt;double&gt;(numFeatures: 10, numClasses: 3, options);
+/// var model = new TabRNetwork&lt;double&gt;(architecture, options);
 /// </code>
 /// </para>
 /// <para>
 /// Reference: "TabR: Tabular Deep Learning Meets Nearest Neighbors" (2023)
 /// </para>
 /// </remarks>
-public class TabROptions<T> : RiskModelOptions<T>
+public class TabROptions<T> : TabularNetworkOptions
 {
+    /// <summary>Creates the settings of the paper's default model, TabR-S.</summary>
+    public TabROptions()
+    {
+        // The authors train without gradient clipping.
+        MaxGradNorm = 0.0;
+    }
+
+    /// <summary>Creates a copy of other settings.</summary>
+    /// <param name="other">The settings to copy.</param>
+    public TabROptions(TabROptions<T> other) : base(other)
+    {
+        BinaryColumns = other.BinaryColumns?.ToArray();
+        NumNeighbors = other.NumNeighbors;
+        EmbeddingDimension = other.EmbeddingDimension;
+        BlockWidthMultiplier = other.BlockWidthMultiplier;
+        EncoderNumBlocks = other.EncoderNumBlocks;
+        PredictorNumBlocks = other.PredictorNumBlocks;
+        MixerNormalization = other.MixerNormalization;
+        Normalization = other.Normalization;
+        Activation = other.Activation;
+        NumericEmbedding = other.NumericEmbedding;
+        NumFrequencies = other.NumFrequencies;
+        FrequencyInitScale = other.FrequencyInitScale;
+        NumericEmbeddingDimension = other.NumericEmbeddingDimension;
+        LiteNumericEmbedding = other.LiteNumericEmbedding;
+        DropoutRate = other.DropoutRate;
+        BlockOutputDropoutRate = other.BlockOutputDropoutRate;
+        ContextDropoutRate = other.ContextDropoutRate;
+        ValueOutputBiasMode = other.ValueOutputBiasMode;
+        IncludeNeighborTargets = other.IncludeNeighborTargets;
+        RetrievalTemperature = other.RetrievalTemperature;
+        NormalizeEmbeddings = other.NormalizeEmbeddings;
+        LearningRate = other.LearningRate;
+        WeightDecay = other.WeightDecay;
+        MemoryEfficient = other.MemoryEfficient;
+        CandidateBatchSize = other.CandidateBatchSize;
+    }
+
+    /// <summary>
+    /// Gets or sets the indexes of number columns that hold only two values, such as yes/no as 1/0.
+    /// </summary>
+    /// <value>Null by default: none.</value>
+    /// <remarks>
+    /// A <see cref="NumericEmbedding"/> skips these columns, as in the authors' code. Without a numeric embedding the setting only
+    /// changes the order of the columns inside the network.
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It says what the columns hold, so it follows the table; the reference values of TabRNetworkPaperTests cover it.")]
+    public int[]? BinaryColumns { get; set; }
+
     /// <summary>
     /// Gets or sets the number of nearest neighbors to retrieve.
     /// </summary>
@@ -58,6 +107,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// The default of 96 works well for most datasets. Increase for larger datasets.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; NumberOfNeighborsAndTemperature_ShapeTheWeights covers it.")]
     public int NumNeighbors { get; set; } = 96;
 
     /// <summary>
@@ -148,8 +198,8 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// <remarks>
     /// With <see cref="TabRNumericEmbedding.PeriodicLinearReLU"/> every feature becomes a
     /// <see cref="NumericEmbeddingDimension"/>-wide vector and the encoder's first linear map reads
-    /// <c>features * d_embedding</c> inputs. All features are treated as numeric: one-hot encode categorical features
-    /// before training, as the reference's preprocessing does. Needs the feature count at construction.
+    /// <c>features * d_embedding</c> inputs. Categorical and
+    /// binary columns are left out.
     /// </remarks>
     public TabRNumericEmbedding NumericEmbedding { get; set; } = TabRNumericEmbedding.None;
 
@@ -190,18 +240,6 @@ public class TabROptions<T> : RiskModelOptions<T>
     public bool LiteNumericEmbedding { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of hidden layers of <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/>'s
-    /// retrieval-free layer stack.
-    /// </summary>
-    /// <value>The number of layers, defaulting to 4.</value>
-    /// <remarks>
-    /// Only the layer-stack network reads this. The retrieval models built on
-    /// <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> follow the reference architecture and take their depth
-    /// from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>.
-    /// </remarks>
-    public int NumLayers { get; set; } = 4;
-
-    /// <summary>
     /// Gets or sets the dropout rate after every hidden activation: the reference implementation's <c>dropout0</c>.
     /// </summary>
     /// <value>0.38852797479169876 by default, the paper's default TabR-S configuration.</value>
@@ -233,6 +271,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// The reference drops the softmax weights over the retrieved neighbours (<c>probs = self.dropout(probs)</c>) before
     /// they weight the values. It drops only inside training steps. Must lie in [0, 1).
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; ContextDropout_DropsNeighborsInTrainingOnly covers it.")]
     public double ContextDropoutRate { get; set; } = 0.38920071545944357;
 
     /// <summary>
@@ -274,6 +313,7 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// - Higher temperature (&gt;1): Spread attention more evenly across neighbors
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("The generated test trains on a single row, which has no neighbours; NumberOfNeighborsAndTemperature_ShapeTheWeights covers it.")]
     public double RetrievalTemperature { get; set; } = 1.0;
 
     /// <summary>
@@ -288,42 +328,71 @@ public class TabROptions<T> : RiskModelOptions<T>
     /// </remarks>
     public bool NormalizeEmbeddings { get; set; } = false;
 
-    /// <summary>
-    /// Gets or sets the weight decay coefficient.
-    /// </summary>
-    /// <value>The weight decay, defaulting to 1e-5.</value>
-    public double WeightDecay { get; set; } = 1e-5;
+    /// <summary>Gets or sets the learning rate of AdamW.</summary>
+    /// <value>0.0003121273641315169 by default, the paper's TabR-S setting.</value>
+    public double LearningRate { get; set; } = 0.0003121273641315169;
+
+    /// <summary>Gets or sets the weight decay of AdamW.</summary>
+    /// <value>0.0000012260352006404615 by default, the paper's TabR-S setting.</value>
+    /// <remarks>
+    /// It applies to every weight, biases and normalization included. The authors meant to leave those out, but their code applies it
+    /// to all and says so, to keep the published results reproducible.
+    /// </remarks>
+    public double WeightDecay { get; set; } = 1.2260352006404615e-06;
 
     /// <summary>
-    /// Creates a copy of the options.
+    /// Gets or sets whether a training step encodes the known rows without gradients first, and then only the neighbours it found
+    /// with gradients.
     /// </summary>
-    public TabROptions<T> Clone()
+    /// <value>False by default, as in the authors' code.</value>
+    /// <remarks>
+    /// The result is the same without dropout and batch normalization in the encoder. Use it when the known rows don't fit in memory.
+    /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It saves memory and doesn't change the result; the reference values of TabRNetworkPaperTests cover it.")]
+    public bool MemoryEfficient { get; set; }
+
+    /// <summary>Gets or sets how many known rows are encoded at once.</summary>
+    /// <value>0 by default: all of them.</value>
+    [AiDotNet.Attributes.OptionBehaviourExempt("It saves memory and doesn't change the result; the reference values of TabRNetworkPaperTests cover it.")]
+    public int CandidateBatchSize { get; set; }
+
+
+    /// <inheritdoc/>
+    public override void Validate(int columnCount)
     {
-        return new TabROptions<T>
-        {
-            NumNeighbors = NumNeighbors,
-            EmbeddingDimension = EmbeddingDimension,
-            BlockWidthMultiplier = BlockWidthMultiplier,
-            EncoderNumBlocks = EncoderNumBlocks,
-            PredictorNumBlocks = PredictorNumBlocks,
-            MixerNormalization = MixerNormalization,
-            Normalization = Normalization,
-            Activation = Activation,
-            NumericEmbedding = NumericEmbedding,
-            NumFrequencies = NumFrequencies,
-            FrequencyInitScale = FrequencyInitScale,
-            NumericEmbeddingDimension = NumericEmbeddingDimension,
-            LiteNumericEmbedding = LiteNumericEmbedding,
-            NumLayers = NumLayers,
-            DropoutRate = DropoutRate,
-            BlockOutputDropoutRate = BlockOutputDropoutRate,
-            ContextDropoutRate = ContextDropoutRate,
-            ValueOutputBiasMode = ValueOutputBiasMode,
-            IncludeNeighborTargets = IncludeNeighborTargets,
-            RetrievalTemperature = RetrievalTemperature,
-            NormalizeEmbeddings = NormalizeEmbeddings,
-            WeightDecay = WeightDecay,
-            MaxGradNorm = MaxGradNorm
-        };
+        base.Validate(columnCount);
+        var categorical = TabularColumnLayout.ResolveCategoricalColumns(columnCount, CategoricalColumns, CategoricalCardinalities ?? Array.Empty<int>());
+        foreach (int column in BinaryColumns ?? Array.Empty<int>())
+            if (column < 0 || column >= columnCount || categorical.Contains(column))
+                throw new ArgumentException($"BinaryColumns contains {column}, which is not one of the table's number columns.");
+        Require(NumNeighbors, nameof(NumNeighbors));
+        Require(EmbeddingDimension, nameof(EmbeddingDimension));
+        Require(BlockWidthMultiplier, nameof(BlockWidthMultiplier));
+        if ((int)(EmbeddingDimension * BlockWidthMultiplier) < 1)
+            throw new ArgumentException("EmbeddingDimension times BlockWidthMultiplier must be at least 1.");
+        RequireNonNegative(EncoderNumBlocks, nameof(EncoderNumBlocks));
+        RequireNonNegative(PredictorNumBlocks, nameof(PredictorNumBlocks));
+        if (MixerNormalization == true && EncoderNumBlocks == 0)
+            throw new ArgumentException("MixerNormalization needs at least one encoder block (EncoderNumBlocks).");
+        if (!Enum.IsDefined(typeof(TabRNormalization), Normalization)) throw new ArgumentException($"{Normalization} is not a known normalization.");
+        if (!Enum.IsDefined(typeof(ActivationFunction), Activation) || Activation == ActivationFunction.Softmax)
+            throw new ArgumentException($"{Activation} is not an activation of single values.");
+        if (!Enum.IsDefined(typeof(TabRNumericEmbedding), NumericEmbedding))
+            throw new ArgumentException($"{NumericEmbedding} is not a known numeric embedding.");
+        if (!Enum.IsDefined(typeof(BiasMode), ValueOutputBiasMode)) throw new ArgumentException($"{ValueOutputBiasMode} is not a known bias mode.");
+        Require(NumFrequencies, nameof(NumFrequencies));
+        Require(FrequencyInitScale, nameof(FrequencyInitScale));
+        Require(NumericEmbeddingDimension, nameof(NumericEmbeddingDimension));
+        RequireRate(DropoutRate, nameof(DropoutRate));
+        RequireRate(BlockOutputDropoutRate, nameof(BlockOutputDropoutRate));
+        RequireRate(ContextDropoutRate, nameof(ContextDropoutRate));
+        Require(RetrievalTemperature, nameof(RetrievalTemperature));
+        Require(LearningRate, nameof(LearningRate));
+        RequireNonNegative(WeightDecay, nameof(WeightDecay));
+        RequireNonNegative(CandidateBatchSize, nameof(CandidateBatchSize));
     }
+
+    /// <summary>Creates a copy of these settings.</summary>
+    /// <returns>The copy.</returns>
+    public TabROptions<T> Clone() => new(this);
 }

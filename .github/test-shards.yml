@@ -1774,9 +1774,8 @@ shard:
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.NeuralNetworkBaseResolveShapesTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkSweepAdversarialTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LayerSeedScopeRootModelTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.RetrievalModuleTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabPFNContextTests.|
-      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabRRetrievalTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabRNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.TabularPaperDefaultsTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkSweepReferenceTests.)
 

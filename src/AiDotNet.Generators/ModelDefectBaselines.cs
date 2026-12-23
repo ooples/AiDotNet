@@ -317,7 +317,6 @@ internal static class ModelDefectBaselines
             "AiDotNet.NeuralNetworks.Layers.SpatialPoolerLayer<T>._lastBinaryOutput",
             "AiDotNet.NeuralNetworks.NeuralNetworkBase<T>._layerOutputs",
             "AiDotNet.NeuralNetworks.Tabular.TabMBase<T>._hiddenOutputsCache",
-            "AiDotNet.NeuralNetworks.Tabular.TabRBase<T>._neighborIndicesCache",
             "AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel<T>._nodeEmbeddings",
             "AiDotNet.NeuralNetworks.VariationalAutoencoder<T>._pendingKlLoss",
             "AiDotNet.PointCloud.Models.DGCNN<T>._globalFeatures",

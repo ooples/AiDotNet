@@ -1784,6 +1784,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private object? FitTrainingInput => _fitTrainingInput is not null && _fitTrainingInput.TryGetTarget(out var input) ? input : null;
 
+    private WeakReference<object>? _fitTrainingTarget;
+
+    private object? FitTrainingTarget => _fitTrainingTarget is not null && _fitTrainingTarget.TryGetTarget(out var target) ? target : null;
+
     /// <summary>
     /// Creates a data batcher for the given optimization input data using configured sampling options.
     /// </summary>
@@ -1834,6 +1838,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         _fitTrainingSetExamples = batcher.DataSize;
         _fitTrainingInput = inputData.XTrain is { } xTrain ? new WeakReference<object>(xTrain) : null;
+        _fitTrainingTarget = inputData.YTrain is { } yTrain ? new WeakReference<object>(yTrain) : null;
         return batcher;
     }
 
@@ -2055,7 +2060,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TOutput y)
     {
         RequireObjectiveIsTrained(solution, X, y);
-        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
+        using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput, FitTrainingTarget);
         bool applyRegularization = AppliesRegularizationTo(solution);
         // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
         // optimizers sharing a cache (copied options) must not hand an unregularized gradient to one that regularizes,
@@ -2950,7 +2955,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             // Clipping by value is applied by this optimizer's own Step, from its options as they are.
             GradientOptions.EnableGradientClipping = clipsByValue || effectiveClip > 0.0;
             if (effectiveClip > 0.0) GradientOptions.MaxGradientNorm = effectiveClip;
-            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
+            using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput, FitTrainingTarget);
             _loopMomentumInStep = AppliesMomentumInLoop;
             network.TrainStepWithOptimizer(xTensor, yTensor, self);
         }

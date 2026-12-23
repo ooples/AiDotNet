@@ -436,7 +436,7 @@ Four more rows wrap shipped model classes (`MoreFamilyRows.cs`), each against a 
 `--compile`, a twin with its own objective (`training_loss`, or the GAN's `train_step` networks) is compiled too, so
 compiled training is what gets timed.
 
-Seven tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks at their papers' settings on a table shaped like the Adult data set: six numeric and eight categorical columns, two classes, training batch 256, inference batches 1, 256 and 1024. They aren't part of `all` or of the RTX qualification.
+Eight tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks at their papers' settings on a table shaped like the Adult data set: six numeric and eight categorical columns, two classes, training batch 256, inference batches 1, 256 and 1024. TabR looks up its neighbours among 26,048 rows, as many as Adult's training part. They aren't part of `all` or of the RTX qualification.
 
 | row | AiDotNet class | parameters |
 |-----|----------------|-----------:|
@@ -447,6 +447,7 @@ Seven tabular rows (`TabularRows.cs`, group `tabular`) run the shipped networks 
 | `saint` | `SAINTNetwork` | 3,843,018 |
 | `tabnet` | `TabNetNetwork` | 446,734 |
 | `node` | `NODENetwork` | 1,144,022 |
+| `tabr` | `TabRNetwork` | 664,622 |
 
 The parameter counts are the twins' (`pytorch/tabular.py`). `test_tabular_twins.py` checks each twin's output, losses and three updates against the reference values that AiDotNet's own tests use; they come from the authors' code, for TabNet from the pytorch-tabnet package, and for TabTransformer, whose authors published none, from a torch model written after the paper. These rows have not been measured yet.
 

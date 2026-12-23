@@ -23,26 +23,6 @@ public class NeuralNetworkSweepAdversarialTests
 {
     private static Tensor<double> Doubles(int[] shape, params double[] values) => new Tensor<double>(values, shape);
 
-    private static TabROptions<double> SmallTabROptions(int neighbors) => new TabROptions<double>
-    {
-        // The reference architecture at its smallest: one encoder block and one predictor block (the old fixture's
-        // one encoder layer and one context layer), d_block = d_main, and no normalization layers (the old
-        // UseLayerNorm = false).
-        EmbeddingDimension = 2,
-        BlockWidthMultiplier = 1.0,
-        EncoderNumBlocks = 1,
-        PredictorNumBlocks = 1,
-        NumNeighbors = neighbors,
-        Normalization = TabRNormalization.Identity,
-        NormalizeEmbeddings = false,
-        DropoutRate = 0,
-        ContextDropoutRate = 0,
-        // Fixed: at two channels a draw can leave the head's ReLU dead for every row (seeds 5, 6, 9 and 42 of the
-        // first few, about one unseeded run in three), so the model predicts exactly 0 whatever it retrieves and the
-        // retrieval tests compare equal losses. Seed 1 is live on every row.
-        Seed = 1
-    };
-
     private static TabPFNOptions<double> SmallTabPFNOptions() => new TabPFNOptions<double>
     {
         EmbeddingDimension = 4,
@@ -102,48 +82,6 @@ public class NeuralNetworkSweepAdversarialTests
         var probabilities = model.PredictProbabilities(Doubles(new[] { 1, 2 }, 0.5, 0.5)).ToArray();
 
         Assert.All(probabilities, p => Assert.False(double.IsNaN(p) || double.IsInfinity(p)));
-    }
-
-    [Fact]
-    public void TabR_ExclusionListShorterThanTheBatch_ExcludesOnlyTheCoveredRows()
-    {
-        // The scalar loop tested "b < excludeIndices.Length", so rows past the list excluded nothing.
-        var model = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 3));
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        model.BuildIndex(features, Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9));
-
-        _ = model.Forward(features, new Vector<int>(new[] { 0 }));
-
-        var neighbors = model.GetRetrievedNeighborIndices();
-        Assert.NotNull(neighbors);
-        Assert.Equal(2, neighbors.Columns);
-        Assert.NotEqual(0, neighbors[0, 0]);
-        Assert.NotEqual(0, neighbors[0, 1]);
-        // Rows 1 and 2 exclude nothing, so each retrieves itself first (distance 0).
-        Assert.Equal(1, neighbors[1, 0]);
-        Assert.Equal(2, neighbors[2, 0]);
-    }
-
-    [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public void TabR_OptionalComponentsLeftOut_ParametersStillReadAndRestore(bool useLayerNorm, bool includeNeighborTargets)
-    {
-        // A component the options leave out was still registered as a null entry, which the registry treats
-        // as a shape-deferred slot: every parameter count and read threw ParameterLayoutNotReadyException.
-        var options = SmallTabROptions(neighbors: 2);
-        options.Normalization = useLayerNorm ? TabRNormalization.LayerNorm : TabRNormalization.Identity;
-        options.IncludeNeighborTargets = includeNeighborTargets;
-        var model = new TabRClassifier<double>(2, 2, options);
-
-        var parameters = model.GetParameters();
-
-        Assert.True(parameters.Length > 0);
-        Assert.Equal((long)parameters.Length, model.ParameterCount);
-        for (int i = 0; i < parameters.Length; i++) parameters[i] = 0.3 + 0.04 * (i % 7);
-        model.SetParameters(parameters);
-        Assert.Equal(parameters.ToArray(), model.GetParameters().ToArray());
     }
 
     [Fact]
@@ -303,23 +241,6 @@ public class NeuralNetworkSweepAdversarialTests
     }
 
     [Fact]
-    public void TabR_WritesToTheCallersFeaturesAfterBuildIndex_DoNotChangePredictions()
-    {
-        // Every forward re-encodes the indexed features, so the index must own them, as it owns the labels.
-        var model = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2));
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        model.BuildIndex(features, Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9));
-        var query = Doubles(new[] { 1, 2 }, 0.5, 0.6);
-        var before = model.Predict(query).ToArray();
-
-        features[0, 0] = 40.0;
-        features[1, 1] = -25.0;
-        var after = model.Predict(query).ToArray();
-
-        Assert.Equal(before, after);
-    }
-
-    [Fact]
     public void TabPFN_WritesToTheCallersFeaturesAfterSetContext_DoNotChangePredictions()
     {
         var model = new TabPFNClassifier<double>(2, 2, SmallTabPFNOptions());
@@ -350,154 +271,5 @@ public class NeuralNetworkSweepAdversarialTests
         var output = layer.Forward(Doubles(new[] { 1, 2 }, 10, 1)).ToArray();
 
         Assert.Equal(new[] { 12.0, 34.0, 56.0 }, output);
-    }
-
-    [Fact]
-    public void TabR_ValueMlpOutputLayer_IsBiasFreeByDefault()
-    {
-        // T = LinearWithoutBias(Dropout(ReLU(Linear(.)))) (Gorishniy et al. 2023; tabr.py: nn.Linear(d_block, d_main,
-        // bias=False)); keeping the bias is an explicit option that adds exactly embeddingDimension parameters.
-        Assert.Equal(BiasMode.Never, new TabROptions<double>().ValueOutputBiasMode);
-        var withBias = SmallTabROptions(neighbors: 2);
-        withBias.ValueOutputBiasMode = BiasMode.Always;
-
-        var paperModel = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2));
-        var biasedModel = new TabRRegression<double>(2, 1, withBias);
-
-        Assert.Equal(
-            biasedModel.GetParameters().Length - withBias.EmbeddingDimension,
-            paperModel.GetParameters().Length);
-    }
-
-    [Fact]
-    public void TabR_ValueMlpDropout_DropsInsideATrainingStepOnly()
-    {
-        var options = SmallTabROptions(neighbors: 2);
-        options.EmbeddingDimension = 16;
-        options.DropoutRate = 0.5;
-        var model = new TabRRegression<double>(2, 1, options);
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        var targets = Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9);
-        var indices = new Vector<int>(new[] { 0, 1, 2 });
-        model.BuildIndex(features, targets);
-
-        double evaluation = model.ComputeMSELoss(model.Forward(features, indices), targets);
-        Assert.Equal(evaluation, model.ComputeMSELoss(model.Forward(features, indices), targets));
-
-        // A zero-rate step changes nothing but reports the loss of its own (dropped) forward
-        double stepLoss = model.TrainStep(features, targets, 0.0, indices);
-
-        Assert.NotEqual(evaluation, stepLoss);
-        Assert.Equal(evaluation, model.ComputeMSELoss(model.Forward(features, indices), targets));
-    }
-
-    [Fact]
-    public void TabR_TrainingStepDrawsThePaperDropoutMasksThroughCompiledStepRandom()
-    {
-        // tabr.py: Dropout(dropout0) after the ReLU of every encoder and predictor block and inside T, and
-        // Dropout(context_dropout) on the retrieval weights. Each mask must be a CompiledStepRandom draw so a compiled
-        // plan redraws it per step, and a prediction must draw nothing.
-        var options = SmallTabROptions(neighbors: 2);
-        options.EmbeddingDimension = 4;
-        options.DropoutRate = 0.4;
-        options.ContextDropoutRate = 0.3;
-        var model = new TabRRegression<double>(2, 1, options);
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        var targets = Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9);
-        var indices = new Vector<int>(new[] { 0, 1, 2 });
-        model.BuildIndex(features, targets);
-
-        int[][] stepShapes;
-        using (var recording = AiDotNet.Training.CompiledStepRandom<double>.BeginRecording())
-        {
-            using var capture = AiDotNet.Training.CompiledStepRandom<double>.CaptureDraws();
-            _ = model.TrainStep(features, targets, 0.01, indices);
-            Assert.Equal(recording.Draws.Count, capture.Draws.Count);
-            stepShapes = capture.Draws.Select(draw => Assert.IsType<Tensor<double>>(draw).Shape.ToArray()).ToArray();
-        }
-
-        int predictDraws;
-        using (var recording = AiDotNet.Training.CompiledStepRandom<double>.BeginRecording())
-        {
-            _ = model.Predict(features);
-            predictDraws = recording.Draws.Count;
-        }
-
-        // Query encoder layer, candidate encoder layer (the same encoder, in train mode), retrieval weights [3, 2],
-        // T's hidden layer over the 3 x 2 neighbour rows, then the predictor layer.
-        Assert.Equal(
-            new[] { new[] { 3, 4 }, new[] { 3, 4 }, new[] { 3, 2 }, new[] { 6, 4 }, new[] { 3, 4 } },
-            stepShapes);
-        Assert.Equal(0, predictDraws);
-        Assert.Equal(0.38852797479169876, new TabROptions<double>().DropoutRate);
-        Assert.Equal(0.38920071545944357, new TabROptions<double>().ContextDropoutRate);
-    }
-
-    [Fact]
-    public void TabR_SameSeed_InitializesIdentically_WhateverSeedScopeAnEarlierModelLeftOnTheThread()
-    {
-        // TabRBase is not a NeuralNetworkBase, so nothing re-armed the thread's layer-seed scope for it: its layers
-        // drew their seeds from whatever sequence the last model built on the xUnit worker thread left armed, and
-        // Options.Seed reached only the numeric and label embeddings. Seed = 1 then gave run-order-dependent weights,
-        // sometimes a head ReLU dead on every row (every prediction 0, so the leave-one-out and self-included losses
-        // of the test below compared equal on CI).
-        var alone = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2)).GetParameters().ToArray();
-        var captured = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CaptureScope();
-        try
-        {
-            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(987654);
-            var afterAnotherModel =
-                new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2)).GetParameters().ToArray();
-            Assert.Equal(alone, afterAnotherModel);
-        }
-        finally
-        {
-            AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(captured);
-        }
-    }
-
-    [Fact]
-    public void TabR_TrainStepWithoutSampleIndices_ExcludesEachRowsOwnEntry()
-    {
-        // Paper section 3.1 / tabr.py: a training object is never its own candidate. Without the exclusion every row
-        // retrieves itself at distance 0 and its own label reaches the prediction through W_Y.
-        var model = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2));
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        var targets = Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9);
-        model.BuildIndex(features, targets);
-        double leaveOneOut = model.ComputeMSELoss(model.Forward(features, new Vector<int>(new[] { 0, 1, 2 })), targets);
-        double selfIncluded = model.ComputeMSELoss(model.Forward(features), targets);
-        Assert.NotEqual(leaveOneOut, selfIncluded);
-
-        double stepLoss = model.TrainStep(features, targets, 0.0);
-
-        Assert.Equal(leaveOneOut, stepLoss, 12);
-    }
-
-    [Fact]
-    public void TabRClassifier_TrainStepWithoutSampleIndices_ExcludesEachRowsOwnEntry()
-    {
-        var model = new TabRClassifier<double>(2, 2, SmallTabROptions(neighbors: 2));
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.6, 0.9);
-        var labels = new[] { 0, 1, 1 };
-        model.BuildIndex(features, labels);
-        var reference = model.TrainStep(features, labels, 0.0, new Vector<int>(new[] { 0, 1, 2 }));
-
-        double stepLoss = model.TrainStep(features, labels, 0.0);
-
-        Assert.Equal(reference, stepLoss, 12);
-    }
-
-    [Fact]
-    public void TabR_TrainStepWithoutSampleIndices_DuplicateRowsFailLoudly()
-    {
-        // Rows 0 and 2 are identical, so neither one's own entry can be identified; guessing would leak a label.
-        var model = new TabRRegression<double>(2, 1, SmallTabROptions(neighbors: 2));
-        var features = Doubles(new[] { 3, 2 }, 0.4, 0.7, 1.1, 0.2, 0.4, 0.7);
-        var targets = Doubles(new[] { 3, 1 }, 0.1, 0.5, 0.9);
-        model.BuildIndex(features, targets);
-
-        Assert.Throws<InvalidOperationException>(() => model.TrainStep(features, targets, 0.0));
-        _ = model.TrainStep(features, targets, 0.0, new Vector<int>(new[] { 0, 1, 2 }));
     }
 }

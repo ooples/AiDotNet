@@ -13,10 +13,11 @@ internal enum TabularFamily
     Saint,
     TabNet,
     Node,
+    TabR,
 }
 
 /// <summary>
-/// The "ft-transformer", "autoint", "gandalf", "tab-transformer", "saint", "tabnet" and "node" rows: the shipped tabular networks at their papers' settings on a table
+/// The "ft-transformer", "autoint", "gandalf", "tab-transformer", "saint", "tabnet", "node" and "tabr" rows: the shipped tabular networks at their papers' settings on a table
 /// shaped like the Adult data set, six numeric columns and then eight categorical ones, two classes. pytorch/tabular.py
 /// holds the twins, which test_tabular_twins.py checks against the reference values the networks' own tests use.
 /// </summary>
@@ -28,6 +29,8 @@ internal sealed class AiDotNetTabularModel(int seed, TabularFamily family) : AiD
 {
     private const int Numeric = 6;
     private const int Classes = 2;
+    // TabR looks up its neighbours among as many rows as the Adult data set has for training.
+    private const int KnownRows = 26_048;
     private static readonly int[] Categories = [9, 16, 7, 15, 6, 5, 2, 42];
 
     protected override int[] InputShapePerSample => [Numeric + Categories.Length];
@@ -56,15 +59,26 @@ internal sealed class AiDotNetTabularModel(int seed, TabularFamily family) : AiD
                 new TabNetOptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0 }),
             TabularFamily.Node => new NODENetwork<float>(architecture,
                 new NODEOptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0, CheckpointInterval = 0 }),
+            TabularFamily.TabR => WithKnownRows(new TabRNetwork<float>(architecture,
+                new TabROptions<float> { CategoricalCardinalities = Categories, MaxGradNorm = 1.0 })),
             _ => throw new ArgumentOutOfRangeException(nameof(family), family, null),
         };
+    }
+
+    private TabRNetwork<float> WithKnownRows(TabRNetwork<float> network)
+    {
+        var (rows, classes) = SyntheticTable(KnownRows);
+        network.SetCandidates(rows, classes);
+        return network;
     }
 
     /// <summary>
     /// Standard-normal numbers and uniform categories; the class is the sign of the first two columns' sum (tabular.py's
     /// make_batch).
     /// </summary>
-    public override void LoadSyntheticBatch(int batchSize)
+    public override void LoadSyntheticBatch(int batchSize) => (Input, Label) = SyntheticTable(batchSize);
+
+    private (Tensor<float> Rows, Tensor<float> Classes) SyntheticTable(int batchSize)
     {
         int columns = Numeric + Categories.Length;
         var table = new float[batchSize * columns];
@@ -80,7 +94,6 @@ internal sealed class AiDotNetTabularModel(int seed, TabularFamily family) : AiD
             for (var c = 0; c < Categories.Length; c++) values[Numeric + c] = Random.Next(Categories[c]);
             labels[row * Classes + (values[0] + values[1] > 0 ? 1 : 0)] = 1f;
         }
-        Input = new Tensor<float>(table, [batchSize, columns]);
-        Label = new Tensor<float>(labels, [batchSize, Classes]);
+        return (new Tensor<float>(table, [batchSize, columns]), new Tensor<float>(labels, [batchSize, Classes]));
     }
 }

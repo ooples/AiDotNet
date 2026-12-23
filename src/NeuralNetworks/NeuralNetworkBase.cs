@@ -7663,17 +7663,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Sets <see cref="TrainingSetExamples"/> until the returned scope is disposed. <paramref name="fit"/> identifies
     /// the fit (the same object for every batch of one fit), so the data-parallel total is summed once per fit.
     /// </summary>
-    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null, object? input = null)
+    internal static IDisposable ScopeTrainingSetExamples(int? examples, object? fit = null, object? input = null, object? target = null)
     {
-        var previous = (s_trainingSetExamples, s_trainingSetFit, s_trainingSetInput);
+        var previous = (s_trainingSetExamples, s_trainingSetFit, s_trainingSetInput, s_trainingSetTarget);
         if (examples is > 0)
         {
             s_trainingSetExamples = examples;
             s_trainingSetFit = fit;
             s_trainingSetInput = input;
+            s_trainingSetTarget = target;
         }
 
-        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit, previous.s_trainingSetInput);
+        return new TrainingSetExamplesScope(previous.s_trainingSetExamples, previous.s_trainingSetFit, previous.s_trainingSetInput,
+            previous.s_trainingSetTarget);
     }
 
     // The inputs of the training set the current fit draws its batches from; see TrainingSetInput.
@@ -7688,16 +7690,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     internal static object? TrainingSetInput => s_trainingSetInput;
 
+    [ThreadStatic]
+    private static object? s_trainingSetTarget;
+
+    /// <summary>
+    /// The targets that belong to <see cref="TrainingSetInput"/>, row by row; null outside such a fit. TabR reads them, because
+    /// it looks up the most similar training rows and their targets for every row.
+    /// </summary>
+    internal static object? TrainingSetTarget => s_trainingSetTarget;
+
     private sealed class TrainingSetExamplesScope : IDisposable
     {
         private readonly int? _previous;
         private readonly object? _previousFit;
         private readonly object? _previousInput;
-        public TrainingSetExamplesScope(int? previous, object? previousFit, object? previousInput)
+        private readonly object? _previousTarget;
+        public TrainingSetExamplesScope(int? previous, object? previousFit, object? previousInput, object? previousTarget)
         {
             _previous = previous;
             _previousFit = previousFit;
             _previousInput = previousInput;
+            _previousTarget = previousTarget;
         }
 
         public void Dispose()
@@ -7705,6 +7718,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             s_trainingSetExamples = _previous;
             s_trainingSetFit = _previousFit;
             s_trainingSetInput = _previousInput;
+            s_trainingSetTarget = _previousTarget;
         }
     }
 

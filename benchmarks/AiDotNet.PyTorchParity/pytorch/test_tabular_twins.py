@@ -145,6 +145,35 @@ class TabularTwinTests(unittest.TestCase):
                     optimizer.step(loss)
                 torch.testing.assert_close(flat(model.library_order()), torch.tensor(case["after"], dtype=torch.float64), rtol=0, atol=1e-8)
 
+    def test_tabr(self):
+        data = json.loads((DATA / "tabr_reference.json").read_text(encoding="utf-8"))
+        case, = (case for case in data["cases"] if case["task"] == "classes")
+        model = tabular.TabR(case["columns"], case["categoricalColumns"], case["cardinalities"], case["outputs"], case["width"],
+                             case["multiplier"], case["predictor"], case["neighbors"], dropout=0.0, context_dropout=0.0, known=0).double()
+
+        def table(name, width):
+            return torch.tensor(case[name], dtype=torch.float64).reshape(-1, width)
+
+        weights, position = torch.tensor(case["weights"], dtype=torch.float64), 0
+        with torch.no_grad():
+            for tensor in model.library_order():
+                tensor.copy_(weights[position:position + tensor.numel()].reshape(tensor.shape))
+                position += tensor.numel()
+        self.assertEqual(position, weights.numel())
+        known, classes, x = table("candidates", case["columns"]), table("targets", case["outputs"]).argmax(1), table("x", case["columns"])
+        predicted = model.look_up(x, None, known, classes).softmax(-1)
+        torch.testing.assert_close(flat([predicted]), torch.tensor(case["output"], dtype=torch.float64), rtol=0, atol=1e-10)
+        # The authors' code decays every weight.
+        optimizer = torch.optim.AdamW(model.parameters(), lr=data["rate"], weight_decay=data["decay"])
+        for batch, expected in zip(data["batches"], case["losses"]):
+            others = [row for row in range(known.shape[0]) if row not in batch]
+            optimizer.zero_grad()
+            loss = F.cross_entropy(model.look_up(known[batch], classes[batch], known[others], classes[others]), classes[batch])
+            self.assertAlmostEqual(float(loss.detach()), expected, delta=1e-9)
+            loss.backward()
+            optimizer.step()
+        torch.testing.assert_close(flat(model.library_order()), torch.tensor(case["after"], dtype=torch.float64), rtol=0, atol=1e-8)
+
     def test_rows_train_and_return_probabilities(self):
         for name in tabular.TABULAR_MODELS:
             with self.subTest(name):

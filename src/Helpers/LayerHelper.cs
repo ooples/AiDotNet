@@ -17565,47 +17565,34 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default layers for a TabR (Retrieval-Augmented) model.
+    /// Creates the layers of TabR: the encoder with its lookup of known rows, and the output layer with the activation of the task.
     /// </summary>
-    /// <param name="architecture">The neural network architecture configuration.</param>
-    /// <param name="numFeatures">Number of input features.</param>
-    /// <param name="embeddingDimension">Embedding dimension.</param>
-    /// <param name="numLayers">Number of MLP layers.</param>
-    /// <param name="numClasses">Number of output classes.</param>
-    /// <param name="dropoutRate">Dropout rate for regularization.</param>
-    /// <returns>A collection of layers forming the TabR network.</returns>
+    /// <param name="architecture">The network architecture, which gives the number of columns, the outputs and the task.</param>
+    /// <param name="options">The settings, or null for the paper's defaults.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Gorishniy et al. 2024, "TabR: Tabular Deep Learning Meets Nearest Neighbors".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultTabRLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        int numFeatures = 50,
-        int embeddingDimension = 256,
-        int numLayers = 4,
-        int numClasses = 2,
-        double dropoutRate = 0.1)
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TabROptions<T>? options = null)
     {
-        // Encoder E + Predictor P: a feed-forward MLP that embeds the whole feature vector into a
-        // d-dim representation and projects to the output. TabR (Gorishniy et al. 2023, "TabR:
-        // Tabular Deep Learning Meets Nearest Neighbors") embeds each object to one vector (not a
-        // per-feature token sequence), then a retrieval module enriches it with similar objects
-        // from the candidate pool; with the single-sample training/inference path that module
-        // reduces to this encoder + predictor backbone (see RetrievalModule<T> / ContextEncoder<T>
-        // for the retrieval components used when a candidate pool is supplied).
-        //
-        // No LayerNorm and no dropout in the backbone:
-        //   * Stacked LayerNorm strips the per-sample magnitude, so constant inputs differing only
-        //     in scale (all-0.1 vs all-0.9) collapse to identical outputs (the previous design
-        //     only passed ScaledInput / DifferentInputs by accident, via training-mode dropout
-        //     noise). Plain Dense layers preserve the input differences.
-        //   * Per-layer dropout makes optimization stochastic, so the longer training run lands at
-        //     a worse loss than the shorter one (MoreData_ShouldNotDegrade diverged). A
-        //     deterministic feed-forward stack trains monotonically.
-        for (int i = 0; i < numLayers; i++)
-        {
-            yield return new DenseLayer<T>(embeddingDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        }
-
-        // Predictor P.
-        yield return new DenseLayer<T>(embeddingDimension / 2, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        options ??= new AiDotNet.Models.Options.TabROptions<T>();
+        int columns = architecture.CalculatedInputSize;
+        options.Validate(columns);
+        // A yes/no target is described by the shares of both answers.
+        bool yesNo = architecture.TaskType is NeuralNetworkTaskType.BinaryClassification or NeuralNetworkTaskType.MultiLabelClassification;
+        bool classes = yesNo || architecture.TaskType is NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.SequenceClassification;
+        yield return new TabREncoderLayer<T>(columns, options.CategoricalColumns, options.CategoricalCardinalities, options.BinaryColumns,
+            architecture.OutputSize * (yesNo ? 2 : 1), classes, options.EmbeddingDimension, options.BlockWidthMultiplier,
+            options.EncoderNumBlocks, options.PredictorNumBlocks, options.MixerNormalization ?? options.EncoderNumBlocks > 0,
+            options.Normalization, options.Activation, options.DropoutRate, options.BlockOutputDropoutRate, options.ContextDropoutRate,
+            options.NumNeighbors, options.NumericEmbedding, options.NumFrequencies, options.FrequencyInitScale,
+            options.NumericEmbeddingDimension, options.LiteNumericEmbedding, options.ValueOutputBiasMode, options.IncludeNeighborTargets,
+            options.RetrievalTemperature, options.NormalizeEmbeddings, options.MemoryEfficient, options.CandidateBatchSize);
+        var output = new DenseLayer<T>(architecture.OutputSize, GetTabularOutputActivation(architecture),
+            new TorchDefaultInitializationStrategy<T>(), BiasMode.Always);
+        output.ResolveFromShape(new[] { options.EmbeddingDimension });
+        yield return output;
     }
 
     /// <summary>

@@ -68,12 +68,6 @@ public class TabularPaperDefaultsTests
     }
 
     [Fact]
-    public void TabR_DefaultsToUnnormalizedKeys()
-    {
-        Assert.False(new TabROptions<double>().NormalizeEmbeddings);
-    }
-
-    [Fact]
     public void GhostBatchNorm_ScaleAndShiftAreRegisteredAndGetTapeGradients()
     {
         var bn = new GhostBatchNormalization<double>(2, virtualBatchSize: 128);

@@ -2170,6 +2170,15 @@ internal static class OptionSensitivityFixtureSetup
             SetOption(options, "KeyValueCompressionRatio", 0.5);
         if (options is AiDotNet.Models.Options.GANDALFOptions<double> or AiDotNet.Models.Options.GANDALFOptions<float>)
             SetOption(options, "CategoricalEmbeddingDimensions", new[] { 2, 2 });
+        if (options is AiDotNet.Models.Options.TabROptions<double> or AiDotNet.Models.Options.TabROptions<float>)
+        {
+            // The settings of the numeric embedding and of the normalization before the lookup need their part of the network.
+            SetOption(options, "EmbeddingDimension", 8);
+            SetOption(options, "EncoderNumBlocks", 1);
+            SetOption(options, "NumericEmbedding", AiDotNet.Enums.TabRNumericEmbedding.PeriodicLinearReLU);
+            SetOption(options, "NumFrequencies", 4);
+            SetOption(options, "NumericEmbeddingDimension", 4);
+        }
         if (options is AiDotNet.Models.Options.NODEOptions<double> or AiDotNet.Models.Options.NODEOptions<float>)
         {
             // A limit needs a second layer to have an effect; the table has at most ten columns.
