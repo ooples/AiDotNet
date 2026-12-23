@@ -115,7 +115,7 @@ public class FoldPreparationTests
             .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(4, folds.Count);
         CheckFolds(folds, x, y, scaledTargets: false);
     }
