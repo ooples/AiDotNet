@@ -105,6 +105,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         : base(architecture, new BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new CLAPOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _options.Network.Validate();
         _useNativeMode = false;
@@ -138,6 +139,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         : base(architecture, new BinaryCrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new CLAPOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _options.Network.Validate();
         _useNativeMode = true;

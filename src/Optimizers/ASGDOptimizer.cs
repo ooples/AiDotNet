@@ -153,6 +153,13 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </remarks>
     protected override bool SupportsModelOwnStep => false;
 
+    private protected override bool CanStepOwnObjective => true;
+
+    // Set while Optimize runs: its result is the averaged iterate, which only Step keeps.
+    internal override bool RequiresEagerStep => _averagesForResult || base.RequiresEagerStep;
+
+    private bool _averagesForResult;
+
     /// <summary>
     /// Performs the optimization process using the ASGD algorithm.
     /// </summary>
@@ -174,6 +181,20 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override OptimizationResult<T, TInput, TOutput> Optimize(OptimizationInputData<T, TInput, TOutput> inputData)
     {
         ValidationHelper<T>.ValidateInputData(inputData);
+        bool wasAveraging = _averagesForResult;
+        _averagesForResult = true;
+        try
+        {
+            return OptimizeWithAveraging(inputData);
+        }
+        finally
+        {
+            _averagesForResult = wasAveraging;
+        }
+    }
+
+    private OptimizationResult<T, TInput, TOutput> OptimizeWithAveraging(OptimizationInputData<T, TInput, TOutput> inputData)
+    {
 
         var currentSolution = InitializeWorkingSolution(inputData.XTrain);
         var bestStepData = new OptimizationStepData<T, TInput, TOutput>();

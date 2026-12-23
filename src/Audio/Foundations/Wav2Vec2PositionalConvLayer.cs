@@ -41,9 +41,21 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
         _channels = channels;
         _kernel = kernel;
         _groups = groups;
-        // transformers initializes the positional convolution before applying weight_norm(dim=2).
-        _direction = NormalTensor([channels, channels / groups, kernel], 2.0 / Math.Sqrt((double)kernel * channels), Random);
+        _direction = new Tensor<T>([channels, channels / groups, kernel]);
         _magnitude = new Tensor<T>([kernel]);
+        Draw(Random);
+        _bias = new Tensor<T>([channels]);
+        RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_magnitude, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
+        NoteConstructorInitialization(_direction, _magnitude, _bias);
+    }
+
+    private void Draw(Random random)
+    {
+        int channels = _channels, kernel = _kernel, groups = _groups;
+        // transformers initializes the positional convolution before applying weight_norm(dim=2).
+        NormalTensor([channels, channels / groups, kernel], 2.0 / Math.Sqrt((double)kernel * channels), random).AsSpan().CopyTo(_direction.AsWritableSpan());
         var direction = ConversionsHelper.ToDoubles<T>(_direction.ToArray());
         int perGroup = channels / groups;
         var magnitudes = new double[kernel];
@@ -59,10 +71,20 @@ internal sealed partial class Wav2Vec2PositionalConvLayer<T> : LayerBase<T>, ISh
             magnitudes[k] = Math.Sqrt(squares);
         }
         ConversionsHelper.FromDoubles<T>(magnitudes, _magnitude.AsWritableSpan());
-        _bias = new Tensor<T>([channels]);
-        RegisterTrainableParameter(_direction, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_magnitude, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_bias, PersistentTensorRole.Biases);
+        Engine.InvalidatePersistentTensor(_direction);
+        Engine.InvalidatePersistentTensor(_magnitude);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A layer that a caller built before the model existed starts again from the model's seed.</remarks>
+    protected override void OnRandomSeedAssigned()
+    {
+        // The base constructor can assign a seed before there is anything to draw.
+        if (_bias is null) return;
+        Tensor<T>[] drawn = [_direction, _magnitude, _bias];
+        if (!TryBeginSeededReinitialization(drawn, out var random)) return;
+        Draw(random);
+        CompleteSeededReinitialization(drawn);
     }
 
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
