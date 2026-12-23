@@ -89,6 +89,13 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         InitializeLayers();
     }
 
+    /// <summary>Builds the native WavLM encoder and X-vector speaker head.</summary>
+    /// <param name="architecture">Audio architecture without custom layers.</param>
+    /// <param name="options">Encoder and speaker-head dimensions and training settings.</param>
+    /// <param name="optimizer">The optimizer to use for training, or null to create AdamW.</param>
+    /// <remarks>Earlier versions accepted custom layers. Remove them from the architecture and configure
+    /// the native network through <see cref="WavLMSpeakerOptions"/>.</remarks>
+    /// <exception cref="ArgumentException">The architecture contains custom layers.</exception>
     public WavLMSpeaker(NeuralNetworkArchitecture<T> architecture, WavLMSpeakerOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
@@ -252,7 +259,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         var native = BuildNativeLayers(Architecture, _options, Engine);
         _network = native.Network;
         _head = native.Head;
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(ResolveWaveformSeed(Architecture, _options.Seed) + 1));
         Layers.AddRange(native.Layers);
     }
 
@@ -261,6 +268,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
         NeuralNetworkArchitecture<T> architecture, WavLMSpeakerOptions options, IEngine engine)
     {
         if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        UtteranceHead<T>.ValidateDropout(options.DropoutRate, nameof(options.DropoutRate));
         UtteranceHead<T>.ValidateProbability(options.LayerDropRate, nameof(options.LayerDropRate));
         UtteranceHead<T>.ValidateProbability(options.MaskTimeProbability, nameof(options.MaskTimeProbability));
         UtteranceHead<T>.ValidateDelayWidths(options.DelayWidths);
@@ -276,7 +284,7 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
 
         // Combine encoder states and pool time-delay features into the speaker embedding.
         var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.DelayWidths[0], options.EmbeddingDim, options.DelayWidths);
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
         network.InitializeLikeReference(seed);
         head.InitializeLikeReference(seed);
         return (layers, network, head);
@@ -285,7 +293,10 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     internal WavLmNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
     internal UtteranceHead<T> Head => _head ?? throw new InvalidOperationException("The native network is not initialized.");
 
-    /// <summary>Loads the weights of transformers' WavLMForXVector, the format the published models use.</summary>
+    /// <summary>Loads WavLMForXVector weights using the parametrized positional convolution names
+    /// <c>parametrizations.weight.original0</c> and <c>parametrizations.weight.original1</c>.</summary>
+    /// <remarks>For legacy <c>weight_g</c> and <c>weight_v</c> keys in <c>microsoft/wavlm-base-plus-sv</c>,
+    /// supply the two-argument overload with a key lookup, or use a reader that maps these names.</remarks>
     /// <param name="read">Gives a tensor's values by its name and shape.</param>
     public void LoadTorchWeights(Func<string, int[], double[]> read)
         => LoadTorchWeights(read, null);
@@ -319,9 +330,10 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     // Every waveform's hidden states, [1 or B, L, H] each.
     private IEnumerable<IReadOnlyList<Tensor<T>>> States(Tensor<T> audio, bool training)
     {
-        int rows = audio.Rank == 1 ? 1 : audio.Shape[0], samples = audio.Length / rows;
+        var (rows, samples) = MonoWaveformDimensions(audio);
         var clips = Engine.Reshape(audio, new[] { rows, samples });
         double dropout = _options.DropoutRate;
+        if (training) UtteranceHead<T>.ValidateDropout(dropout, nameof(_options.DropoutRate));
         var regularization = training ? new WavLmRegularization(_random, dropout, dropout, 0, dropout, _options.LayerDropRate, _options.MaskTimeProbability) : null;
         for (int r = 0; r < rows; r++)
         {

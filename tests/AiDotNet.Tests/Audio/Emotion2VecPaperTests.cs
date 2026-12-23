@@ -58,6 +58,19 @@ public class Emotion2VecPaperTests
     private static double[][] Snapshot(Emotion2Vec<double> model)
         => model.Layers.SelectMany(l => ((LayerBase<double>)l).GetTrainableParameters()).Select(t => t.ToArray()).ToArray();
 
+    [Theory]
+    [InlineData(-0.01)]
+    [InlineData(1.01)]
+    [InlineData(double.NaN)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(double.PositiveInfinity)]
+    public void LayerDrop_RejectsInvalidProbabilities(double probability)
+    {
+        var options = new Emotion2VecOptions { LayerDropRate = probability };
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.ToConfiguration());
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create(("LayerDropRate", probability)));
+    }
+
     [Fact]
     public void InvalidConvolutionOrTokenCounts_AreRejectedAtConstruction()
     {

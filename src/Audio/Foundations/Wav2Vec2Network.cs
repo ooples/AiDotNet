@@ -62,7 +62,7 @@ internal sealed record Wav2Vec2Configuration
     /// <summary>How a dropped layer leaves the training step (see <see cref="LayerDropPolicy"/>).</summary>
     public LayerDropPolicy LayerDropPolicy { get; init; } = LayerDropPolicy.SkipLayer;
 
-    /// <summary>SpecAugment time masking during training: the probability a frame starts a masked span.</summary>
+    /// <summary>SpecAugment target fraction of masked frames, before span rounding, overlap and minimum counts.</summary>
     public double MaskTimeProbability { get; init; } = 0.05;
     public int MaskTimeLength { get; init; } = 10;
     public int MaskTimeMinMasks { get; init; } = 2;
@@ -122,6 +122,10 @@ internal sealed class Wav2Vec2Network<T>
             throw new ArgumentOutOfRangeException(nameof(configuration), "The number of leading tokens cannot be negative.");
         if (c.Heads <= 0 || c.HiddenSize <= 0 || c.HiddenSize % c.Heads != 0)
             throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} positive-width heads.", nameof(configuration));
+        UtteranceHead<T>.ValidateDropout(c.FeatureProjectionDropout, nameof(c.FeatureProjectionDropout));
+        UtteranceHead<T>.ValidateDropout(c.HiddenDropout, nameof(c.HiddenDropout));
+        UtteranceHead<T>.ValidateDropout(c.AttentionDropout, nameof(c.AttentionDropout));
+        UtteranceHead<T>.ValidateDropout(c.ActivationDropout, nameof(c.ActivationDropout));
         // transformers adds the adapter only to Wav2Vec2EncoderLayerStableLayerNorm.
         if (c.AdapterAttentionDim < 0 || (c.AdapterAttentionDim > 0 && !c.StableLayerNorm))
             throw new ArgumentException("An attention adapter needs a positive width and the stable-layer-norm encoder.");

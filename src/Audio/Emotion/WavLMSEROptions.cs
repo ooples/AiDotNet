@@ -146,7 +146,9 @@ public class WavLMSEROptions : ModelOptions
     public double LayerDropRate { get; set; } = 0.05;
 
     /// <summary>
-    /// Gets or sets the share of frames at which training starts to hide ten frames (SpecAugment).
+    /// Gets or sets the target fraction of frames hidden by SpecAugment during training.
+    /// A positive value requests ten-frame spans, with a minimum of two spans when the clip
+    /// allows it. Overlapping spans can reduce the number of distinct masked frames.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSERPaperTests.Training_UpdatesEveryTensor checks it.")]
     public double MaskTimeProbability { get; set; } = 0.05;

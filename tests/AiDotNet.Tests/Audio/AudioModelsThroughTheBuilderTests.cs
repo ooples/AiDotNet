@@ -61,6 +61,57 @@ public class AudioModelsThroughTheBuilderTests
         }
     }
 
+    [Theory]
+    [InlineData("Emotion2Vec")]
+    [InlineData("HuBERTSER")]
+    [InlineData("WavLMSER")]
+    [InlineData("WavLMSpeaker")]
+    public void ArchitectureSeed_TakesPrecedenceOverTheOptionsSeed(string name)
+    {
+        double[] Parameters(int architectureSeed, int optionsSeed)
+        {
+            using var template = Create(name, optionsSeed);
+            var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5) { RandomSeed = architectureSeed };
+            using NeuralNetworkBase<double> model = template.GetOptions() switch
+            {
+                Emotion2VecOptions options => new Emotion2Vec<double>(architecture, options),
+                HuBERTSEROptions options => new HuBERTSER<double>(architecture, options),
+                WavLMSEROptions options => new WavLMSER<double>(architecture, options),
+                WavLMSpeakerOptions options => new WavLMSpeaker<double>(architecture, options),
+                _ => throw new ArgumentException(name),
+            };
+            return model.GetParameters().ToArray();
+        }
+
+        var first = Parameters(7, 42);
+        Assert.NotEmpty(first);
+        Assert.Equal(first, Parameters(7, 11));
+        Assert.NotEqual(first, Parameters(8, 42));
+    }
+
+    // A layerless model exercises the ONNX feature-selection behavior without loading an external graph.
+    private sealed class LayerlessSpeaker : WavLMSpeaker<double>
+    {
+        public LayerlessSpeaker() : base(new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5)) { }
+        protected override void InitializeLayers() { }
+    }
+
+    [Fact]
+    public void AudioFeatureSelection_ValidatesIndicesAndRetainsLayerlessSelections()
+    {
+        using var layerless = new LayerlessSpeaker();
+        using var waveform = Create("Emotion2Vec", 3);
+        foreach (var model in new NeuralNetworkBase<double>[] { layerless, waveform })
+        {
+            Assert.Throws<ArgumentNullException>(() => model.SetActiveFeatureIndices(global::AiDotNet.Tests.TestNull.Of<int[]>()));
+            Assert.Throws<ArgumentOutOfRangeException>(() => model.SetActiveFeatureIndices(new[] { -1 }));
+        }
+        layerless.SetActiveFeatureIndices(new[] { 0 });
+        Assert.True(layerless.IsFeatureUsed(0));
+        // A sample index is not a dense feature column in a native waveform model.
+        waveform.SetActiveFeatureIndices(new[] { 10000 });
+    }
+
     private static Tensor<double> Filled(int[] shape, Func<int, double> value)
     {
         var x = new Tensor<double>(shape);

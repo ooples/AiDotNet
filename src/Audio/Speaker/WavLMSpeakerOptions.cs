@@ -19,6 +19,9 @@ namespace AiDotNet.Audio.Speaker;
 /// it becomes excellent at recognizing individual voices because it already understands the deep
 /// structure of speech. It works especially well in noisy environments.
 /// </para>
+/// <para>When upgrading, remove <c>NumMels</c>, <c>FftSize</c>, <c>HopLength</c> and <c>PoolingStrategy</c>
+/// from your options. The default <see cref="EmbeddingDim"/> changes from 256 to 512. Enroll every speaker
+/// again and replace stored profiles with the newly enrolled profiles before verifying speakers.</para>
 /// </remarks>
 public class WavLMSpeakerOptions : ModelOptions
 {
@@ -101,7 +104,9 @@ public class WavLMSpeakerOptions : ModelOptions
     public double LayerDropRate { get; set; } = 0.05;
 
     /// <summary>
-    /// Gets or sets the share of frames at which training starts to hide ten frames (SpecAugment).
+    /// Gets or sets the target fraction of frames hidden by SpecAugment during training.
+    /// A positive value requests ten-frame spans, with a minimum of two spans when the clip
+    /// allows it. Overlapping spans can reduce the number of distinct masked frames.
     /// </summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a small network rarely show it. WavLMSpeakerPaperTests.Training_UpdatesEveryTensor checks it.")]
     public double MaskTimeProbability { get; set; } = 0.05;

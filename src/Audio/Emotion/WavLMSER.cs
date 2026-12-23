@@ -116,8 +116,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
             throw new ArgumentOutOfRangeException(nameof(options.LearningRate));
         if (options.WeightDecay < 0 || double.IsNaN(options.WeightDecay) || double.IsInfinity(options.WeightDecay))
             throw new ArgumentOutOfRangeException(nameof(options.WeightDecay));
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
-            throw new ArgumentOutOfRangeException(nameof(options.DropoutRate));
+        UtteranceHead<T>.ValidateDropout(options.DropoutRate, nameof(options.DropoutRate));
     }
 
     internal static async Task<WavLMSER<T>> CreateAsync(WavLMSEROptions? options = null, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
@@ -291,7 +290,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
         var native = BuildNativeLayers(Architecture, _options, Engine);
         _network = native.Network;
         _head = native.Head;
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(ResolveWaveformSeed(Architecture, _options.Seed) + 1));
         Layers.AddRange(native.Layers);
     }
 
@@ -315,7 +314,7 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
 
         // Combine encoder states and classify the pooled utterance.
         var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.ClassifierHiddenDim, options.NumClasses);
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
         network.InitializeLikeReference(seed);
         head.InitializeLikeReference(seed);
         return (layers, network, head);
@@ -324,7 +323,9 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     internal WavLmNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
     internal UtteranceHead<T> Head => _head ?? throw new InvalidOperationException("The native network is not initialized.");
 
-    /// <summary>Loads the weights of transformers' WavLMForSequenceClassification, the format the published models use.</summary>
+    /// <summary>Loads WavLMForSequenceClassification weights using the parametrized positional convolution names
+    /// <c>parametrizations.weight.original0</c> and <c>parametrizations.weight.original1</c>.</summary>
+    /// <remarks>Use the overload accepting a key lookup for checkpoints storing <c>weight_g</c> and <c>weight_v</c>.</remarks>
     /// <param name="read">Gives a tensor's values by its name and shape.</param>
     public void LoadTorchWeights(Func<string, int[], double[]> read)
         => LoadTorchWeights(read, null);
@@ -358,9 +359,10 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
     // Every waveform's hidden states, [1 or B, L, H] each.
     private IEnumerable<IReadOnlyList<Tensor<T>>> States(Tensor<T> audio, bool training)
     {
-        int rows = audio.Rank == 1 ? 1 : audio.Shape[0], samples = audio.Length / rows;
+        var (rows, samples) = MonoWaveformDimensions(audio);
         var clips = Engine.Reshape(audio, new[] { rows, samples });
         double dropout = _options.DropoutRate;
+        if (training) UtteranceHead<T>.ValidateDropout(dropout, nameof(_options.DropoutRate));
         var regularization = training ? new WavLmRegularization(_random, dropout, dropout, 0, dropout, _options.LayerDropRate, _options.MaskTimeProbability) : null;
         for (int r = 0; r < rows; r++)
         {

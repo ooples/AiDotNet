@@ -22,6 +22,12 @@ internal sealed class UtteranceHead<T>
             throw new ArgumentException($"An x-vector network needs {DelayKernels.Length} positive time-delay widths.", nameof(delayWidths));
     }
 
+    internal static void ValidateDropout(double value, string option)
+    {
+        if (!(value >= 0 && value < 1))
+            throw new ArgumentOutOfRangeException(option, "Dropout must be finite and in [0, 1).");
+    }
+
     internal static void ValidateProbability(double value, string option)
     {
         if (!(value >= 0 && value <= 1))

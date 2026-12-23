@@ -19934,6 +19934,7 @@ public static partial class LayerHelper<T>
     {
         var native = AiDotNet.Audio.Emotion.Emotion2Vec<T>.BuildNativeLayers(
             architecture, options ?? new AiDotNet.Audio.Emotion.Emotion2VecOptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the waveform encoder and pooled emotion classifier in training order.
         foreach (var layer in native.Layers) yield return layer;
     }
 
@@ -19988,6 +19989,7 @@ public static partial class LayerHelper<T>
     {
         var native = AiDotNet.Audio.Emotion.HuBERTSER<T>.BuildNativeLayers(
             architecture, options ?? new AiDotNet.Audio.Emotion.HuBERTSEROptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the HuBERT encoder and utterance pooling and classification layers in training order.
         foreach (var layer in native.Layers) yield return layer;
     }
 
@@ -20766,6 +20768,7 @@ public static partial class LayerHelper<T>
     {
         var native = AiDotNet.Audio.Speaker.WavLMSpeaker<T>.BuildNativeLayers(
             architecture, options ?? new AiDotNet.Audio.Speaker.WavLMSpeakerOptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the waveform encoder, time-delay layers and X-vector speaker projection in training order.
         foreach (var layer in native.Layers) yield return layer;
     }
 
@@ -20847,6 +20850,7 @@ public static partial class LayerHelper<T>
     {
         var native = AiDotNet.Audio.Emotion.WavLMSER<T>.BuildNativeLayers(
             architecture, options ?? new AiDotNet.Audio.Emotion.WavLMSEROptions(), AiDotNet.Tensors.Engines.AiDotNetEngine.Current);
+        // Expose the WavLM encoder and pooled utterance classifier in training order.
         foreach (var layer in native.Layers) yield return layer;
     }
 

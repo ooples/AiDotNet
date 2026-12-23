@@ -258,7 +258,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
         var native = BuildNativeLayers(Architecture, _options, Engine);
         _network = native.Network;
         _head = native.Head;
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(ResolveWaveformSeed(Architecture, _options.Seed) + 1));
         Layers.AddRange(native.Layers);
     }
 
@@ -275,7 +275,7 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
 
         // Project the pooled recording into emotion logits.
         var head = new DenseLayer<T>(options.NumClasses, (IActivationFunction<T>)new IdentityActivation<T>());
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
         network.InitializeLikeReference(seed);
         double bound = 1 / Math.Sqrt(options.TransformerDim);
         double Even() => bound * ((2 * seed.NextDouble()) - 1);

@@ -255,7 +255,7 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
         var native = BuildNativeLayers(Architecture, _options, Engine);
         _network = native.Network;
         _head = native.Head;
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(ResolveWaveformSeed(Architecture, _options.Seed) + 1));
         Layers.AddRange(native.Layers);
     }
 
@@ -280,7 +280,7 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
 
         // Combine encoder states and classify the pooled utterance.
         var head = new UtteranceHead<T>(engine, layers, options.NumTransformerLayers + 1, options.TransformerDim, options.ClassifierHiddenDim, options.NumClasses);
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(ResolveWaveformSeed(architecture, options.Seed));
         network.InitializeLikeReference(seed);
         head.InitializeLikeReference(seed);
         return (layers, network, head);
@@ -291,7 +291,7 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
 
     /// <inheritdoc />
     /// <remarks>Steps may skip layers, so no two have the same graph.</remarks>
-    private protected override bool TrainingForwardSkipsLayersPerStep => _options.LayerDropRate > 0;
+    private protected override bool TrainingForwardSkipsLayersPerStep => _network is not null && _network.Configuration.LayerDrop > 0;
 
     /// <summary>Loads the weights of transformers' HubertForSequenceClassification, the format the published models use.</summary>
     /// <param name="read">Gives a tensor's values by its name and shape.</param>

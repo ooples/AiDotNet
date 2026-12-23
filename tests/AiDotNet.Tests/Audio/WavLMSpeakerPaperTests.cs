@@ -144,8 +144,9 @@ public class WavLMSpeakerPaperTests
     [InlineData(2)]
     public void Training_UpdatesEveryTensor(int batch)
     {
-        // Masks at every frame's start probability, so the mask embedding trains too.
-        using var model = Create(("Seed", 3), ("DropoutRate", 0.1), ("LayerDropRate", 0.1), ("MaskTimeProbability", 0.3));
+        // Only gradients should move these tensors. Keep masking enabled to train the mask embedding.
+        using var model = Create(("Seed", 3), ("DropoutRate", 0.1), ("LayerDropRate", 0.1),
+            ("MaskTimeProbability", 0.3), ("WeightDecay", 0.0));
         var before = Snapshot(model);
         for (int i = 0; i < 8; i++) model.Train(Clips(batch), Labels(batch));
         var after = Snapshot(model);
@@ -172,6 +173,54 @@ public class WavLMSpeakerPaperTests
         Assert.Equal(5, embedding.Length);
         Assert.Equal(1, embedding.Sum(v => v * v), 10);
         Assert.Equal(1, model.ComputeScore(clip, model.ExtractEmbedding(clip)), 10);
+    }
+
+    [Fact]
+    public void NativeConstructor_RejectsCustomLayers()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5);
+        using var custom = new DenseLayer<double>(5);
+        architecture.Layers.Add(custom);
+        var error = Assert.Throws<ArgumentException>(() => new WavLMSpeaker<double>(architecture));
+        Assert.Contains("custom layers", error.Message);
+    }
+
+    [Fact]
+    public void NativeWavLm_RequiresNonemptyMonoWaveforms()
+    {
+        using var speaker = Create();
+        using var emotions = WavLMSERPaperTests.Create();
+        var clips = Clips(2);
+        var mono = new Tensor<double>(clips.ToArray(), new[] { 2, 1, clips.Shape[1] });
+        Assert.Equal(speaker.Predict(clips).ToArray(), speaker.Predict(mono).ToArray());
+        Assert.Equal(emotions.Predict(clips).ToArray(), emotions.Predict(mono).ToArray());
+        var stereo = new Tensor<double>(clips.ToArray(), new[] { 1, 2, clips.Shape[1] });
+        Assert.Throws<ArgumentException>(() => speaker.ExtractEmbedding(stereo));
+        Assert.Throws<ArgumentException>(() => speaker.Predict(stereo));
+        Assert.Throws<ArgumentException>(() => emotions.Predict(stereo));
+        foreach (var invalid in new[] { stereo, new Tensor<double>(new[] { 0, 6000 }), new Tensor<double>(new[] { 1, 1, 1, 6000 }) })
+        {
+            Assert.Throws<ArgumentException>(() => speaker.ForwardForTraining(invalid));
+            Assert.Throws<ArgumentException>(() => emotions.ForwardForTraining(invalid));
+        }
+    }
+
+    [Theory]
+    [InlineData(-0.1)]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void InvalidDropout_IsRejectedAtConstructionAndBeforeTraining(double rate)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create(("DropoutRate", rate)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WavLMSERPaperTests.Create(("DropoutRate", rate)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => HuBERTSERPaperTests.Create(("DropoutRate", rate)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Emotion2VecPaperTests.Create(("DropoutRate", rate)));
+
+        using var model = Create();
+        Assert.IsType<WavLMSpeakerOptions>(model.GetOptions()).DropoutRate = rate;
+        Assert.Throws<ArgumentOutOfRangeException>(() => model.ForwardForTraining(Clips(1)));
     }
 
     [Fact]

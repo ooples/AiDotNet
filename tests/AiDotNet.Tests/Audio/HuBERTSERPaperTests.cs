@@ -67,6 +67,26 @@ public class HuBERTSERPaperTests
         var y = model.ForwardForTraining(Clips());
         Assert.Equal(new[] { 2, 5 }, y.Shape.ToArray());
         for (int k = 0; k < Expected.Length; k++) Assert.InRange(y.ToArray()[k] - Expected[k], -1e-7, 1e-7);
+
+        // The reference scores are logits. Both prediction APIs must apply softmax exactly once.
+        var input = Clips();
+        var predictions = model.Predict(input);
+        string[] labels = { "angry", "happy", "neutral", "sad", "other" };
+        for (int row = 0; row < input.Shape[0]; row++)
+        {
+            var logits = Expected.Skip(row * labels.Length).Take(labels.Length).ToArray();
+            double maximum = logits.Max();
+            double total = logits.Sum(score => Math.Exp(score - maximum));
+            var clip = new Tensor<double>(input.ToArray().Skip(row * input.Shape[1]).Take(input.Shape[1]).ToArray(),
+                new[] { input.Shape[1] });
+            var probabilities = model.GetEmotionProbabilities(clip);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                double expected = Math.Exp(logits[i] - maximum) / total;
+                Assert.InRange(predictions[row, i] - expected, -1e-7, 1e-7);
+                Assert.InRange(probabilities[labels[i]] - expected, -1e-7, 1e-7);
+            }
+        }
     }
 
     [Fact]
@@ -101,12 +121,27 @@ public class HuBERTSERPaperTests
         Assert.Equal(4, model.Predict(new Tensor<float>(new[] { 400 })).Length);
         Assert.Equal(94569617, model.Layers.Sum(l => ((LayerBase<float>)l).GetTrainableParameters().Sum(t => (long)t.Length)));
     }
+    [Fact]
+    public void LayerDrop_UsesTheConstructedEncoderAfterOptionsChange()
+    {
+        using var model = Create(("Seed", 3), ("LayerDropRate", 1.0), ("WeightDecay", 0.1));
+        var options = Assert.IsType<HuBERTSEROptions>(model.GetOptions());
+        options.LayerDropRate = 0.0;
+        Assert.Equal(1.0, model.Network.Configuration.LayerDrop);
+        var skipped = First(model.Network.EncoderLayers[1].Query);
+        var before = skipped.ToArray();
+        var head = First(model.Head.Output).ToArray();
+        model.Train(Clips(), Labels());
+        Assert.Equal(before, First(model.Network.EncoderLayers[1].Query).ToArray());
+        Assert.NotEqual(head, First(model.Head.Output).ToArray());
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public void Training_UpdatesEveryTensor(int batch)
     {
-        // Masks at every frame's start probability, so the mask embedding trains too.
+        // Ask SpecAugment to mask part of the clip so its embedding receives gradients.
         using var model = Create(("Seed", 3), ("DropoutRate", 0.1), ("LayerDropRate", 0.1), ("MaskTimeProbability", 0.3));
         var before = Snapshot(model);
         for (int i = 0; i < 8; i++) model.Train(Clips(batch), Labels(batch));
