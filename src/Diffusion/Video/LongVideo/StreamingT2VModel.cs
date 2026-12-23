@@ -113,7 +113,8 @@ public partial class StreamingT2VModel<T> : VideoDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // The base model's noise process: scaled_linear 0.00085 to 0.012, epsilon (ali-vilab/text-to-video-ms-1.7b scheduler_config.json (StreamingT2V extends ModelScope T2V)).
+            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             defaultNumFrames,
             defaultFPS,
             architecture)

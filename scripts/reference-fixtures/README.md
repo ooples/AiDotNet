@@ -35,6 +35,20 @@ The script exits if any installed version differs from its `PINNED` table. Notes
 Each case's reference string must equal the `Reference` property of its `{Model}Tests` class;
 `ClusteringModelTestBase.Labels_MatchReferenceLibrary` checks this.
 
+## KMeans, DBSCAN, Gaussian mixtures and PCA
+
+`classical_unsupervised.py` writes
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData/classical_unsupervised_reference.json`: scikit-learn's
+exact results option by option (given centers for k-means, every metric for DBSCAN, every deterministic solver for
+PCA, both weight priors of the Bayesian mixture), and the inertias of 1000 k-means seeds. It needs scikit-learn, scipy and
+numpy at the versions above.
+
+## Clustering evaluation
+
+`clustering_evaluation.py` writes `clustering_evaluation_reference.json` to
+`tests/AiDotNet.Tests/IntegrationTests/Clustering/ReferenceData`: scikit-learn's comparisons of labels with true classes, and
+the gap statistic by its definition. It needs scikit-learn 1.10.0, scipy 1.18.1 and numpy 2.3.5.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:
@@ -144,4 +158,16 @@ python -m venv .venv-anomaly
 .venv-anomaly/Scripts/pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.10.0 pyod==3.6.10
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py --write   # rewrite the JSON (minutes)
 .venv-anomaly/Scripts/python -I scripts/reference-fixtures/anomaly_detectors.py           # verify the stored JSON
+```
+
+## Scalers saved by a published release
+
+`released_scalers/` writes
+`tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json`: every scaler that release
+0.236.1 could save, as that release wrote it, with its output. `TransformerPersistenceTests` loads those files, so a
+change to the saved format that breaks existing files fails. It references the package, not this source tree:
+
+```bash
+cd scripts/reference-fixtures/released_scalers
+dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
 ```

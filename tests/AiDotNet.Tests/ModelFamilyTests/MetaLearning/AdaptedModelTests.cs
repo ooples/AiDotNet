@@ -70,22 +70,23 @@ public class AdaptedMetaModelTests : AdaptedModelTestBase<Vector<double>>
 }
 
 /// <summary>Adapted-model invariants for <see cref="NeuralProcessModel{T, TInput, TOutput}"/>, produced by CNP.</summary>
-public class NeuralProcessModelTests : AdaptedModelTestBase<Vector<double>>
+/// <remarks>Tensor outputs keep the class scores these invariants compare; a Vector would hold only the predicted classes.</remarks>
+public class NeuralProcessModelTests : AdaptedModelTestBase<Tensor<double>>
 {
-    protected override Type ExpectedType => typeof(NeuralProcessModel<double, Matrix<double>, Vector<double>>);
+    protected override Type ExpectedType => typeof(NeuralProcessModel<double, Matrix<double>, Tensor<double>>);
 
-    protected override IMetaLearner<double, Matrix<double>, Vector<double>> CreateLearner()
-        => new CNPAlgorithm<double, Matrix<double>, Vector<double>>(
-            new CNPOptions<double, Matrix<double>, Vector<double>>(new LinearVectorModel(AdaptedModelTasks.FeatureCount))
+    protected override IMetaLearner<double, Matrix<double>, Tensor<double>> CreateLearner()
+        => new CNPAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new CNPOptions<double, Matrix<double>, Tensor<double>>(new LinearEmbeddingModel(AdaptedModelTasks.FeatureCount, AdaptedModelTasks.EmbeddingDimension))
             {
                 RandomSeed = 1337,
                 LossFunction = new MeanSquaredErrorLoss<double>(),
             });
 
-    protected override MetaLearningTask<double, Matrix<double>, Vector<double>> CreateTask(int seed)
-        => AdaptedModelTasks.Create(seed, labels => new Vector<double>(labels));
+    protected override MetaLearningTask<double, Matrix<double>, Tensor<double>> CreateTask(int seed)
+        => AdaptedModelTasks.Create(seed, labels => Tensor<double>.FromVector(new Vector<double>(labels)));
 
-    protected override double[] Values(Vector<double> output) => output.ToArray();
+    protected override double[] Values(Tensor<double> output) => output.ToArray();
 }
 
 /// <summary>Adapted-model invariants for <see cref="MbPAAdaptedModel{T, TInput, TOutput}"/>, produced by MbPA.</summary>
