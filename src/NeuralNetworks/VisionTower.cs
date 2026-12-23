@@ -1,0 +1,512 @@
+using AiDotNet.ActivationFunctions;
+using AiDotNet.ComputerVision.Segmentation;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.ModelLoading;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.TextToSpeech.CodecBased;
+using AiDotNet.Video.FrameInterpolation;
+
+namespace AiDotNet.NeuralNetworks;
+
+/// <summary>What a <see cref="VisionTower{T}"/> computes for a batch of images.</summary>
+/// <param name="Tokens">Every token after the final norm, <c>[B, prefix + patches, Hidden]</c>: the class token, the
+/// registers, then the patches row by row.</param>
+/// <param name="Pooled">The image embedding <c>[B, Hidden]</c> (or the projection's width); null without pooling.</param>
+/// <param name="HiddenStates">The first block's input, then every block's output before the final norm; empty unless asked for.</param>
+/// <param name="GridHeight">Patch rows.</param>
+/// <param name="GridWidth">Patch columns.</param>
+internal sealed record VisionTowerOutput<T>(Tensor<T> Tokens, Tensor<T>? Pooled, IReadOnlyList<Tensor<T>> HiddenStates,
+    int GridHeight, int GridWidth);
+
+/// <summary>What a caller changes inside a <see cref="VisionTower{T}"/>'s forward pass.</summary>
+internal sealed record VisionTowerCall<T>
+{
+    /// <summary>Keep the input of the first block and the output of every block.</summary>
+    public bool HiddenStates { get; init; }
+
+    /// <summary>1 where a patch is replaced by the mask token, else 0: <c>[B, patches]</c>.</summary>
+    public Tensor<T>? MaskedPatches { get; init; }
+
+    /// <summary>Called before each block with its index and input; returns the block's input. It may add tokens before the
+    /// patches.</summary>
+    public Func<int, Tensor<T>, Tensor<T>>? BeforeBlock { get; init; }
+
+    /// <summary>What a block adds to its attention scores: <c>[B or 1, N, N]</c>, or null for nothing.</summary>
+    public Func<int, Tensor<T>?>? AttentionBias { get; init; }
+
+    /// <summary>The generator of the dropped branches; null outside training.</summary>
+    public Random? DropPath { get; init; }
+}
+
+/// <summary>
+/// The vision transformer the published image encoders share (Dosovitskiy et al. 2021): a patch projection, optional class
+/// and register tokens, learned or rotary positions, and pre-norm blocks of self-attention and a feed-forward layer.
+/// <see cref="VisionTowerConfiguration"/> selects the parts in which ViT, CLIP, SigLIP, DINOv2 and DINOv3 differ.
+/// </summary>
+/// <remarks>
+/// <para>Images are normalized <c>[B, C, H, W]</c>. A size other than the configured one resizes the position table;
+/// pixels beyond the last whole patch are ignored, as the reference's strided convolution does.</para>
+/// <para>The layers go into the list the owner passes, so its parameters, saving and cloning include them.</para>
+/// </remarks>
+internal sealed class VisionTower<T>
+{
+    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private readonly IEngine _engine;
+
+    internal sealed record Block(LayerBase<T> Norm1, LayerBase<T> Query, LayerBase<T> Key, LayerBase<T> Value, LayerBase<T>? QueryNorm,
+        LayerBase<T>? KeyNorm, LayerBase<T> Output, BiasFreeLinearLayer<T>? Scale1, LayerBase<T> Norm2, LayerBase<T>? Gate,
+        LayerBase<T> Up, LayerBase<T> Down, BiasFreeLinearLayer<T>? Scale2);
+
+    /// <summary>SigLIP's pooling head.</summary>
+    internal sealed record AttentionHead(BiasFreeLinearLayer<T> Probe, LayerBase<T> Query, LayerBase<T> Key, LayerBase<T> Value,
+        LayerBase<T> Output, LayerBase<T> Norm, LayerBase<T> Fc1, LayerBase<T> Fc2);
+
+    public VisionTower(IEngine engine, List<LayerBase<T>> layers, VisionTowerConfiguration configuration)
+    {
+        configuration.Validate();
+        _engine = engine;
+        Configuration = configuration;
+        var c = configuration;
+        int h = c.Hidden;
+        TLayer Add<TLayer>(TLayer layer) where TLayer : LayerBase<T>
+        {
+            layers.Add(layer);
+            return layer;
+        }
+        LayerBase<T> Linear(int inputs, int outputs, bool bias = true) => bias
+            ? Add(new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>()))
+            : Add(new BiasFreeLinearLayer<T>(inputs, outputs));
+        LayerBase<T> Norm() => c.Norm == VisionNorm.RmsNorm
+            ? Add(new RMSNormalizationLayer<T>(h, c.NormEpsilon))
+            : Add(new LayerNormalizationLayer<T>(h, c.NormEpsilon));
+        BiasFreeLinearLayer<T> Values(int count) => Add(new BiasFreeLinearLayer<T>(1, count));
+
+        PatchEmbedding = Linear(PatchValues, h, c.PatchBias);
+        ClassToken = c.ClassToken ? Values(h) : null;
+        RegisterTokens = c.RegisterTokens > 0 ? Values(c.RegisterTokens * h) : null;
+        MaskToken = c.MaskToken ? Values(h) : null;
+        Positions = c.PositionCount > 0 ? Values(c.PositionCount * h) : null;
+        PreNorm = c.PreNorm ? Norm() : null;
+        for (int i = 0; i < c.Layers; i++)
+            Blocks.Add(new Block(Norm(), Linear(h, h, c.QueryKeyValueBias), Linear(h, h, c.QueryKeyValueBias && c.KeyBias),
+                Linear(h, h, c.QueryKeyValueBias), c.QueryKeyNorm ? Norm() : null, c.QueryKeyNorm ? Norm() : null, Linear(h, h),
+                c.LayerScale is null ? null : Values(h), Norm(), c.GatedFeedForward ? Linear(h, c.Intermediate) : null,
+                Linear(h, c.Intermediate), Linear(c.Intermediate, h), c.LayerScale is null ? null : Values(h)));
+        FinalNorm = Norm();
+        Head = c.Pooling == VisionPooling.AttentionHead
+            ? new AttentionHead(Values(h), Linear(h, h), Linear(h, h), Linear(h, h), Linear(h, h), Norm(), Linear(h, c.Intermediate),
+                Linear(c.Intermediate, h))
+            : null;
+        Projection = c.ProjectionDim > 0 ? Add(new BiasFreeLinearLayer<T>(h, c.ProjectionDim)) : null;
+    }
+
+    public VisionTowerConfiguration Configuration { get; }
+
+    public LayerBase<T> PatchEmbedding { get; }
+
+    public BiasFreeLinearLayer<T>? ClassToken { get; }
+
+    public BiasFreeLinearLayer<T>? RegisterTokens { get; }
+
+    public BiasFreeLinearLayer<T>? MaskToken { get; }
+
+    public BiasFreeLinearLayer<T>? Positions { get; }
+
+    public LayerBase<T>? PreNorm { get; }
+
+    public List<Block> Blocks { get; } = new();
+
+    public LayerBase<T> FinalNorm { get; }
+
+    public AttentionHead? Head { get; }
+
+    public BiasFreeLinearLayer<T>? Projection { get; }
+
+    private int PatchValues => Configuration.Channels * Configuration.PatchSize * Configuration.PatchSize;
+
+    // ------------------------------------------------------------------ forward
+
+    private Tensor<T> Value(BiasFreeLinearLayer<T> holder) =>
+        holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+
+    /// <summary>A holder's rows for every image: <c>[B, rows, Hidden]</c>.</summary>
+    private Tensor<T> Tokens(BiasFreeLinearLayer<T> holder, int batch, int rows) => _engine.TensorBroadcastTo(
+        _engine.Reshape(Value(holder), new[] { 1, rows, Configuration.Hidden }), new[] { batch, rows, Configuration.Hidden });
+
+    private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
+    {
+        var shape = x.Shape.ToArray();
+        int last = shape[^1], rows = x.Length / last;
+        var y = layer.Forward(_engine.Reshape(x, new[] { rows, last }));
+        shape[^1] = y.Shape[1];
+        return _engine.Reshape(y, shape);
+    }
+
+    /// <summary>Encodes normalized images <c>[B, Channels, H, W]</c>.</summary>
+    public VisionTowerOutput<T> Forward(Tensor<T> images, VisionTowerCall<T>? call = null)
+    {
+        call ??= new VisionTowerCall<T>();
+        var c = Configuration;
+        if (images.Rank != 4 || images.Shape[1] != c.Channels)
+            throw new ArgumentException($"The vision tower reads [B, {c.Channels}, H, W] images.", nameof(images));
+        int b = images.Shape[0], p = c.PatchSize, h = c.Hidden, gh = images.Shape[2] / p, gw = images.Shape[3] / p;
+        if (gh < 1 || gw < 1) throw new ArgumentException($"The image must hold at least one {p}-pixel patch.", nameof(images));
+        if (images.Shape[2] != gh * p || images.Shape[3] != gw * p)
+            images = _engine.TensorSlice(images, new[] { 0, 0, 0, 0 }, new[] { b, c.Channels, gh * p, gw * p });
+
+        var columns = _engine.Unfold(images, new[] { p, p }, new[] { p, p }, new[] { 0, 0 });              // [B, C·p·p, P]
+        var x = Rows(PatchEmbedding, _engine.TensorPermute(columns, new[] { 0, 2, 1 }));                   // [B, P, H]
+        if (call.MaskedPatches is { } masked) x = Mask(x, masked);
+        var prefix = new List<Tensor<T>>();
+        if (ClassToken is not null) prefix.Add(Tokens(ClassToken, b, 1));
+        if (Positions is not null)
+        {
+            var (first, patches) = PositionTable(gh, gw);
+            x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(patches, x.Shape.ToArray()));
+            if (first is not null) prefix[0] = _engine.TensorAdd(prefix[0], _engine.TensorBroadcastTo(first, new[] { b, 1, h }));
+        }
+        if (RegisterTokens is not null) prefix.Add(Tokens(RegisterTokens, b, c.RegisterTokens));
+        if (prefix.Count > 0) x = _engine.TensorConcatenate(prefix.Append(x).ToArray(), 1);
+        if (PreNorm is not null) x = Rows(PreNorm, x);
+
+        var rotary = c.RotaryBase is { } rotaryBase ? Rotary(gh, gw, h / c.Heads, rotaryBase) : ((Tensor<T>, Tensor<T>)?)null;
+        var states = new List<Tensor<T>>();
+        for (int i = 0; i < Blocks.Count; i++)
+        {
+            if (call.BeforeBlock is { } before) x = before(i, x);
+            if (call.HiddenStates && i == 0) states.Add(x);
+            x = Run(Blocks[i], x, rotary, call.AttentionBias?.Invoke(i), call.DropPath);
+            if (call.HiddenStates) states.Add(x);
+        }
+        x = Rows(FinalNorm, x);
+        return new VisionTowerOutput<T>(x, Pool(x, gh * gw), states, gh, gw);
+    }
+
+    /// <summary>The patch tokens of <paramref name="tokens"/> (which end with the patches) as a map <c>[B, Hidden, gridHeight, gridWidth]</c>.</summary>
+    public Tensor<T> PatchMap(Tensor<T> tokens, int gridHeight, int gridWidth)
+    {
+        int b = tokens.Shape[0], patches = gridHeight * gridWidth, h = Configuration.Hidden;
+        var last = _engine.TensorSlice(tokens, new[] { 0, tokens.Shape[1] - patches, 0 }, new[] { b, patches, h });
+        return _engine.Reshape(_engine.TensorPermute(last, new[] { 0, 2, 1 }), new[] { b, h, gridHeight, gridWidth });
+    }
+
+    private Tensor<T> Mask(Tensor<T> x, Tensor<T> masked)
+    {
+        if (MaskToken is null) throw new InvalidOperationException("Masked patches need a tower with a mask token.");
+        int b = x.Shape[0], n = x.Shape[1];
+        if (masked.Rank != 2 || masked.Shape[0] != b || masked.Shape[1] != n)
+            throw new ArgumentException($"The patch mask must be [{b}, {n}].");
+        var shape = x.Shape.ToArray();
+        var weight = _engine.TensorBroadcastTo(_engine.Reshape(masked, new[] { b, n, 1 }), shape);
+        var token = _engine.TensorBroadcastTo(_engine.Reshape(Value(MaskToken), new[] { 1, 1, shape[2] }), shape);
+        return _engine.TensorAdd(x, _engine.TensorMultiply(weight, _engine.TensorSubtract(token, x)));
+    }
+
+    /// <summary>The class token's position <c>[1, 1, H]</c> (null without one) and the patches' <c>[1, gh·gw, H]</c>.</summary>
+    private (Tensor<T>? First, Tensor<T> Patches) PositionTable(int gh, int gw)
+    {
+        var c = Configuration;
+        int h = c.Hidden, h0 = c.GridHeight, w0 = c.GridWidth;
+        var holder = Positions ?? throw new InvalidOperationException("The tower has no position table.");
+        var table = _engine.Reshape(Value(holder), new[] { 1, c.PositionCount, h });
+        Tensor<T>? first = null;
+        if (c.Positions == VisionPositions.ClassAndPatches)
+        {
+            first = _engine.TensorSlice(table, new[] { 0, 0, 0 }, new[] { 1, 1, h });
+            table = _engine.TensorSlice(table, new[] { 0, 1, 0 }, new[] { 1, h0 * w0, h });
+        }
+        if (gh == h0 && gw == w0) return (first, table);
+        double[,] Weights(int input, int output) => c.PositionResize switch
+        {
+            VisionPositionResize.BicubicAntialias => SpatialResampling.BicubicAntialias(input, output),
+            VisionPositionResize.BilinearAntialias => SpatialResampling.BilinearAntialias(input, output),
+            _ => SpatialResampling.Bicubic(input, output),
+        };
+        var planes = _engine.TensorPermute(_engine.Reshape(table, new[] { 1, h0, w0, h }), new[] { 0, 3, 1, 2 });
+        var resized = SpatialResampling.Apply(_engine, planes, Weights(h0, gh), Weights(w0, gw));
+        return (first, _engine.Reshape(_engine.TensorPermute(resized, new[] { 0, 2, 3, 1 }), new[] { 1, gh * gw, h }));
+    }
+
+    /// <summary>
+    /// DINOv3's axial rotary table <c>[1, 1, gh·gw, headDim]</c>: patch centres in [-1, 1], a quarter of the head's
+    /// channels turned by the row and a quarter by the column, repeated for the second half.
+    /// </summary>
+    private static (Tensor<T> Cos, Tensor<T> Sin) Rotary(int gh, int gw, int headDim, double rotaryBase)
+    {
+        int quarter = headDim / 4;
+        var cos = new double[gh * gw * headDim];
+        var sin = new double[cos.Length];
+        for (int y = 0; y < gh; y++)
+            for (int x = 0; x < gw; x++)
+                for (int k = 0; k < quarter; k++)
+                {
+                    double frequency = 2 * Math.PI * Math.Pow(rotaryBase, -4.0 * k / headDim);
+                    double row = (2 * (y + 0.5) / gh - 1) * frequency, column = (2 * (x + 0.5) / gw - 1) * frequency;
+                    int start = (y * gw + x) * headDim;
+                    for (int half = 0; half < 2; half++)
+                    {
+                        int o = start + half * headDim / 2 + k;
+                        cos[o] = Math.Cos(row);
+                        sin[o] = Math.Sin(row);
+                        cos[o + quarter] = Math.Cos(column);
+                        sin[o + quarter] = Math.Sin(column);
+                    }
+                }
+        var shape = new[] { 1, 1, gh * gw, headDim };
+        return (new Tensor<double>(cos, shape).Cast<T>(), new Tensor<double>(sin, shape).Cast<T>());
+    }
+
+    /// <summary>Turns the last tokens of <c>[B, heads, N, headDim]</c>, which are the patches; those before keep their values.</summary>
+    private Tensor<T> Rotate(Tensor<T> x, (Tensor<T> Cos, Tensor<T> Sin) rotary)
+    {
+        int b = x.Shape[0], heads = x.Shape[1], n = x.Shape[2], d = x.Shape[3], patches = rotary.Cos.Shape[2], before = n - patches;
+        if (before < 0) throw new InvalidOperationException("A block has fewer tokens than the image has patches.");
+        var shape = new[] { b, heads, patches, d };
+        var tail = before == 0 ? x : _engine.TensorSlice(x, new[] { 0, 0, before, 0 }, shape);
+        var halfShape = new[] { b, heads, patches, d / 2 };
+        var low = _engine.TensorSlice(tail, new[] { 0, 0, 0, 0 }, halfShape);
+        var high = _engine.TensorSlice(tail, new[] { 0, 0, 0, d / 2 }, halfShape);
+        var turned = _engine.TensorConcatenate(new[] { _engine.TensorNegate(high), low }, 3);
+        var y = _engine.TensorAdd(_engine.TensorMultiply(tail, _engine.TensorBroadcastTo(rotary.Cos, shape)),
+            _engine.TensorMultiply(turned, _engine.TensorBroadcastTo(rotary.Sin, shape)));
+        return before == 0 ? y : _engine.TensorConcatenate(new[] { _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { b, heads, before, d }), y }, 2);
+    }
+
+    private Tensor<T> Run(Block block, Tensor<T> x, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, Random? dropPath)
+    {
+        double drop = Configuration.DropPathRate;
+        var normed = Rows(block.Norm1, x);
+        var q = Rows(block.Query, normed);
+        var k = Rows(block.Key, normed);
+        var v = Rows(block.Value, normed);
+        if (block.QueryNorm is not null) q = Rows(block.QueryNorm, q);
+        if (block.KeyNorm is not null) k = Rows(block.KeyNorm, k);
+        var branch = Scale(block.Scale1, Rows(block.Output, Attend(q, k, v, rotary, bias)));
+        x = _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
+        normed = Rows(block.Norm2, x);
+        var hidden = Activate(Rows(block.Gate ?? block.Up, normed));
+        if (block.Gate is not null) hidden = _engine.TensorMultiply(hidden, Rows(block.Up, normed));
+        branch = Scale(block.Scale2, Rows(block.Down, hidden));
+        return _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
+    }
+
+    private Tensor<T> Scale(BiasFreeLinearLayer<T>? scale, Tensor<T> x) => scale is null ? x
+        : _engine.TensorMultiply(x, _engine.TensorBroadcastTo(_engine.Reshape(Value(scale), new[] { 1, 1, x.Shape[2] }), x.Shape.ToArray()));
+
+    private Tensor<T> Activate(Tensor<T> x) => Configuration.Activation switch
+    {
+        VisionActivation.GeluTanh => _engine.GELU(x),
+        VisionActivation.QuickGelu =>
+            _engine.TensorMultiply(x, _engine.Sigmoid(_engine.TensorMultiplyScalar(x, NumOps.FromDouble(1.702)))),
+        VisionActivation.Silu => _engine.Swish(x),
+        _ => ActivationHelper.ExactGelu(x, _engine),
+    };
+
+    /// <summary>Multi-head attention of projected queries <c>[B, M, H]</c> over keys and values <c>[B, N, H]</c>.</summary>
+    private Tensor<T> Attend(Tensor<T> q, Tensor<T> k, Tensor<T> v, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias)
+    {
+        int b = q.Shape[0], m = q.Shape[1], n = k.Shape[1], h = Configuration.Hidden, heads = Configuration.Heads, d = h / heads;
+        Tensor<T> Split(Tensor<T> x) =>
+            _engine.TensorPermute(_engine.Reshape(x, new[] { b, x.Shape[1], heads, d }), new[] { 0, 2, 1, 3 });
+        var qh = Split(q);
+        var kh = Split(k);
+        var vh = Split(v);
+        if (rotary is { } table)
+        {
+            qh = Rotate(qh, table);
+            kh = Rotate(kh, table);
+        }
+        double scale = 1.0 / Math.Sqrt(d);
+        Tensor<T> attended;
+        if (bias is null && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            attended = _engine.FlashAttention(qh, kh, vh, scale: scale, isCausal: false, out _, attentionBias: null);
+        else if (bias is null)
+            attended = _engine.ScaledDotProductAttention(qh, kh, vh, mask: null, scale: scale, out _);
+        else
+        {
+            Tensor<T> Flat(Tensor<T> x) => _engine.Reshape(x, new[] { b * heads, x.Shape[2], d });
+            if (bias.Rank != 3 || (bias.Shape[0] != b && bias.Shape[0] != 1) || bias.Shape[1] != m || bias.Shape[2] != n)
+                throw new ArgumentException($"The attention bias must be [{b} or 1, {m}, {n}].", nameof(bias));
+            var scores = _engine.TensorMultiplyScalar(
+                _engine.BatchMatMul(Flat(qh), _engine.TensorPermute(Flat(kh), new[] { 0, 2, 1 })), NumOps.FromDouble(scale));
+            var perHead = _engine.TensorBroadcastTo(_engine.Reshape(bias, new[] { bias.Shape[0], 1, m, n }), new[] { b, heads, m, n });
+            scores = _engine.TensorAdd(scores, _engine.Reshape(perHead, new[] { b * heads, m, n }));
+            attended = _engine.Reshape(_engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Flat(vh)), new[] { b, heads, m, d });
+        }
+        return _engine.Reshape(_engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { b, m, h });
+    }
+
+    private Tensor<T>? Pool(Tensor<T> tokens, int patches)
+    {
+        var c = Configuration;
+        int b = tokens.Shape[0], h = c.Hidden;
+        Tensor<T> pooled;
+        switch (c.Pooling)
+        {
+            case VisionPooling.None:
+                return null;
+            case VisionPooling.ClassToken:
+                pooled = _engine.Reshape(_engine.TensorSlice(tokens, new[] { 0, tokens.Shape[1] - patches - c.PrefixTokens, 0 }, new[] { b, 1, h }), new[] { b, h });
+                break;
+            case VisionPooling.Mean:
+                pooled = _engine.ReduceMean(_engine.TensorSlice(tokens, new[] { 0, tokens.Shape[1] - patches, 0 }, new[] { b, patches, h }), new[] { 1 }, false);
+                break;
+            default:
+                var head = Head ?? throw new InvalidOperationException("The tower has no pooling head.");
+                var attended = Rows(head.Output, Attend(Rows(head.Query, Tokens(head.Probe, b, 1)), Rows(head.Key, tokens), Rows(head.Value, tokens), null, null));
+                var hidden = Rows(head.Fc2, Activate(Rows(head.Fc1, Rows(head.Norm, attended))));
+                pooled = _engine.Reshape(_engine.TensorAdd(attended, hidden), new[] { b, h });
+                break;
+        }
+        return Projection is null ? pooled : Rows(Projection, pooled);
+    }
+
+    // ------------------------------------------------------------------ weights
+
+    /// <summary>Loads a published state dict from <paramref name="source"/>, whose names <paramref name="names"/> describes.</summary>
+    public void LoadTorchWeights(TorchTensorSource source, VisionTowerNames names)
+    {
+        var c = Configuration;
+        int h = c.Hidden;
+        void Linear(LayerBase<T> layer, string name, int inputs, int outputs, TorchTensorSource? from = null, int[]? shape = null)
+        {
+            if (layer is DenseLayer<T> dense)
+                TorchParameters.Linear(_engine, dense, inputs, outputs, from ?? source, $"{name}.weight", $"{name}.bias", shape);
+            else
+                TorchParameters.Linear((BiasFreeLinearLayer<T>)layer, inputs, outputs, from ?? source, $"{name}.weight", shape);
+        }
+        void Norm(LayerBase<T>? norm, string name)
+        {
+            if (norm is LayerNormalizationLayer<T> layerNorm)
+                TorchParameters.LayerNorm(_engine, layerNorm, source, $"{name}.weight", $"{name}.bias");
+            else if (norm is not null)
+                TorchParameters.Parameters(norm, source, $"{name}.weight", new[] { h });
+        }
+        void Values(BiasFreeLinearLayer<T>? holder, string name, int rows, int[]? shape = null)
+        {
+            if (holder is not null) TorchParameters.Linear(holder, 1, rows * h, source, name, shape ?? names.TokenShape(name, rows, h));
+        }
+        // Projections of the same width stored one after another as the rows of one.
+        void Fused(string weight, string? bias, int outputs, params LayerBase<T>[] parts)
+        {
+            var weights = source.Read(weight, new[] { parts.Length * outputs, h });
+            var biases = bias is null ? null : source.Read(bias, new[] { parts.Length * outputs });
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int part = i;
+                Linear(parts[i], "part", h, outputs, TorchTensorSource.From((name, _) => name == "part.weight"
+                    ? weights.AsSpan(part * outputs * h, outputs * h).ToArray()
+                    : (biases ?? throw new InvalidOperationException("The projection has no bias.")).AsSpan(part * outputs, outputs).ToArray()));
+            }
+        }
+
+        Linear(PatchEmbedding, names.PatchEmbedding, PatchValues, h, shape: new[] { h, c.Channels, c.PatchSize, c.PatchSize });
+        Values(ClassToken, names.ClassToken, 1);
+        Values(RegisterTokens, names.RegisterTokens, c.RegisterTokens);
+        Values(MaskToken, names.MaskToken, 1);
+        Values(Positions, names.Positions, c.PositionCount);
+        Norm(PreNorm, names.PreNorm);
+        for (int i = 0; i < Blocks.Count; i++)
+        {
+            var block = Blocks[i];
+            string At(string name) => name.Replace("{0}", i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Norm(block.Norm1, At(names.Norm1));
+            if (names.QueryKeyValue is { } fused)
+                Fused($"{At(fused)}.weight", c.QueryKeyValueBias ? $"{At(fused)}.bias" : null, h, block.Query, block.Key, block.Value);
+            else
+            {
+                Linear(block.Query, At(names.Query), h, h);
+                Linear(block.Key, At(names.Key), h, h);
+                Linear(block.Value, At(names.Value), h, h);
+            }
+            Norm(block.QueryNorm, At(names.QueryNorm));
+            Norm(block.KeyNorm, At(names.KeyNorm));
+            Linear(block.Output, At(names.Output), h, h);
+            Values(block.Scale1, At(names.Scale1), 1, new[] { h });
+            Norm(block.Norm2, At(names.Norm2));
+            if (block.Gate is not null && names.GateAndUp is { } gated)
+                Fused($"{At(gated)}.weight", $"{At(gated)}.bias", c.Intermediate, block.Gate, block.Up);
+            else
+            {
+                if (block.Gate is not null) Linear(block.Gate, At(names.Gate), h, c.Intermediate);
+                Linear(block.Up, At(names.Up), h, c.Intermediate);
+            }
+            Linear(block.Down, At(names.Down), c.Intermediate, h);
+            Values(block.Scale2, At(names.Scale2), 1, new[] { h });
+        }
+        Norm(FinalNorm, names.FinalNorm);
+        if (Head is { } head)
+        {
+            Values(head.Probe, $"{names.Head}.probe", 1, new[] { 1, 1, h });
+            Fused($"{names.Head}.attention.in_proj_weight", $"{names.Head}.attention.in_proj_bias", h, head.Query, head.Key, head.Value);
+            Linear(head.Output, $"{names.Head}.attention.out_proj", h, h);
+            Norm(head.Norm, $"{names.Head}.layernorm");
+            Linear(head.Fc1, $"{names.Head}.mlp.fc1", h, c.Intermediate);
+            Linear(head.Fc2, $"{names.Head}.mlp.fc2", c.Intermediate, h);
+        }
+        if (Projection is not null) TorchParameters.Linear(Projection, h, c.ProjectionDim, source, names.Projection);
+    }
+
+    /// <summary>
+    /// Draws the untrained weights as Hugging Face's <c>_init_weights</c> of the configured
+    /// <see cref="VisionInitialization"/> does.
+    /// </summary>
+    public void InitializeLikeReference(Random random)
+    {
+        var c = Configuration;
+        double h = c.Hidden;
+        double Normal() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        double[] Draw(int count, Func<double> sample)
+        {
+            var values = new double[count];
+            for (int i = 0; i < count; i++) values[i] = sample();
+            return values;
+        }
+        // Normal values beyond the bound are drawn again, as a truncated normal distribution has none.
+        Func<double> Truncated(double deviation, double bound) => () =>
+        {
+            double value;
+            do value = deviation * Normal();
+            while (Math.Abs(value) > bound);
+            return value;
+        };
+        double Uniform(double bound) => (2.0 * random.NextDouble() - 1.0) * bound;
+
+        LoadTorchWeights(TorchTensorSource.From((name, shape) =>
+        {
+            int count = shape.Aggregate(1, (a, s) => a * s);
+            bool bias = name.EndsWith("bias", StringComparison.Ordinal);
+            bool norm = name.Contains("norm");
+            if (norm) return Draw(count, () => bias ? 0.0 : 1.0);
+            if (name.Contains("layer_scale")) return Draw(count, () => c.LayerScale ?? 1.0);
+            if (name.EndsWith("mask_token", StringComparison.Ordinal)) return new double[count];
+            if (name.EndsWith("register_tokens", StringComparison.Ordinal))
+                return c.Positions == VisionPositions.None ? Draw(count, Truncated(c.InitializerRange, 2.0)) : new double[count];
+            switch (c.Initialization)
+            {
+                case VisionInitialization.Clip:
+                    if (bias) return new double[count];
+                    double projection = Math.Pow(h, -0.5) * Math.Pow(2.0 * c.Layers, -0.5);
+                    double deviation = name.EndsWith("class_embedding", StringComparison.Ordinal) || name.Contains("out_proj")
+                        || name.StartsWith("visual_projection", StringComparison.Ordinal) ? Math.Pow(h, -0.5)
+                        : name.StartsWith("embeddings.", StringComparison.Ordinal) ? 0.02
+                        : name.Contains("fc1") ? Math.Pow(2.0 * h, -0.5)
+                        : projection;
+                    return Draw(count, () => deviation * Normal());
+                case VisionInitialization.Siglip:
+                    if (bias) return name.Contains(".mlp.") ? Draw(count, () => 1e-6 * Normal()) : new double[count];
+                    if (name.Contains("position_embedding")) return Draw(count, () => Normal() / Math.Sqrt(h));
+                    // Fan-in and fan-out as PyTorch counts them: the probe [1, 1, H] has H each.
+                    double fanIn = name.EndsWith("probe", StringComparison.Ordinal) ? h : (double)count / shape[0];
+                    double fanOut = name.EndsWith("probe", StringComparison.Ordinal) ? h : shape[0];
+                    // The patch projection is LeCun-normal; the constant is a normal distribution's deviation when cut at 2.
+                    return name.StartsWith("embeddings.", StringComparison.Ordinal)
+                        ? Draw(count, Truncated(Math.Sqrt(1.0 / fanIn) / 0.87962566103423978, 2.0 * Math.Sqrt(1.0 / fanIn) / 0.87962566103423978))
+                        : Draw(count, () => Uniform(Math.Sqrt(6.0 / (fanIn + fanOut))));
+                default:
+                    return bias ? new double[count] : Draw(count, Truncated(c.InitializerRange, 2.0));
+            }
+        }), new VisionTowerNames());
+    }
+}
