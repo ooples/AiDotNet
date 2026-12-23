@@ -19,6 +19,7 @@ using Xunit;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Tests.Helpers;
 
@@ -342,7 +343,7 @@ public class SegmentationInterfaceContractTests : IDisposable
     [Fact(Timeout = 120000)]
     public async Task ODISE_PanopticInterface_SegmentPanoptic()
     {
-        var model = new ODISE<float>(Arch(), new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: new ODISEOptions { NumClasses = 5, ModelSize = ODISEModelSize.Base });
+        var model = new ODISE<float>(Arch(), new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(5));
         var panoptic = (IPanopticSegmentation<float>)model;
         var result = panoptic.SegmentPanoptic(Rand(1, 3, 32, 32));
         Assert.NotNull(result);
@@ -815,6 +816,207 @@ public class SegmentationInterfaceContractTests : IDisposable
         Assert.Equal(1, seg.NumClasses);
         Assert.False(seg.IsOnnxMode);
         Assert.True(model.SupportsTraining);
+    }
+
+    #endregion
+
+    #region Options configuration copy
+
+    /// <summary>
+    /// Every segmentation options type survives the library's configuration copy (the clone path model clones and the
+    /// option probes rebuild through): each settable property, public or not, is set to a value other than its default,
+    /// the options are copied, and every one of those properties must read back equal on the copy; a setting the test
+    /// cannot change fails it, so none is left out silently. A missed internal
+    /// setting (a test-scale width, an architecture override, an internal loss weight) made clones rebuild a different
+    /// network.
+    /// </summary>
+    [Fact]
+    public void SegmentationOptions_ConfigurationCopy_CarriesEverySetting()
+    {
+        var bases = new[] { typeof(AiDotNet.Models.Options.SegmentationModelOptions), typeof(AiDotNet.Models.Options.PanopticSegmentationOptions) };
+        var types = bases[0].Assembly.GetTypes()
+            .Where(t => !t.IsAbstract && !t.ContainsGenericParameters && bases.Any(b => b.IsAssignableFrom(t))
+                && t.GetConstructor(Type.EmptyTypes) is not null)
+            .OrderBy(t => t.FullName, StringComparer.Ordinal)
+            .ToList();
+        Assert.True(types.Count > 30, $"Expected the segmentation options types; found {types.Count}.");
+
+        var failures = new System.Collections.Generic.List<string>();
+        foreach (var type in types)
+        {
+            var source = Activator.CreateInstance(type) ?? throw new InvalidOperationException(type.Name);
+            var set = new System.Collections.Generic.List<System.Reflection.PropertyInfo>();
+            foreach (var property in SettableProperties(type))
+            {
+                if (!TryDistinctValue(property.PropertyType, property.GetValue(source), 0, out var value))
+                {
+                    failures.Add($"{type.Name}.{property.Name} (no test value for {property.PropertyType.Name}: extend TryDistinctValue)");
+                    continue;
+                }
+
+                try
+                {
+                    property.SetValue(source, value);
+                    set.Add(property);
+                }
+                catch (System.Reflection.TargetInvocationException)
+                {
+                    failures.Add($"{type.Name}.{property.Name} (its setter rejects the test value {value})");
+                }
+            }
+
+            var copy = AiDotNet.Models.CloneEngine.CopyConfiguration(source);
+            foreach (var property in set)
+                if (!DeepEqual(property.GetValue(source), property.GetValue(copy), 0))
+                    failures.Add($"{type.Name}.{property.Name}");
+        }
+
+        Assert.True(failures.Count == 0, "The configuration copy dropped or could not be checked for: " + string.Join(", ", failures));
+    }
+
+    private static System.Collections.Generic.IEnumerable<System.Reflection.PropertyInfo> SettableProperties(Type type)
+    {
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        for (var level = type; level is not null && level != typeof(object); level = level.BaseType)
+            foreach (var property in level.GetProperties(flags))
+            {
+                if (property.GetIndexParameters().Length != 0 || property.GetGetMethod(true) is null || property.GetSetMethod(true) is null)
+                    continue;
+                // The clone plan deliberately leaves these to be re-derived or re-attached.
+                if (property.GetCustomAttributes(true).Any(a => a.GetType().Name is "NotConfigurationAttribute" or "ExternalResourceAttribute"))
+                    continue;
+                if (seen.Add(property.Name)) yield return property;
+            }
+    }
+
+    // A value of the type that differs from current (null when it cannot make one: interfaces, delegates, abstract types).
+    private static bool TryDistinctValue(Type type, object? current, int depth, out object? value)
+    {
+        value = null;
+        if (depth > 3) return false;
+        var underlying = Nullable.GetUnderlyingType(type);
+        if (underlying is not null)
+            return TryDistinctValue(underlying, current ?? Activator.CreateInstance(underlying), depth, out value)
+                || (current is not null && SetNull(out value));
+        if (type == typeof(bool)) { value = !(current is true); return true; }
+        if (type == typeof(int)) { value = (current is int i ? i : 0) + 3; return true; }
+        if (type == typeof(long)) { value = (current is long l ? l : 0L) + 3; return true; }
+        // The other integral types (the bytes of a serialized tokenizer model): the current value plus 3, wrapping.
+        if (type == typeof(byte)) { value = unchecked((byte)((current is byte u8 ? u8 : 0) + 3)); return true; }
+        if (type == typeof(sbyte)) { value = unchecked((sbyte)((current is sbyte s8 ? s8 : 0) + 3)); return true; }
+        if (type == typeof(short)) { value = unchecked((short)((current is short s16 ? s16 : 0) + 3)); return true; }
+        if (type == typeof(ushort)) { value = unchecked((ushort)((current is ushort u16 ? u16 : 0) + 3)); return true; }
+        if (type == typeof(uint)) { value = unchecked((current is uint u32 ? u32 : 0U) + 3U); return true; }
+        if (type == typeof(ulong)) { value = unchecked((current is ulong u64 ? u64 : 0UL) + 3UL); return true; }
+        if (type == typeof(float)) { value = (current is float f && !float.IsNaN(f) ? f : 0f) + 0.375f; return true; }
+        if (type == typeof(double)) { value = (current is double d && !double.IsNaN(d) && !double.IsInfinity(d) ? d : 0.0) + 0.375; return true; }
+        if (type == typeof(string)) { value = (current as string ?? string.Empty) + "x"; return true; }
+        if (type.IsEnum)
+        {
+            foreach (var candidate in Enum.GetValues(type))
+                if (!candidate.Equals(current)) { value = candidate; return true; }
+            // An enum with a single member (a model published in one size): the next underlying value. The copy must
+            // carry whatever the property holds, so an undefined value still tells a dropped setting from a copied one.
+            long underlyingValue = current is null ? 0L : Convert.ToInt64(current, System.Globalization.CultureInfo.InvariantCulture);
+            value = Enum.ToObject(type, underlyingValue + 1);
+            return true;
+        }
+        if (type.IsArray)
+        {
+            var element = type.GetElementType() ?? throw new InvalidOperationException(type.Name);
+            var old = current as Array;
+            int length = Math.Max(old?.Length ?? 0, 2);
+            var array = Array.CreateInstance(element, length);
+            for (int i = 0; i < length; i++)
+            {
+                object? previous = old is not null && i < old.Length ? old.GetValue(i) : null;
+                if (!TryDistinctValue(element, previous, depth + 1, out var item)) return false;
+                array.SetValue(item, i);
+            }
+            value = array;
+            return true;
+        }
+        if (type.IsGenericType && type.IsInterface && type.GetGenericArguments().Length == 1
+            && type.IsAssignableFrom(type.GetGenericArguments()[0].MakeArrayType())
+            && current is System.Collections.IEnumerable sequence)
+        {
+            // A collection interface (a set of space-filling curves): the current elements twice, in order.
+            var items = sequence.Cast<object?>().ToList();
+            if (items.Count == 0) return false;
+            var doubled = Array.CreateInstance(type.GetGenericArguments()[0], 2 * items.Count);
+            for (int i = 0; i < doubled.Length; i++) doubled.SetValue(items[i % items.Count], i);
+            value = doubled;
+            return true;
+        }
+        if (type.IsInterface || type.IsAbstract || typeof(Delegate).IsAssignableFrom(type) || type == typeof(object) || type == typeof(Type)
+            || type.Assembly != typeof(AiDotNet.Models.Options.SegmentationModelOptions).Assembly || current is not null)
+            return false;
+        // A null configuration record (an architecture override, a test scale): any constructed instance differs.
+        var constructor = type.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+            .Where(c => !(c.GetParameters().Length == 1 && c.GetParameters()[0].ParameterType == type))   // a record's copy constructor
+            .OrderBy(c => c.GetParameters().Length).FirstOrDefault();
+        if (constructor is null) return false;
+        var arguments = new object?[constructor.GetParameters().Length];
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            var parameterType = constructor.GetParameters()[i].ParameterType;
+            if (!TryDistinctValue(parameterType, parameterType.IsValueType ? Activator.CreateInstance(parameterType) : null, depth + 1, out arguments[i]))
+                return false;
+        }
+        try
+        {
+            value = constructor.Invoke(arguments);
+            return true;
+        }
+        catch (System.Reflection.TargetInvocationException)
+        {
+            return false;   // a constructor that rejects these arguments
+        }
+    }
+
+    private static bool SetNull(out object? value)
+    {
+        value = null;
+        return true;
+    }
+
+    // Structural equality: arrays by element, configuration objects by their readable properties.
+    private static bool DeepEqual(object? a, object? b, int depth)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a is System.Collections.IEnumerable first && b is System.Collections.IEnumerable second && a is not string && b is not string)
+        {
+            // By element: a copy may hold a list where the source holds an array.
+            var x = first.Cast<object?>().ToList();
+            var y = second.Cast<object?>().ToList();
+            return x.Count == y.Count && x.Zip(y, (p, q) => DeepEqual(p, q, depth + 1)).All(equal => equal);
+        }
+        if (a.GetType() != b.GetType()) return false;
+        var type = a.GetType();
+        // Values outside the library (and a record's EqualityContract) compare by their own equality.
+        if (type.IsPrimitive || type.IsEnum || a is string || a is decimal || a is Type
+            || type.Assembly != typeof(AiDotNet.Models.Options.SegmentationModelOptions).Assembly)
+            return a.Equals(b);
+        if (depth > 4) return true;
+        foreach (var property in type.GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+        {
+            if (property.GetIndexParameters().Length != 0 || property.GetGetMethod(true) is null) continue;
+            object? x, y;
+            try
+            {
+                x = property.GetValue(a);
+                y = property.GetValue(b);
+            }
+            catch (System.Reflection.TargetInvocationException)
+            {
+                continue;   // a computed property this configuration does not define (a ResNet variant of a Swin)
+            }
+            if (!DeepEqual(x, y, depth + 1)) return false;
+        }
+        return true;
     }
 
     #endregion

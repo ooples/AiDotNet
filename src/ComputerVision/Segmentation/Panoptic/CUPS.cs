@@ -578,25 +578,17 @@ public partial class CUPS<T> : Common.PanopticSegmentationBase<T>
         int h = batched.Shape[2], w = batched.Shape[3], hw = h * w;
         var padded = PadToDivisor(batched);
         int paddedHeight = padded.Shape[2], paddedWidth = padded.Shape[3];
-        Tensor<T> logits;
-        List<Tensor<T>> pyramid;
-        using (InferenceMode.Enter())
+        var (pyramid, logits) = RunInEvaluationMode(() =>
         {
-            pyramid = Network.Pyramid(padded);
-            logits = Crop(Network.Semantic(pyramid), h, w);
-        }
+            var levels = Network.Pyramid(padded);
+            return (levels, Crop(Network.Semantic(levels), h, w));
+        });
 
         int k = logits.Shape[1];
         var probabilities = Engine.Reshape(Engine.TensorSoftmax(logits, 1), new[] { k, hw });
         var semantic = Engine.TensorArgMax(probabilities, 0);                                     // [HW]
 
-        Tensor<int> detectedMasks;
-        int[] detectedClasses;
-        Tensor<T> detectedScores;
-        using (InferenceMode.Enter())
-        {
-            (detectedMasks, detectedClasses, detectedScores) = head.Detect(pyramid, paddedHeight, paddedWidth);
-        }
+        var (detectedMasks, detectedClasses, detectedScores) = RunInEvaluationMode(() => head.Detect(pyramid, paddedHeight, paddedWidth));
 
         if (paddedHeight != h || paddedWidth != w)
         {
