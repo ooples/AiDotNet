@@ -31380,3 +31380,21 @@ override AiDotNet.Audio.Whisper.WhisperModel<T>.DefineTrainingObjectives(AiDotNe
 *REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepEnded(bool succeeded) -> void
 *REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 *REMOVED*override AiDotNet.Audio.Whisper.WhisperModel<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.Decode(System.Collections.Generic.IEnumerable<long>! tokenIds) -> string!
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.Encode(string! text) -> System.Collections.Generic.List<long>!
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.EndOfText.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetLanguageToken(string! languageCode) -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetTimeFromToken(int tokenId) -> double
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.GetTimestampToken(double timeSeconds) -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.IsSpecialToken(int tokenId) -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.IsTimestampToken(int tokenId) -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.NoSpeechToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.NoTimestampsToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StartOfTranscript.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StrictBpeMode.get -> bool
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.StrictBpeMode.set -> void
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.TranscribeToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.TranslateToken.get -> int
+*REMOVED*AiDotNet.Audio.Whisper.WhisperTokenizer.WhisperTokenizer() -> void
+*REMOVED*static AiDotNet.Audio.Whisper.WhisperTokenizer.SupportedLanguages.get -> System.Collections.Generic.IReadOnlyList<string!>!
