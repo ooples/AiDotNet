@@ -234,7 +234,10 @@ internal sealed partial class AudioSepNetworkLayer<T> : LayerBase<T>, IShapeCont
         Tensor<T> Part(int index) => Engine.TensorPermute(Engine.Reshape(
             Engine.TensorSlice(x, new[] { 0, index, 0, 0 }, new[] { batch, 1, frames, bins }), new[] { batch, frames, bins }), new[] { 0, 2, 1 }).Contiguous();
         var share = Engine.Sigmoid(Part(0));
-        var turn = Engine.TensorAtan2(Engine.Tanh(Part(2)), Engine.Tanh(Part(1)));
+        var (sine, cosine) = (Engine.Tanh(Part(2)), Engine.Tanh(Part(1)));
+        // The angle of (0, 0) is 0 but has no gradient (0 / 0): there, and only there, one is added to the cosine.
+        var somewhere = Engine.TensorSign(Engine.TensorAdd(Engine.TensorAbs(sine), Engine.TensorAbs(cosine)));
+        var turn = Engine.TensorAtan2(sine, Engine.TensorAdd(cosine, Engine.ScalarMinusTensor(NumOps.One, somewhere)));
         // Nothing comes back at the highest frequency.
         var silent = new Tensor<T>(new[] { batch, 1, frames });
         Tensor<T> Whole(Tensor<T> part) => Engine.TensorConcatenate(new[] { part, silent }, 1);

@@ -120,6 +120,24 @@ public class PyAnnotePaperTests
         Assert.Equal(expected, string.Concat(owners.Select(o => o < 0 ? "." : order.IndexOf(o).ToString())));
     }
 
+    [Fact]
+    public void Clusters_OfTwoVoicesStayTwo_WhenTwoSpeakersAreAskedFor()
+    {
+        var voices = new[] { new double[]?[] { new[] { 1.0, 0.0 }, new[] { 0.99, 0.141 } } };
+        Assert.Equal(new[] { 0, 0 }, PowersetDiarization.Cluster(voices, 0.7, 1, 10)[0]);
+        Assert.Equal(2, PowersetDiarization.Cluster(voices, 0.7, 2, 2)[0].Distinct().Count());
+    }
+
+    [Fact]
+    public void Stitch_KeepsAllSpeech_WhenFewerSpeakersAreAllowed()
+    {
+        // One voice for ten frames, then another.
+        var active = new[] { Enumerable.Range(0, 20).Select(f => new[] { f < 10, f >= 10, false }).ToArray() };
+        var owners = PowersetDiarization.Stitch(active, new[] { 0 }, 1);
+        var turn = Assert.Single(PowersetDiarization.Reconstruct(active, new[] { 0 }, owners, 20, 1));
+        Assert.Equal((0, 0, 20), (turn.Speaker, turn.Start, turn.End));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

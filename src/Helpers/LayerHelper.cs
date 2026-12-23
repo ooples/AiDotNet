@@ -21429,11 +21429,13 @@ public static partial class LayerHelper<T>
         // GnnHiddenDim option (256 is the published tiny configuration).
         int[] channels =
         [
-            Math.Max(8, gnnHiddenDim / 4),
-            Math.Max(8, gnnHiddenDim / 2),
-            Math.Max(8, gnnHiddenDim),
-            Math.Max(8, gnnHiddenDim * 2),
+            Width(gnnHiddenDim / 4),
+            Width(gnnHiddenDim / 2),
+            Width(gnnHiddenDim),
+            Width(gnnHiddenDim * 2),
         ];
+        // The blocks' projection has two halves, so an odd width becomes the next even one.
+        static int Width(int channels) => Math.Max(8, channels + (channels % 2));
 
         // The published tiny model is [2,2,6,2]. NumGnnLayers represents the deep-stage
         // count; setting it to one yields a bounded [1,1,1,1] model without removing graph ops.

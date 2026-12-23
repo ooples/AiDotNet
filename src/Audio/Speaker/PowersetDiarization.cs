@@ -68,6 +68,8 @@ internal static class PowersetDiarization
                 if (found == wanted) break;
             }
 
+            // The authors' search always joins at least two; with few embeddings the number wanted may need none joined.
+            if (smallest == 1 && Math.Abs(n - wanted) < Math.Abs(count - wanted)) best = -1;
             (clusters, large) = Cut(m => m <= best);
         }
 
@@ -87,18 +89,34 @@ internal static class PowersetDiarization
         int n = rows.Length;
         var squares = new double[n, n];
         for (int i = 0; i < n; i++)
-            for (int j = 0; j < i; j++) squares[i, j] = squares[j, i] = rows[i].Zip(rows[j], (a, b) => (a - b) * (a - b)).Sum();
+            for (int j = 0; j < i; j++)
+            {
+                double[] x = rows[i], y = rows[j];
+                double sum = 0;
+                for (int d = 0; d < x.Length; d++) sum += (x[d] - y[d]) * (x[d] - y[d]);
+                squares[i, j] = squares[j, i] = sum;
+            }
+
         var names = Enumerable.Range(0, n).ToArray();
         var sizes = Enumerable.Repeat(1.0, n).ToArray();
         var alive = Enumerable.Range(0, n).ToList();
+        // Every cluster's nearest among those after it, kept up to date, so that a merge does not compare all pairs again.
+        var nearest = new int[n];
+        void Seek(int i)
+        {
+            nearest[i] = -1;
+            foreach (int j in alive)
+                if (j > i && (nearest[i] < 0 || squares[i, j] < squares[i, nearest[i]])) nearest[i] = j;
+        }
+
+        for (int i = 0; i < n; i++) Seek(i);
         var merges = new int[Math.Max(0, n - 1)][];
         var heights = new double[merges.Length];
         for (int m = 0; m < merges.Length; m++)
         {
-            var (a, b) = (alive[0], alive[1]);
-            for (int i = 0; i < alive.Count; i++)
-                for (int j = i + 1; j < alive.Count; j++)
-                    if (squares[alive[i], alive[j]] < squares[a, b]) (a, b) = (alive[i], alive[j]);
+            var (a, b) = (alive[0], nearest[alive[0]]);
+            foreach (int i in alive)
+                if (nearest[i] >= 0 && squares[i, nearest[i]] < squares[a, b]) (a, b) = (i, nearest[i]);
             merges[m] = new[] { names[a], names[b] };
             heights[m] = Math.Sqrt(Math.Max(0, squares[a, b]));
             double all = sizes[a] + sizes[b];
@@ -111,6 +129,11 @@ internal static class PowersetDiarization
             sizes[a] = all;
             names[a] = n + m;
             alive.Remove(b);
+            foreach (int i in alive)
+            {
+                if (i == a || nearest[i] == a || nearest[i] == b) Seek(i);
+                else if (i < a && (squares[i, a] < squares[i, nearest[i]] || (squares[i, a] == squares[i, nearest[i]] && a < nearest[i]))) nearest[i] = a;
+            }
         }
 
         return (merges, heights);
@@ -203,8 +226,11 @@ internal static class PowersetDiarization
                         last.Add(c);
                     }
 
+                    // With the most speakers heard, one of them has two of the chunk's voices: whoever talks least at the same time as this one.
+                    if (free < 0)
+                        free = Enumerable.Range(0, talking.Count).OrderBy(k => chunk.Count(row => row[s]
+                            && Enumerable.Range(0, speakers).Any(other => other != s && row[other] && result[c][other] == k))).First();
                     result[c][s] = free;
-                    if (free < 0) continue;
                 }
 
                 int speaker = result[c][s];

@@ -164,6 +164,11 @@ public class NeuralFPPaperTests
         Assert.Equal(1, model.ComputeSimilarity(part, part), 9);
         var match = Assert.Single(model.FindMatches(part, whole, 2), m => m.Confidence > 1 - 1e-9);
         Assert.Equal(1.0, match.ReferenceStartTime, 6);
+        // Two segments of a second, half a second apart.
+        Assert.Equal(1.5, match.Duration, 6);
+        // A loaded graph's fingerprints get length one too.
+        var raw = model.Normalized(new Tensor<double>(new[] { .5, 0, 0, 0, 3, 4, 0, 0 }, new[] { 2, 4 })).ToArray();
+        Assert.Equal(new[] { 1, 0, 0, 0, .6, .8, 0, 0 }, raw.Select(v => Math.Round(v, 12)));
         // Less than a second is one segment, filled up with silence.
         Assert.Equal(4, model.Fingerprint(new Tensor<double>(new[] { 3000 })).Data.Length);
     }

@@ -125,6 +125,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
                 InitialLearningRate = _options.LearningRate, WeightDecay = 0, UseAMSGrad = true,
                 LearningRateScheduler = _options.WarmupSteps == 0 ? null : new LinearWarmupScheduler(
                     _options.LearningRate, _options.WarmupSteps, decayMode: LinearWarmupScheduler.DecayMode.Constant),
+                SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             });
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
@@ -287,6 +288,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     public Tensor<T> Separate(Tensor<T> mixture, Tensor<T> query)
     {
         ThrowIfDisposed();
+        RequireNetwork();
         var before = _query;
         SetQuery(query ?? throw new ArgumentNullException(nameof(query)));
         try
@@ -306,6 +308,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     public void TrainSeparation(Tensor<T> mixtures, Tensor<T> queries, Tensor<T> sounds)
     {
         ThrowIfDisposed();
+        RequireNetwork();
         var before = _query;
         SetQuery(queries ?? throw new ArgumentNullException(nameof(queries)));
         try
@@ -324,6 +327,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     public void SetQuery(Tensor<T>? query)
     {
         ThrowIfDisposed();
+        RequireNetwork();
         _query = query is null ? null : Embeddings(query, nameof(query));
     }
 
@@ -334,6 +338,7 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
     public void SetEventQueries(IReadOnlyList<string> labels, Tensor<T> embeddings)
     {
         ThrowIfDisposed();
+        RequireNetwork();
         if (labels is null) throw new ArgumentNullException(nameof(labels));
         if (embeddings is null) throw new ArgumentNullException(nameof(embeddings));
         var rows = Embeddings(embeddings, nameof(embeddings));
@@ -351,6 +356,12 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
         ThrowIfDisposed();
         if (Network is not { } network) throw new InvalidOperationException("Only the published network can load the authors' weights.");
         network.LoadTorchWeights(new TorchStateDictLoader<T>(read, Engine));
+    }
+
+    // A loaded graph and layers of the caller's own never read a query.
+    private void RequireNetwork()
+    {
+        if (Network is null) throw new NotSupportedException("Only the published network separates by a query.");
     }
 
     private AudioSepNetworkLayer<T>? Network => Layers.Count > 0 ? Layers[0] as AudioSepNetworkLayer<T> : null;

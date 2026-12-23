@@ -169,7 +169,7 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         if (Network is { } network)
         {
             _detector ??= network.CreateDetector();
-            return _detector.Process(Frames(audioFrame, 1)[0], SampleRate) ? NumOps.One : NumOps.Zero;
+            return _detector.Process(Frames(Mono(audioFrame), 1)[0], SampleRate) ? NumOps.One : NumOps.Zero;
         }
 
         Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(audioFrame) : Predict(audioFrame);
@@ -182,6 +182,12 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public IReadOnlyList<(int StartSample, int EndSample)> DetectSpeechSegments(Tensor<T> audio)
     {
         ThrowIfDisposed();
+        audio = Mono(audio);
+        return OnItsOwn(() => Segments(audio));
+    }
+
+    private IReadOnlyList<(int StartSample, int EndSample)> Segments(Tensor<T> audio)
+    {
         var segments = new List<(int, int)>();
         int minSpeechFrames = Math.Max(1, MinSpeechDurationMs * SampleRate / (1000 * FrameSize));
         int minSilenceFrames = Math.Max(1, MinSilenceDurationMs * SampleRate / (1000 * FrameSize));
@@ -190,7 +196,6 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         int speechCount = 0, silenceCount = 0;
         bool inSpeech = false;
 
-        ResetVadState();
         for (int i = 0; i + FrameSize <= audio.Length; i += FrameSize)
         {
             var frame = VadEngineOps.Frame(audio, i, FrameSize);
@@ -223,16 +228,29 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public T[] GetFrameProbabilities(Tensor<T> audio)
     {
         ThrowIfDisposed();
-        int numFrames = audio.Length / FrameSize;
-        var probs = new T[numFrames];
-        ResetVadState();
-        for (int i = 0; i < numFrames; i++)
-        {
-            var frame = VadEngineOps.Frame(audio, i * FrameSize, FrameSize);
-            probs[i] = GetSpeechProbability(frame);
-        }
-        return probs;
+        audio = Mono(audio);
+        return OnItsOwn(() => Enumerable.Range(0, audio.Length / FrameSize)
+            .Select(i => GetSpeechProbability(VadEngineOps.Frame(audio, i * FrameSize, FrameSize))).ToArray());
     }
+
+    // A whole recording is read by a detector of its own: the one of a running stream carries on afterwards.
+    private TResult OnItsOwn<TResult>(Func<TResult> read)
+    {
+        var running = _detector;
+        _detector = null;
+        try
+        {
+            return read();
+        }
+        finally
+        {
+            _detector = running;
+        }
+    }
+
+    // The mean of the channels of [channels, samples].
+    private Tensor<T> Mono(Tensor<T> audio)
+        => Network is not null && audio is { Rank: 2 } && audio.Shape[0] > 1 ? Engine.ReduceMean(audio, new[] { 0 }, keepDims: false) : audio;
 
     /// <inheritdoc />
     public (bool IsSpeech, T Probability) ProcessChunk(Tensor<T> audioChunk)
@@ -246,10 +264,9 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     }
 
     /// <inheritdoc />
-    void IVoiceActivityDetector<T>.ResetState() => ResetVadState();
-
-    private void ResetVadState()
+    public override void ResetState()
     {
+        base.ResetState();
         _speechFrameCount = 0;
         _silenceFrameCount = 0;
         _detector = null;

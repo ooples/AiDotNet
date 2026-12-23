@@ -135,6 +135,29 @@ public class WebRTCVadPaperTests
     }
 
     [Fact]
+    public void AStream_CarriesOnAfterAWholeRecording_UntilItIsReset()
+    {
+        using var model = Create(("AggressivenessMode", 2));
+        var samples = Signal(16000);
+        Tensor<double> Chunk(int i) => new(samples.Skip(i * 480).Take(480).ToArray(), new[] { 480 });
+        int chunks = samples.Length / 480;
+        string expected = Bits(model.GetFrameProbabilities(new Tensor<double>(samples, new[] { samples.Length })));
+        var heard = new double[chunks];
+        for (int i = 0; i < chunks; i++)
+        {
+            if (i % 40 == 20) model.DetectSpeechSegments(new Tensor<double>(samples, new[] { samples.Length }));
+            if (i % 40 == 30) model.GetFrameProbabilities(new Tensor<double>(new[] { 960 }));
+            // Two equal channels are the same frame.
+            heard[i] = i % 3 == 0 ? model.ProcessChunk(new Tensor<double>(Chunk(i).ToArray().Concat(Chunk(i).ToArray()).ToArray(), new[] { 2, 480 })).Probability
+                : model.ProcessChunk(Chunk(i)).Probability;
+        }
+
+        Assert.Equal(expected, Bits(heard));
+        model.ResetState();
+        Assert.Equal(expected.Substring(0, 60), Bits(Enumerable.Range(0, 60).Select(i => model.ProcessChunk(Chunk(i)).Probability).ToArray()));
+    }
+
+    [Fact]
     public void Segments_CoverTheDetectedFrames()
     {
         using var model = Create(("AggressivenessMode", 2));

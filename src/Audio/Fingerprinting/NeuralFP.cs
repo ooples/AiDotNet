@@ -153,7 +153,7 @@ internal partial class NeuralFP<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
     {
         ThrowIfDisposed();
         var features = PreprocessAudio(audio);
-        var data = (IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features)).ToArray();
+        var data = Normalized(Predict(features)).ToArray();
         return new AudioFingerprint<T>
         {
             Data = data,
@@ -209,7 +209,9 @@ internal partial class NeuralFP<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
                 {
                     QueryStartTime = 0,
                     ReferenceStartTime = rStart * timePerFrame,
-                    Duration = matchLen * timePerFrame,
+                    // From the first segment's start to the last one's end, as far as both recordings go.
+                    Duration = Math.Min(((matchLen - 1) * timePerFrame) + _options.SegmentDurationSec,
+                        Math.Min(query.Duration, reference.Duration - (rStart * timePerFrame))),
                     Confidence = cosSim,
                     MatchCount = matchLen
                 });
@@ -310,6 +312,14 @@ internal partial class NeuralFP<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
         // Keras flattens with the channels last.
         x = Engine.TensorPermute(x, new[] { 0, 2, 3, 1 }).Contiguous();
         x = _encode.Forward(Engine.Reshape(x, new[] { batch, x.Length / batch }));
+        return Normalized(x);
+    }
+
+    // Every fingerprint at length one, [segments, width].
+    internal Tensor<T> Normalized(Tensor<T> x)
+    {
+        int width = EffectiveEmbeddingDim;
+        if (x.Rank != 2) x = Engine.Reshape(x, new[] { x.Length / width, width });
         var squares = Engine.TensorClampMin(Engine.ReduceSum(Engine.TensorMultiply(x, x), new[] { 1 }, keepDims: true), NumOps.FromDouble(1e-12));
         return Engine.TensorDivide(x, Engine.TensorBroadcastTo(Engine.TensorSqrt(squares), x._shape));
     }

@@ -66,6 +66,16 @@ public class TempogramPaperTests
     }
 
     [Fact]
+    public void Channels_AreMixedIntoOneRecording()
+    {
+        using var model = Create();
+        var mono = new Tensor<double>(Clicks(3000), new[] { 3000 });
+        var stereo = new Tensor<double>(Clicks(3000).Concat(Clicks(3000)).ToArray(), new[] { 2, 3000 });
+        Assert.Equal(model.ComputeOnsetStrength(mono).ToArray(), model.ComputeOnsetStrength(stereo).ToArray());
+        Assert.Equal(model.Track(mono).BeatTimes, model.Track(stereo).BeatTimes);
+    }
+
+    [Fact]
     public void Track_FindsTheTempoAndTheBeats()
     {
         using var model = Create();

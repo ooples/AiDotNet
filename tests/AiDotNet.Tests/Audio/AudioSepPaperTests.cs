@@ -153,7 +153,17 @@ public class AudioSepPaperTests
             return ((LayerBase<double>)model.Layers[0]).GetTrainableParameters()[0].ToArray().Zip(before, (a, b) => Math.Abs(a - b)).Max();
         }
 
-        Assert.InRange(Moved(1000), 0, 0.05 * Moved(0));
+        double warmed = Moved(1000);
+        Assert.True(warmed > 0);
+        Assert.True(warmed <= 0.05 * Moved(0));
+    }
+
+    [Fact]
+    public void Silence_WithoutAQuery_LeavesTheWeightsFinite()
+    {
+        using var model = Create(("Seed", 3));
+        model.TrainSeparation(Rows(75, (_, _) => 0), Rows(6, (_, _) => 0), Sound());
+        Assert.All(((LayerBase<double>)model.Layers[0]).GetTrainableParameters(), p => Assert.All(p.ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v))));
     }
 
     [Fact]
@@ -220,6 +230,7 @@ public class AudioSepPaperTests
             var weights = ((LayerBase<double>)layers[0]);
             var audio = new Tensor<double>(new[] { 100 });
             for (int n = 0; n < 100; n++) audio[n] = Math.Sin(0.31 * n) + (0.2 * Math.Sin(2 * n));
+            Assert.Throws<NotSupportedException>(() => model.SetQuery(Queries()));
             model.GetEventProbabilities(audio);
             foreach (var weight in weights.GetTrainableParameters())
                 for (int k = 0; k < weight.Length; k++) weight.SetFlat(k, 0.01 * Math.Cos(k));

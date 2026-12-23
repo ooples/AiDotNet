@@ -115,6 +115,8 @@ public class GraFPrintPaperTests
         Assert.Equal(1, apart.ComputeSimilarity(whole, whole), 9);
         var part = new AiDotNet.Interfaces.AudioFingerprint<double> { Data = whole.Data.Skip(8).ToArray(), FrameCount = 4, SampleRate = 16000, Algorithm = whole.Algorithm, Duration = 0.5 };
         Assert.Contains(apart.FindMatches(part, whole, 4), m => m.Confidence > 1 - 1e-9 && Math.Abs(m.ReferenceStartTime - (2 * 3 * 512 / 16000.0)) < 1e-9);
+        // Four segments that start three steps apart; the excerpt itself ends after half a second.
+        Assert.All(apart.FindMatches(part, whole, 4), m => Assert.Equal(0.5, m.Duration, 9));
         // The default overlap moves by one step here, and less than a segment is filled up with silence.
         Assert.Equal(17, model.Fingerprint(recording).FrameCount);
         Assert.Equal(1, model.Fingerprint(Recording(1000)).FrameCount);
@@ -130,6 +132,15 @@ public class GraFPrintPaperTests
             Assert.Equal(width, model.FingerprintLength);
             Assert.Equal(width, model.Fingerprint(new Tensor<double>(new[] { 8000 })).Data.Length / model.Fingerprint(new Tensor<double>(new[] { 8000 })).FrameCount);
         }
+    }
+
+    [Theory]
+    [InlineData(36)]
+    [InlineData(50)]
+    public void GnnHiddenDim_NeedNotBeAPowerOfTwo(int width)
+    {
+        using var model = Create(("GnnHiddenDim", width));
+        Assert.Equal(1, model.Fingerprint(Recording(1000)).FrameCount);
     }
 
     [Fact]

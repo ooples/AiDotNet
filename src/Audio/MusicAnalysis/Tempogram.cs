@@ -150,8 +150,13 @@ public partial class Tempogram<T> : AudioNeuralNetworkBase<T>, IBeatTracker<T>
 
     private PulseTempogramLayer<T>? Network => Layers.Count > 0 ? Layers[0] as PulseTempogramLayer<T> : null;
 
-    private static Tensor<T> Recording(Tensor<T> audio)
-        => audio is null ? throw new ArgumentNullException(nameof(audio)) : new Tensor<T>(audio.ToArray(), new[] { 1, audio.Length });
+    // [1, samples]: the mean of the channels of [channels, samples].
+    private Tensor<T> Recording(Tensor<T> audio)
+    {
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank == 2 && audio.Shape[0] > 1) audio = Engine.ReduceMean(audio, new[] { 0 }, keepDims: false);
+        return new Tensor<T>(audio.ToArray(), new[] { 1, audio.Length });
+    }
 
     private BeatTrackingResult<T> Beats(PulseTempogramLayer<T> network, Tensor<T> audio)
     {

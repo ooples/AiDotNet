@@ -240,7 +240,9 @@ internal partial class GraFPrint<T> : AudioNeuralNetworkBase<T>, IAudioFingerpri
                 {
                     QueryStartTime = 0,
                     ReferenceStartTime = rStart * timePerFrame,
-                    Duration = matchLen * timePerFrame,
+                    // From the first segment's start to the last one's end, as far as both recordings go.
+                    Duration = Math.Min(((matchLen - 1) * timePerFrame) + _options.SegmentDurationSec,
+                        Math.Min(query.Duration, reference.Duration - (rStart * timePerFrame))),
                     Confidence = cosSim,
                     MatchCount = matchLen
                 });
