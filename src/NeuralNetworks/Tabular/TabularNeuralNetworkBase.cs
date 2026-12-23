@@ -4,6 +4,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Tabular;
 
@@ -21,6 +22,21 @@ public abstract class TabularNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShape
         double maxGradNorm)
         : base(architecture, lossFunction, maxGradNorm)
     {
+    }
+
+    /// <summary>Initializes a network that clips gradients as its options say.</summary>
+    /// <param name="architecture">The number of columns and outputs, and the task.</param>
+    /// <param name="lossFunction">The training loss.</param>
+    /// <param name="options">The settings.</param>
+    private protected TabularNeuralNetworkBase(
+        NeuralNetworkArchitecture<T> architecture,
+        ILossFunction<T> lossFunction,
+        TabularNetworkOptions options)
+        : this(architecture, lossFunction, options.MaxGradNorm)
+    {
+        // These options don't clip by default, so a norm in them, 1 included, is one that was chosen. Assigning it says so;
+        // the constructor alone can't tell 1 from the library's default.
+        MaxGradNorm = NumOps.FromDouble(options.MaxGradNorm);
     }
 
     /// <inheritdoc />

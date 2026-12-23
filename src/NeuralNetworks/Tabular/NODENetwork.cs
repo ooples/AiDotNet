@@ -114,7 +114,7 @@ public partial class NODENetwork<T> : TabularNeuralNetworkBase<T>
         NODEOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new NODEOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new NODEOptions<T>())
     {
         options.Validate(architecture.CalculatedInputSize);
         _options = options;

@@ -113,7 +113,7 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>, IPretrainsOn
         SAINTOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new SAINTOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new SAINTOptions<T>())
     {
         options.Validate(architecture.CalculatedInputSize);
         _options = options;
