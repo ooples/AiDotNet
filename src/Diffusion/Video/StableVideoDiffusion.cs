@@ -252,8 +252,16 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
     /// </summary>
     private static DDIMScheduler<T> CreateDefaultScheduler()
     {
-        // SVD uses 1000 training steps with scaled linear beta schedule
-        var config = SchedulerConfig<T>.CreateStableDiffusion();
+        // stabilityai/stable-video-diffusion-img2vid-xt scheduler_config.json: scaled_linear 0.00085 to 0.012,
+        // prediction_type v_prediction (EulerDiscreteScheduler with Karras sigmas 0.002 to 700).
+        var sd = SchedulerConfig<T>.CreateStableDiffusion();
+        var config = new SchedulerConfig<T>(
+            trainTimesteps: sd.TrainTimesteps,
+            betaStart: sd.BetaStart,
+            betaEnd: sd.BetaEnd,
+            betaSchedule: sd.BetaSchedule,
+            clipSample: false,
+            predictionType: DiffusionPredictionType.VPrediction);
         return new DDIMScheduler<T>(config);
     }
 

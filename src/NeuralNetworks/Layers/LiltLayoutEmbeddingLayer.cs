@@ -47,6 +47,7 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     private readonly int _maxSequenceLength;
     private readonly int _maxPosition2D;
     private readonly int _channelShrinkRatio;
+    private readonly double _layerNormEpsilon;
 
     private readonly EmbeddingLayer<T> _xEmbeddings;
     private readonly EmbeddingLayer<T> _yEmbeddings;
@@ -61,11 +62,19 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     public override bool SupportsTraining => true;
 
     /// <summary>Creates the embedding. LiLT-base: hidden 768 (tables of 128), shrink ratio 4 (a 192-wide layout flow).</summary>
+    /// <remarks>The layer norm uses 1e-12, the layer_norm_eps of every released LiLT config.</remarks>
+    public LiltLayoutEmbeddingLayer(int hiddenDim, int maxSequenceLength, int maxPosition2D, int channelShrinkRatio)
+        : this(hiddenDim, maxSequenceLength, maxPosition2D, channelShrinkRatio, 1e-12)
+    {
+    }
+
+    /// <summary>Creates the embedding with the layer norm's epsilon (a LiLT config's layer_norm_eps).</summary>
     public LiltLayoutEmbeddingLayer(
         [LayerState] int hiddenDim,
         [LayerState] int maxSequenceLength = 512,
         [LayerState] int maxPosition2D = 1024,
-        [LayerState] int channelShrinkRatio = 4)
+        [LayerState] int channelShrinkRatio = 4,
+        [LayerState] double layerNormEpsilon = 1e-12)
         : base(new[] { -1, 4 }, new[] { -1, hiddenDim / Math.Max(1, channelShrinkRatio) })
     {
         if (hiddenDim < 6)
@@ -74,6 +83,9 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
             throw new ArgumentException($"hiddenDim ({hiddenDim}) must be divisible by channelShrinkRatio ({channelShrinkRatio}).", nameof(channelShrinkRatio));
         if (maxSequenceLength <= 0) throw new ArgumentOutOfRangeException(nameof(maxSequenceLength));
         if (maxPosition2D <= 0) throw new ArgumentOutOfRangeException(nameof(maxPosition2D));
+        if (!(layerNormEpsilon > 0) || double.IsInfinity(layerNormEpsilon))
+            throw new ArgumentOutOfRangeException(nameof(layerNormEpsilon), layerNormEpsilon,
+                "The layer norm epsilon must be a positive finite number.");
 
         _hiddenDim = hiddenDim;
         _maxSequenceLength = maxSequenceLength;
@@ -91,7 +103,9 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         // the saved [6 * (hidden / 6), layoutDim] weights (#2985). Shape-only: no weights, no RNG draws.
         _boxLinear.ResolveShapesOnly(new[] { 1, ConcatenatedTableWidth(hiddenDim) });
         _boxPositionEmbeddings = new EmbeddingLayer<T>(maxSequenceLength, layoutDim);
-        _norm = new LayerNormalizationLayer<T>();
+        // LiltLayoutEmbeddings.LayerNorm uses layer_norm_eps (1e-12 in every released LiLT config).
+        _norm = new LayerNormalizationLayer<T>(layerNormEpsilon);
+        _layerNormEpsilon = layerNormEpsilon;
 
         RegisterSubLayer(_xEmbeddings);
         RegisterSubLayer(_yEmbeddings);
@@ -191,6 +205,7 @@ public partial class LiltLayoutEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         metadata["MaxSequenceLength"] = _maxSequenceLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["MaxPosition2D"] = _maxPosition2D.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["ChannelShrinkRatio"] = _channelShrinkRatio.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["LayerNormEpsilon"] = _layerNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         return metadata;
     }
 
