@@ -1,4 +1,4 @@
-using AiDotNet.ActivationFunctions;
+﻿using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
@@ -30,26 +30,123 @@ internal sealed class KMaXPrediction<T>
 }
 
 /// <summary>
-/// One prediction of the Mask2Former transformer decoder ODISE uses: mask logits <c>[B, N, h * w]</c>, the queries'
-/// class embeddings in the text space <c>[B, N, E]</c> and their cosine similarity to the void (null) embedding
-/// <c>[B, N, 1]</c>.
+/// One prediction of the Mask2Former transformer decoder: mask logits <c>[B, N, h * w]</c> and either Mask2Former's
+/// class logits <c>[B, N, K + 1]</c> (no-object last) or, in the text-space variant ODISE uses, the queries' class
+/// embeddings <c>[B, N, E]</c> and their cosine similarity to the void (null) embedding <c>[B, N, 1]</c>.
 /// </summary>
 internal sealed class Mask2FormerPrediction<T>
 {
+    private readonly Tensor<T>? _classEmbeddings;
+    private readonly Tensor<T>? _voidSimilarity;
+    private readonly Tensor<T>? _classLogits;
+
+    /// <summary>A text-space prediction (ODISE).</summary>
     internal Mask2FormerPrediction(Tensor<T> maskLogits, Tensor<T> classEmbeddings, Tensor<T> voidSimilarity, int height, int width)
     {
         MaskLogits = maskLogits;
-        ClassEmbeddings = classEmbeddings;
-        VoidSimilarity = voidSimilarity;
+        _classEmbeddings = classEmbeddings;
+        _voidSimilarity = voidSimilarity;
         Height = height;
         Width = width;
     }
 
+    /// <summary>A prediction of Mask2Former's linear class head: class logits <c>[B, N, K + 1]</c>.</summary>
+    internal Mask2FormerPrediction(Tensor<T> maskLogits, Tensor<T> classLogits, int height, int width)
+        : this(maskLogits, classLogits, null, height, width, linear: true)
+    {
+    }
+
+    private Mask2FormerPrediction(Tensor<T> maskLogits, Tensor<T>? classLogits, Tensor<T>? queries, int height, int width, bool linear)
+    {
+        _ = linear;
+        MaskLogits = maskLogits;
+        _classLogits = classLogits;
+        _queries = queries;
+        Height = height;
+        Width = width;
+    }
+
+    /// <summary>
+    /// A prediction of a decoder without a class layer: the mask logits and the normalized queries <c>LN(X)</c>
+    /// <c>[B, N, D]</c> a model-specific class head reads (OMG-Seg's mask-pooled CLIP-space classifier).
+    /// </summary>
+    internal static Mask2FormerPrediction<T> WithoutClassHead(Tensor<T> maskLogits, Tensor<T> queries, int height, int width)
+        => new(maskLogits, null, queries, height, width, linear: true);
+
+    /// <summary>The same masks with class logits <c>[B, N, K + 1]</c> from a model-specific class head.</summary>
+    internal Mask2FormerPrediction<T> WithClassLogits(Tensor<T> classLogits)
+        => new(MaskLogits, classLogits, _queries, Height, Width, linear: true);
+
+    private readonly Tensor<T>? _queries;
+
+    /// <summary>The normalized decoder output <c>LN(X)</c> <c>[B, N, D]</c> (decoders without a class layer only).</summary>
+    internal Tensor<T> Queries => _queries ?? throw new InvalidOperationException("This prediction does not carry its queries.");
+
     internal Tensor<T> MaskLogits { get; }
-    internal Tensor<T> ClassEmbeddings { get; }
-    internal Tensor<T> VoidSimilarity { get; }
+
+    internal Tensor<T> ClassEmbeddings
+        => _classEmbeddings ?? throw new InvalidOperationException("This prediction comes from the linear class head.");
+
+    internal Tensor<T> VoidSimilarity
+        => _voidSimilarity ?? throw new InvalidOperationException("This prediction comes from the linear class head.");
+
+    internal Tensor<T> ClassLogits
+        => _classLogits ?? throw new InvalidOperationException("This prediction comes from the text-space class head.");
+
     internal int Height { get; }
     internal int Width { get; }
+}
+
+/// <summary>
+/// The layout of a Mask2Former transformer decoder (<c>MultiScaleMaskedTransformerDecoder</c>): its widths, depth, the
+/// kind of class head and how many feature levels its masked cross-attention cycles through.
+/// </summary>
+/// <param name="Hidden">Query and memory width (<c>HIDDEN_DIM</c>, 256); the mask embedding has the same width.</param>
+/// <param name="FeedForward">FFN width (<c>DIM_FEEDFORWARD</c>, 2048).</param>
+/// <param name="Layers">Decoder layers (<c>DEC_LAYERS - 1</c>, 9).</param>
+/// <param name="Heads">Attention heads (<c>NHEADS</c>, 8).</param>
+/// <param name="Queries">Object queries (<c>NUM_OBJECT_QUERIES</c>, 100).</param>
+/// <param name="ClassOutputs">Class-head outputs: <c>K + 1</c> for the linear head, the text width for the text-space head.</param>
+/// <param name="TextSpace">ODISE's text-space class head (with a learnable null embedding) instead of the linear head.</param>
+/// <param name="Levels">Feature levels the cross-attention cycles through (3); with more than one a level embedding is
+/// added to each level's memory.</param>
+/// <param name="LearnedQueryFeatures">Whether the initial query features are a learned table (<c>query_feat</c>);
+/// OneFormer instead derives them from its task token and supplies them to <c>Run</c>.</param>
+internal readonly record struct Mask2FormerDecoderSpec(
+    int Hidden, int FeedForward, int Layers, int Heads, int Queries, int ClassOutputs,
+    bool TextSpace, int Levels, bool LearnedQueryFeatures)
+{
+    internal int QueryFeaturesIndex => LearnedQueryFeatures ? 0 : -1;
+    internal int QueryEmbedIndex => LearnedQueryFeatures ? 1 : 0;
+    internal int NormIndex => QueryEmbedIndex + 1;
+    /// <summary>Whether the decoder has a class layer (linear or text space); a decoder with <c>ClassOutputs</c> 0 and no
+    /// text space leaves classification to the model (OMG-Seg).</summary>
+    internal bool HasClassLayer => TextSpace || ClassOutputs > 0;
+    internal int ClassIndex => HasClassLayer ? QueryEmbedIndex + 2 : -1;
+    internal int MaskIndex => QueryEmbedIndex + (HasClassLayer ? 3 : 2);
+    internal int NullIndex => TextSpace ? MaskIndex + 3 : -1;
+    internal int LevelIndex => Levels > 1 ? MaskIndex + 3 + (TextSpace ? 1 : 0) : -1;
+
+    /// <summary>Layers before the decoder layers.</summary>
+    internal int HeadLayerCount => MaskIndex + 3 + (TextSpace ? 1 : 0) + (Levels > 1 ? 1 : 0);
+
+    /// <summary>All the decoder's layers.</summary>
+    internal int LayerCount => HeadLayerCount + Layers * Mask2FormerTransformerDecoder.BlockLayerCount;
+
+    /// <summary>
+    /// The decoder's parameter count, mirroring <see cref="Mask2FormerTransformerDecoder.CreateLayers{T}(Mask2FormerDecoderSpec)"/>:
+    /// the query tables (<c>N x D</c> each), the decoder LayerNorm, the class head, the 3-layer mask MLP, the null or
+    /// level embedding, and per layer two attentions (<c>4 (D^2 + D)</c> each), the FFN and three LayerNorms.
+    /// </summary>
+    internal long ParameterCount()
+    {
+        long d = Hidden, f = FeedForward;
+        long total = (LearnedQueryFeatures ? 2L : 1L) * Queries * d + 2 * d + (HasClassLayer ? d * ClassOutputs + ClassOutputs : 0) + 3 * (d * d + d);
+        if (TextSpace) total += ClassOutputs;
+        if (Levels > 1) total += Levels * d;
+        long layer = 2 * (4 * (d * d + d)) + (d * f + f) + (f * d + d) + 3 * (2 * d);
+        return total + Layers * layer;
+    }
 }
 
 /// <summary>The widths of kMaX-DeepLab's transformer decoder.</summary>
@@ -156,11 +253,44 @@ internal static class KMaXTransformerDecoder
     /// <summary>The cluster-logit BatchNorm's initial scale (<c>_pixel_space_mask_batch_norm</c>, 0.1).</summary>
     internal const double MaskLogitNormInitialScale = 0.1;
 
+    /// <summary>
+    /// The decoder's parameters (BN: scale and shift per channel), mirroring <see cref="CreateLayers"/>: the initial
+    /// centers, each stage on its pixel features of <paramref name="stageInputs"/> channels (k-means cross-attention with
+    /// its predictor, self-attention, FFN), the class and mask embedding projections and the final predictor on
+    /// <paramref name="finalPixelChannels"/> channels.
+    /// </summary>
+    internal static long ParameterCount(KMaXDecoderShape shape, int clusters, IReadOnlyList<int> stageInputs, int finalPixelChannels)
+    {
+        long q = shape.QueryDim, v = shape.ValueDim, qkv = 2L * shape.KeyDim + shape.ValueDim, f = shape.FeedForwardDim;
+        long total = (long)clusters * q;
+        foreach (int input in stageInputs)
+        {
+            total += input * q + 2 * q;                                  // pixel bottleneck projection
+            total += q * q + 2 * q + q * v + 2 * v;                      // query and value projections
+            total += PredictorParameterCount(shape, (int)q);
+            total += 2 * v + v * q + 2 * q;                              // retrieved value BN, k-means output projection
+            total += q * qkv + 2 * qkv + 2L * shape.Heads + 2 * v + v * q + 2 * q; // self-attention
+            total += q * f + 2 * f + f * q + 2 * q;                      // FFN
+        }
+
+        return total + 2 * (q * q + 2 * q) + PredictorParameterCount(shape, finalPixelChannels);
+    }
+
+    private static long PredictorParameterCount(KMaXDecoderShape shape, int input)
+    {
+        long c = input, h = shape.PixelHeadDim, p = shape.PixelDim, q = shape.QueryDim, k = shape.Classes;
+        return c * 25 + 2 * c + c * h + 2 * h + h * p + p + 2 * p + q * p + 2 * p + 2 + q * k + k;
+    }
+
     /// <summary>All layers of the decoder: the initial centers, the stages and the final heads.</summary>
     internal static int LayerCount(int stages) => 1 + stages * StageLayerCount + FinalLayerCount;
 
     /// <summary>Creates the decoder's layers, in the order <see cref="Run"/> reads them.</summary>
-    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages)
+    /// <param name="shape">The decoder widths.</param>
+    /// <param name="stages">Number of decoder stages.</param>
+    /// <param name="finalPixelChannels">Width of the finest pixel features the final predictor reads (kMaX-DeepLab's
+    /// stride-4 pixel-decoder output, 256); <see cref="KMaXDecoderShape.PixelDim"/> when omitted.</param>
+    internal static IEnumerable<ILayer<T>> CreateLayers<T>(KMaXDecoderShape shape, int stages, int? finalPixelChannels = null)
     {
         // The learnable initial cluster centers, read on the identity (an embedding table).
         yield return new DenseLayer<T>(shape.QueryDim, biasMode: BiasMode.Never);
@@ -182,7 +312,7 @@ internal static class KMaXTransformerDecoder
 
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // class embedding projection
         yield return Linear<T>(shape.QueryDim); yield return Norm<T>();               // mask embedding projection
-        foreach (var layer in CreatePredictorLayers<T>(shape, shape.PixelDim)) yield return layer;
+        foreach (var layer in CreatePredictorLayers<T>(shape, finalPixelChannels ?? shape.PixelDim)) yield return layer;
     }
 
     /// <param name="shape">The decoder widths.</param>
@@ -198,7 +328,7 @@ internal static class KMaXTransformerDecoder
         yield return Norm<T>();
         yield return new DenseLayer<T>(shape.PixelDim); yield return Norm<T>();      // pixel key projection (bias, as the reference)
         yield return Linear<T>(shape.PixelDim); yield return Norm<T>();              // mask kernel (query) projection
-        var maskNorm = new BatchNormalizationLayer<T>(1);
+        var maskNorm = SyncBatchNorm<T>(1);
         maskNorm.GetGamma().Fill(MathHelper.GetNumericOperations<T>().FromDouble(MaskLogitNormInitialScale));
         yield return maskNorm;
         yield return new DenseLayer<T>(shape.Classes);                               // class head
@@ -206,11 +336,23 @@ internal static class KMaXTransformerDecoder
 
     private static DenseLayer<T> Linear<T>(int width) => new DenseLayer<T>(width, biasMode: BiasMode.Never);
 
-    private static BatchNormalizationLayer<T> Norm<T>() => new BatchNormalizationLayer<T>();
+    /// <summary>
+    /// kMaX-DeepLab's normalization (the PyTorch port's <c>get_norm('syncbn')</c>: <c>SyncBatchNorm(eps=1e-3,
+    /// momentum=0.01)</c>, deeplab2's Keras defaults), shared by the transformer and pixel decoders: epsilon 1e-3, and the
+    /// running statistics keep 0.99 of their value per step.
+    /// </summary>
+    internal static BatchNormalizationLayer<T> SyncBatchNorm<T>(int? channels = null)
+        => channels is int c ? new BatchNormalizationLayer<T>(c, SyncBatchNormEpsilon, SyncBatchNormMomentum)
+            : new BatchNormalizationLayer<T>(SyncBatchNormEpsilon, SyncBatchNormMomentum);
+
+    private const double SyncBatchNormEpsilon = 1e-3;
+    private const double SyncBatchNormMomentum = 0.99;
+
+    private static BatchNormalizationLayer<T> Norm<T>() => SyncBatchNorm<T>();
 
     private static BatchNormalizationLayer<T> ZeroNorm<T>()
     {
-        var norm = new BatchNormalizationLayer<T>();
+        var norm = SyncBatchNorm<T>();
         norm.ZeroInitGamma();
         return norm;
     }
@@ -259,8 +401,8 @@ internal static class KMaXTransformerDecoder
         }
 
         int final = start + 1 + stages * StageLayerCount;
-        var classEmbeddings = engine.TensorGELU(ProjectNorm(layers[final], layers[final + 1], centers));
-        var maskEmbeddings = engine.TensorGELU(ProjectNorm(layers[final + 2], layers[final + 3], centers));
+        var classEmbeddings = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[final], layers[final + 1], centers), engine);
+        var maskEmbeddings = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[final + 2], layers[final + 3], centers), engine);
         predictions.Add(Predict(layers, final + 4, shape, classEmbeddings, maskEmbeddings,
             engine.TensorPermute(finest, new[] { 0, 2, 1 }), finestHeight, finestWidth));
         return predictions;
@@ -272,9 +414,9 @@ internal static class KMaXTransformerDecoder
         Tensor<T> pixelFeatures, int height, int width)
     {
         var engine = AiDotNetEngine.Current;
-        var pixels = engine.TensorGELU(engine.TensorPermute(pixelFeatures, new[] { 0, 2, 1 }));            // [B, hw, Dp]
-        var pixelSpace = engine.TensorGELU(ProjectNorm(layers[start], layers[start + 1], pixels));          // [B, hw, Dq]
-        var querySpace = engine.TensorGELU(ProjectNorm(layers[start + 2], layers[start + 3], centers));     // [B, N, Dq]
+        var pixels = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorPermute(pixelFeatures, new[] { 0, 2, 1 }), engine);            // [B, hw, Dp]
+        var pixelSpace = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[start], layers[start + 1], pixels), engine);          // [B, hw, Dq]
+        var querySpace = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[start + 2], layers[start + 3], centers), engine);     // [B, N, Dq]
         var pixelValue = ProjectNorm(layers[start + 4], layers[start + 5], pixelSpace);                     // [B, hw, Dv]
         var prediction = Predict(layers, start + 6, shape, querySpace, querySpace, pixelSpace, height, width);
 
@@ -292,11 +434,11 @@ internal static class KMaXTransformerDecoder
         var key = engine.TensorNarrow(qkv, 2, shape.KeyDim, shape.KeyDim);
         var value = engine.TensorNarrow(qkv, 2, 2 * shape.KeyDim, shape.ValueDim);
         var attended = SelfAttention(query, key, value, shape.Heads, layers[p + 5], layers[p + 6]);
-        centers = engine.TensorGELU(engine.TensorAdd(centers, ProjectNorm(layers[p + 7], layers[p + 8], attended)));
+        centers = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorAdd(centers, ProjectNorm(layers[p + 7], layers[p + 8], attended)), engine);
 
         // FFN.
-        var hidden = engine.TensorGELU(ProjectNorm(layers[p + 9], layers[p + 10], centers));
-        centers = engine.TensorGELU(engine.TensorAdd(centers, ProjectNorm(layers[p + 11], layers[p + 12], hidden)));
+        var hidden = AiDotNet.Helpers.ActivationHelper.ExactGelu(ProjectNorm(layers[p + 9], layers[p + 10], centers), engine);
+        centers = AiDotNet.Helpers.ActivationHelper.ExactGelu(engine.TensorAdd(centers, ProjectNorm(layers[p + 11], layers[p + 12], hidden)), engine);
         return (centers, prediction);
     }
 
@@ -328,8 +470,8 @@ internal static class KMaXTransformerDecoder
         int b = pixels.Shape[0], hw = pixels.Shape[1], c = pixels.Shape[2], n = maskEmbeddings.Shape[1];
         if (hw != height * width) throw new ArgumentException("The pixel features do not match the given size.", nameof(pixels));
         var spatial = engine.Reshape(engine.TensorPermute(pixels, new[] { 0, 2, 1 }), new[] { b, c, height, width });
-        spatial = engine.TensorGELU(layers[start + 1].Forward(layers[start].Forward(spatial)));               // 5x5 depthwise
-        spatial = engine.TensorGELU(layers[start + 3].Forward(layers[start + 2].Forward(spatial)));           // 1x1 to the head width
+        spatial = AiDotNet.Helpers.ActivationHelper.ExactGelu(layers[start + 1].Forward(layers[start].Forward(spatial)), engine);               // 5x5 depthwise
+        spatial = AiDotNet.Helpers.ActivationHelper.ExactGelu(layers[start + 3].Forward(layers[start + 2].Forward(spatial)), engine);           // 1x1 to the head width
         var head = engine.TensorPermute(engine.Reshape(spatial, new[] { b, spatial.Shape[1], hw }), new[] { 0, 2, 1 }); // [B, hw, Dh]
         var key = MaskClassificationOps.NormalizeAxis(ProjectNorm(layers[start + 4], layers[start + 5], head), 2); // [B, hw, Dp]
         var keyT = engine.TensorPermute(key, new[] { 0, 2, 1 });                                                // [B, Dp, hw]
@@ -368,7 +510,7 @@ internal static class KMaXTransformerDecoder
         var similarity = engine.Reshape(engine.TensorMatMul(qh, engine.TensorPermute(kh, new[] { 0, 2, 1 })), new[] { b, heads, n, n });
         var weights = engine.Reshape(engine.TensorSoftmax(similarityNorm.Forward(similarity), 3), new[] { b * heads, n, n });
         var retrieved = MergeHeads(engine.TensorMatMul(weights, vh), b, heads, n, dv);
-        return engine.TensorGELU(Rows(valueNorm, retrieved));
+        return AiDotNet.Helpers.ActivationHelper.ExactGelu(Rows(valueNorm, retrieved), engine);
     }
 
     /// <summary><c>[B, L, H * d]</c> to <c>[B * H, L, d]</c>.</summary>
@@ -402,10 +544,14 @@ internal static class KMaXTransformerDecoder
     private static Tensor<T> ProjectNorm<T>(ILayer<T> projection, ILayer<T> norm, Tensor<T> x) => Rows(norm, Rows(projection, x));
 }
 
+/// <summary>One memory level of the Mask2Former decoder: features <c>[B, D, h * w]</c> and their grid.</summary>
+internal readonly record struct Mask2FormerMemoryLevel<T>(Tensor<T> Memory, int Height, int Width);
+
 /// <summary>
 /// Mask2Former's transformer decoder (Cheng et al. 2022, Sec. 3.2; the reference is
-/// <c>MultiScaleMaskedTransformerDecoder</c>), the mask decoder ODISE uses (Xu et al. 2023), built from standard
-/// layers held in the model's layer list.
+/// <c>MultiScaleMaskedTransformerDecoder</c>), built from standard layers held in the model's layer list. It serves
+/// Mask2Former, OneFormer and OMG-Seg (multi-scale memory, linear or model-side class head, see
+/// <see cref="Mask2FormerDecoderSpec"/>) and ODISE (single-scale, text-space class head; Xu et al. 2023).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -442,19 +588,34 @@ internal static class Mask2FormerTransformerDecoder
     /// <summary>All decoder layers for <paramref name="numLayers"/> decoder layers.</summary>
     internal static int LayerCount(int numLayers) => HeadLayerCount + numLayers * BlockLayerCount;
 
-    /// <summary>Creates the decoder's layers, in the order <see cref="Run"/> reads them.</summary>
+    /// <summary>The single-scale text-space layout ODISE uses.</summary>
+    internal static Mask2FormerDecoderSpec TextSpaceSpec(int hiddenDim, int feedForwardDim, int embeddingDim, int numLayers,
+        int heads = 1, int queries = 0)
+        => new(hiddenDim, feedForwardDim, numLayers, heads, queries, embeddingDim, TextSpace: true, Levels: 1, LearnedQueryFeatures: true);
+
+    /// <summary>Creates the decoder's layers, in the order <see cref="Run"/> reads them (ODISE's text-space layout).</summary>
     internal static IEnumerable<ILayer<T>> CreateLayers<T>(int hiddenDim, int feedForwardDim, int embeddingDim, int numLayers)
+        => CreateLayers<T>(TextSpaceSpec(hiddenDim, feedForwardDim, embeddingDim, numLayers));
+
+    /// <summary>Creates the decoder's layers for <paramref name="spec"/>, in the order <see cref="Run{T}(IReadOnlyList{ILayer{T}}, int, Mask2FormerDecoderSpec, IReadOnlyList{Mask2FormerMemoryLevel{T}}, Tensor{T}, int, int, Tensor{T})"/> reads them.</summary>
+    internal static IEnumerable<ILayer<T>> CreateLayers<T>(Mask2FormerDecoderSpec spec)
     {
+        int hiddenDim = spec.Hidden, feedForwardDim = spec.FeedForward;
         IActivationFunction<T> relu = new ReLUActivation<T>();
-        yield return new DenseLayer<T>(hiddenDim, biasMode: BiasMode.Never);          // query_feat (an embedding table)
+        if (spec.LearnedQueryFeatures)
+            yield return new DenseLayer<T>(hiddenDim, biasMode: BiasMode.Never);      // query_feat (an embedding table)
         yield return new DenseLayer<T>(hiddenDim, biasMode: BiasMode.Never);          // query_embed
         yield return new LayerNormalizationLayer<T>(hiddenDim);                       // decoder_norm
-        yield return new DenseLayer<T>(embeddingDim);                                 // class embedding (text space)
+        if (spec.HasClassLayer)
+            yield return new DenseLayer<T>(spec.ClassOutputs);                        // class_embed (K + 1, or the text space)
         yield return new DenseLayer<T>(hiddenDim, relu);                              // mask_embed MLP
         yield return new DenseLayer<T>(hiddenDim, relu);
         yield return new DenseLayer<T>(hiddenDim);
-        yield return new DenseLayer<T>(embeddingDim, biasMode: BiasMode.Never);       // null (void) embedding
-        for (int l = 0; l < numLayers; l++)
+        if (spec.TextSpace)
+            yield return new DenseLayer<T>(spec.ClassOutputs, biasMode: BiasMode.Never); // null (void) embedding
+        if (spec.Levels > 1)
+            yield return new DenseLayer<T>(hiddenDim, biasMode: BiasMode.Never);      // level_embed
+        for (int l = 0; l < spec.Layers; l++)
         {
             for (int p = 0; p < 4; p++) yield return new DenseLayer<T>(hiddenDim);     // cross-attention Q, K, V, O
             yield return new LayerNormalizationLayer<T>(hiddenDim);
@@ -467,73 +628,154 @@ internal static class Mask2FormerTransformerDecoder
     }
 
     /// <summary>
-    /// Runs the decoder on the mask features <paramref name="pixel"/> <c>[B, D, h * w]</c>.
+    /// Runs ODISE's single-scale decoder on the mask features <paramref name="pixel"/> <c>[B, D, h * w]</c>, which are
+    /// both the cross-attention memory and what the masks are read from.
     /// </summary>
     /// <returns>The prediction of the initial queries, then one per decoder layer (the last is the output).</returns>
     internal static IReadOnlyList<Mask2FormerPrediction<T>> Run<T>(
         IReadOnlyList<ILayer<T>> layers, int start, int numQueries, int heads, int numLayers,
         Tensor<T> pixel, int height, int width)
     {
-        if (layers is null) throw new ArgumentNullException(nameof(layers));
         if (pixel is null) throw new ArgumentNullException(nameof(pixel));
-        if (numLayers < 1) throw new ArgumentOutOfRangeException(nameof(numLayers), "At least one decoder layer is required.");
-        if (start < 0 || start + LayerCount(numLayers) > layers.Count)
+        var spec = TextSpaceSpec(pixel.Rank == 3 ? pixel.Shape[1] : 0, 0, 0, numLayers, heads, numQueries);
+        return Run(layers, start, spec, new[] { new Mask2FormerMemoryLevel<T>(pixel, height, width) }, pixel, height, width, null);
+    }
+
+    /// <summary>
+    /// Runs the decoder: masked cross-attention cycles through the memory <paramref name="levels"/> (level <c>i % L</c> at
+    /// layer <c>i</c>, Mask2Former's round-robin over the 1/32, 1/16 and 1/8 maps), and every prediction reads its masks
+    /// from <paramref name="maskFeatures"/> <c>[B, D, maskHeight * maskWidth]</c>.
+    /// </summary>
+    /// <param name="initialQueries">The initial query features <c>[B, N, D]</c> when the spec has no learned table.</param>
+    /// <returns>The prediction of the initial queries, then one per decoder layer (the last is the output).</returns>
+    internal static IReadOnlyList<Mask2FormerPrediction<T>> Run<T>(
+        IReadOnlyList<ILayer<T>> layers, int start, Mask2FormerDecoderSpec spec, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
+        Tensor<T> maskFeatures, int maskHeight, int maskWidth, Tensor<T>? initialQueries)
+    {
+        if (layers is null) throw new ArgumentNullException(nameof(layers));
+        if (maskFeatures is null) throw new ArgumentNullException(nameof(maskFeatures));
+        if (levels is null || levels.Count == 0) throw new ArgumentException("At least one memory level is required.", nameof(levels));
+        if (spec.Layers < 1) throw new ArgumentOutOfRangeException(nameof(spec), "At least one decoder layer is required.");
+        if (spec.Levels > 1 && levels.Count != spec.Levels)
+            throw new ArgumentException($"The decoder was built for {spec.Levels} memory levels, got {levels.Count}.", nameof(levels));
+        if (start < 0 || start + spec.LayerCount > layers.Count)
             throw new ArgumentException("The layer list does not hold the decoder's layers at the given start.", nameof(layers));
         var engine = AiDotNetEngine.Current;
-        int b = pixel.Shape[0], d = pixel.Shape[1], hw = pixel.Shape[2];
-        if (hw != height * width) throw new ArgumentException("The mask features do not match the given size.", nameof(pixel));
-        if (heads < 1 || d % heads != 0)
-            throw new ArgumentException($"The number of heads ({heads}) must divide the hidden width ({d}).", nameof(heads));
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1], numQueries = spec.Queries;
+        if (maskFeatures.Shape[2] != maskHeight * maskWidth)
+            throw new ArgumentException("The mask features do not match the given size.", nameof(maskFeatures));
+        if (spec.Heads < 1 || d % spec.Heads != 0)
+            throw new ArgumentException($"The number of heads ({spec.Heads}) must divide the hidden width ({d}).", nameof(spec));
 
         var identity = engine.TensorOneHot<T>(engine.TensorArange<int>(0, numQueries, 1), numQueries);
         var queryShape = new[] { b, numQueries, d };
-        var query = engine.TensorBroadcastTo(engine.Reshape(layers[start].Forward(identity), new[] { 1, numQueries, d }), queryShape);
+        Tensor<T> query;
+        if (spec.LearnedQueryFeatures)
+            query = engine.TensorBroadcastTo(engine.Reshape(layers[start + spec.QueryFeaturesIndex].Forward(identity), new[] { 1, numQueries, d }), queryShape);
+        else
+            query = initialQueries ?? throw new ArgumentNullException(nameof(initialQueries), "The decoder has no learned query features.");
+        if (query.Rank != 3 || query.Shape[0] != b || query.Shape[1] != numQueries || query.Shape[2] != d)
+            throw new ArgumentException($"The initial queries must be [{b}, {numQueries}, {d}].", nameof(initialQueries));
         var queryPosition = engine.TensorBroadcastTo(
-            engine.Reshape(layers[start + 1].Forward(identity), new[] { 1, numQueries, d }), queryShape);
-        var memory = engine.TensorPermute(pixel, new[] { 0, 2, 1 });                                     // [B, HW, D]
-        var memoryKey = engine.TensorAdd(memory, engine.TensorBroadcastTo(
-            engine.Reshape(SinePositionEmbedding<T>(d, height, width), new[] { 1, hw, d }), new[] { b, hw, d }));
+            engine.Reshape(layers[start + spec.QueryEmbedIndex].Forward(identity), new[] { 1, numQueries, d }), queryShape);
+        return RunWithQueries(layers, start, spec, levels, maskFeatures, maskHeight, maskWidth, query, queryPosition);
+    }
 
-        var predictions = new List<Mask2FormerPrediction<T>>(numLayers + 1);
-        var prediction = Heads(layers, start, query, pixel, height, width);
-        predictions.Add(prediction);
-        for (int l = 0; l < numLayers; l++)
+    /// <summary>
+    /// Runs the decoder from given queries and query positions <c>[B, M, D]</c> instead of its learned tables: the path
+    /// OMG-LLaVA takes for the queries its LLM's <c>[SEG]</c> tokens project into the decoder's space. <c>M</c> need not
+    /// be the decoder's query count.
+    /// </summary>
+    internal static IReadOnlyList<Mask2FormerPrediction<T>> RunWithQueries<T>(
+        IReadOnlyList<ILayer<T>> layers, int start, Mask2FormerDecoderSpec spec, IReadOnlyList<Mask2FormerMemoryLevel<T>> levels,
+        Tensor<T> maskFeatures, int maskHeight, int maskWidth, Tensor<T> query, Tensor<T> queryPosition)
+    {
+        if (query is null) throw new ArgumentNullException(nameof(query));
+        if (queryPosition is null) throw new ArgumentNullException(nameof(queryPosition));
+        var engine = AiDotNetEngine.Current;
+        int b = maskFeatures.Shape[0], d = maskFeatures.Shape[1];
+        if (query.Rank != 3 || query.Shape[0] != b || query.Shape[2] != d || !query.Shape.ToArray().SequenceEqual(queryPosition.Shape.ToArray()))
+            throw new ArgumentException($"The queries and their positions must both be [{b}, M, {d}].", nameof(query));
+        Tensor<T>? levelEmbedding = spec.Levels > 1
+            ? layers[start + spec.LevelIndex].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, spec.Levels, 1), spec.Levels))
+            : null;                                                                                        // [L, D]
+        var memories = new Tensor<T>[levels.Count];
+        var memoryKeys = new Tensor<T>[levels.Count];
+        for (int i = 0; i < levels.Count; i++)
         {
-            int s = start + HeadLayerCount + l * BlockLayerCount;
-            var blocked = AttentionMask(prediction.MaskLogits);
+            var level = levels[i];
+            int hw = level.Height * level.Width;
+            if (level.Memory.Shape[0] != b || level.Memory.Shape[1] != d || level.Memory.Shape[2] != hw)
+                throw new ArgumentException($"Memory level {i} must be [{b}, {d}, {hw}].", nameof(levels));
+            var memory = engine.TensorPermute(level.Memory, new[] { 0, 2, 1 });                         // [B, HW, D]
+            if (levelEmbedding is not null)
+                memory = engine.TensorAdd(memory, engine.TensorBroadcastTo(engine.Reshape(
+                    engine.TensorSlice(levelEmbedding, new[] { i, 0 }, new[] { 1, d }), new[] { 1, 1, d }), new[] { b, hw, d }));
+            memories[i] = memory;
+            memoryKeys[i] = engine.TensorAdd(memory, engine.TensorBroadcastTo(
+                engine.Reshape(SinePositionEmbedding<T>(d, level.Height, level.Width), new[] { 1, hw, d }), new[] { b, hw, d }));
+        }
+
+        var predictions = new List<Mask2FormerPrediction<T>>(spec.Layers + 1);
+        var prediction = Heads(layers, start, spec, query, maskFeatures, maskHeight, maskWidth);
+        predictions.Add(prediction);
+        for (int l = 0; l < spec.Layers; l++)
+        {
+            int s = start + spec.HeadLayerCount + l * BlockLayerCount;
+            int levelIndex = l % levels.Count;
+            var blocked = AttentionMask(ResizeMasks(prediction.MaskLogits, maskHeight, maskWidth,
+                levels[levelIndex].Height, levels[levelIndex].Width));
 
             var positioned = engine.TensorAdd(query, queryPosition);
-            var cross = Attend(Rows(layers[s], positioned), Rows(layers[s + 1], memoryKey), Rows(layers[s + 2], memory), heads, blocked);
+            var cross = Attend(Rows(layers[s], positioned), Rows(layers[s + 1], memoryKeys[levelIndex]),
+                Rows(layers[s + 2], memories[levelIndex]), spec.Heads, blocked);
             query = Rows(layers[s + 4], engine.TensorAdd(query, Rows(layers[s + 3], cross)));
 
             positioned = engine.TensorAdd(query, queryPosition);
-            var self = Attend(Rows(layers[s + 5], positioned), Rows(layers[s + 6], positioned), Rows(layers[s + 7], query), heads, null);
+            var self = Attend(Rows(layers[s + 5], positioned), Rows(layers[s + 6], positioned), Rows(layers[s + 7], query), spec.Heads, null);
             query = Rows(layers[s + 9], engine.TensorAdd(query, Rows(layers[s + 8], self)));
 
             var ffn = Rows(layers[s + 11], Rows(layers[s + 10], query));
             query = Rows(layers[s + 12], engine.TensorAdd(query, ffn));
 
-            prediction = Heads(layers, start, query, pixel, height, width);
+            prediction = Heads(layers, start, spec, query, maskFeatures, maskHeight, maskWidth);
             predictions.Add(prediction);
         }
 
         return predictions;
     }
 
-    /// <summary>Mask2Former's prediction heads on <c>LN(X)</c>, with ODISE's text-space class embedding.</summary>
+    /// <summary>
+    /// Mask logits <c>[B, N, h * w]</c> resized to <c>[B, N, h' * w']</c> (bilinear, <c>align_corners=False</c>), as
+    /// Mask2Former resizes each prediction to the next layer's attention-mask size.
+    /// </summary>
+    internal static Tensor<T> ResizeMasks<T>(Tensor<T> maskLogits, int height, int width, int targetHeight, int targetWidth)
+    {
+        if (height == targetHeight && width == targetWidth) return maskLogits;
+        var engine = AiDotNetEngine.Current;
+        int b = maskLogits.Shape[0], n = maskLogits.Shape[1];
+        var resized = AiDotNet.ComputerVision.Segmentation.SpatialResampling.Resize(
+            engine, engine.Reshape(maskLogits, new[] { b, n, height, width }), targetHeight, targetWidth);
+        return engine.Reshape(resized, new[] { b, n, targetHeight * targetWidth });
+    }
+
+    /// <summary>Mask2Former's prediction heads on <c>LN(X)</c>: the linear class head, or ODISE's text-space class embedding.</summary>
     private static Mask2FormerPrediction<T> Heads<T>(
-        IReadOnlyList<ILayer<T>> layers, int start, Tensor<T> query, Tensor<T> pixel, int height, int width)
+        IReadOnlyList<ILayer<T>> layers, int start, Mask2FormerDecoderSpec spec, Tensor<T> query, Tensor<T> pixel, int height, int width)
     {
         var engine = AiDotNetEngine.Current;
-        var normalized = Rows(layers[start + 2], query);
-        var classEmbeddings = Rows(layers[start + 3], normalized);                                      // [B, N, E]
-        var maskEmbeddings = Rows(layers[start + 6], Rows(layers[start + 5], Rows(layers[start + 4], normalized)));
+        var normalized = Rows(layers[start + spec.NormIndex], query);
+        int m = start + spec.MaskIndex;
+        var maskEmbeddings = Rows(layers[m + 2], Rows(layers[m + 1], Rows(layers[m], normalized)));
         var maskLogits = engine.TensorMatMul(maskEmbeddings, pixel);                                    // [B, N, HW]
-        var nullEmbedding = layers[start + 7].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, 1, 1), 1)); // [1, E]
+        if (!spec.HasClassLayer) return Mask2FormerPrediction<T>.WithoutClassHead(maskLogits, normalized, height, width);
+        var classOutputs = Rows(layers[start + spec.ClassIndex], normalized);                           // [B, N, K + 1 | E]
+        if (!spec.TextSpace) return new Mask2FormerPrediction<T>(maskLogits, classOutputs, height, width);
+        var nullEmbedding = layers[start + spec.NullIndex].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, 1, 1), 1)); // [1, E]
         var voidSimilarity = engine.TensorMatMul(
-            MaskClassificationOps.NormalizeAxis(classEmbeddings, 2),
+            MaskClassificationOps.NormalizeAxis(classOutputs, 2),
             engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(nullEmbedding, 1)));              // [B, N, 1]
-        return new Mask2FormerPrediction<T>(maskLogits, classEmbeddings, voidSimilarity, height, width);
+        return new Mask2FormerPrediction<T>(maskLogits, classOutputs, voidSimilarity, height, width);
     }
 
     /// <summary>
@@ -581,9 +823,10 @@ internal static class Mask2FormerTransformerDecoder
     /// <summary>
     /// Mask2Former's 2-D sine positional encoding <c>[h * w, d]</c> (<c>mask2former/modeling/transformer_decoder/
     /// position_encoding.py</c>, <c>PositionEmbeddingSine</c>, normalize=True, scale 2 pi, temperature 10000): the first
-    /// <c>d / 2</c> channels encode the row, the rest the column, alternating sin and cos. Unlike DETR's
-    /// <c>(y + 1) / H</c>, Mask2Former normalizes with <c>(y_embed - 0.5) / (y_embed[-1] + eps)</c>, i.e.
-    /// <c>(y + 0.5) / (H + eps)</c>, so pretrained Mask2Former / ODISE decoders see their training positions. An odd <paramref name="d"/> keeps the first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
+    /// <c>d / 2</c> channels encode the row, the rest the column, alternating sin and cos. The positions are DETR's
+    /// <c>y_embed / (y_embed[-1] + eps)</c> over the 1-based cumulative sums, i.e. <c>(y + 1) / (H + eps)</c>, as in the
+    /// official Mask2Former, OneFormer and Mask DINO code (no half-pixel shift). An odd <paramref name="d"/> keeps the
+    /// first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
     /// </summary>
     internal static Tensor<T> SinePositionEmbedding<T>(int d, int height, int width)
     {
@@ -594,8 +837,8 @@ internal static class Mask2FormerTransformerDecoder
         {
             for (int x = 0; x < width; x++)
             {
-                double yEmbed = (y + 1 - 0.5) / (height + eps) * scale;
-                double xEmbed = (x + 1 - 0.5) / (width + eps) * scale;
+                double yEmbed = (y + 1) / (height + eps) * scale;
+                double xEmbed = (x + 1) / (width + eps) * scale;
                 int row = (y * width + x) * d;
                 for (int c = 0; c < d; c++)
                 {

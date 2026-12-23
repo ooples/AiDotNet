@@ -335,18 +335,9 @@ def build(datasets):
     entry("sklearn.neighbors.KNeighborsRegressor(n_neighbors=5)", "KNearestNeighborsRegression", d, m.predict(d.xte),
           tol_exact("Plain average of the same five training targets; only summation order differs."))
 
-    # AiDotNet's IsotonicRegression documents a step function: a new x takes the fitted value of the NEAREST training
-    # x (the lower one on an exact tie). scikit-learn interpolates linearly between training points instead, so the
-    # reference is scikit-learn's pool-adjacent-violators fit, read at the nearest training x by that rule.
     m = IsotonicRegression(out_of_bounds="clip").fit(bmi.xtr[:, 0], bmi.ytr)
-    knots = np.unique(bmi.xtr[:, 0])
-    fitted = m.predict(knots)
-    upper = np.minimum(np.searchsorted(knots, bmi.xte[:, 0], side="right"), len(knots) - 1)
-    lower = np.maximum(upper - 1, 0)
-    take_upper = np.abs(knots[lower] - bmi.xte[:, 0]) > np.abs(knots[upper] - bmi.xte[:, 0])
-    entry("sklearn.isotonic.IsotonicRegression() fit, read at the nearest training x [bmi]", "IsotonicRegression", bmi,
-          np.where(take_upper, fitted[upper], fitted[lower]),
-          tol_exact("Pool-adjacent-violators is exact; only summation order differs."))
+    entry("sklearn.isotonic.IsotonicRegression(out_of_bounds='clip') [bmi]", "IsotonicRegression", bmi,
+          m.predict(bmi.xte[:, 0]), tol_exact("Pool-adjacent-violators is exact; only summation order differs."))
 
     # ---- splines and local regression ----------------------------------------------------------
     def quantile_knots(column, count, rule):
