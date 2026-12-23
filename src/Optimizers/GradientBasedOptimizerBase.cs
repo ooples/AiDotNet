@@ -1707,6 +1707,33 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Trains at a constant rate, without a schedule, until the returned action puts the rate and the schedule back.
+    /// </summary>
+    internal Action UseConstantLearningRate(double learningRate)
+    {
+        var scheduler = _learningRateScheduler;
+        var optionsScheduler = GradientOptions.LearningRateScheduler;
+        bool stepsOnFitness = _adaptiveSchedulerStepsOnFitness;
+        double initial = GradientOptions.InitialLearningRate;
+        double current = _currentLearningRate;
+
+        _learningRateScheduler = null;
+        _adaptiveSchedulerStepsOnFitness = false;
+        GradientOptions.LearningRateScheduler = null;
+        GradientOptions.InitialLearningRate = learningRate;
+        SetLearningRate(learningRate);
+
+        return () =>
+        {
+            _learningRateScheduler = scheduler;
+            _adaptiveSchedulerStepsOnFitness = stepsOnFitness;
+            GradientOptions.LearningRateScheduler = optionsScheduler;
+            GradientOptions.InitialLearningRate = initial;
+            SetLearningRate(current);
+        };
+    }
+
+    /// <summary>
     /// Restores the learning rate to the schedule's current rate (the initial rate when no scheduler is set), in both
     /// learning-rate fields, for an optimizer's <see cref="OptimizerBase{T, TInput, TOutput}.InitializeAdaptiveParameters"/>.
     /// </summary>

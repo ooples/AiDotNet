@@ -543,7 +543,8 @@ public class JoinedParameterStepTests
         var model = new LinearVectorModel(2);
         var newton = new NewtonProbe(model, regularization: null);
 
-        var step = AiDotNet.Extensions.MatrixExtensions.Inverse(newton.Hessian(model, x, y)).Multiply(newton.Gradient(model, x, y));
+        var step = AiDotNet.Helpers.MatrixSolutionHelper.SolveLinearSystem(
+            newton.Hessian(model, x, y), newton.Gradient(model, x, y), MatrixDecompositionType.Lu);
         var solved = model.WithParameters(model.GetParameters().Subtract(step));
 
         foreach (double slope in newton.Gradient(solved, x, y)) Assert.True(Math.Abs(slope) < 1e-6, $"gradient {slope:R} after one step");
