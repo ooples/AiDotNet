@@ -21,8 +21,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 /// </summary>
 public class ODISETests : NeuralNetworkModelTestBase<float>
 {
-    // Smaller spatial dim (32 vs paper's 512) keeps the test fast while still
-    // exercising the diffusion-feature + mask-classifier pipeline.
+    // Smaller spatial dim (32 vs paper's 512) and the test-width network (every stage and tap of the paper's
+    // diffusion backbone, 32 wide) keep the test fast while exercising the whole pipeline.
     private const int Channels = 3;
     private const int Height = 32;
     private const int Width = 32;
@@ -40,7 +40,7 @@ public class ODISETests : NeuralNetworkModelTestBase<float>
             inputWidth: Width,
             inputDepth: Channels,
             outputSize: NumClasses);
-        return new ODISE<float>(arch, new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: new ODISEOptions { NumClasses = NumClasses });
+        return new ODISE<float>(arch, new DeterministicTextEncoder<float>(), new DeterministicVisualEncoder<float>(), options: AiDotNet.Tests.ComputerVision.ODISEAndOMGLLaVAArchitectureTests.TinyPanopticODISE(NumClasses));
     }
 
     // Per Xu et al. 2023 §3 ODISE's encoder is the Stable Diffusion U-Net,
@@ -88,10 +88,9 @@ public class ODISETests : NeuralNetworkModelTestBase<float>
     // other model is held to; the fix belongs in the model (gradient flow),
     // not in a relaxed assertion. The tolerance is UNCHANGED.
 
-    // Iteration-count scaling for MoreData_ShouldNotDegrade. ODISE's encoder is
-    // the full Stable-Diffusion U-Net (channels up to 512, depths [2,2,4,2],
-    // SiLU+GroupNorm residual blocks per Xu et al. 2023 §3) — one forward+backward
-    // at the test's 32×32 scale costs ~0.6 s on CPU, so the base 50/200 default
+    // Iteration-count scaling for MoreData_ShouldNotDegrade. ODISE's backbone is
+    // the Stable-Diffusion VAE and U-Net with the CLIP captioner and Mask2Former
+    // (Xu et al. 2023 §3) — one forward+backward is costly on CPU, so the base 50/200 default
     // (250 train steps) overruns the suite's hard 120 s [Fact(Timeout)] before the
     // assertion is even reached. This is NOT a tolerance/assertion change — the
     // invariant (loss after the LONGER run <= loss after the SHORTER run, same
