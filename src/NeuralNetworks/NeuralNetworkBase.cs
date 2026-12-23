@@ -40,7 +40,7 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
     IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
-    ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
+    IOwnTrainingSetup<T>, ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
     AiDotNet.Models.Parameters.IParameterLayoutSource,
     AiDotNet.Models.Parameters.IParameterChunkSource<T>,
     AiDotNet.Models.Parameters.IParameterMaterializationSource,
@@ -22605,6 +22605,79 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             ? _baseTrainOptimizer
             : TrainingOptimizer ?? _baseTrainOptimizer);
 
+    /// <summary>
+    /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
+    /// an explicitly configured one, else the model's own, else the network default. For a network that steps several
+    /// itself, such as a GAN's generator and discriminator, the first of them, whose options declare its epochs.
+    /// </summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer()
+        => FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
+    {
+        if (BaseTrainOptimizerTakesPrecedence || TrainingOptimizer is not null) return null;
+        var own = GetOwnedOptimizerPlan(GetType()).Optimizers
+            .Where(field => field.DeclaringType != typeof(NeuralNetworkBase<T>))
+            .Select(field => field.GetValue(this))
+            .OfType<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>()
+            .Distinct()
+            .ToArray();
+        return own.Length > 1 ? own[0] : null;
+    }
+
+    /// <summary>
+    /// Ends an epoch of a loop that calls <see cref="Train(Tensor{T}, Tensor{T})"/> itself, so the learning-rate
+    /// schedule of every optimizer that steps this network advances once when it steps per epoch: a GAN steps its
+    /// generator and its discriminator with one each.
+    /// </summary>
+    /// <param name="epochLoss">The epoch's loss, which a metric-driven schedule (reduce on plateau) reads.</param>
+    /// <remarks>
+    /// Call it once per epoch, after the last batch. A loop inside an optimizer's own <c>Optimize</c> must not: it ends
+    /// its epochs itself.
+    /// </remarks>
+    internal void EndTrainingEpoch(T epochLoss)
+    {
+        var active = Unwrap(ActiveStepOptimizer);
+        double metric = NumOps.ToDouble(epochLoss);
+        var ended = NewReferenceSet();
+        End(active);
+        VisitOwnedOptimizers(End, network => { }, NewReferenceSet(), NewReferenceSet());
+
+        void End(object? owned)
+        {
+            // An optimizer that never stepped trains nothing, such as a default a configured one replaced.
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer
+                && (optimizer.CurrentStep > 0 || ReferenceEquals(optimizer, active))
+                && ended.Add(optimizer))
+            {
+                optimizer.OnEpochEnd(metric);
+            }
+        }
+
+        static object? Unwrap(object? optimizer)
+        {
+            while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
+                optimizer = sharded.WrappedOptimizer;
+            return optimizer;
+        }
+    }
+
+    // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
+    // is the model's choice as much as one its Train override passes.
+    bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
+        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
+
+    // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
+    bool IOwnTrainingSetup<T>.HasValidationScore
+        => !GetType().GetCustomAttributes(typeof(AiDotNet.Attributes.ModelCategoryAttribute), inherit: true)
+            .Cast<AiDotNet.Attributes.ModelCategoryAttribute>()
+            .Any(attribute => attribute.Category == AiDotNet.Enums.ModelCategory.GAN);
+
+    IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> IOwnTrainingSetup<T>.ResolveTrainingOptimizer()
+        => ResolveTrainingOptimizer();
+
+    void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss) => EndTrainingEpoch(epochLoss);
+
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
@@ -23082,37 +23155,50 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var resetOptimizers = NewReferenceSet();
         if (_baseTrainOptimizer is not null) resetOptimizers.Add(_baseTrainOptimizer);
 
-        ResetOwnedOptimizerState(resetOptimizers, NewReferenceSet());
+        VisitOwnedOptimizers(
+            optimizer => optimizer.Reset(),
+            // Clear the FUSED flags for every model the walk reaches, not just the root. Resetting an
+            // optimizer while its model still believes its compiled plan is committed leaves exactly the
+            // divergence ResetBaseTrainOptimizerState documents above: Adam/AdamW/SGD moments live INSIDE
+            // the compiled plan, so a nested model whose fused session stays committed carries the
+            // previous trajectory's moments into the next run even though its optimizer object was Reset.
+            // Idempotent, so re-clearing the root's flags here costs nothing.
+            //
+            // Compiled training state is kept per model, so each model the walk reaches drops its own plan
+            // (and the moments inside it); invalidating only the root would leave nested models' plans alive.
+            network =>
+            {
+                Training.CompiledTapeTrainingStep<T>.Invalidate(network);
+                network.RestartFusedSessions(disabled: network.FusedSession.IsDisabled);
+            },
+            resetOptimizers,
+            NewReferenceSet());
     }
 
     /// <summary>
-    /// Resets every optimizer reachable from this instance's fields, following collections and
+    /// Visits every optimizer reachable from this instance's fields, following collections and
     /// nested sub-networks.
     /// </summary>
-    /// <param name="resetOptimizers">Optimizers already Reset on this walk; each is Reset once.</param>
+    /// <param name="onOptimizer">Called once per optimizer.</param>
+    /// <param name="onNetwork">Called once per network, this one included, before its optimizers.</param>
+    /// <param name="visitedOptimizers">Optimizers already visited; each is visited once.</param>
     /// <param name="visitedModels">Models already walked, so a cycle terminates.</param>
-    private void ResetOwnedOptimizerState(HashSet<object> resetOptimizers, HashSet<object> visitedModels)
+    private void VisitOwnedOptimizers(
+        Action<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> onOptimizer,
+        Action<NeuralNetworkBase<T>> onNetwork,
+        HashSet<object> visitedOptimizers,
+        HashSet<object> visitedModels)
     {
         // A sub-network can hold a reference back to its parent, or two parents can share one child.
         // Without this the first case is infinite and the second is duplicated work.
         if (!visitedModels.Add(this)) return;
 
-        // Clear the FUSED flags for every model the walk reaches, not just the root. Resetting an
-        // optimizer while its model still believes its compiled plan is committed leaves exactly the
-        // divergence ResetBaseTrainOptimizerState documents above: Adam/AdamW/SGD moments live INSIDE
-        // the compiled plan, so a nested model whose fused session stays committed carries the
-        // previous trajectory's moments into the next run even though its optimizer object was Reset.
-        // Idempotent, so re-clearing the root's flags here costs nothing.
-        //
-        // Compiled training state is kept per model, so each model the walk reaches drops its own plan
-        // (and the moments inside it); invalidating only the root would leave nested models' plans alive.
-        Training.CompiledTapeTrainingStep<T>.Invalidate(this);
-        RestartFusedSessions(disabled: FusedSession.IsDisabled);
+        onNetwork(this);
 
         var plan = GetOwnedOptimizerPlan(GetType());
 
         foreach (var field in plan.Optimizers)
-            ResetIfOptimizer(field.GetValue(this), resetOptimizers);
+            VisitIfOptimizer(field.GetValue(this));
 
         // A field typed as a COLLECTION of optimizers is not assignable to the optimizer interface,
         // so the direct scan skipped it entirely. DomainDecompositionPINN keeps its per-subdomain
@@ -23121,7 +23207,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // fix, on the models that hold the most optimizer state.
         foreach (var field in plan.OptimizerSequences)
             foreach (var item in EnumerateOwned(field.GetValue(this)))
-                ResetIfOptimizer(item, resetOptimizers);
+                VisitIfOptimizer(item);
 
         // Same gap one level down: a model that delegates training to sub-networks owns their
         // optimizer state transitively, and "every optimizer this instance already holds" has to mean
@@ -23129,11 +23215,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         foreach (var nested in plan.Models
                      .Select(field => field.GetValue(this))
                      .OfType<NeuralNetworkBase<T>>())
-            nested.ResetOwnedOptimizerState(resetOptimizers, visitedModels);
+            nested.VisitOwnedOptimizers(onOptimizer, onNetwork, visitedOptimizers, visitedModels);
 
         foreach (var field in plan.ModelSequences)
             foreach (var nested in EnumerateOwned(field.GetValue(this)).OfType<NeuralNetworkBase<T>>())
-                nested.ResetOwnedOptimizerState(resetOptimizers, visitedModels);
+                nested.VisitOwnedOptimizers(onOptimizer, onNetwork, visitedOptimizers, visitedModels);
+
+        void VisitIfOptimizer(object? value)
+        {
+            if (value is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> owned && visitedOptimizers.Add(owned))
+                onOptimizer(owned);
+        }
     }
 
     /// <summary>
@@ -23159,12 +23251,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var valueProperty = pairType.GetProperty(nameof(KeyValuePair<object, object>.Value));
         return sequence.Cast<object>().Select(pair => (valueProperty ?? throw new InvalidOperationException("valueProperty is null where it is required.")).GetValue(pair));
-    }
-
-    private static void ResetIfOptimizer(object? value, HashSet<object> resetOptimizers)
-    {
-        if (value is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> owned && resetOptimizers.Add(owned))
-            owned.Reset();
     }
 
     /// <summary>
