@@ -43,13 +43,6 @@ public class RLReturnAndHalfReferenceTests
         => owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(owner) as TField
             ?? throw new InvalidOperationException("Field missing: " + name);
 
-    private static void Invoke(object owner, string method)
-    {
-        var info = owner.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("Method missing: " + method);
-        info.Invoke(owner, null);
-    }
-
     private static double Value(INeuralNetwork<double> network, Vector<double> state)
         => network.Predict(Tensor<double>.FromVector(state)).ToVector()[0];
 
@@ -75,9 +68,8 @@ public class RLReturnAndHalfReferenceTests
         agent.StoreExperience(S1, Action0, 0.5, S2, false);
         agent.StoreExperience(S2, Action0, -1.0, S3, false);
 
-        Invoke(agent, "ComputeAdvantages");
-        var trajectory = Field<Trajectory<double>>(agent, "_trajectory");
-        var valueNetwork = Field<INeuralNetwork<double>>(agent, "_valueNetwork");
+        var rollout = agent.Prepare();
+        var valueNetwork = agent.GetNetworks()[1];
         double v0 = Value(valueNetwork, S0), v1 = Value(valueNetwork, S1);
         double v2 = Value(valueNetwork, S2), v3 = Value(valueNetwork, S3);
 
@@ -86,15 +78,13 @@ public class RLReturnAndHalfReferenceTests
         double a0 = 1.0 - v0;
         var raw = new[] { a0, a1, a2 };
         var values = new[] { v0, v1, v2 };
-        double mean = raw.Average();
-        double std = Math.Sqrt(raw.Sum(a => (a - mean) * (a - mean)) / (raw.Length - 1));
 
-        var returns = trajectory.Returns ?? throw new InvalidOperationException("Returns not computed.");
-        var advantages = trajectory.Advantages ?? throw new InvalidOperationException("Advantages not computed.");
+        var returns = rollout.Returns;
+        var advantages = rollout.Advantages;
         for (int t = 0; t < 3; t++)
         {
             Assert.Equal(raw[t] + values[t], returns[t], 9);
-            Assert.Equal((raw[t] - mean) / (std + 1e-8), advantages[t], 9);
+            Assert.Equal(raw[t], advantages[t], 9);
         }
     }
 
@@ -118,14 +108,13 @@ public class RLReturnAndHalfReferenceTests
         agent.StoreExperience(S1, Action0, 0.5, S2, false);
         agent.StoreExperience(S2, Action0, -1.0, S3, false);
 
-        Invoke(agent, "ComputeAdvantages");
-        var trajectory = Field<Trajectory<double>>(agent, "_trajectory");
-        var valueNetwork = Field<INeuralNetwork<double>>(agent, "_valueNetwork");
+        var rollout = agent.Prepare();
+        var valueNetwork = agent.GetNetworks()[1];
 
         double r2 = -1.0 + Gamma * Value(valueNetwork, S3);
         double r1 = 0.5 + Gamma * r2;
         var expected = new[] { 1.0, r1, r2 };
-        var returns = trajectory.Returns ?? throw new InvalidOperationException("Returns not computed.");
+        var returns = rollout.Returns;
         for (int t = 0; t < 3; t++) Assert.Equal(expected[t], returns[t], 9);
     }
 
@@ -151,15 +140,14 @@ public class RLReturnAndHalfReferenceTests
         agent.StoreExperience(S0, Action0, 1.0, S1, terminated: false, truncated: true);
         agent.StoreExperience(S2, Action0, 0.5, S3, terminated: false, truncated: false);
 
-        Invoke(agent, "ComputeAdvantages");
-        var trajectory = Field<Trajectory<double>>(agent, "_trajectory");
-        var valueNetwork = Field<INeuralNetwork<double>>(agent, "_valueNetwork");
+        var rollout = agent.Prepare();
+        var valueNetwork = agent.GetNetworks()[1];
         double v0 = Value(valueNetwork, S0), v1 = Value(valueNetwork, S1);
         double v2 = Value(valueNetwork, S2), v3 = Value(valueNetwork, S3);
 
         double a0 = 1.0 + Gamma * v1 - v0;
         double a1 = 0.5 + Gamma * v3 - v2;
-        var returns = trajectory.Returns ?? throw new InvalidOperationException("Returns not computed.");
+        var returns = rollout.Returns;
         Assert.Equal(a0 + v0, returns[0], 9);
         Assert.Equal(a1 + v2, returns[1], 9);
     }
@@ -180,11 +168,10 @@ public class RLReturnAndHalfReferenceTests
         agent.StoreExperience(S0, Action0, 1.0, S1, terminated: false, truncated: true);
         agent.StoreExperience(S2, Action0, 0.5, S3, terminated: true, truncated: false);
 
-        Invoke(agent, "ComputeAdvantages");
-        var trajectory = Field<Trajectory<double>>(agent, "_trajectory");
-        var valueNetwork = Field<INeuralNetwork<double>>(agent, "_valueNetwork");
+        var rollout = agent.Prepare();
+        var valueNetwork = agent.GetNetworks()[1];
 
-        var returns = trajectory.Returns ?? throw new InvalidOperationException("Returns not computed.");
+        var returns = rollout.Returns;
         Assert.Equal(1.0 + Gamma * Value(valueNetwork, S1), returns[0], 9);
         Assert.Equal(0.5, returns[1], 9);
     }
@@ -207,14 +194,11 @@ public class RLReturnAndHalfReferenceTests
     public void A3C_Returns_BootstrapFromTheNextStateNotTheLastState()
     {
         using var agent = new A3CAgent<double>(new A3COptions<double> { StateSize = 2, ActionSize = 2, DiscountFactor = Gamma, Seed = 3 });
-        var valueNetwork = Field<INeuralNetwork<double>>(agent, "_globalValueNetwork");
-        var trajectory = new List<(Vector<double> state, Vector<double> action, double reward, bool done, double value)>
-        {
-            (S0, Action0, 1.0, false, Value(valueNetwork, S0)),
-            (S1, Action0, 0.5, false, Value(valueNetwork, S1)),
-        };
+        agent.StoreExperience(S0, Action0, 1.0, S1, false);
+        agent.StoreExperience(S1, Action0, 0.5, S2, false);
 
-        var returns = agent.ComputeReturns(trajectory, valueNetwork, S2);
+        var returns = agent.Prepare().Returns;
+        var valueNetwork = agent.GetNetworks()[1];
 
         double r1 = 0.5 + Gamma * Value(valueNetwork, S2);
         Assert.Equal(r1, returns[1], 9);

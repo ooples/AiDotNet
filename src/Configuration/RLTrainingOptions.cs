@@ -53,6 +53,13 @@ public class RLTrainingOptions<T>
     public IEnvironment<T>? Environment { get; set; }
 
     /// <summary>
+    /// Creates an environment for each worker of an agent that trains with several at once (A3C). It gets the worker's
+    /// number and must return a new environment every time. <see cref="Environment"/> is then used for evaluation only,
+    /// and with a <see cref="Seed"/> worker i's environment is seeded with it plus i + 1.
+    /// </summary>
+    public Func<int, IEnvironment<T>>? EnvironmentFactory { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of episodes to train for.
     /// </summary>
     /// <remarks>

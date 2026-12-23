@@ -27,6 +27,12 @@ public class OrthogonalInitializationStrategy<T> : InitializationStrategyBase<T>
         _gain = gain;
     }
 
+    /// <summary>Creates the strategy with its own random source, for repeatable weights.</summary>
+    internal OrthogonalInitializationStrategy(double gain, Random random) : base(random)
+    {
+        _gain = gain;
+    }
+
     /// <inheritdoc />
     public override bool IsLazy => false;
 

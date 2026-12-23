@@ -1,54 +1,42 @@
 namespace AiDotNet.Models.Options;
 
-/// <summary>
-/// Configuration options for REINFORCE agents.
-/// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+/// <summary>Options of <see cref="ReinforcementLearning.Agents.REINFORCE.REINFORCEAgent{T}"/>.</summary>
 /// <remarks>
 /// <para>
-/// REINFORCE is the simplest policy gradient algorithm. It directly optimizes
-/// the policy by following the gradient of expected returns.
+/// Williams (1992) gives the update but no settings for deep networks. The learning rate of 0.01 with Adam and the one
+/// hidden layer of 128 units are those of PyTorch's REINFORCE example.
 /// </para>
-/// <para><b>For Beginners:</b>
-/// REINFORCE is the "hello world" of policy gradient methods. It's simple but powerful:
-/// - Play an entire episode
-/// - See which actions led to good rewards
-/// - Make those actions more likely in the future
-///
-/// Think of it like learning to play a game: you play a round, see your score,
-/// then adjust your strategy to do better next time.
-///
-/// Simple, but can be slow to learn and high variance.
-/// Modern algorithms like PPO improve on REINFORCE's ideas.
-/// </para>
+/// <para><b>For Beginners:</b> REINFORCE plays a whole episode and then makes every action it took more or less likely,
+/// by how much reward followed. It is the simplest policy gradient method, and a noisy one.</para>
 /// </remarks>
-public class REINFORCEOptions<T> : ModelOptions
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
+public class REINFORCEOptions<T> : OnPolicyAgentOptions<T>
 {
-    /// <summary>Dimension of the environment state vector.</summary>
-    public int StateSize { get; set; } = 4;
-
-    /// <summary>Number of discrete actions available to the agent.</summary>
-    public int ActionSize { get; set; } = 2;
-
-    /// <summary>Whether the action space is continuous (true) or discrete (false).</summary>
-    public bool IsContinuous { get; set; } = false;
-
-    /// <summary>Learning rate for policy gradient updates.</summary>
-    /// <value>Default: 0.001.</value>
-    public T LearningRate { get; set; }
-
-    /// <summary>Discount factor (gamma) for future rewards.</summary>
-    /// <value>Default: 0.99.</value>
-    public T DiscountFactor { get; set; }
-
-    /// <summary>Hidden layer sizes for the policy network.</summary>
-    public List<int> HiddenLayers { get; set; } = new List<int> { 32, 32 };
-
-    /// <summary>Creates options with the default values.</summary>
+    /// <summary>Initializes the options: whole episodes, no baseline, no entropy bonus and no gradient bound.</summary>
     public REINFORCEOptions()
     {
-        var numOps = MathHelper.GetNumericOperations<T>();
-        LearningRate = numOps.FromDouble(0.001);
-        DiscountFactor = numOps.FromDouble(0.99);
+        PolicyLearningRate = MathHelper.GetNumericOperations<T>().FromDouble(0.01);
+        PolicyHiddenLayers = new List<int> { 128 };
+        ValueHiddenLayers = new List<int> { 128 };
+        HiddenActivation = new ActivationFunctions.ReLUActivation<T>();
+        OrthogonalInitialization = false;
+        MaxGradNorm = 0.0;
+        StepsPerUpdate = 1;
     }
+
+    /// <summary>Copies every option from <paramref name="other"/>.</summary>
+    public REINFORCEOptions(REINFORCEOptions<T> other) : base(other)
+    {
+        UseBaseline = other.UseBaseline;
+        SumOverSteps = other.SumOverSteps;
+    }
+
+    /// <summary>
+    /// Whether a value network's estimate is subtracted from the return, which leaves the expected update the same and
+    /// lowers its noise (Sutton and Barto, 2018, section 13.4).
+    /// </summary>
+    public bool UseBaseline { get; set; }
+
+    /// <summary>Whether the loss is summed over the steps, as Williams' episodic update is, instead of averaged.</summary>
+    public bool SumOverSteps { get; set; } = true;
 }

@@ -88,21 +88,6 @@ public class TrajectoryAndHelpersIntegrationTests
         Assert.Equal(0.5, data.Probability);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task WorkerNetworks_DefaultsAndAssignments_Work()
-    {
-        var policyNetwork = CreateNetwork(2, 1);
-        var valueNetwork = CreateNetwork(2, 1);
-        var worker = new WorkerNetworks<double>(policyNetwork, valueNetwork);
-
-        Assert.NotNull(worker.Trajectory);
-        Assert.Empty(worker.Trajectory);
-        Assert.NotNull(worker.PolicyNetwork);
-        Assert.NotNull(worker.ValueNetwork);
-        Assert.Same(policyNetwork, worker.PolicyNetwork);
-        Assert.Same(valueNetwork, worker.ValueNetwork);
-    }
-
     private static Vector<double> CreateVector(int size, double start)
     {
         var vector = new Vector<double>(size);

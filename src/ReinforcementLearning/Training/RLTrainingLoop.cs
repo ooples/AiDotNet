@@ -44,9 +44,9 @@ internal sealed class RLTrainingLoop<T>
     private readonly RunningMoments _observations = new();
     private readonly RunningMoments _returns = new();
     private readonly ObservationNormalizer<T>? _normalizer;
-    private double _discountedReturn;
     private readonly LearningSchedule _schedule;
-    private int _collected;
+    private readonly object _gate = new();
+    private readonly IParallelAgent<T>? _parallel;
     private double _curiositySum;
     private long _curiosityCount;
     private bool _stopped;
@@ -107,6 +107,16 @@ internal sealed class RLTrainingLoop<T>
             : options.Seed is int seed ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
         _normalizer = options.NormalizeObservations ? new ObservationNormalizer<T>() : null;
 
+        if (options.EnvironmentFactory is not null)
+        {
+            _parallel = agent as IParallelAgent<T> ?? throw new NotSupportedException(
+                $"{agent.GetType().Name} trains in one environment, so RLTrainingOptions.EnvironmentFactory would have no effect. Leave it unset.");
+            if (exploration is not null || curiosity is not null || shaper is not null)
+                throw new NotSupportedException(
+                    "An exploration strategy, a curiosity module and reward shaping keep state of their own, which parallel workers " +
+                    "cannot share. Leave them unset, or leave RLTrainingOptions.EnvironmentFactory unset to train with one worker.");
+        }
+
         if (_ownAgent is not null) _ownAgent.ApplyTrainingOptions(options);
         else ReinforcementLearningAgentBase<T>.RejectAgentTrainingOptions(options, agent.GetType().Name);
         _schedule = _ownAgent?.Learning ?? LearningSchedule.EveryStep;
@@ -123,7 +133,15 @@ internal sealed class RLTrainingLoop<T>
         _options.OnTrainingStart?.Invoke();
         _log?.Invoke($"Training {_agent.GetType().Name} in {_environment.GetType().Name} for {episodes} episodes.");
 
-        while (_episode < episodes && !_stopped) FinishEpisode(PlayEpisode(), episodes, clock);
+        if (_parallel is null)
+        {
+            var player = new Player(_agent, _environment);
+            while (_episode < episodes && !_stopped) FinishEpisode(PlayEpisode(player), episodes, clock);
+        }
+        else
+        {
+            RunWorkers(_parallel, episodes, clock);
+        }
 
         clock.Stop();
         var summary = new RLTrainingSummary<T>
@@ -143,6 +161,72 @@ internal sealed class RLTrainingLoop<T>
         return new RLTrainingResult<T>(summary, _normalizer, _curiosityCount > 0 ? _curiositySum / _curiosityCount : null);
     }
 
+    /// <summary>Who plays: an agent with its environment and what it has collected since it last learned.</summary>
+    private sealed class Player(IRLAgent<T> agent, IEnvironment<T> environment)
+    {
+        internal IRLAgent<T> Agent { get; } = agent;
+
+        internal ReinforcementLearningAgentBase<T>? OwnAgent { get; } = agent as ReinforcementLearningAgentBase<T>;
+
+        internal IEnvironment<T> Environment { get; } = environment;
+
+        internal int Collected { get; set; }
+
+        internal double DiscountedReturn { get; set; }
+    }
+
+    /// <summary>
+    /// Runs one thread per worker, each with its own environment, until enough episodes are played. Bookkeeping is done
+    /// by one worker at a time, and while the shared weights stand still, so evaluations and checkpoints are consistent.
+    /// </summary>
+    private void RunWorkers(IParallelAgent<T> agent, int episodes, System.Diagnostics.Stopwatch clock)
+    {
+        var factory = _options.EnvironmentFactory ?? throw new InvalidOperationException("RLTrainingOptions.EnvironmentFactory is not set.");
+        var players = Enumerable.Range(0, agent.Workers).Select(index =>
+        {
+            var environment = factory(index)
+                ?? throw new InvalidOperationException($"RLTrainingOptions.EnvironmentFactory returned null for worker {index}.");
+            if (_options.Seed is int seed) environment.Seed(unchecked(seed + index + 1));
+            return new Player(agent.CreateWorker(index), environment);
+        }).ToList();
+        if (players.Select(player => player.Environment).Distinct().Count() != players.Count)
+            throw new InvalidOperationException("RLTrainingOptions.EnvironmentFactory must create a new environment for every worker.");
+
+        int claimed = _episode;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        void Work(Player player)
+        {
+            try
+            {
+                while (true)
+                {
+                    lock (_gate)
+                    {
+                        if (_stopped || failure is not null || claimed >= episodes) return;
+                        claimed++;
+                    }
+
+                    var played = PlayEpisode(player);
+                    lock (_gate)
+                    {
+                        if (_stopped) return;
+                        lock (agent.SharedLock) FinishEpisode(played, episodes, clock);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_gate) failure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+        }
+
+        var workers = players.Select(player => new Thread(() => Work(player)) { IsBackground = true, Name = "RL worker" }).ToList();
+        foreach (var worker in workers) worker.Start();
+        foreach (var worker in workers) worker.Join();
+        foreach (var player in players) (player.Agent as IDisposable)?.Dispose();
+        failure?.Throw();
+    }
+
     /// <summary>An episode while it is played.</summary>
     private sealed class Episode
     {
@@ -158,24 +242,23 @@ internal sealed class RLTrainingLoop<T>
     }
 
     /// <summary>Plays one episode and lets the agent learn whenever it is due.</summary>
-    private Episode PlayEpisode()
+    private Episode PlayEpisode(Player player)
     {
-        var raw = _environment.Reset();
-        _agent.ResetEpisode();
+        var raw = player.Environment.Reset();
+        player.Agent.ResetEpisode();
         _exploration?.StartEpisode();
         _curiosity?.Reset();
-        _discountedReturn = 0.0;
+        player.DiscountedReturn = 0.0;
         var played = new Episode(Observe(raw, learn: true));
-        while (!played.Done && played.Steps < _options.MaxStepsPerEpisode) TakeStep(played);
+        while (!played.Done && played.Steps < _options.MaxStepsPerEpisode) TakeStep(player, played);
         return played;
     }
 
-    private void TakeStep(Episode played)
+    private void TakeStep(Player player, Episode played)
     {
-        var action = ChooseAction(played.State);
-        var (rawNext, reward, ended, info) = _environment.Step(action);
+        var action = ChooseAction(player, played.State);
+        var (rawNext, reward, ended, info) = player.Environment.Step(action);
         played.Steps++;
-        _steps++;
         played.Done = ended;
 
         // An environment's time limit, or the step cap, cuts an episode off in a state that still has a value.
@@ -184,7 +267,7 @@ internal sealed class RLTrainingLoop<T>
         _exploration?.ObserveReward(action, reward);
 
         var next = Observe(rawNext, learn: true);
-        double learned = LearnedReward(_numOps.ToDouble(reward));
+        double learned = LearnedReward(player, _numOps.ToDouble(reward));
         if (_curiosity is not null)
         {
             double bonus = _numOps.ToDouble(_curiosity.ComputeIntrinsicReward(next));
@@ -196,30 +279,34 @@ internal sealed class RLTrainingLoop<T>
 
         T stored = _numOps.FromDouble(learned);
         if (_shaper is not null) stored = _shaper.ShapeTransition(stored, played.State, next, terminated);
-        _agent.StoreExperience(played.State, action, stored, next, terminated, truncated);
-        _collected++;
+        player.Agent.StoreExperience(played.State, action, stored, next, terminated, truncated);
+        player.Collected++;
 
         T loss = _numOps.Zero;
         bool trained = false;
-        if (_schedule.IsDue(_collected, terminated || truncated))
+        if (_schedule.IsDue(player.Collected, terminated || truncated))
         {
-            _collected = 0;
-            (loss, trained) = Learn();
-            if (trained) RecordLoss(_numOps.ToDouble(loss));
+            player.Collected = 0;
+            (loss, trained) = Learn(player);
+            if (trained) lock (_gate) RecordLoss(_numOps.ToDouble(loss));
         }
 
         _exploration?.Update();
         played.State = next;
         played.Reward += _numOps.ToDouble(reward);
-        _options.OnStepComplete?.Invoke(new RLStepMetrics<T>
+        lock (_gate)
         {
-            Episode = _episode + 1,
-            Step = played.Steps,
-            TotalSteps = _steps,
-            Reward = reward,
-            Loss = trained ? loss : default,
-            DidTrain = trained,
-        });
+            _steps++;
+            _options.OnStepComplete?.Invoke(new RLStepMetrics<T>
+            {
+                Episode = _episode + 1,
+                Step = played.Steps,
+                TotalSteps = _steps,
+                Reward = reward,
+                Loss = trained ? loss : default,
+                DidTrain = trained,
+            });
+        }
     }
 
     /// <summary>Everything that follows an episode: metrics, evaluation, early stopping and checkpoints.</summary>
@@ -253,37 +340,46 @@ internal sealed class RLTrainingLoop<T>
         });
     }
 
-    private Vector<T> ChooseAction(Vector<T> state)
+    private Vector<T> ChooseAction(Player player, Vector<T> state)
     {
-        if (_exploration is null || _explorationRandom is null) return _agent.SelectAction(state, explore: true);
-        var proposal = _actionValues is not null ? _actionValues.GetActionValues(state) : _agent.SelectAction(state, explore: false);
+        if (_exploration is null || _explorationRandom is null) return player.Agent.SelectAction(state, explore: true);
+        var proposal = _actionValues is not null ? _actionValues.GetActionValues(state) : player.Agent.SelectAction(state, explore: false);
         return _exploration.GetExplorationAction(state, proposal, proposal.Length, _explorationRandom);
     }
 
     private Vector<T> Observe(Vector<T> raw, bool learn)
     {
         if (_normalizer is null) return raw;
-        if (learn)
+        lock (_gate)
         {
-            _observations.Add(raw.AsTensor().Cast<double>().ToVector());
-            _normalizer.Follow(_observations);
-        }
+            if (learn)
+            {
+                _observations.Add(raw.AsTensor().Cast<double>().ToVector());
+                _normalizer.Follow(_observations);
+            }
 
-        return _normalizer.Transform(raw);
+            return _normalizer.Transform(raw);
+        }
     }
 
     /// <summary>
     /// The reward as the agent sees it: divided by the running deviation of the discounted return when rewards are
     /// normalized, then clipped.
     /// </summary>
-    private double LearnedReward(double reward)
+    private double LearnedReward(Player player, double reward)
     {
         if (_options.NormalizeRewards)
         {
             double discount = _ownAgent is null ? 0.99 : _numOps.ToDouble(_ownAgent.TrainingDiscountFactor);
-            _discountedReturn = discount * _discountedReturn + reward;
-            _returns.Add(new Vector<double>([_discountedReturn]));
-            reward = Math.Max(-RewardLimit, Math.Min(RewardLimit, reward / _returns.Deviation(RewardEpsilon)[0]));
+            player.DiscountedReturn = discount * player.DiscountedReturn + reward;
+            double deviation;
+            lock (_gate)
+            {
+                _returns.Add(new Vector<double>([player.DiscountedReturn]));
+                deviation = _returns.Deviation(RewardEpsilon)[0];
+            }
+
+            reward = Math.Max(-RewardLimit, Math.Min(RewardLimit, reward / deviation));
         }
 
         if (_options.RewardClipping is { UseClipping: true } clipping)
@@ -291,12 +387,12 @@ internal sealed class RLTrainingLoop<T>
         return reward;
     }
 
-    private (T Loss, bool Trained) Learn()
+    private (T Loss, bool Trained) Learn(Player player)
     {
-        long? before = _ownAgent?.WeightUpdates;
-        T loss = _agent.Train();
+        long? before = player.OwnAgent?.WeightUpdates;
+        T loss = player.Agent.Train();
         // An agent that does not count its updates is taken to have learned when it reports a loss.
-        return (loss, before is long count ? _ownAgent?.WeightUpdates > count : _numOps.ToDouble(loss) != 0.0);
+        return (loss, before is long count ? player.OwnAgent?.WeightUpdates > count : _numOps.ToDouble(loss) != 0.0);
     }
 
     /// <summary>Plays episodes without storing or learning anything; normalization statistics stay as they are.</summary>

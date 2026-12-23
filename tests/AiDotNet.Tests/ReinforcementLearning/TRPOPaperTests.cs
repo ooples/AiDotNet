@@ -79,7 +79,7 @@ public class TRPOPaperTests
         var options = new TRPOOptions<double>
         {
             StateSize = 2, ActionSize = 3, IsContinuous = continuous, PolicyHiddenLayers = new List<int> { 8 },
-            MaxKL = delta, StepsPerUpdate = 1000, Seed = 2,
+            MaxKL = delta, StepsPerUpdate = 64, Seed = 2,
         };
         var agent = new TRPOAgent<double>(options);
         var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
@@ -119,6 +119,7 @@ public class TRPOPaperTests
             var s = State();
             var a = agent.SelectAction(s, training: true);
             agent.StoreExperience(s, a, Taken(a) == Best(s) ? 1.0 : 0.0, s, done: true);
+            agent.Train();
         }
         double after = Accuracy();
         Assert.True(after > 0.85 && after > before + 0.2, $"greedy accuracy {before:F2} -> {after:F2}");
@@ -145,6 +146,7 @@ public class TRPOPaperTests
             double s = rng.NextDouble() - 0.5;
             var a = agent.SelectAction(V(s), training: true);
             agent.StoreExperience(V(s), a, -(a[0] - 2 * s) * (a[0] - 2 * s), V(s), done: true);
+            agent.Train();
         }
         double after = Error();
         Assert.True(after < 0.5 * before && after < 0.25, $"mean error {before:F3} -> {after:F3}");

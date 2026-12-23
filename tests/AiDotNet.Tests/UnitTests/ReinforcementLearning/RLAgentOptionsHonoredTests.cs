@@ -833,12 +833,28 @@ public class RLAgentOptionsHonoredTests
             constructor => Assert.DoesNotContain(constructor.GetParameters(), p => p.Name == "optimizer"));
     }
 
+    // Policy and value network train in one step on the sum of their losses, so the coefficient decides how much of the
+    // common gradient norm the value network gets.
     [Fact]
-    public void ActorCriticOptions_OfferNoValueLossCoefficient_BecausePolicyAndValueTrainSeparately()
+    public void A2C_ValueLossCoefficient_ScalesTheValueNetworksShareOfTheStep()
     {
-        Assert.Null(typeof(A2COptions<double>).GetProperty("ValueLossCoefficient"));
-        Assert.Null(typeof(A3COptions<double>).GetProperty("ValueLossCoefficient"));
-        Assert.Null(typeof(PPOOptions<double>).GetProperty("ValueLossCoefficient"));
+        double ValueDisplacement(double coefficient)
+        {
+            var agent = new A2CAgent<double>(new A2COptions<double>
+            {
+                StateSize = StateSize, ActionSize = 2, StepsPerUpdate = 16, ValueLossCoefficient = coefficient,
+                PolicyHiddenLayers = new List<int> { 8 }, ValueHiddenLayers = new List<int> { 8 }, Seed = 37,
+            });
+            var value = agent.GetNetworks()[1];
+            var before = value.GetParameters();
+            Feed(agent, 16, 2, seed: 41)();
+            agent.Train();
+            var after = value.GetParameters();
+            return Math.Sqrt(Enumerable.Range(0, before.Length).Sum(i => Math.Pow(after[i] - before[i], 2)));
+        }
+
+        Assert.Equal(0.0, ValueDisplacement(0.0));
+        Assert.True(ValueDisplacement(0.5) > 0.0);
     }
 
     // ── TargetEntropy: null is -dim(A), and zero is a target like any other ──────────────────────────────
@@ -874,21 +890,19 @@ public class RLAgentOptionsHonoredTests
     }
 
     // The discrete policy loss and entropy apply the softmax themselves, so the policy network must emit logits: a
-    // softmax output layer made the agent train on softmax(π). Predict still reports π(·|s).
+    // softmax output layer made the agent train on softmax(pi). Predict gives the most likely action.
     [Fact]
-    public void A3C_DiscretePolicyNetworkEmitsLogits_AndPredictReportsTheirSoftmax()
+    public void A3C_DiscretePolicyNetworkEmitsLogits_AndPredictPicksTheLargest()
     {
         var agent = new A3CAgent<double>(new A3COptions<double> { StateSize = StateSize, ActionSize = 3, Seed = 5 });
         var state = new Vector<double>(new[] { 0.5, -1.0, 2.0, 0.25 });
 
         var logits = agent.GetNetworks()[0].Predict(Tensor<double>.FromVector(state)).ToVector();
-        var policy = agent.Predict(state);
+        var action = agent.Predict(state);
 
         Assert.Equal(3, logits.Length);
         Assert.NotEqual(1.0, logits.Sum(), 6);
-        double max = logits.Max();
-        double norm = logits.Sum(z => Math.Exp(z - max));
-        for (int i = 0; i < logits.Length; i++)
-            Assert.Equal(Math.Exp(logits[i] - max) / norm, policy[i], 12);
+        int best = logits.ToList().IndexOf(logits.Max());
+        for (int i = 0; i < logits.Length; i++) Assert.Equal(i == best ? 1.0 : 0.0, action[i]);
     }
 }

@@ -10,6 +10,8 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.ReinforcementLearning.Parameters;
+using AiDotNet.ReinforcementLearning.ReplayBuffers;
+using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.Validation;
 
 namespace AiDotNet.ReinforcementLearning.Agents.TRPO;
@@ -91,7 +93,8 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     // Appendix D: "a separate set of parameters specifies the log standard deviation of each element" (continuous).
     private Vector<T> _logStd;
 
-    private readonly List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done, bool truncated)> _trajectoryBuffer;
+    [ExternalState]
+    private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _rollout = new(int.MaxValue);
     private int _updateCount;
     private double _lastKl, _lastImprovement;
 
@@ -110,7 +113,6 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         _options = options;
         Options = _options;
         _updateCount = 0;
-        _trajectoryBuffer = new List<(Vector<T>, Vector<T>, T, Vector<T>, bool, bool)>();
 
         _policyNetwork = CreatePolicyNetwork();
         _valueNetwork = CreateValueNetwork();
@@ -154,7 +156,8 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         {
             RandomSeed = NextNetworkInitializationSeed(),
         };
-        return new NeuralNetwork<T>(architecture, optimizer, lossFunction: _options.ValueLossFunction);
+        return new NeuralNetwork<T>(architecture, optimizer, lossFunction: _options.ValueLossFunction,
+            options: new NeuralNetworks.Options.NeuralNetworkDefaultOptions { MaxGradNorm = 0.0 });
     }
 
     /// <inheritdoc />
@@ -212,72 +215,74 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
         bool terminated, bool truncated)
     {
-        _trajectoryBuffer.Add((state, action, reward, nextState, terminated, truncated && !terminated));
+        if (state is null) throw new ArgumentNullException(nameof(state));
+        if (action is null) throw new ArgumentNullException(nameof(action));
+        if (nextState is null) throw new ArgumentNullException(nameof(nextState));
 
-        if (_trajectoryBuffer.Count >= _options.StepsPerUpdate)
+        // Copies: an environment may overwrite the vectors it hands out.
+        _rollout.Add(new Experience<T, Vector<T>, Vector<T>>(state.Clone(), action.Clone(), reward, nextState.Clone(), terminated)
         {
-            Train();
-            _trajectoryBuffer.Clear();
-        }
+            Truncated = truncated && !terminated,
+        });
+    }
+
+    /// <inheritdoc/>
+    internal override LearningSchedule Learning => new(LearningUnit.Rollout, _options.StepsPerUpdate);
+
+    /// <inheritdoc/>
+    internal override long? WeightUpdates => _updateCount;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        ReplayBufferPersistence.Declare(state, "TRPOAgent.rollout", () => _rollout);
     }
 
     /// <summary>
-    /// One TRPO iteration on the collected transitions: fits the value baseline, then takes the trust-region step on
-    /// the policy. Returns the surrogate's improvement.
+    /// One TRPO iteration once <see cref="TRPOOptions{T}.StepsPerUpdate"/> transitions are collected: fits the value
+    /// baseline, then takes the trust-region step on the policy, and drops the transitions. Returns the surrogate's
+    /// improvement, or zero while transitions are still being collected.
     /// </summary>
     public override T Train()
     {
-        if (_trajectoryBuffer.Count == 0)
+        if (_rollout.Count == 0 || (!SupervisedUpdateRequested && _rollout.Count < _options.StepsPerUpdate))
         {
             return NumOps.Zero;
         }
+
         // Batch tensors and conjugate-gradient iterates outlive individual tapes and their arena rewinds.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
 
         var (states, advantages, returns) = ComputeAdvantages();
-        var actions = _trajectoryBuffer.Select(t => t.action).ToList();
+        var actions = _rollout.Entries.Select(step => step.Action).ToList();
 
         FitBaseline(states, returns);
         _lastImprovement = PolicyStep(states, actions, advantages);
         _updateCount++;
+        _rollout.Clear();
         return NumOps.FromDouble(_lastImprovement);
     }
 
     private (Tensor<T> States, double[] Advantages, double[] Returns) ComputeAdvantages()
     {
-        int n = _trajectoryBuffer.Count;
-        var states = new Tensor<T>(new[] { n, _options.StateSize });
-        var nextStates = new Tensor<T>(new[] { n, _options.StateSize });
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j < _options.StateSize; j++)
-            {
-                states[i, j] = _trajectoryBuffer[i].state[j];
-                nextStates[i, j] = _trajectoryBuffer[i].nextState[j];
-            }
-        }
-        var values = _valueNetwork.Predict(states);
-        var nextValues = _valueNetwork.Predict(nextStates);
-        double gamma = NumOps.ToDouble(DiscountFactor), lambda = NumOps.ToDouble(_options.GaeLambda);
+        var steps = _rollout.Entries;
+        int n = steps.Count;
+        var states = RLTensorOps.Batch(steps.Select(step => step.State), _options.StateSize);
+        var nextStates = RLTensorOps.Batch(steps.Select(step => step.NextState), _options.StateSize);
 
-        // Generalized advantage estimation; lambda = 1 is the paper's discounted return minus the baseline. A
-        // trajectory cut off by the buffer is bootstrapped with the baseline's value of its last next state.
-        // The chain also restarts after a truncated step; its V(next state) is bootstrapped like the buffer cutoff's.
-        var truncatedSteps = _trajectoryBuffer.Select(step => step.truncated).ToArray();
-        var advantages = new double[n];
-        var returns = new double[n];
-        double running = 0;
-        for (int i = n - 1; i >= 0; i--)
-        {
-            bool done = _trajectoryBuffer[i].done;
-            double value = NumOps.ToDouble(values[i]);
-            double next = done ? 0 : NumOps.ToDouble(nextValues[i]);
-            if (done || truncatedSteps[i] || i == n - 1) running = 0;
-            double delta = NumOps.ToDouble(_trajectoryBuffer[i].reward) + gamma * next - value;
-            running = delta + gamma * lambda * running;
-            advantages[i] = running;
-            returns[i] = running + value;
-        }
+        // Generalized advantage estimation; lambda = 1 is the paper's discounted return minus the baseline. The chain
+        // restarts after every episode and at the end of the rollout, and only a terminal state is worth nothing.
+        var nextValues = Engine.Multiply(
+            RLTensorOps.FirstColumn(_valueNetwork.Predict(nextStates), n),
+            Vector<T>.FromEnumerable(steps.Select(step => step.Done ? NumOps.Zero : NumOps.One)));
+        var (gae, targets) = RLTensorOps.Gae(
+            Vector<T>.FromEnumerable(steps.Select(step => step.Reward)),
+            RLTensorOps.FirstColumn(_valueNetwork.Predict(states), n), nextValues,
+            steps.Select((step, i) => step.Done || step.Truncated || i == n - 1).ToArray(),
+            DiscountFactor, _options.GaeLambda);
+        var advantages = gae.AsTensor().Cast<double>().ToVector().ToArray();
+        var returns = targets.AsTensor().Cast<double>().ToVector().ToArray();
 
         // Standardized advantages (the authors' implementation); the surrogate's direction is unchanged.
         double mean = advantages.Average();
@@ -627,7 +632,7 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         return new Dictionary<string, T>
         {
             ["updates"] = NumOps.FromDouble(_updateCount),
-            ["buffer_size"] = NumOps.FromDouble(_trajectoryBuffer.Count),
+            ["buffer_size"] = NumOps.FromDouble(_rollout.Count),
             ["kl"] = NumOps.FromDouble(_lastKl),
             ["surrogate_improvement"] = NumOps.FromDouble(_lastImprovement),
         };

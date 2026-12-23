@@ -1,57 +1,30 @@
-using AiDotNet.LearningRateSchedulers;
-using System.Collections.Generic;
-using System.Threading.Tasks;
-using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
-using AiDotNet.Helpers;
-using AiDotNet.Interfaces;
-using AiDotNet.LinearAlgebra;
-using AiDotNet.LossFunctions;
-using AiDotNet.Models;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
-using AiDotNet.NeuralNetworks;
-using AiDotNet.NeuralNetworks.Options;
-using AiDotNet.NeuralNetworks.Layers;
-using AiDotNet.Optimizers;
-using AiDotNet.ReinforcementLearning.Environments;
-using AiDotNet.Validation;
+using AiDotNet.ReinforcementLearning.Training;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ReinforcementLearning.Agents.A3C;
 
 /// <summary>
-/// Asynchronous Advantage Actor-Critic (A3C) agent for reinforcement learning.
+/// Asynchronous advantage actor-critic (Mnih et al., 2016). Several workers play at the same time, each with its own copy
+/// of the networks; every few steps a worker computes gradients on its copy, applies them to the shared networks and
+/// takes over the new weights.
 /// </summary>
-/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>
-/// A3C runs multiple agents in parallel, each exploring different strategies.
-/// Workers periodically synchronize with a global network, enabling diverse exploration
-/// without replay buffers.
+/// Through the model builder, set <c>RLTrainingOptions.EnvironmentFactory</c> to give every worker its own environment.
+/// Used by hand, or with a single environment, the agent is one worker. With several workers a seed fixes the starting
+/// weights and each worker's random draws, but not the order of their updates, so runs differ.
 /// </para>
-/// <para><b>For Beginners:</b>
-/// A3C is like having multiple students learn simultaneously - each has different
-/// experiences, and they periodically share knowledge with a "master" network.
-/// This parallel learning provides stability and diverse exploration.
-///
-/// Key features:
-/// - **Asynchronous Updates**: Multiple workers update global network independently
-/// - **No Replay Buffer**: On-policy learning with parallel exploration
-/// - **Actor-Critic**: Learns both policy and value function
-/// - **Diverse Exploration**: Each worker explores differently
-///
-/// Famous for: DeepMind's breakthrough (2016), enables CPU-only training
-/// </para>
+/// <para><b>For Beginners:</b> Instead of one player learning from its own games, a team plays at once and shares
+/// everything it learns. The variety of their games makes learning steadier.</para>
 /// </remarks>
+/// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <example>
 /// <code>
-/// // Create an asynchronous A3C agent with parallel workers
-/// var options = new A3COptions&lt;double&gt; { StateSize = 4, ActionSize = 2 };
-/// var agent = new A3CAgent&lt;double&gt;(options);
-///
-/// // Select an action given the current environment state
-/// var state = new Vector&lt;double&gt;(new double[] { 0.5, -0.3, 1.0, 0.2 });
-/// var action = agent.SelectAction(state);
+/// var agent = new A3CAgent&lt;double&gt;(new A3COptions&lt;double&gt; { StateSize = 4, ActionSize = 2, NumWorkers = 8 });
 /// </code>
 /// </example>
 [ModelDomain(ModelDomain.MachineLearning)]
@@ -69,703 +42,96 @@ namespace AiDotNet.ReinforcementLearning.Agents.A3C;
                         + "shared-statistics variant of non-centered RMSProp proved considerably more "
                         + "robust and is the one used, with an RMSProp decay factor of 0.99. No learning "
                         + "rate is declared because the paper samples it from LogUniform rather than "
-                        + "fixing it. Recorded verify-only because RMSProp is weaker than this agent's "
-                        + "Adam default.")]
-public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradientComputable<T, Vector<T>, Vector<T>>
+                        + "fixing it.")]
+public partial class A3CAgent<T> : OnPolicyAgentBase<T>, IParallelAgent<T>
 {
-
-    /// <inheritdoc />
-    /// <remarks>The same components, in the same order, that the hand-written
-    /// GetParameters concatenated -- that order is the serialization order.</remarks>
-    protected override void RegisterComponents()
-    {
-        RegisterParameterComponent(_globalPolicyNetwork);
-        RegisterParameterComponent(_globalValueNetwork);
-    }
     private readonly A3COptions<T> _options;
+    private readonly object _sharedLock = new();
 
-    // Each worker's local policy and value networks, built once and reused across TrainAsync calls, so a worker keeps
-    // its optimizer state instead of starting a fresh optimizer on every call.
-    private readonly Dictionary<int, (INeuralNetwork<T> Policy, INeuralNetwork<T> Value)> _workerNetworks = new();
+    // The agent whose networks this worker improves; null for the agent that owns the shared networks.
+    [ExternalState]
+    private readonly A3CAgent<T>? _shared;
 
-    private INeuralNetwork<T> _globalPolicyNetwork;
-    private INeuralNetwork<T> _globalValueNetwork;
-    private readonly object _globalLock = new();
-
-    private int _globalSteps;
-
-    /// <summary>
-    /// On-policy trajectory buffer. A3C is on-policy — it accumulates a
-    /// t_max-step rollout of (s, a, r, s', done) tuples between updates and
-    /// never reuses old experience (no replay buffer; see Mnih et al. 2016 §3.2).
-    /// <see cref="StoreExperience"/> appends and <see cref="Train"/> drains
-    /// this list.
-    /// </summary>
-    private readonly List<(Vector<T> State, Vector<T> Action, T Reward, Vector<T> NextState, bool Done)> _trajectory = new();
-
-    /// <summary>
-    /// Initializes a new instance with default settings.
-    /// </summary>
-    public A3CAgent()
-        : this(new A3COptions<T> { StateSize = 4, ActionSize = 2 })
+    /// <summary>Initializes an agent for four state values and two actions.</summary>
+    public A3CAgent() : this(new A3COptions<T>())
     {
     }
 
-    /// <summary>
-    /// Initializes an A3C agent from <paramref name="options"/>.
-    /// </summary>
-    /// <param name="options">The agent's configuration.</param>
-    public A3CAgent(A3COptions<T> options)
-        : base(options)
+    /// <summary>Initializes an agent.</summary>
+    /// <param name="options">The network sizes, the number of workers and the training settings.</param>
+    public A3CAgent(A3COptions<T> options) : base(options)
     {
-        Guard.NotNull(options);
+        Positive(options.NumWorkers, nameof(options.NumWorkers));
         _options = options;
-        Options = _options;
-        _globalSteps = 0;
-
-        // Initialize networks directly in constructor
-        _globalPolicyNetwork = CreatePolicyNetwork();
-        _globalValueNetwork = CreateValueNetwork();
-
-        // Register networks with base class
-        Networks.Add(_globalPolicyNetwork);
-        Networks.Add(_globalValueNetwork);
     }
 
-    private INeuralNetwork<T> CreatePolicyNetwork()
+    private A3CAgent(A3COptions<T> options, A3CAgent<T> shared) : this(options)
     {
-        int outputSize = _options.IsContinuous ? _options.ActionSize * 2 : _options.ActionSize;
-
-        var layers = new List<ILayer<T>>();
-        int prevSize = _options.StateSize;
-
-        foreach (var hiddenSize in _options.PolicyHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(hiddenSize, (IActivationFunction<T>)new TanhActivation<T>()));
-            prevSize = hiddenSize;
-        }
-
-        // Output layer: Gaussian mean and log-std when continuous, action logits when discrete. The discrete policy
-        // loss and entropy apply the softmax themselves (PolicyDistributionHelper), so a softmax here would apply it
-        // twice and train on softmax(π) instead of π.
-        layers.Add(new DenseLayer<T>(outputSize, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: outputSize,
-            layers: layers);
-
-        // The policy trains through TrainWithCustomLoss; its declared loss only labels what GetLastLoss and
-        // ComputeGradients report, so it is MSE rather than the value network's configurable loss.
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.PolicyLearningRate),
-            lossFunction: new MeanSquaredErrorLoss<T>(),
-            options: new NeuralNetworkDefaultOptions { Seed = _options.Seed });
+        _shared = shared;
+        TakeOverSharedWeights();
     }
 
-    private INeuralNetwork<T> CreateValueNetwork()
+    /// <summary>A rollout also ends with its episode (algorithm S3).</summary>
+    internal override LearningSchedule Learning => new(LearningUnit.Rollout, _options.StepsPerUpdate, EndsWithEpisode: true);
+
+    int IParallelAgent<T>.Workers => _options.NumWorkers;
+
+    IRLAgent<T> IParallelAgent<T>.CreateWorker(int index)
     {
-        var layers = new List<ILayer<T>>();
-        int prevSize = _options.StateSize;
-
-        foreach (var hiddenSize in _options.ValueHiddenLayers)
-        {
-            layers.Add(new DenseLayer<T>(hiddenSize, (IActivationFunction<T>)new TanhActivation<T>()));
-            prevSize = hiddenSize;
-        }
-
-        layers.Add(new DenseLayer<T>(1, (IActivationFunction<T>)new IdentityActivation<T>()));
-
-        var architecture = new NeuralNetworkArchitecture<T>(
-            inputType: InputType.OneDimensional,
-            taskType: NeuralNetworkTaskType.Regression,
-            complexity: NetworkComplexity.Medium,
-            inputSize: _options.StateSize,
-            outputSize: 1,
-            layers: layers);
-
-        return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ValueLearningRate),
-            lossFunction: _options.ValueLossFunction,
-            options: new NeuralNetworkDefaultOptions { Seed = _options.Seed is int seed ? unchecked(seed + 1) : null });
+        var options = new A3COptions<T>(_options);
+        if (options.Seed is int seed) options.Seed = unchecked(seed + index + 1);
+        return new A3CAgent<T>(options, this);
     }
 
-    /// <inheritdoc />
-    public override Vector<T> SelectAction(Vector<T> state, bool training = true)
-    {
-        Vector<T> policyOutput;
+    object IParallelAgent<T>.SharedLock => _sharedLock;
 
-        lock (_globalLock)
-        {
-            var stateTensor = Tensor<T>.FromVector(state);
-            var policyOutputTensor = _globalPolicyNetwork.Predict(stateTensor);
-            policyOutput = policyOutputTensor.ToVector();
-        }
-
-        if (_options.IsContinuous)
-        {
-            // Continuous action space
-            var engine = AiDotNetEngine.Current;
-            var mean = policyOutput.GetSubVector(0, _options.ActionSize);
-            var logStd = engine.Clamp(
-                policyOutput.GetSubVector(_options.ActionSize, _options.ActionSize), NumOps.FromDouble(-20), NumOps.FromDouble(2));
-
-            if (!training)
-            {
-                return mean;
-            }
-
-            // mean + exp(log_std) * N(0, 1), one draw per dimension in index order
-            var noise = RLTensorOps.NormalRandom<T>(Random, _options.ActionSize);
-            return engine.Add(mean, engine.Multiply(engine.Exp(logStd), noise));
-        }
-        else
-        {
-            // Discrete action space
-            if (!training)
-            {
-                // Inference path: return a discrete one-hot action by argmax
-                // over the softmax distribution. SelectAction's contract on
-                // discrete envs is "return the action to take" so callers
-                // can pipe the result straight into env.Step(action) — a
-                // raw probability vector would change the API from action-
-                // selector to policy-diagnostic and break any evaluation
-                // loop expecting a deterministic action. The full π(·|s)
-                // remains observable via the underlying policy network's
-                // Predict for diagnostics that genuinely need it.
-                int bestIdx = policyOutput.Length == 0 ? 0 : RLTensorOps.ArgMax(policyOutput);
-                return RLTensorOps.OneHot<T>(_options.ActionSize, bestIdx);
-            }
-
-            // Sample from π = softmax(logits)
-            var policy = ComputeSoftmax(policyOutput);
-            // First action whose running probability reaches the draw; action 0 when rounding falls short.
-            double r = Random.NextDouble();
-            int selectedAction = RLTensorOps.SampleFromCdf(RLTensorOps.Head(policy, _options.ActionSize), r, 0);
-            return RLTensorOps.OneHot<T>(_options.ActionSize, selectedAction);
-        }
-    }
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer(
+        double learningRate, ILearningRateScheduler? schedule)
+        => RmsProp(learningRate, schedule);
 
     /// <summary>
-    /// Train A3C with parallel workers (simplified for single-threaded execution).
-    /// In production, this would spawn actual parallel tasks.
+    /// A worker's step: gradients on its own weights, applied to the shared ones with the shared running averages.
     /// </summary>
-    public async Task TrainAsync(Interfaces.IEnvironment<T> environment, int maxSteps)
+    private protected override T Apply(Tensor<T> states, Tensor<T> data, int count)
     {
-        // Run workers sequentially to avoid concurrent environment access
-        // The environment is not thread-safe, so we cannot run workers in parallel
-        // In a full implementation, each worker would need its own environment instance
-        for (int i = 0; i < _options.NumWorkers; i++)
+        if (_shared is null) return base.Apply(states, data, count);
+
+        var own = JointParameters();
+        T loss;
+        Dictionary<Tensor<T>, Tensor<T>> gradients;
+        using (var tape = new GradientTape<T>())
         {
-            await Task.Run(() => RunWorker(environment, maxSteps, i)).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Worker <paramref name="workerId"/>'s local policy and value networks, built on first use.</summary>
-    internal (INeuralNetwork<T> Policy, INeuralNetwork<T> Value) WorkerNetworks(int workerId)
-    {
-        lock (_workerNetworks)
-        {
-            if (!_workerNetworks.TryGetValue(workerId, out var networks))
-            {
-                networks = (CreatePolicyNetwork(), CreateValueNetwork());
-                _workerNetworks[workerId] = networks;
-            }
-            return networks;
-        }
-    }
-
-    private void RunWorker(Interfaces.IEnvironment<T> environment, int maxSteps, int workerId)
-    {
-        // Worker-local networks (not registered with the Networks list); their weights are re-synchronised from the
-        // global networks at the start of every rollout below.
-        (INeuralNetwork<T> localPolicy, INeuralNetwork<T> localValue) = WorkerNetworks(workerId);
-
-        var trajectory = new List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)>();
-
-        while (_globalSteps < maxSteps)
-        {
-            // Synchronize with global network
-            lock (_globalLock)
-            {
-                CopyNetworkWeights(_globalPolicyNetwork, localPolicy);
-                CopyNetworkWeights(_globalValueNetwork, localValue);
-            }
-
-            // Collect trajectory
-            var state = environment.Reset();
-            trajectory.Clear();
-
-            for (int t = 0; t < _options.TMax && _globalSteps < maxSteps; t++)
-            {
-                var action = SelectActionWithLocalNetwork(state, localPolicy, training: true);
-                var stateTensor = Tensor<T>.FromVector(state);
-                var valueTensor = localValue.Predict(stateTensor);
-                var value = RLTensorOps.FirstValue(valueTensor);
-                var (nextState, reward, done, info) = environment.Step(action);
-
-                // A time-limit end is a truncation: it ends the rollout like a termination but its return is
-                // bootstrapped from V(nextState), so it is not stored as terminal.
-                bool terminated = done && !EnvironmentInfoKeys.IsTruncated(info);
-                trajectory.Add((state, action, reward, terminated, value));
-
-                state = nextState;
-                Interlocked.Increment(ref _globalSteps);
-
-                if (done)
-                {
-                    break;
-                }
-            }
-
-            // Compute returns and advantages; after the loop, state holds s_{t+1} of the last collected step.
-            var returns = ComputeReturns(trajectory, localValue, state);
-            var advantages = ComputeAdvantages(trajectory, returns);
-
-            // Update global network
-            lock (_globalLock)
-            {
-                UpdateGlobalNetworks(trajectory, returns, advantages, localPolicy, localValue);
-            }
-        }
-    }
-
-    private Vector<T> SelectActionWithLocalNetwork(Vector<T> state, INeuralNetwork<T> policy, bool training)
-    {
-        var stateTensor = Tensor<T>.FromVector(state);
-        var policyOutputTensor = policy.Predict(stateTensor);
-        // Simplified: reuse SelectAction logic but with local network output
-        // In full implementation, would extract to shared method
-        return SelectAction(state, training);
-    }
-
-    /// <summary>
-    /// n-step returns R_i = r_i + gamma R_{i+1} (Mnih et al. 2016, Algorithm S3), with R = V(s_{t_max}) after the last
-    /// step when it did not terminate the episode (a truncated step or the t_max cutoff), where
-    /// <paramref name="bootstrapState"/> is that step's NEXT state. The <c>done</c> flags are terminations.
-    /// </summary>
-    internal List<T> ComputeReturns(List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)> trajectory,
-        INeuralNetwork<T> valueNetwork, Vector<T> bootstrapState)
-    {
-        int count = trajectory.Count;
-        if (count == 0)
-        {
-            return new List<T>();
+            var objective = JointLoss(ForwardBoth(states), data, count);
+            gradients = tape.ComputeGradients(objective, own.ToList());
+            loss = objective[0];
         }
 
-        bool lastTerminated = trajectory[count - 1].done;
-        T bootstrapValue = lastTerminated
-            ? NumOps.Zero
-            : RLTensorOps.FirstValue(valueNetwork.Predict(Tensor<T>.FromVector(bootstrapState)));
-
-        // Only the last step bootstraps: earlier terminal steps restart the return with nothing after them.
-        var nextValues = Vector<T>.CreateDefault(count, NumOps.Zero);
-        nextValues[count - 1] = bootstrapValue;
-        var chainCuts = trajectory.Select(step => step.done).ToArray();
-        chainCuts[count - 1] = true;
-        var rewards = Vector<T>.FromEnumerable(trajectory.Select(step => step.reward));
-        return RLTensorOps.DiscountedReturns(rewards, nextValues, chainCuts, DiscountFactor).ToList();
-    }
-
-    private List<T> ComputeAdvantages(List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)> trajectory, List<T> returns)
-    {
-        // A_i = R_i - V(s_i)
-        var engine = AiDotNetEngine.Current;
-        int count = trajectory.Count;
-        var advantageVector = count == 0
-            ? new Vector<T>(0)
-            : engine.Subtract(Vector<T>.FromEnumerable(returns.Take(count)), Vector<T>.FromEnumerable(trajectory.Select(step => step.value)));
-        var advantages = advantageVector.ToList();
-
-        // Normalize advantages: (A - mean) / std when std > 0
-        var mean = StatisticsHelper<T>.CalculateMean(advantages.ToArray());
-        var std = StatisticsHelper<T>.CalculateStandardDeviation(advantages.ToArray());
-
-        if (count > 0 && NumOps.GreaterThan(std, NumOps.Zero))
+        lock (_shared._sharedLock)
         {
-            advantages = engine.Divide(engine.Subtract(advantageVector, Vector<T>.CreateDefault(count, mean)), std).ToList();
+            _shared.ApplyWorkerGradients(own, gradients, loss);
+            TakeOverSharedWeights();
         }
 
-        return advantages;
+        return loss;
     }
 
-    private void UpdateGlobalNetworks(
-        List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)> trajectory,
-        List<T> returns,
-        List<T> advantages,
-        INeuralNetwork<T> localPolicy,
-        INeuralNetwork<T> localValue)
+    private void ApplyWorkerGradients(
+        IReadOnlyList<Tensor<T>> workerParameters, Dictionary<Tensor<T>, Tensor<T>> gradients, T loss)
     {
-        int stateSize = _options.StateSize;
-        int trajLen = trajectory.Count;
+        var parameters = JointParameters();
+        var mapped = new Dictionary<Tensor<T>, Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        for (int i = 0; i < parameters.Count; i++)
+            if (gradients.TryGetValue(workerParameters[i], out var gradient)) mapped[parameters[i]] = gradient;
+        StepShared(parameters, mapped, loss);
+    }
 
-        // Build batched tensors
-        // [trajLen, stateSize] states, [trajLen, 1] returns and [trajLen] advantages, stacked in bulk.
-        var batchStates = RLTensorOps.StackRows(trajectory.Select(step => RLTensorOps.Head(step.state, stateSize)).ToList());
-        var batchReturns = RLTensorOps.FromList(returns.Take(trajLen).ToList(), trajLen, 1);
-        var advantagesTensor = RLTensorOps.FromList(advantages.Take(trajLen).ToList(), trajLen);
-
-        // --- Train local value network (MSE on returns) ---
-        localValue.Train(batchStates, batchReturns);
-
-        // --- Train local policy network (policy gradient via engine ops) ---
-        // Discrete: the first arg-max of each stored action (0 for an empty one).
-        int[] actionIndices = _options.IsContinuous
-            ? Array.Empty<int>()
-            : trajectory.Select(step => step.action.Length == 0 ? 0 : RLTensorOps.ArgMax(step.action)).ToArray();
-        Tensor<T>? actionsTensor = null;
-
-        if (_options.IsContinuous)
+    private void TakeOverSharedWeights()
+    {
+        if (_shared is null) return;
+        lock (_shared._sharedLock)
         {
-            int actionSize = _options.ActionSize;
-            actionsTensor = RLTensorOps.StackRows(trajectory.Select(step => RLTensorOps.Head(step.action, actionSize)).ToList());
+            CopyNetworkWeights(_shared.PolicyNetwork, PolicyNetwork);
+            if (_shared.ValueNetwork is { } shared && ValueNetwork is { } own) CopyNetworkWeights(shared, own);
         }
-
-        var trainablePolicy = (NeuralNetworkBase<T>)localPolicy;
-        trainablePolicy.TrainWithCustomLoss(batchStates, policyOutput =>
-        {
-            var (logProbs, entropy) = PolicyDistributionHelper<T>.ComputePolicyLogProbAndEntropy(
-                Engine, policyOutput, _options.IsContinuous, trajLen, _options.ActionSize, actionsTensor, actionIndices);
-            return PolicyDistributionHelper<T>.ComputeEntropyRegularizedPolicyLoss(
-                Engine, Engine.TensorMultiply(logProbs, advantagesTensor), entropy, _options.EntropyCoefficient);
-        });
-
-        // Copy local network parameters to global networks (A3C async update)
-        _globalPolicyNetwork.UpdateParameters(localPolicy.GetParameters());
-        _globalValueNetwork.UpdateParameters(localValue.GetParameters());
-    }
-
-
-    private Vector<T> ComputeA3CPolicyGradient(Vector<T> policyOutput, Vector<T> action, T advantage)
-    {
-        // A3C uses same policy gradient as A2C: ∇θ log π(a|s) * advantage
-        // Supports both continuous (Gaussian) and discrete (Softmax) policies
-
-        if (_options.ActionSize == policyOutput.Length)
-        {
-            // Discrete action space: softmax policy
-            var softmax = ComputeSoftmax(policyOutput);
-            var selectedAction = GetDiscreteAction(action);
-
-            // -(onehot(a) - pi) * advantage
-            var engine = AiDotNetEngine.Current;
-            var indicator = RLTensorOps.OneHot<T>(policyOutput.Length, selectedAction);
-            return engine.Negate(engine.Multiply(engine.Subtract(indicator, softmax), advantage));
-        }
-        else
-        {
-            // Continuous action space: Gaussian policy
-            int actionDim = policyOutput.Length / 2;
-            var gradient = new Vector<T>(policyOutput.Length);
-            var engine = AiDotNetEngine.Current;
-            var mean = policyOutput.GetSubVector(0, actionDim);
-            var std = engine.Exp(policyOutput.GetSubVector(actionDim, actionDim));
-            var actionDiff = engine.Subtract(RLTensorOps.Head(action, actionDim), mean);
-            var stdSquared = engine.Multiply(std, std);
-
-            // ∇mean = -(a - μ) / σ² * advantage
-            var meanGradient = engine.Negate(engine.Multiply(engine.Divide(actionDiff, stdSquared), advantage));
-
-            // ∇log_std = -((a - μ)² / σ² - 1) * advantage
-            var stdGrad = engine.Subtract(
-                engine.Divide(engine.Multiply(actionDiff, actionDiff), stdSquared),
-                Vector<T>.CreateDefault(actionDim, NumOps.One));
-            var logStdGradient = engine.Negate(engine.Multiply(stdGrad, advantage));
-
-            meanGradient.AsSpan().CopyTo(gradient.AsWritableSpan().Slice(0, actionDim));
-            logStdGradient.AsSpan().CopyTo(gradient.AsWritableSpan().Slice(actionDim, actionDim));
-            return gradient;
-        }
-    }
-
-    private Vector<T> ComputeSoftmax(Vector<T> logits)
-    {
-        // exp(z - max z) / sum exp(z - max z)
-        return RLTensorOps.StableSoftmax(logits);
-    }
-
-    private int GetDiscreteAction(Vector<T> actionVector)
-    {
-        // Action vector for discrete actions is one-hot encoded
-        int maxIdx = RLTensorOps.ArgMax(actionVector);
-        return maxIdx;
-    }
-
-    // UpdateNetworkParameters removed — networks trained via Train()/TrainWithCustomLoss,
-    // then local parameters copied to global networks.
-
-    /// <summary>
-    /// Appends one step of (s, a, r, s', done) experience to the on-policy
-    /// trajectory buffer. A3C uses no replay (Mnih et al. 2016 §3.1) — the
-    /// buffer is drained on every <see cref="Train"/> call and accumulates
-    /// only until the next update.
-    /// </summary>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
-    {
-        // Vector<T> is mutable, and many environments reuse the same
-        // state / action / nextState instances across step calls (e.g.,
-        // an env that maintains a single observation buffer it overwrites
-        // each Step). Without snapshotting, those callers would silently
-        // overwrite earlier trajectory entries before Train() consumes
-        // them. Take defensive copies so the buffered transitions are
-        // immutable from the agent's perspective.
-        _trajectory.Add((CloneVector(state), CloneVector(action), reward, CloneVector(nextState), done));
-    }
-
-    private static Vector<T> CloneVector(Vector<T> source)
-    {
-        return source.Clone();
-    }
-
-    /// <summary>
-    /// One A3C update step (Mnih et al. 2016 Algorithm 1, inner loop).
-    /// Drains <see cref="_trajectory"/>, bootstraps the return from the
-    /// value network on the last non-terminal state, and applies a
-    /// REINFORCE-with-baseline / advantage-actor-critic update to both
-    /// the policy and value heads.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The supervised <c>NeuralNetwork.Train(input, target)</c> API takes
-    /// (state, target) so we translate the policy-gradient and value
-    /// objectives into supervised targets:
-    /// </para>
-    /// <para>
-    /// <b>Value head:</b> target is the n-step discounted return R_t. The
-    /// network's MSE loss reduces to <c>(R_t − V(s_t))²</c>, identical to
-    /// the paper's value loss (Algorithm 1: <c>∂(R − V)²/∂θ_v</c>).
-    /// </para>
-    /// <para>
-    /// <b>Policy head (discrete, softmax output):</b> the paper's policy
-    /// gradient is <c>∇ log π(a|s) · A(s,a)</c>. With softmax output and
-    /// categorical cross-entropy on a one-hot action target, the gradient
-    /// reduces to <c>π(s) − one_hot(a)</c>. The MSE-on-softmax surrogate
-    /// produces gradients in the same direction; scale by signed advantage
-    /// so policy probability of <c>a</c> moves toward the one-hot target
-    /// when <c>A(s,a) &gt; 0</c> and away when <c>A(s,a) &lt; 0</c>.
-    /// </para>
-    /// </remarks>
-    public override T Train()
-    {
-        if (_trajectory.Count == 0)
-            return NumOps.Zero;
-
-        // Snapshot the step count BEFORE the reverse-pass loop. The final
-        // divisor below must use this count, not _trajectory.Count after
-        // the loop / Clear() because the buffer is drained and Count
-        // would be 0.
-        int stepCount = _trajectory.Count;
-
-        // Bootstrap the n-step return. For the terminal step, R_T = 0.
-        // For non-terminal, R_T = V(s_T') per the paper's "Receive reward
-        // r_t and new state s_{t+1}" loop followed by bootstrap.
-        var last = _trajectory[_trajectory.Count - 1];
-        T R = last.Done
-            ? NumOps.Zero
-            : _globalValueNetwork.Predict(Tensor<T>.FromVector(last.NextState)).ToVector()[0];
-
-        // DiscountFactor is T? on the base options class so the compiler
-        // can't statically tell that A3COptions's ctor seeded it; fall
-        // back to the paper-default γ = 0.99 (Mnih et al. 2016 Table 1).
-        T discountFactor = _options.DiscountFactor ?? NumOps.FromDouble(0.99);
-        T totalLoss = NumOps.Zero;
-
-        // Walk the trajectory in REVERSE accumulating discounted returns,
-        // then apply one supervised update per step. Paper Algorithm 1
-        // does `for i ∈ {t-1, ..., t_start}: R ← r_i + γR`.
-        // Walk trajectory in reverse to compute returns + advantages, then
-        // delegate the actual gradient step to UpdateGlobalNetworks which
-        // already implements the paper-correct policy-gradient loss
-        // (log π(a|s) · A via PolicyDistributionHelper). The previous
-        // per-step supervised-target loop here was a surrogate that
-        // (a) interpolated π toward a one-hot target weighted by advantage,
-        // and (b) silently mis-typed the continuous-action [mean, logStd]
-        // head as discrete probabilities — neither matches the A3C
-        // objective in Mnih et al. 2016 Algorithm 1.
-        var trajectoryForUpdate = new List<(Vector<T> state, Vector<T> action, T reward, bool done, T value)>(_trajectory.Count);
-        var returns = new List<T>(_trajectory.Count);
-        var advantages = new List<T>(_trajectory.Count);
-
-        // First pass: forward order, snapshot the value-estimate for each step.
-        for (int i = 0; i < _trajectory.Count; i++)
-        {
-            var step = _trajectory[i];
-            var stateTensor = Tensor<T>.FromVector(step.State);
-            var valuePred = RLTensorOps.FirstValue(_globalValueNetwork.Predict(stateTensor));
-            trajectoryForUpdate.Add((step.State, step.Action, step.Reward, step.Done, valuePred));
-        }
-
-        // Second pass: reverse, accumulate discounted returns + per-step advantages.
-        // Reset R at every terminal transition (step.Done == true) so a
-        // multi-episode trajectory doesn't leak rewards backward across
-        // episode boundaries — the discounted-return chain only holds
-        // within a single episode. Matches the standard implementation of
-        // n-step returns in policy-gradient code (Sutton & Barto §13.7).
-        var revReturns = new T[_trajectory.Count];
-        var revAdvantages = new T[_trajectory.Count];
-        for (int i = _trajectory.Count - 1; i >= 0; i--)
-        {
-            var step = _trajectory[i];
-            R = step.Done
-                ? step.Reward
-                : NumOps.Add(step.Reward, NumOps.Multiply(discountFactor, R));
-            T advantage = NumOps.Subtract(R, trajectoryForUpdate[i].value);
-            revReturns[i] = R;
-            revAdvantages[i] = advantage;
-            totalLoss = NumOps.Add(totalLoss, NumOps.Multiply(advantage, advantage));
-        }
-        returns.AddRange(revReturns);
-        advantages.AddRange(revAdvantages);
-
-        UpdateGlobalNetworks(trajectoryForUpdate, returns, advantages, _globalPolicyNetwork, _globalValueNetwork);
-
-        _trajectory.Clear();
-        _globalSteps++;
-
-        // Average squared advantage as a loss proxy. Paper monitors
-        // policy + value loss separately; we return a single scalar to fit
-        // the abstract Train() : T contract used across the agent base.
-        // Divide by the captured step count (stepCount), not _trajectory
-        // .Count — the trajectory has been Clear()ed above so reading
-        // _trajectory.Count here would always yield 0.
-        return NumOps.Divide(totalLoss, NumOps.FromDouble(Math.Max(1, stepCount)));
-    }
-
-    /// <inheritdoc />
-    public override Dictionary<string, T> GetMetrics()
-    {
-        return new Dictionary<string, T>
-        {
-            ["global_steps"] = NumOps.FromDouble(_globalSteps)
-        };
-    }
-
-    /// <inheritdoc />
-    public override void ResetEpisode()
-    {
-        // No episode-level state to reset
-    }
-
-    /// <summary>
-    /// IFullModel.Predict surfaces the raw policy-network output (softmax
-    /// over discrete actions, or [mean | logStd] for continuous actions)
-    /// rather than the one-hot committed action. Action commitment is the
-    /// job of <see cref="SelectAction"/>; Predict is the policy-function
-    /// diagnostic — needed by evaluation harnesses inspecting policy
-    /// distinguishability across states, by off-policy importance-weighting
-    /// learners, and by callers that need π(·|s) rather than just argmax π.
-    /// </summary>
-    public override Vector<T> Predict(Vector<T> input)
-    {
-        Vector<T> policyOutput;
-        lock (_globalLock)
-        {
-            var stateTensor = Tensor<T>.FromVector(input);
-            var policyOutputTensor = _globalPolicyNetwork.Predict(stateTensor);
-            policyOutput = policyOutputTensor.ToVector();
-        }
-        // The discrete policy network emits logits; π(·|s) is their softmax.
-        return _options.IsContinuous ? policyOutput : ComputeSoftmax(policyOutput);
-    }
-
-    /// <summary>
-    /// Disposes the global networks and every worker's cached local networks.
-    /// </summary>
-    /// <remarks>
-    /// The worker networks are not registered in <c>Networks</c>, so the base class would not release them.
-    /// </remarks>
-    public override void Dispose()
-    {
-        try
-        {
-            var workers = new List<object?>();
-            lock (_workerNetworks)
-            {
-                foreach (var (policy, value) in _workerNetworks.Values)
-                {
-                    workers.Add(policy);
-                    workers.Add(value);
-                }
-
-                _workerNetworks.Clear();
-            }
-
-            AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(workers, GetType().Name);
-        }
-        finally
-        {
-            base.Dispose();
-        }
-    }
-
-    public Task<Vector<T>> PredictAsync(Vector<T> input)
-    {
-        return Task.FromResult(Predict(input));
-    }
-
-    /// <summary>
-    /// Async wrapper around the sync <see cref="Train"/> step. The actor-
-    /// learner threads of the original A3C paper run <see cref="Train"/>
-    /// asynchronously against a shared global network; this wrapper
-    /// preserves the API contract for callers that await an async update.
-    /// </summary>
-    public Task TrainAsync()
-    {
-        Train();
-        return Task.CompletedTask;
-    }
-
-    /// <inheritdoc/>
-    public override int FeatureCount => _options.StateSize;
-
-    /// <inheritdoc/>
-    public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
-        {
-            FeatureCount = _options.StateSize,
-            Complexity = ParameterCount,
-        };
-    }
-
-    /// <inheritdoc/>
-    public Vector<T> ComputeGradients(
-        Vector<T> input, Vector<T> target, ILossFunction<T>? lossFunction = null)
-    {
-        // Returned GetParameters() -- the WEIGHTS -- where this interface promises "gradients
-        // with respect to all model parameters". The length matches, so nothing downstream could
-        // detect the substitution: ApplyGradients subtracts it element-wise, and Elastic Weight
-        // Consolidation / Gradient Episodic Memory / Memory Aware Synapses build Fisher-information
-        // estimates from it. A distributed trainer averaging these across workers was averaging
-        // parameters and calling the result a gradient.
-        //
-        // This agent trains through its own loss inside Train(), with its networks driven by
-        // separate optimizers, so there is no single parameter-gradient vector here.
-        throw new NotSupportedException(
-            "A3CAgent trains via its own loss inside the Train() method, so there is no single "
-            + "parameter-gradient vector for this interface to return. Call Train() instead.");
-    }
-
-    /// <inheritdoc/>
-    public override void ApplyGradients(Vector<T> gradients, T learningRate)
-    {
-        // A3C uses asynchronous updates - not directly applicable
-    }
-
-    /// <inheritdoc/>
-    public override void SaveModel(string filepath)
-    {
-        var data = Serialize();
-        System.IO.File.WriteAllBytes(filepath, data);
-    }
-
-    /// <inheritdoc/>
-    public override void LoadModel(string filepath)
-    {
-        var data = System.IO.File.ReadAllBytes(filepath);
-        Deserialize(data);
     }
 }

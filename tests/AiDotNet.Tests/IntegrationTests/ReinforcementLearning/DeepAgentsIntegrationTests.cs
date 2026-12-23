@@ -212,13 +212,11 @@ public class DeepAgentsIntegrationTests
             PolicyLearningRate = 0.01,
             ValueLearningRate = 0.01,
             EntropyCoefficient = 0.01,
-            LearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            LossFunction = CreateLoss(),
             PolicyHiddenLayers = new List<int> { 4 },
             ValueHiddenLayers = new List<int> { 4 },
             NumWorkers = 1,
-            TMax = 1
+            StepsPerUpdate = 1
         });
 
         var a3cAction = a3c.SelectAction(CreateState(DiscreteStateSize, 0.1), training: true);
@@ -263,7 +261,7 @@ public class DeepAgentsIntegrationTests
             StateSize = DiscreteStateSize,
             ActionSize = DiscreteActionSize,
             IsContinuous = false,
-            StepsPerUpdate = 2,
+            StepsPerUpdate = 1,
             ValueIterations = 1,
             PolicyHiddenLayers = new List<int> { 4 },
             ValueHiddenLayers = new List<int> { 4 },
@@ -281,9 +279,9 @@ public class DeepAgentsIntegrationTests
             StateSize = DiscreteStateSize,
             ActionSize = DiscreteActionSize,
             IsContinuous = false,
-            LearningRate = LearningRate,
+            PolicyLearningRate = LearningRate,
             DiscountFactor = DiscountFactor,
-            HiddenLayers = new List<int> { 4 },
+            PolicyHiddenLayers = new List<int> { 4 },
             Seed = 51
         });
 

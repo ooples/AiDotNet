@@ -21,8 +21,7 @@ namespace AiDotNet.Tests.UnitTests.ReinforcementLearning;
 
 /// <summary>
 /// Training behaviours of the deep and tabular agents that their options promise: the entropy bonus, gradient-norm
-/// clipping, the configured critic losses, the evaluation tolerance of modified policy iteration, and the release
-/// of A3C's worker networks.
+/// clipping, the configured critic losses and the evaluation tolerance of modified policy iteration.
 /// </summary>
 public class RLAgentTrainingBehaviourTests
 {
@@ -205,19 +204,14 @@ public class RLAgentTrainingBehaviourTests
     // ── PPO gradient-norm clipping (Schulman et al. 2017 reference settings: max_grad_norm 0.5) ──────────────────
 
     [Fact]
-    public void PPO_ClipsBothNetworksGradientsAtMaxGradNorm()
+    public void PPO_ClipsTheCommonGradientAtMaxGradNorm()
     {
         var agent = new PPOAgent<double>(new PPOOptions<double> { StateSize = StateSize, ActionSize = 2, MaxGradNorm = 0.7 });
 
-        foreach (var network in agent.GetNetworks())
-        {
-            var optimizer = ((NeuralNetworkBase<double>)network).TrainingOptimizer
-                ?? throw new InvalidOperationException("A PPO network has no training optimizer.");
-            var options = (GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
-            Assert.True(options.EnableGradientClipping);
-            Assert.Equal(GradientClippingMethod.ByNorm, options.GradientClippingMethod);
-            Assert.Equal(0.7, options.MaxGradientNorm);
-        }
+        var options = (GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>)agent.Optimizer.GetOptions();
+        Assert.True(options.EnableGradientClipping);
+        Assert.Equal(GradientClippingMethod.ByNorm, options.GradientClippingMethod);
+        Assert.Equal(0.7, options.MaxGradientNorm);
     }
 
     // ── Configured critic losses ──────────────────────────────────────────────────────────────────────────────
@@ -317,34 +311,5 @@ public class RLAgentTrainingBehaviourTests
         agent.Train();
 
         Assert.Equal((1.0 - Math.Pow(0.9, sweeps)) / 0.1, agent.StateValue(state), 9);
-    }
-
-    // ── A3C releases its worker networks ─────────────────────────────────────────────────────────────────────
-
-    private static bool IsDisposed(object network)
-    {
-        for (var type = network.GetType(); type is not null; type = type.BaseType)
-        {
-            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(NeuralNetworkBase<>))
-            {
-                var field = type.GetField("_disposed", BindingFlags.Instance | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException("NeuralNetworkBase no longer has a _disposed field.");
-                return (bool)(field.GetValue(network) ?? false);
-            }
-        }
-        throw new InvalidOperationException($"{network.GetType()} is not a NeuralNetworkBase.");
-    }
-
-    [Fact]
-    public void A3C_Dispose_ReleasesTheWorkerNetworks()
-    {
-        var agent = new A3CAgent<double>(new A3COptions<double> { StateSize = StateSize, ActionSize = 2, Seed = 1 });
-        var (policy, value) = agent.WorkerNetworks(0);
-        Assert.False(IsDisposed(policy));
-
-        agent.Dispose();
-
-        Assert.True(IsDisposed(policy));
-        Assert.True(IsDisposed(value));
     }
 }
