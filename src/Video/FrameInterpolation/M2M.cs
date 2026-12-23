@@ -268,7 +268,7 @@ public partial class M2M<T> : FrameInterpolationBase<T>, ITrainingObjectiveProvi
     {
         if (_optimizer is not null) return _optimizer;
         // The flow estimator's rate is a mask keyed by parameter tensor.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
         // optim.AdamW(lr0, weight_decay=wd), the rate set per step to a linear warmup then a cosine to zero, the gradient
         // norm clipped to 1.
         var adamw = new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
