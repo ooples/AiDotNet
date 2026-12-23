@@ -33,13 +33,14 @@ public class ProDiffReferenceTests
     }
 
     private static ProDiff<double> Create(ProDiffNoiseSchedule schedule = ProDiffNoiseSchedule.VpSde,
-        ProDiffRecipe recipe = ProDiffRecipe.Released) => new(
+        ProDiffRecipe recipe = ProDiffRecipe.Released, double minBeta = 0.1, double maxBeta = 40.0) => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 },
         new ProDiffOptions
         {
             EncoderDim = 6, HiddenDim = 6, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 8, PrenetLayers = 1, DropoutRate = 0,
             VariancePredictorFilterSize = 8, VariancePredictorDropout = 0, NumPitchBins = 8, NumEnergyBins = 8, DenoiserLayers = 2,
             DenoiserChannels = 8, MelChannels = 8, FftSize = 64, HopSize = 16, SampleRate = 8000, NoiseSchedule = schedule, Recipe = recipe,
+            MinBeta = minBeta, MaxBeta = maxBeta,
         });
 
     private static ProDiffDenoiser<double> Denoiser(ProDiff<double> model) => PrivateState.NotNull(model.Denoiser, "the denoiser");
@@ -68,6 +69,13 @@ public class ProDiffReferenceTests
         var actual = Create(schedule).CumulativeAlphas();
         Assert.Equal(expected.Length, actual.Length);
         for (int t = 0; t < expected.Length; t++) Assert.Equal(1.0, actual[t] / expected[t], 9);
+    }
+
+    [Fact]
+    public void DegenerateNoisySteps_AreRejected()
+    {
+        foreach (double beta in new[] { 0.0, 10000.0 })
+            Assert.Throws<ArgumentException>(() => Create(minBeta: beta, maxBeta: beta).CumulativeAlphas());
     }
 
     [Fact]

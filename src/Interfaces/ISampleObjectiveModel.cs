@@ -1,5 +1,14 @@
 namespace AiDotNet.Interfaces;
 
+/// <summary>Objectives which compare samples within a batch, including at validation time.
+/// A minimum of one keeps the ordinary single-sample path.</summary>
+internal interface ISampleBatchObjectiveModel<T, in TSample>
+{
+    int MinimumBatchSize { get; }
+    T TrainBatch(IReadOnlyList<TSample> samples);
+    T EvaluateBatch(IReadOnlyList<TSample> samples);
+}
+
 /// <summary>
 /// A model that its paper trains on typed samples carrying more supervision than an input/target pair, so that
 /// <see cref="AiModelBuilder{T, TInput, TOutput}"/> can drive its training from those samples.

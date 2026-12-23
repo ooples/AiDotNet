@@ -15,6 +15,11 @@ internal static class TorchStart<T>
     /// <summary>Draws an embedding or position table from N(0, <paramref name="deviation"/>²).</summary>
     internal static TLayer Table<TLayer>(TLayer layer, double deviation) where TLayer : LayerBase<T>
     {
+        if (layer is LearnedPositionalEmbeddingLayer<T> positions)
+        {
+            positions.PositionTable.TableStart = Normal(deviation);
+            return layer;
+        }
         if (layer is EmbeddingLayer<T> embedding)
         {
             embedding.TableStart = Normal(deviation);                                      // drawn at its first use
@@ -42,8 +47,8 @@ internal static class TorchStart<T>
         foreach (var parameter in layer.GetTrainableParameters())
         {
             if (parameter.Rank == 1) strategy.InitializeBiases(parameter);
-            else if (layer is Conv1DLayer<T>)                                              // [out, in, kernel]
-                strategy.InitializeWeights(parameter, parameter.Shape[1] * parameter.Shape[2], parameter.Shape[0] * parameter.Shape[2]);
+            else if (layer is Conv1DLayer<T>)                                              // [out, in/groups, 1, kernel]
+                strategy.InitializeWeights(parameter, parameter.Shape[1] * parameter.Shape[^1], parameter.Shape[0] * parameter.Shape[^1]);
             else strategy.InitializeWeights(parameter, parameter.Shape[0], parameter.Shape[1]);
         }
         return layer;

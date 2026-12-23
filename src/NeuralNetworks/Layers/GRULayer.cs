@@ -175,7 +175,16 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "_hiddenSize")]
-    private Tensor<T> _bz, _br, _bh;
+    private Tensor<T> _bz, _br;
+
+    // Torch reset-after cells keep two independent candidate biases. Append
+    // b_hn after b_in in the final tensor so existing parameter slots and the
+    // default GRU's serialized layout stay unchanged.
+    [TrainableParameter(Role = PersistentTensorRole.Biases, Shape = "CandidateBiasSize")]
+    private Tensor<T> _bh;
+
+    private bool SplitCandidateBias => _resetAfter && CellStart is AiDotNet.Initialization.TorchRecurrentInitializationStrategy<T>;
+    private int CandidateBiasSize => SplitCandidateBias ? checked(2 * _hiddenSize) : _hiddenSize;
 
     /// <summary>
     /// Gradients for the weight matrices during backpropagation.
@@ -752,12 +761,17 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
             _bz = AllocateLazyWeight([_hiddenSize]);
             _br = AllocateLazyWeight([_hiddenSize]);
-            _bh = AllocateLazyWeight([_hiddenSize]);
+            _bh = AllocateLazyWeight([CandidateBiasSize]);
             if (CellStart is { } start)
             {
                 var strategy = start.WithSeededRandom(rng);
                 foreach (var weight in new[] { _Wz, _Wr, _Wh, _Uz, _Ur, _Uh }) strategy.InitializeWeights(weight, weight.Shape[1], _hiddenSize);
-                foreach (var bias in new[] { _bz, _br, _bh }) strategy.InitializeBiases(bias);
+                strategy.InitializeBiases(_bz);
+                strategy.InitializeBiases(_br);
+                // The Torch weight draw is a single uniform sample per entry. Only
+                // biases that lie on the same side of a gate may use the summed draw.
+                if (SplitCandidateBias) strategy.InitializeWeights(_bh, _hiddenSize, _hiddenSize);
+                else strategy.InitializeBiases(_bh);
             }
 
             RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
@@ -1085,11 +1099,19 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _lastHiddenState = TensorScope.Detach(new Tensor<T>([batchSize, _hiddenSize]));
         }
 
+        var inputCandidateBias = _bh;
+        Tensor<T>? recurrentCandidateBias = null;
+        if (SplitCandidateBias)
+        {
+            inputCandidateBias = Engine.TensorSlice(_bh, [0], [_hiddenSize]);
+            recurrentCandidateBias = Engine.TensorSlice(_bh, [_hiddenSize], [_hiddenSize]);
+        }
+
         // ooples/AiDotNet.Tensors#1568: the whole sequence as one fused op (one node on a tape; on a GPU, a few kernels
         // per step instead of a dozen ops) when the layer uses the activations the op computes: sigmoid gates and a tanh
         // candidate, the paper-standard defaults. This layer applies the reset gate to the hidden state before the
-        // recurrent product (Cho et al. 2014) or, with _resetAfter, to the product itself; the op takes either form, and the
-        // layer's single bias rides as the op's input-side bias (outside the reset), so the values match the per-step loop
+        // recurrent product (Cho et al. 2014) or, with _resetAfter, to the product itself. The op also accepts a separate
+        // recurrent bias inside the reset gate, so the values match the per-step loop
         // below. Under a tape or a graph capture the stacked weights are tape-connected concatenations, so gradients reach
         // each gate's own weights; in plain inference they are packed once and reused until a gate tensor changes.
         if (sequenceLength > 0 && UsesStandardGruActivations())
@@ -1103,16 +1125,20 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
                 DerivedTensorCacheGeneration.NoteMutatedMany(GetTrainableParameters());
                 stackedWih = engine.TensorConcatenate(new[] { _Wr, _Wz, _Wh }, axis: 0);
                 stackedWhh = engine.TensorConcatenate(new[] { _Ur, _Uz, _Uh }, axis: 0);
-                stackedBias = engine.TensorConcatenate(new[] { _br, _bz, _bh }, axis: 0);
+                stackedBias = engine.TensorConcatenate(new[] { _br, _bz, inputCandidateBias }, axis: 0);
             }
             else
             {
                 stackedWih = _stackedWeightsIhCache.GetOrBuild(engine, ConcatGates, _Wr, _Wz, _Wh);
                 stackedWhh = _stackedWeightsHhCache.GetOrBuild(engine, ConcatGates, _Ur, _Uz, _Uh);
-                stackedBias = _stackedBiasCache.GetOrBuild(engine, ConcatGates, _br, _bz, _bh);
+                stackedBias = recurrentCandidateBias is null
+                    ? _stackedBiasCache.GetOrBuild(engine, ConcatGates, _br, _bz, _bh)
+                    : engine.TensorConcatenate(new[] { _br, _bz, inputCandidateBias }, axis: 0);
             }
 
-            var fused = Engine.GruSequenceForward(input3D, _lastHiddenState, stackedWih, stackedWhh, stackedBias, null,
+            var recurrentBias = recurrentCandidateBias is null ? null
+                : engine.TensorConcatenate(new[] { new Tensor<T>([2 * _hiddenSize]), recurrentCandidateBias }, axis: 0);
+            var fused = Engine.GruSequenceForward(input3D, _lastHiddenState, stackedWih, stackedWhh, stackedBias, recurrentBias,
                 out var finalHidden, _returnSequences, resetAfter: _resetAfter);
             if (IsTrainingMode)
             {
@@ -1171,11 +1197,11 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             var r = ActivateTape(rPre, _vectorRecurrentActivation, _recurrentActivation, gate: true);
 
             // Reset after (default): r scales the recurrent product; reset before: r scales h ahead of it.
+            var recurrent = Engine.TensorMatMul(_resetAfter ? currentHiddenState : Engine.TensorMultiply(r, currentHiddenState), UhT);
+            if (recurrentCandidateBias is not null) recurrent = Engine.TensorAdd(recurrent, recurrentCandidateBias);
             var hPre = _resetAfter
-                ? Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT), _bh),
-                    Engine.TensorMultiply(r, Engine.TensorMatMul(currentHiddenState, UhT)))
-                : Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT),
-                    Engine.TensorMatMul(Engine.TensorMultiply(r, currentHiddenState), UhT)), _bh);
+                ? Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT), inputCandidateBias), Engine.TensorMultiply(r, recurrent))
+                : Engine.TensorAdd(Engine.TensorAdd(Engine.TensorMatMul(xt, WhT), recurrent), inputCandidateBias);
             var h_candidate = ActivateTape(hPre, _vectorActivation, _activation, gate: false);
 
             // Compute (1 - z) using cached ones tensor — avoids per-timestep allocation
@@ -1553,7 +1579,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         int inputWeightSize = _hiddenSize * _inputSize;
         int hiddenWeightSize = _hiddenSize * _hiddenSize;
         int biasSize = _hiddenSize;
-        int expectedLength = 3 * inputWeightSize + 3 * hiddenWeightSize + 3 * biasSize;
+        int expectedLength = CheckedParameterCountFor(_inputSize);
         if (parameters.Length != expectedLength)
         {
             throw new ArgumentException(
@@ -1581,7 +1607,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         CopyInto(src, ref idx, hiddenWeightSize, _Uh, Engine);
         CopyInto(src, ref idx, biasSize, _bz, Engine);
         CopyInto(src, ref idx, biasSize, _br, Engine);
-        CopyInto(src, ref idx, biasSize, _bh, Engine);
+        CopyInto(src, ref idx, CandidateBiasSize, _bh, Engine);
 
         InvalidateGpuStackedWeights();
         InvalidateDerivedParameterCaches();
@@ -1652,7 +1678,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             _Uh.Length == _hiddenSize * _hiddenSize &&
             _bz.Length == _hiddenSize &&
             _br.Length == _hiddenSize &&
-            _bh.Length == _hiddenSize;
+            _bh.Length == CandidateBiasSize;
 
         if (storageMatches)
             return;
@@ -1671,15 +1697,16 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         }
 
         int divisor = 3 * _hiddenSize;
-        if (parameterLength <= 0 || parameterLength % divisor != 0)
+        int extraBias = CandidateBiasSize - _hiddenSize;
+        if (parameterLength <= extraBias || (parameterLength - extraBias) % divisor != 0)
         {
             throw new ArgumentException(
                 $"Parameter vector length {parameterLength} does not match a GRU layout for hiddenSize={_hiddenSize}. " +
-                $"Expected 3 * hiddenSize * (inputSize + hiddenSize + 1) parameters.",
+                $"Expected 3 * hiddenSize * (inputSize + hiddenSize + 1) + {extraBias} parameters.",
                 nameof(parameterLength));
         }
 
-        int inputSize = parameterLength / divisor - _hiddenSize - 1;
+        int inputSize = (parameterLength - extraBias) / divisor - _hiddenSize - 1;
         if (inputSize <= 0 || CheckedParameterCountFor(inputSize) != parameterLength)
         {
             throw new ArgumentException(
@@ -1697,7 +1724,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         long count = (long)_hiddenSize * inputSize * 3 +
                      (long)_hiddenSize * _hiddenSize * 3 +
-                     (long)_hiddenSize * 3;
+                     (long)_hiddenSize * 2 + CandidateBiasSize;
         if (count > int.MaxValue)
         {
             throw new InvalidOperationException(
@@ -1720,7 +1747,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
         _Uh = AllocateLazyWeight([_hiddenSize, _hiddenSize]);
         _bz = AllocateLazyWeight([_hiddenSize]);
         _br = AllocateLazyWeight([_hiddenSize]);
-        _bh = AllocateLazyWeight([_hiddenSize]);
+        _bh = AllocateLazyWeight([CandidateBiasSize]);
 
         RegisterTrainableParameter(_Wz, PersistentTensorRole.Weights);
         RegisterTrainableParameter(_Wr, PersistentTensorRole.Weights);

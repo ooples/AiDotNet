@@ -148,6 +148,17 @@ public class NonAttentiveTacotronOptions : AcousticModelOptions
     /// <summary>Gets or sets the highest frequency of the mel bands, in Hz (12,000), at most half the sample rate.</summary>
     public double MelMaxFrequency { get; set; } = 12000;
 
-    /// <summary>Gets or sets what is added to each mel value before its logarithm (0.001).</summary>
-    public double MelLogOffset { get; set; } = 0.001;
+    private double _melLogOffset = 0.001;
+
+    /// <summary>Gets or sets the finite positive offset added to each mel value before its logarithm (0.001).</summary>
+    public double MelLogOffset
+    {
+        get => _melLogOffset;
+        set
+        {
+            if (!(value > 0.0) || double.IsInfinity(value))
+                throw new ArgumentOutOfRangeException(nameof(MelLogOffset), "The mel logarithm offset must be finite and positive.");
+            _melLogOffset = value;
+        }
+    }
 }

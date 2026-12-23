@@ -333,8 +333,8 @@ public class BarkOptions : CodecTtsOptions
             throw new ArgumentException("TextPadTokenId is outside the semantic input vocabulary.");
         if (CoarseInferenceTokenId < 0 || CoarseInferenceTokenId >= Coarse.InputVocabularySize)
             throw new ArgumentException("CoarseInferenceTokenId is outside the coarse input vocabulary.");
-        if (Fine.InputVocabularySize < CodebookSize || Fine.OutputVocabularySize < CodebookSize)
-            throw new ArgumentException("Fine transformer vocabularies must contain the complete EnCodec codebook.");
+        if (Fine.InputVocabularySize <= CodebookSize || Fine.OutputVocabularySize < CodebookSize)
+            throw new ArgumentException("The fine stage needs every EnCodec token and an additional input row for the padding token.");
         if (FineWindowLength <= 0 || FineWindowLength > Fine.BlockSize)
             throw new ArgumentException("FineWindowLength must be positive and no larger than Fine.BlockSize.");
         if (FineWindowStride <= 0 || FineWindowStride > FineWindowLength)

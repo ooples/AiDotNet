@@ -60,7 +60,7 @@ public class TtsMelReferenceTests
 
     private static E2TTSOptions E2(MelSpectrogramType type) => new()
     {
-        HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 1, DropoutRate = 0, MelSpectrogramType = type,
+        HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, DropoutRate = 0, MelSpectrogramType = type,
     };
 
     [Theory]
@@ -118,6 +118,19 @@ public class TtsMelReferenceTests
             SpeakerEmbeddingDim = 8, DropoutRate = 0,
         });
         AssertMatches("CosyVoice2", model.MelSpectrogram(Recording()));
+    }
+
+    [Fact]
+    public void MelOffsetsAndFailedFilterRebuilds_NeverSilentlyProduceInvalidTargets()
+    {
+        foreach (double offset in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            Assert.Throws<ArgumentOutOfRangeException>(() => new NonAttentiveTacotronOptions { MelLogOffset = offset });
+
+        var options = new StyleTTSOptions();
+        var frontEnd = new StyleTtsFrontEnd<double>(AiDotNetEngine.Current, options);
+        frontEnd.ComputeMel(Recording());
+        options.MelFilterSampleRate = 0;
+        for (int i = 0; i < 2; i++) Assert.ThrowsAny<ArgumentException>(() => frontEnd.ComputeMel(Recording()));
     }
 
     [Fact]

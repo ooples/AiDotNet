@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -321,6 +323,29 @@ public class TortoiseTTSPaperTests
         double second = model.Train(sample);
 
         Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public async Task ClvpSampleBuild_TrainsAndValidatesOnCompleteBatches()
+    {
+        var model = Create(SmallOptions(TortoiseTrainingComponent.Clvp));
+        var samples = Enumerable.Range(0, 7).Select(i => new TtsTrainingSample<double>
+        {
+            Tokens = Ids(2, 3 + i), Audio = Audio(), CodecTokens = Ids(1, i),
+        }).ToList();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions
+            {
+                Epochs = 1, ValidationFraction = 0.3, RestoreBestModel = false,
+            })
+            .BuildAsync(samples);
+        // Five training samples form batches of two and three. The remaining pair is held out.
+        var metrics = result.GetTrainingMetricsHistory()!;
+        Assert.True(Assert.Single(metrics["train_loss"]) > 0);
+        Assert.True(Assert.Single(metrics["validation_loss"]) > 0);
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model);
+        Assert.Throws<ArgumentException>(() => builder.Build(samples.Take(1).ToList()));
     }
 
     [Fact]

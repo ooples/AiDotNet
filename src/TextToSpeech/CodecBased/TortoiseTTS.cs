@@ -50,7 +50,7 @@ namespace AiDotNet.TextToSpeech.CodecBased;
     WarmupSteps = 500, Schedule = LearningRateSchedulerType.LinearWarmup, ReferenceBatchSize = 1024,
     Source = "Betker 2023, App. B.2, Table 2: autoregressive prior AdamW, learning rate 1e-4, betas 0.9/0.96, "
         + "weight decay 0.01, 500 warmup steps and batch size 1024.")]
-public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
+public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>, ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>
 {
     private readonly TortoiseTTSOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -204,21 +204,46 @@ public partial class TortoiseTTS<T> : TtsModelBase<T>, ICodecTts<T>
         return _clvp!.Score(TextIds(textTokens), TortoiseOps<T>.IdsOf(speechTokens));
     }
 
+    int ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.MinimumBatchSize =>
+        _options.TrainingComponent == TortoiseTrainingComponent.Clvp ? 2 : 1;
+
+    T ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.TrainBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+        => TrainClvpBatch(samples);
+
+    T ISampleBatchObjectiveModel<T, TtsTrainingSample<T>>.EvaluateBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+    {
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var _ = new NoGradScope<T>();
+            return ClvpBatch(samples, training: false);
+        }
+        finally { SetTrainingMode(wasTraining); }
+    }
+
     /// <summary>Trains CLVP with the released symmetric in-batch contrastive objective.</summary>
     public T TrainClvpBatch(IReadOnlyList<TtsTrainingSample<T>> samples)
+        => ClvpBatch(samples, training: true);
+
+    private T ClvpBatch(IReadOnlyList<TtsTrainingSample<T>> samples, bool training)
     {
         RequirePipeline();
         if (_options.TrainingComponent != TortoiseTrainingComponent.Clvp)
             throw new InvalidOperationException("Select the CLVP training component before training a contrastive batch.");
         if (samples is null || samples.Count < 2)
             throw new ArgumentException("CLVP learns to tell the examples of a batch apart, so it needs at least two.", nameof(samples));
-        if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
         var texts = samples.Select(s => (IReadOnlyList<int>)TextIds(s.Tokens)).ToArray();
         var speech = samples.Select(s => (IReadOnlyList<int>)TortoiseOps<T>.IdsOf(s.CodecTokens is { } storedCodecTokens ? storedCodecTokens
             : EncodeToTokens(s.Audio ?? throw new ArgumentException("Every CLVP example requires CodecTokens or Audio.")))).ToArray();
+        var clvp = _clvp ?? throw new InvalidOperationException("CLVP is not initialized.");
+        if (!training)
+            return clvp.ContrastiveBatchLoss(texts, speech,
+                AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed + 17), training: false)[0];
+        if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
         int seed = _trainingRandom.Next();
         return TrainWithCustomObjective(samples[0].Tokens, samples[0].Tokens,
-            (_, _) => (_clvp ?? throw new InvalidOperationException("CLVP is not initialized.")).ContrastiveBatchLoss(texts, speech, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)), _optimizer);
+            (_, _) => clvp.ContrastiveBatchLoss(texts, speech, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)), _optimizer);
     }
 
     /// <inheritdoc/>

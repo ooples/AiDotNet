@@ -300,6 +300,8 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
         for (int i = 1; i <= count; i++)
         {
             product *= 1.0 - Beta(i, count);
+            if (!(product > 0.0 && product < 1.0))
+                throw new ArgumentException("Noisy steps must have a cumulative alpha strictly between zero and one.");
             alphaBar[i - 1 + first] = product;
         }
         return alphaBar;

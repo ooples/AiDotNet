@@ -596,8 +596,8 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     {
         T scale = NumOps.FromDouble(0.1);
         InitializeTensor2D(_weights1, scale);
-        InitializeTensor2D(_weights2, scale);
         InitializeTensor1D(_bias1, scale);
+        InitializeTensor2D(_weights2, scale);
         InitializeTensor1D(_bias2, scale);
     }
 

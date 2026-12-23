@@ -138,6 +138,58 @@ public class TtsStartingWeightTests
     }
 
     [Fact]
+    public void ArchitectureClones_KeepInitializationSettingsBeforeTheFirstDraw()
+    {
+        var options = AiDotNet.Models.CloneOptions.Architecture;
+        var table = TorchStart<float>.Embedding(32, 8, 0.01);
+        Assert.Same(table.TableStart, Assert.IsType<EmbeddingLayer<float>>(table.Clone(options)).TableStart);
+        var positions = TorchStart<float>.Table(new LearnedPositionalEmbeddingLayer<float>(512, 16), 0.01);
+        var cloned = Assert.IsType<LearnedPositionalEmbeddingLayer<float>>(positions.Clone(options));
+        Assert.InRange(Deviation(cloned.PositionTable.GetMaterializedEmbeddingTable().ToArray()), 0.009, 0.011);
+        var gru = TorchStart<float>.Recurrent(new GRULayer<float>(8));
+        var lstm = TorchStart<float>.Recurrent(new LSTMLayer<float>(8));
+        Assert.Same(gru.CellStart, Assert.IsType<GRULayer<float>>(gru.Clone(options)).CellStart);
+        Assert.Same(lstm.CellStart, Assert.IsType<LSTMLayer<float>>(lstm.Clone(options)).CellStart);
+        var attention = new MultiHeadAttentionLayer<float>(2, 8) { StartsAsFairseq = true };
+        Assert.True(Assert.IsType<MultiHeadAttentionLayer<float>>(attention.Clone(options)).StartsAsFairseq);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResetAfterGru_AppliesOnlyTheRecurrentBiasInsideTheResetGate(bool perStep)
+    {
+        var gru = TorchStart<double>.Recurrent(new GRULayer<double>(1,
+            activation: perStep ? new AiDotNet.ActivationFunctions.IdentityActivation<double>() : null, resetAfter: true));
+        var input = new Tensor<double>([1, 1, 1]);
+        gru.Forward(input);
+        var parameters = new Vector<double>(10);
+        parameters[8] = 0.25;
+        parameters[9] = 0.5;
+        gru.UpdateParameters(parameters);
+        // The zero gate logits give r = z = 0.5. The candidate sees 0.25 + 0.5 * 0.5.
+        double expected = 0.5 * (perStep ? 0.5 : Math.Tanh(0.5));
+        Assert.Equal(expected, gru.Forward(input)[0], 10);
+        Assert.Equal(parameters.ToArray(), gru.GetParameters().ToArray());
+        var copy = Assert.IsType<GRULayer<double>>(gru.Clone());
+        Assert.Equal(expected, copy.Forward(input)[0], 10);
+    }
+
+    [Fact]
+    public void TorchStarts_UseTheActualConvolutionKernelAndExcitationFanIn()
+    {
+        var conv = new Conv1DLayer<float>(inputChannels: 16, outputChannels: 128, kernelSize: 5) { RandomSeed = 3 };
+        TorchStart<float>.Redraw(conv, new AiDotNet.Initialization.TorchDefaultInitializationStrategy<float>());
+        var kernel = conv.GetTrainableParameters().Single(x => x.Rank == 4);
+        Assert.InRange(Deviation(kernel.ToArray()) * Math.Sqrt(3 * 16 * 5), 0.95, 1.05);
+        var se = new SqueezeAndExcitationLayer<float>(1024, 16, firstActivation: null,
+            initializationStrategy: new AiDotNet.Initialization.TorchDefaultInitializationStrategy<float>()) { RandomSeed = 7 };
+        var first = se.GetTrainableParameters().Single(x => x.Rank == 1 && x.Length == 64).ToArray();
+        Assert.All(first, v => Assert.InRange(v, -1f / 32, 1f / 32));
+        Assert.Contains(first, v => v != 0);
+    }
+
+    [Fact]
     public void LstmCell_StartsAsPyTorch()
     {
         var cell = TorchStart<float>.Recurrent(new LSTMCellLayer<float>(100, 400));
