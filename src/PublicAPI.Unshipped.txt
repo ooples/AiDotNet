@@ -30619,3 +30619,115 @@ AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.EarlySt
 *REMOVED*AiDotNet.Models.Options.KnowledgeDistillationOptions<T, TInput, TOutput>.TeacherModelType.set -> void
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.get -> int
 *REMOVED*AiDotNet.Models.Options.OptimizationAlgorithmOptions<T, TInput, TOutput>.BadFitPatience.set -> void
+*REMOVED*abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+abstract AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.PerformCrossValidation(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, System.Collections.Generic.IEnumerable<(int[]! trainIndices, int[]! validationIndices)>! folds, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.PerformCrossValidation(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, System.Collections.Generic.IEnumerable<(int[]! trainIndices, int[]! validationIndices)>! folds, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.ICrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.ClassWeights.get -> double[]?
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.ClassWeights.set -> void
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.UseClassWeights.get -> bool
+*REMOVED*AiDotNet.Models.Options.ClassifierOptions<T>.UseClassWeights.set -> void
+*REMOVED*override AiDotNet.CrossValidators.GroupKFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.GroupKFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.KFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.KFoldCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.LeaveOneOutCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.LeaveOneOutCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.MonteCarloValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.MonteCarloValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.NestedCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.NestedCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.PurgedWalkForwardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.PurgedWalkForwardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.StandardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.StandardCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.StratifiedKFoldCrossValidator<T, TInput, TOutput, TMetadata>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*override AiDotNet.CrossValidators.TimeSeriesCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+override AiDotNet.CrossValidators.TimeSeriesCrossValidator<T, TInput, TOutput>.Validate(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! model, TInput X, TOutput y, AiDotNet.Interfaces.IOptimizer<T, TInput, TOutput>! optimizer, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>? rowData = null) -> AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>!
+*REMOVED*virtual AiDotNet.Classification.ClassifierBase<T>.ComputeClassWeights(AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> double[]!
+virtual AiDotNet.Classification.ClassifierBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Classification.ClassifierBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Classification.ClassifierBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.RegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.RegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.RegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.NonLinearRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.NonLinearRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.DecisionTreeRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.SupportsSampleWeights.get -> bool
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.Train(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+virtual AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>.SupportsSampleWeights.get -> bool
+AiDotNet.Interfaces.ISampleWeightedModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Tensors.LinearAlgebra.Vector<T>! sampleWeights) -> void
+AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.None = 0 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.Balanced = 1 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Enums.ClassWeightMode.Custom = 2 -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Interfaces.IClassWeightOptions
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeightMode.set -> void
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Interfaces.IClassWeightOptions.ClassWeights.set -> void
+AiDotNet.Interfaces.IClassWeightOptions.Validate() -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.get -> AiDotNet.Enums.ClassWeightMode
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeightMode.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.get -> System.Collections.Generic.Dictionary<double, double>?
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.ClassWeights.set -> void
+AiDotNet.Models.Options.DomainAdaptationClassifierOptions<T>.Validate() -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.TrainingRowData() -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.SampleWeights.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.SampleWeights.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.InitialScores.get -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.InitialScores.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.QueryGroups.get -> int[]?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.QueryGroups.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelLowerBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelLowerBounds.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelUpperBounds.get -> AiDotNet.Tensors.LinearAlgebra.Vector<T>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.LabelUpperBounds.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationFeatures.get -> TInput?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationFeatures.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationLabels.get -> TOutput?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationLabels.set -> void
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>.ValidationRowData.set -> void
+AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>
+AiDotNet.Interfaces.IRowDataModel<T, TInput, TOutput>.Train(TInput x, TOutput y, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.TrainingGroups.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTrainingGroups(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyList<int>!>! groups) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.BuildAsync(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.Build(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Interfaces.IInputOutputDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+virtual AiDotNet.Data.Loaders.InputOutputDataLoaderBase<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.StatefulDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+override AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.RowData.get -> AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>?
+AiDotNet.Data.Loaders.InMemoryDataLoader<T, TInput, TOutput>.InMemoryDataLoader(TInput features, TOutput labels, AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput>! rowData) -> void
+override AiDotNet.Regression.MultipleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultipleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.MultivariateRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.MultivariateRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.SimpleRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.SimpleRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.PolynomialRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.PolynomialRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.RidgeRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.RidgeRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.LassoRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.LassoRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+override AiDotNet.Regression.ElasticNetRegression<T>.SupportsSampleWeights.get -> bool
+override AiDotNet.Regression.ElasticNetRegression<T>.TrainWeighted(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y, AiDotNet.Tensors.LinearAlgebra.Vector<T>? sampleWeights) -> void
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.get -> int?
+*REMOVED*AiDotNet.Models.Options.MixedEffectsModelOptions.Seed.set -> void
+override AiDotNet.Regression.MixedEffectsModel<T>.GetOptions() -> AiDotNet.Models.Options.ModelOptions!

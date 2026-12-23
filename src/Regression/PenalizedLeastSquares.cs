@@ -1,0 +1,599 @@
+namespace AiDotNet.Regression;
+
+/// <summary>The result of <see cref="PenalizedLeastSquares.Fit{T}"/>.</summary>
+internal sealed class PenalizedLeastSquaresResult
+{
+    public PenalizedLeastSquaresResult(double[] coefficients, double intercept, int iterations, bool converged)
+    {
+        Coefficients = coefficients;
+        Intercept = intercept;
+        Iterations = iterations;
+        Converged = converged;
+    }
+
+    public double[] Coefficients { get; }
+
+    public double Intercept { get; }
+
+    /// <summary>Coordinate-descent passes used; 0 when the solution came from a direct solver.</summary>
+    public int Iterations { get; }
+
+    /// <summary>False only when coordinate descent stopped at its iteration limit.</summary>
+    public bool Converged { get; }
+}
+
+/// <summary>
+/// The one least-squares solver behind the linear regression models. It minimizes
+/// <c>1/2 sum_i w_i (y_i - b0 - x_i b)^2 + l1 ||b||_1 + l2/2 ||b||^2</c>, with the intercept <c>b0</c> never penalized.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The sum is not divided by the number of rows. In scikit-learn's terms <c>Ridge(alpha)</c> is <c>l2 = alpha</c>,
+/// and <c>ElasticNet(alpha, l1_ratio)</c> on n rows is <c>l1 = n * alpha * l1_ratio</c>,
+/// <c>l2 = n * alpha * (1 - l1_ratio)</c>.
+/// </para>
+/// <para>
+/// Features and target are centred first, in double precision whatever <c>T</c> is. That removes the intercept from
+/// the system, so it cannot be penalized, slow coordinate descent down or absorb part of a constant feature.
+/// </para>
+/// </remarks>
+internal static class PenalizedLeastSquares
+{
+    private const double MachineEpsilon = 2.220446049250313e-16;
+
+    /// <summary>Widest design for which coordinate descent keeps X'X (32 MB at this width).</summary>
+    private const int MaxGramColumns = 2000;
+
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The targets.</param>
+    /// <param name="fitIntercept">Whether to fit an intercept.</param>
+    /// <param name="l1">The weight of the L1 penalty.</param>
+    /// <param name="l2">The weight of the squared L2 penalty.</param>
+    /// <param name="weights">Non-negative row weights, or null for 1 each.</param>
+    /// <param name="maxIterations">Coordinate-descent pass limit (L1 only).</param>
+    /// <param name="tolerance">Coordinate descent stops at a duality gap of tolerance * ||y||^2 (L1 only).</param>
+    /// <param name="start">Coefficients coordinate descent starts from, or null for zeros.</param>
+    /// <param name="ridgeSolver">Solves the ridge system (X'X + l2 I) b = X'y; null uses Cholesky.</param>
+    public static PenalizedLeastSquaresResult Fit<T>(
+        Matrix<T> x,
+        Vector<T> y,
+        bool fitIntercept,
+        double l1 = 0.0,
+        double l2 = 0.0,
+        Vector<T>? weights = null,
+        int maxIterations = 1000,
+        double tolerance = 1e-4,
+        double[]? start = null,
+        Func<Matrix<double>, Vector<double>, Vector<double>>? ridgeSolver = null)
+    {
+        int rows = x.Rows;
+        int columns = x.Columns;
+        if (rows != y.Length)
+        {
+            throw new ArgumentException($"x has {rows} rows but y has {y.Length} values.", nameof(y));
+        }
+
+        if (rows == 0)
+        {
+            throw new ArgumentException("At least one training row is required.", nameof(x));
+        }
+
+        if (weights is not null && weights.Length != rows)
+        {
+            throw new ArgumentException($"x has {rows} rows but there are {weights.Length} weights.", nameof(weights));
+        }
+
+        RequirePenalty(l1, nameof(l1));
+        RequirePenalty(l2, nameof(l2));
+
+        double[] design = columns == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        double[] target = y.AsTensor().Cast<double>().ToArray();
+        double[]? rowWeights = weights is null ? null : weights.AsTensor().Cast<double>().ToArray();
+        RequireFinite(design, nameof(x));
+        RequireFinite(target, nameof(y));
+        if (rowWeights is not null)
+        {
+            RequireFinite(rowWeights, nameof(weights));
+            if (rowWeights.Any(w => w < 0.0) || rowWeights.All(w => w == 0.0))
+            {
+                throw new ArgumentException("Weights must not be negative, and at least one must be positive.", nameof(weights));
+            }
+        }
+
+        var means = new double[columns];
+        double targetMean = 0.0;
+        if (fitIntercept)
+        {
+            means = CentreColumns(design, rows, columns, rowWeights);
+            targetMean = CentreColumns(target, rows, 1, rowWeights)[0];
+        }
+
+        if (rowWeights is not null)
+        {
+            for (int i = 0; i < rows; i++)
+            {
+                double root = Math.Sqrt(rowWeights[i]);
+                target[i] *= root;
+                for (int j = 0; j < columns; j++) design[i * columns + j] *= root;
+            }
+        }
+
+        double[] coefficients;
+        int iterations = 0;
+        bool converged = true;
+        if (columns == 0)
+        {
+            coefficients = Array.Empty<double>();
+        }
+        else if (l1 > 0.0)
+        {
+            coefficients = CoordinateDescent(
+                design, target, rows, columns, l1, l2, maxIterations, tolerance, start, out iterations, out converged);
+        }
+        else if (l2 > 0.0)
+        {
+            coefficients = Ridge(design, target, rows, columns, l2, ridgeSolver);
+        }
+        else
+        {
+            coefficients = MinimumNorm(design, target, rows, columns);
+        }
+
+        double intercept = targetMean;
+        for (int j = 0; j < columns; j++) intercept -= means[j] * coefficients[j];
+        return new PenalizedLeastSquaresResult(coefficients, fitIntercept ? intercept : 0.0, iterations, converged);
+    }
+
+    private static void RequirePenalty(double value, string name)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+        {
+            throw new ArgumentOutOfRangeException(name, value, "A penalty must be finite and not negative.");
+        }
+    }
+
+    private static void RequireFinite(double[] values, string name)
+    {
+        foreach (double value in values)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+            {
+                throw new ArgumentException("Input contains NaN or infinity.", name);
+            }
+        }
+    }
+
+    /// <summary>Subtracts each column's weighted mean in place and returns the means.</summary>
+    private static double[] CentreColumns(double[] values, int rows, int columns, double[]? weights)
+    {
+        var means = new double[columns];
+        double total = 0.0;
+        int first = -1;
+        for (int i = 0; i < rows; i++)
+        {
+            double weight = weights is null ? 1.0 : weights[i];
+            if (weight == 0.0) continue;
+            if (first < 0) first = i;
+            total += weight;
+            for (int j = 0; j < columns; j++) means[j] += weight * values[i * columns + j];
+        }
+
+        // A constant column has to become exactly zero: rounding left in it would look like a feature.
+        var constant = new bool[columns];
+        for (int j = 0; j < columns; j++)
+        {
+            means[j] /= total;
+            constant[j] = true;
+        }
+
+        for (int i = first; i < rows; i++)
+        {
+            if (weights is not null && weights[i] == 0.0) continue;
+            for (int j = 0; j < columns; j++)
+            {
+                if (values[i * columns + j] != values[first * columns + j]) constant[j] = false;
+            }
+        }
+
+        for (int j = 0; j < columns; j++)
+        {
+            if (constant[j]) means[j] = values[first * columns + j];
+        }
+
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) values[i * columns + j] -= means[j];
+        }
+
+        return means;
+    }
+
+    private static double[] Ridge(
+        double[] design, double[] target, int rows, int columns, double l2,
+        Func<Matrix<double>, Vector<double>, Vector<double>>? ridgeSolver)
+    {
+        var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), rows, columns);
+        var transposed = matrix.Transpose();
+        var targetVector = new Vector<double>(target);
+
+        // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
+        bool dual = columns > rows && ridgeSolver is null;
+        var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
+        for (int k = 0; k < gram.Rows; k++) gram[k, k] += l2;
+        var right = dual ? targetVector : transposed.Multiply(targetVector);
+
+        double[]? solution = ridgeSolver is null
+            ? SolveCholesky(gram, right)
+            : ridgeSolver(gram, right).ToArray();
+        if (solution is not null && solution.All(v => !double.IsNaN(v) && !double.IsInfinity(v)))
+        {
+            return dual ? transposed.Multiply(new Vector<double>(solution)).ToArray() : solution;
+        }
+
+        // The penalty is too small next to X'X for it to stay positive definite. The same problem as plain least
+        // squares on [X; sqrt(l2) I] and [y; 0] never forms X'X.
+        var augmented = new double[(rows + columns) * columns];
+        Array.Copy(design, augmented, design.Length);
+        double root = Math.Sqrt(l2);
+        for (int j = 0; j < columns; j++) augmented[(rows + j) * columns + j] = root;
+        var augmentedTarget = new double[rows + columns];
+        Array.Copy(target, augmentedTarget, rows);
+        return MinimumNorm(augmented, augmentedTarget, rows + columns, columns);
+    }
+
+    /// <summary>The solution of a symmetric positive definite system, or null when it is numerically not one.</summary>
+    private static double[]? SolveCholesky(Matrix<double> a, Vector<double> b)
+    {
+        int n = a.Rows;
+        var lower = new double[n][];
+        for (int i = 0; i < n; i++)
+        {
+            var row = new double[i + 1];
+            for (int j = 0; j < i; j++)
+            {
+                var other = lower[j];
+                double sum = a[i, j];
+                for (int k = 0; k < j; k++) sum -= row[k] * other[k];
+                row[j] = sum / other[j];
+            }
+
+            double pivot = a[i, i];
+            for (int k = 0; k < i; k++) pivot -= row[k] * row[k];
+            if (!(pivot > n * MachineEpsilon * a[i, i])) return null;
+            row[i] = Math.Sqrt(pivot);
+            lower[i] = row;
+        }
+
+        var solution = b.ToArray();
+        for (int i = 0; i < n; i++)
+        {
+            for (int k = 0; k < i; k++) solution[i] -= lower[i][k] * solution[k];
+            solution[i] /= lower[i][i];
+        }
+
+        for (int i = n - 1; i >= 0; i--)
+        {
+            for (int k = i + 1; k < n; k++) solution[i] -= lower[k][i] * solution[k];
+            solution[i] /= lower[i][i];
+        }
+
+        return solution;
+    }
+
+    /// <summary>
+    /// The least-squares solution, and the one of smallest norm when several exist (collinear features, or more
+    /// features than rows), as LAPACK's gelsd and scikit-learn's LinearRegression return.
+    /// </summary>
+    private static double[] MinimumNorm(double[] design, double[] target, int rows, int columns)
+    {
+        double cutoff = Math.Max(rows, columns) * MachineEpsilon;
+        if (rows <= columns)
+        {
+            // X' = W V', with the columns of W orthogonal, gives X+ y = sum_k W_k (V_k . y) / |W_k|^2.
+            var samples = new double[rows][];
+            for (int i = 0; i < rows; i++)
+            {
+                samples[i] = new double[columns];
+                Array.Copy(design, i * columns, samples[i], 0, columns);
+            }
+
+            var rotation = Orthogonalize(samples);
+            return CombineByInverseSquare(samples, rotation, samples, target, cutoff, columns);
+        }
+
+        // Columns of unit length, so that a feature's units cannot make it look negligible in the rank test.
+        var norms = new double[columns];
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) norms[j] += design[i * columns + j] * design[i * columns + j];
+        }
+
+        for (int j = 0; j < columns; j++) norms[j] = norms[j] > 0.0 ? Math.Sqrt(norms[j]) : 1.0;
+        var scaled = new double[design.Length];
+        for (int i = 0; i < rows; i++)
+        {
+            for (int j = 0; j < columns; j++) scaled[i * columns + j] = design[i * columns + j] / norms[j];
+        }
+
+        var (r, projected) = RegressionEngineOps2.ThinHouseholderQr(scaled, rows, columns, target);
+        if (TrySolveUpper(r, projected, columns, cutoff) is { } fullRank)
+        {
+            for (int j = 0; j < columns; j++) fullRank[j] /= norms[j];
+            return fullRank;
+        }
+
+        // Rank deficient: the smallest-norm solution depends on the units, so it is taken in the caller's.
+        var factor = new double[columns][];
+        for (int j = 0; j < columns; j++)
+        {
+            factor[j] = new double[columns];
+            for (int i = 0; i <= j; i++) factor[j][i] = r[i * columns + j] * norms[j];
+        }
+
+        var right = Orthogonalize(factor);
+        return CombineByInverseSquare(factor, factor, right, projected, cutoff, columns);
+    }
+
+    /// <summary>
+    /// Solves R b = rhs by back substitution, or returns null when R (columns of unit length) is numerically
+    /// singular, judged by its 1-norm condition number.
+    /// </summary>
+    private static double[]? TrySolveUpper(double[] r, double[] rhs, int n, double cutoff)
+    {
+        for (int k = 0; k < n; k++)
+        {
+            if (Math.Abs(r[k * n + k]) <= cutoff) return null;
+        }
+
+        double norm = 0.0;
+        double inverseNorm = 0.0;
+        var column = new double[n];
+        for (int j = 0; j < n; j++)
+        {
+            double sum = 0.0;
+            for (int i = 0; i <= j; i++) sum += Math.Abs(r[i * n + j]);
+            norm = Math.Max(norm, sum);
+
+            // Column j of the inverse.
+            Array.Clear(column, 0, n);
+            column[j] = 1.0;
+            double inverseSum = BackSubstitute(r, column, n, j);
+            inverseNorm = Math.Max(inverseNorm, inverseSum);
+        }
+
+        // Written so that an overflow to infinity or NaN counts as singular.
+        if (!(norm * inverseNorm * cutoff < 1.0)) return null;
+        var solution = new double[n];
+        Array.Copy(rhs, solution, n);
+        BackSubstitute(r, solution, n, n - 1);
+        return solution;
+    }
+
+    /// <summary>Overwrites <paramref name="b"/>, zero after index <paramref name="last"/>, with the solution; returns its 1-norm.</summary>
+    private static double BackSubstitute(double[] r, double[] b, int n, int last)
+    {
+        double sum = 0.0;
+        for (int i = last; i >= 0; i--)
+        {
+            double value = b[i];
+            for (int k = i + 1; k <= last; k++) value -= r[i * n + k] * b[k];
+            b[i] = value / r[i * n + i];
+            sum += Math.Abs(b[i]);
+        }
+
+        return sum;
+    }
+
+    /// <summary>
+    /// One-sided Jacobi: rotates <paramref name="vectors"/> (columns) in place until they are orthogonal, and returns
+    /// the rotation's columns. The lengths left are the singular values.
+    /// </summary>
+    private static double[][] Orthogonalize(double[][] vectors)
+    {
+        int count = vectors.Length;
+        var rotation = new double[count][];
+        double largest = 0.0;
+        for (int k = 0; k < count; k++)
+        {
+            rotation[k] = new double[count];
+            rotation[k][k] = 1.0;
+            largest = Math.Max(largest, Dot(vectors[k], vectors[k]));
+        }
+
+        // Vectors this short are rounding noise, far below any rank cutoff.
+        double negligible = largest * MachineEpsilon * MachineEpsilon * 0.01;
+        const int MaxSweeps = 60;
+        for (int sweep = 0; sweep < MaxSweeps; sweep++)
+        {
+            bool rotated = false;
+            for (int p = 0; p < count - 1; p++)
+            {
+                for (int q = p + 1; q < count; q++)
+                {
+                    double pp = Dot(vectors[p], vectors[p]);
+                    double qq = Dot(vectors[q], vectors[q]);
+                    double pq = Dot(vectors[p], vectors[q]);
+                    if (pp <= negligible || qq <= negligible
+                        || Math.Abs(pq) <= 1e-15 * Math.Sqrt(pp) * Math.Sqrt(qq))
+                    {
+                        continue;
+                    }
+
+                    rotated = true;
+                    double zeta = (qq - pp) / (2.0 * pq);
+                    double t = (zeta >= 0.0 ? 1.0 : -1.0) / (Math.Abs(zeta) + Math.Sqrt(1.0 + zeta * zeta));
+                    double c = 1.0 / Math.Sqrt(1.0 + t * t);
+                    Rotate(vectors[p], vectors[q], c, c * t);
+                    Rotate(rotation[p], rotation[q], c, c * t);
+                }
+            }
+
+            if (!rotated) break;
+        }
+
+        return rotation;
+    }
+
+    private static void Rotate(double[] a, double[] b, double c, double s)
+    {
+        for (int i = 0; i < a.Length; i++)
+        {
+            double left = a[i];
+            double right = b[i];
+            a[i] = c * left - s * right;
+            b[i] = s * left + c * right;
+        }
+    }
+
+    /// <summary>
+    /// sum_k output_k (projector_k . rhs) / |orthogonal_k|^2 over the directions longer than the rank cutoff.
+    /// </summary>
+    private static double[] CombineByInverseSquare(
+        double[][] orthogonal, double[][] projector, double[][] output, double[] rhs, double cutoff, int length)
+    {
+        var squares = orthogonal.Select(v => Dot(v, v)).ToArray();
+        double threshold = cutoff * Math.Sqrt(squares.Max());
+        var solution = new double[length];
+        for (int k = 0; k < orthogonal.Length; k++)
+        {
+            if (Math.Sqrt(squares[k]) <= threshold) continue;
+            double weight = Dot(projector[k], rhs) / squares[k];
+            for (int j = 0; j < length; j++) solution[j] += weight * output[k][j];
+        }
+
+        return solution;
+    }
+
+    /// <summary>
+    /// Cyclic coordinate descent (Friedman, Hastie and Tibshirani 2010) with scikit-learn's stopping rule: once a pass
+    /// moves no coefficient by more than tolerance relative to the largest, the duality gap decides.
+    /// </summary>
+    private static double[] CoordinateDescent(
+        double[] design, double[] target, int rows, int columns, double l1, double l2,
+        int maxIterations, double tolerance, double[]? start, out int iterations, out bool converged)
+    {
+        var features = new double[columns][];
+        for (int j = 0; j < columns; j++)
+        {
+            features[j] = new double[rows];
+            for (int i = 0; i < rows; i++) features[j][i] = design[i * columns + j];
+        }
+
+        var w = new double[columns];
+        if (start is not null) Array.Copy(start, w, columns);
+
+        // gradient[j] = X_j . residual. With more rows than features it is kept up to date through X'X, which makes a
+        // step O(columns); otherwise the residual itself is kept.
+        double[]? gram = null;
+        if (rows > columns && columns <= MaxGramColumns)
+        {
+            var matrix = RegressionEngineOps2.FromRowMajor(new Vector<double>(design), rows, columns);
+            gram = Tensor<double>.FromMatrix(matrix.Transpose().Multiply(matrix)).ToArray();
+        }
+
+        var squares = features.Select(f => Dot(f, f)).ToArray();
+        var residual = new double[rows];
+        var gradient = new double[columns];
+        Refresh(features, target, w, residual, gradient);
+
+        double gapLimit = tolerance * Dot(target, target);
+        converged = false;
+        for (iterations = 0; iterations < maxIterations && !converged;)
+        {
+            iterations++;
+            double largestStep = 0.0;
+            double largestValue = 0.0;
+            for (int j = 0; j < columns; j++)
+            {
+                if (squares[j] == 0.0)
+                {
+                    w[j] = 0.0;
+                    continue;
+                }
+
+                double old = w[j];
+                double correlation = (gram is null ? Dot(features[j], residual) : gradient[j]) + squares[j] * old;
+                double shrunk = Math.Abs(correlation) - l1;
+                double updated = shrunk > 0.0 ? Math.Sign(correlation) * shrunk / (squares[j] + l2) : 0.0;
+                double step = updated - old;
+                if (step != 0.0)
+                {
+                    w[j] = updated;
+                    if (gram is null)
+                    {
+                        var feature = features[j];
+                        for (int i = 0; i < rows; i++) residual[i] -= step * feature[i];
+                    }
+                    else
+                    {
+                        int offset = j * columns;
+                        for (int k = 0; k < columns; k++) gradient[k] -= step * gram[offset + k];
+                    }
+                }
+
+                largestStep = Math.Max(largestStep, Math.Abs(step));
+                largestValue = Math.Max(largestValue, Math.Abs(updated));
+            }
+
+            if (largestValue == 0.0 || largestStep <= tolerance * largestValue || iterations == maxIterations)
+            {
+                // From the data again, which also removes the rounding the updates gathered.
+                Refresh(features, target, w, residual, gradient);
+                converged = DualityGap(target, w, residual, gradient, l1, l2) <= gapLimit;
+            }
+        }
+
+        return w;
+    }
+
+    private static void Refresh(double[][] features, double[] target, double[] w, double[] residual, double[] gradient)
+    {
+        Array.Copy(target, residual, target.Length);
+        for (int j = 0; j < features.Length; j++)
+        {
+            if (w[j] == 0.0) continue;
+            for (int i = 0; i < residual.Length; i++) residual[i] -= w[j] * features[j][i];
+        }
+
+        for (int j = 0; j < features.Length; j++) gradient[j] = Dot(features[j], residual);
+    }
+
+    private static double DualityGap(
+        double[] target, double[] w, double[] residual, double[] gradient, double l1, double l2)
+    {
+        double dualNorm = 0.0;
+        double absolute = 0.0;
+        for (int j = 0; j < w.Length; j++)
+        {
+            dualNorm = Math.Max(dualNorm, Math.Abs(gradient[j] - l2 * w[j]));
+            absolute += Math.Abs(w[j]);
+        }
+
+        double scale = dualNorm > l1 ? l1 / dualNorm : 1.0;
+        double residualSquare = Dot(residual, residual);
+        return 0.5 * residualSquare * (1.0 + scale * scale)
+            + l1 * absolute
+            - scale * Dot(residual, target)
+            + 0.5 * l2 * (1.0 + scale * scale) * Dot(w, w);
+    }
+
+    private static double Dot(double[] a, double[] b)
+    {
+        int width = System.Numerics.Vector<double>.Count;
+        int i = 0;
+        double sum = 0.0;
+        if (a.Length >= width)
+        {
+            var total = System.Numerics.Vector<double>.Zero;
+            for (; i <= a.Length - width; i += width)
+            {
+                total += new System.Numerics.Vector<double>(a, i) * new System.Numerics.Vector<double>(b, i);
+            }
+
+            sum = System.Numerics.Vector.Dot(total, System.Numerics.Vector<double>.One);
+        }
+
+        for (; i < a.Length; i++) sum += a[i] * b[i];
+        return sum;
+    }
+}

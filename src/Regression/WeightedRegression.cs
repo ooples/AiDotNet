@@ -169,42 +169,8 @@ public class WeightedRegression<T> : RegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        var expandedX = ExpandFeatures(x);
-
-        if (Options.UseIntercept)
-            expandedX = expandedX.AddConstantColumn(NumOps.One);
-
-        // Use uniform weights if none were provided or length doesn't match
-        var weights = _weights.Length == x.Rows
-            ? _weights
-            : Vector<T>.CreateDefault(x.Rows, NumOps.One);
-        Vector<T> solution;
-        if (Regularization is NoRegularization<T, Matrix<T>, Vector<T>> && Options.DecompositionMethod is null)
-        {
-            // Weighted least squares is ordinary least squares on rows scaled by sqrt(w). Solving it from the
-            // scaled design needs no stability ridge, which used to bias every fit (by up to 0.06 on Diabetes).
-            var sqrtWeights = Engine.Sqrt(weights);
-            solution = RegressionEngineOps2.SolveLeastSquares(
-                sqrtWeights.CreateDiagonal().Multiply(expandedX), y.PointwiseMultiply(sqrtWeights));
-        }
-        else
-        {
-            var weightMatrix = Matrix<T>.CreateDiagonal(weights);
-            var xTWx = expandedX.Transpose().Multiply(weightMatrix).Multiply(expandedX);
-            var regularizedXTWx = xTWx.Add(Regularization.Regularize(xTWx));
-            var xTWy = expandedX.Transpose().Multiply(weightMatrix).Multiply(y);
-            solution = SolveSystem(regularizedXTWx, xTWy);
-        }
-
-        if (Options.UseIntercept)
-        {
-            Intercept = solution[0];
-            Coefficients = solution.Slice(1, solution.Length - 1);
-        }
-        else
-        {
-            Coefficients = solution;
-        }
+        // Uniform weights if none were provided or their number doesn't match the rows.
+        FitLeastSquares(ExpandFeatures(x), y, _weights.Length == x.Rows ? _weights : null);
     }
 
     /// <summary>

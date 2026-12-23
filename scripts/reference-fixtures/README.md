@@ -67,6 +67,18 @@ answer from the paper's definitions with numpy, scipy and scikit-learn.
 It needs scikit-learn 1.10.0, scipy 1.18.1, pyamg 5.4.1, pyclustering 0.10.1.2 (for CURE and CLIQUE), kmedoids 0.5.5,
 scikit-fuzzy 0.5.0 and numpy 2.3.5: `cluster_selection_epsilon` fails there with newer numpy versions.
 
+## Linear models
+
+`linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's
+`LinearRegression`, `Ridge`, `Lasso` and `ElasticNet` fits on uncentred, unscaled, collinear, wide, constant-feature and
+tiny-target data. `LinearModelReferenceTests` reads it.
+
+## Robust, beta and isotonic regression
+
+`robust_beta_isotonic.py` writes `ModelFamilyTests/Regression/ReferenceData/robust_beta_isotonic.json`: statsmodels'
+`RLM` with each weight function at its default constant, `BetaModel` with each link, and scikit-learn's isotonic
+prediction between training points. `RobustBetaIsotonicReferenceTests` reads it.
+
 ## Classification
 
 `classification.py` writes the expected answers that the classification model-family tests compare against. It writes them to `tests/AiDotNet.Tests/ModelFamilyTests/Classification/ReferenceData/`:
@@ -174,3 +186,5 @@ change to the saved format that breaks existing files fails. It references the p
 cd scripts/reference-fixtures/released_scalers
 dotnet run -c Release -- ../../../tests/AiDotNet.Tests/IntegrationTests/Preprocessing/ReferenceData/released_scalers.json
 ```
+
+`mixed_effects_robust_errors.py` prints the standard errors in `UnitTests/Regression/MixedEffectsRobustErrorTests.cs`.

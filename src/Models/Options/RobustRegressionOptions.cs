@@ -41,7 +41,10 @@ public class RobustRegressionOptions<T> : RegressionOptions<T>
     /// <summary>
     /// Gets or sets the tuning constant that controls the sensitivity to outliers.
     /// </summary>
-    /// <value>A positive double value, defaulting to 1.345.</value>
+    /// <value>
+    /// A positive value. Unless you set it, it follows <see cref="WeightFunction"/>: 1.345 for Huber, 4.685 for
+    /// Bisquare and 1.339 for Andrews, as in statsmodels. Each gives about 95% efficiency on normal errors.
+    /// </value>
     /// <remarks>
     /// <para>
     /// The tuning constant determines how strongly outliers are downweighted in the robust regression procedure. 
@@ -59,7 +62,7 @@ public class RobustRegressionOptions<T> : RegressionOptions<T>
     /// - Treating all data points equally (like standard regression)
     /// - Completely ignoring unusual data points
     /// 
-    /// The default value of 1.345:
+    /// The default value for the Huber function, 1.345:
     /// - Is specifically chosen for the Huber method (the default weight function)
     /// - Provides a good balance for most applications
     /// - Gives approximately 95% statistical efficiency while still protecting against outliers
@@ -71,11 +74,22 @@ public class RobustRegressionOptions<T> : RegressionOptions<T>
     /// For example, in financial data with occasional extreme market events, you might use a lower
     /// tuning constant to prevent these rare events from overly influencing your model.
     /// 
-    /// Note that the optimal value depends on which weight function you're using, so if you change
-    /// the WeightFunction property, you may need to adjust this value accordingly.
+    /// The three weight functions need different values. If you leave this alone, the right one is used for the
+    /// WeightFunction you pick.
     /// </para>
     /// </remarks>
-    public double TuningConstant { get; set; } = 1.345;
+    public double TuningConstant
+    {
+        get => _tuningConstant ?? WeightFunction switch
+        {
+            WeightFunction.Bisquare => 4.685,
+            WeightFunction.Andrews => 1.339,
+            _ => 1.345,
+        };
+        set => _tuningConstant = value;
+    }
+
+    private double? _tuningConstant;
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the iterative reweighting procedure.
