@@ -93,7 +93,7 @@ public class VflTrainingResult<T>
     public IReadOnlyList<VflEpochResult<T>> EpochHistory { get; set; } = Array.Empty<VflEpochResult<T>>();
 
     /// <summary>
-    /// Gets or sets the final training loss.
+    /// Gets or sets the final training loss. NaN when the labels are protected: the loss is computed from them.
     /// </summary>
     public double FinalLoss { get; set; }
 

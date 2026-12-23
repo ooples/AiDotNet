@@ -42,8 +42,8 @@ public class FederatedFloatRangeReviewTests
     public void LabelDifferentialPrivacy_ClipsLargeGradientsToTheMaxNorm()
     {
         // ||[3e19, 4e19]|| = 5e19, clipped to 1e6: [6e5, 8e5]. The noise deviation is
-        // 1e6 sqrt(2 ln(1.25 / 1e-5)) / 1e6 = 4.84, far below the tolerance.
-        var protector = new LabelDifferentialPrivacy<float>(epsilon: 1e6, delta: 1e-5, maxGradientNorm: 1e6, seed: 7);
+        // about 2e6 / sqrt(2e11) = 4.5 (large epsilon: multiplier 1 / sqrt(2 epsilon)), far below the tolerance.
+        var protector = new LabelDifferentialPrivacy<float>(epsilon: 1e11, delta: 1e-5, maxGradientNorm: 1e6, seed: 7);
 
         var protectedGradients = protector.ProtectGradients(Flat(3e19f, 4e19f));
 

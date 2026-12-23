@@ -70,7 +70,7 @@ public class GaussianDifferentialPrivacyVectorTests
         var dp = new GaussianDifferentialPrivacyVector<double>(clipNorm: 1.0, randomSeed: 7);
         var model = new Vector<double>(new[] { 10.0, 10.0, 10.0 });
 
-        var noisy = dp.ApplyPrivacy(model, epsilon: 1000.0, delta: 0.99);
+        var noisy = dp.ApplyPrivacy(model, epsilon: 1e6, delta: 0.99);
 
         var values = noisy.ToArray();
         var l2Norm = Math.Sqrt(values.Sum(v => v * v));

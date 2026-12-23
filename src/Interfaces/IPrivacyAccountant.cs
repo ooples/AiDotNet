@@ -15,7 +15,8 @@ public interface IPrivacyAccountant
     /// </summary>
     /// <param name="epsilon">The epsilon value used for this event.</param>
     /// <param name="delta">The delta value used for this event.</param>
-    /// <param name="samplingRate">The client participation rate for this event (0.0 to 1.0).</param>
+    /// <param name="samplingRate">The probability that a client takes part in this event (0.0 to 1.0). Pass 1 unless every client is
+    /// drawn independently with this probability; a fixed number of clients per round is not that.</param>
     void AddRound(double epsilon, double delta, double samplingRate);
 
     /// <summary>
@@ -29,7 +30,7 @@ public interface IPrivacyAccountant
     double GetTotalDeltaConsumed();
 
     /// <summary>
-    /// Gets a reported epsilon value at a given target delta (if supported by the accountant).
+    /// Gets a reported epsilon value at a given target delta for all recorded events together.
     /// </summary>
     /// <param name="targetDelta">The delta to report epsilon for.</param>
     double GetEpsilonAtDelta(double targetDelta);

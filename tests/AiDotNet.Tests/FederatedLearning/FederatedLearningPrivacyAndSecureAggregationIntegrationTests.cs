@@ -52,7 +52,8 @@ public class FederatedLearningPrivacyAndSecureAggregationIntegrationTests
         Assert.Equal(3, flMetadata.RoundsCompleted);
         Assert.Equal(1.5, flMetadata.TotalPrivacyBudgetConsumed, 6);
         Assert.Equal(3 * flOptions.PrivacyDelta, flMetadata.TotalPrivacyDeltaConsumed, 12);
-        Assert.Equal(flOptions.PrivacyDelta, flMetadata.ReportedDelta, 12);
+        // Basic composition proves the summed epsilon only at the summed delta.
+        Assert.Equal(3 * flOptions.PrivacyDelta, flMetadata.ReportedDelta, 12);
         Assert.Equal(flMetadata.TotalPrivacyBudgetConsumed, flMetadata.ReportedEpsilonAtDelta, 6);
         Assert.All(flMetadata.RoundMetrics, r => Assert.True(r.PrivacyBudgetConsumed > 0.0));
     }

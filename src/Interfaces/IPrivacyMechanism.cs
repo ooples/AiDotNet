@@ -23,7 +23,7 @@ namespace AiDotNet.Interfaces;
 /// Privacy mechanisms provide mathematical guarantees:
 /// - Epsilon (ε): Privacy budget - lower values mean stronger privacy
 /// - Delta (δ): Probability that privacy guarantee fails
-/// - Common setting: ε=1.0, δ=1e-5 means strong privacy with high confidence
+/// - Every release adds to the total, so one round at ε=1.0 is strong, but a hundred rounds together are not
 /// </remarks>
 /// <typeparam name="TModel">The type of model to apply privacy mechanisms to.</typeparam>
 public interface IPrivacyMechanism<TModel>
@@ -49,7 +49,7 @@ public interface IPrivacyMechanism<TModel>
     /// 2. Applies gradient clipping to limit maximum change
     /// 3. Adds calibrated Gaussian noise to each weight
     /// 4. Sends noisy update to server
-    /// 5. Even if server is compromised, individual data remains private
+    /// 5. What the server receives reveals little about one client, as far as epsilon and delta say
     /// </remarks>
     /// <param name="model">The model update to apply privacy to.</param>
     /// <param name="epsilon">Privacy budget parameter - smaller values provide stronger privacy.</param>
@@ -58,7 +58,7 @@ public interface IPrivacyMechanism<TModel>
     TModel ApplyPrivacy(TModel model, double epsilon, double delta);
 
     /// <summary>
-    /// Gets the current privacy budget consumed by this mechanism.
+    /// Gets the sum of the epsilons of all calls. It holds at the sum of their deltas.
     /// </summary>
     /// <remarks>
     /// Privacy budget is a finite resource in differential privacy. Each time you share

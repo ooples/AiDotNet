@@ -26,9 +26,9 @@ public class FedProxAccountantAndOptimizerCloneTests
         var accountant = new RdpPrivacyAccountant(clipNorm: clipNorm);
         for (int r = 0; r < 10; r++) accountant.AddRound(1.0, 1e-5, 1.0);
 
-        // Mironov 2017: RDP(alpha) = alpha * Delta^2 / (2 sigma^2) = alpha * eps^2 / (4 ln(1.25/delta)) per round.
-        // Reference value from the issue (same default orders): 3.34885.
-        Assert.Equal(3.348851762, accountant.GetEpsilonAtDelta(1e-5), 1e-6);
+        // Mironov 2017: RDP(alpha) = alpha / (2 z^2) per round, with z = 3.73063 for epsilon 1 and delta 1e-5.
+        // Reference value from Google's dp-accounting for ten such rounds.
+        Assert.Equal(3.9146521418591878, accountant.GetEpsilonAtDelta(1e-5), 1e-5);
     }
 
     private static (Matrix<double> X, Vector<double> Y) HeterogeneousData()

@@ -208,11 +208,8 @@ public class FederatedLearningDeepIntegrationTests
     [Fact(Timeout = 120000)]
     public async Task GaussianDP_NoiseScale_MatchesFormula()
     {
-        // σ = (Δ/ε) × sqrt(2 × ln(1.25/δ))
-        // With clipNorm=1.0, ε=1.0, δ=1e-5:
-        // σ = (1.0/1.0) × sqrt(2 × ln(1.25 / 0.00001))
-        //   = sqrt(2 × ln(125000))
-        //   = sqrt(2 × 11.7361...) = sqrt(23.472...) ≈ 4.845
+        // Analytic Gaussian mechanism with sensitivity 2C: for ε=1.0, δ=1e-5 the noise multiplier is 3.7306,
+        // so with clipNorm=1.0 σ = 2 × 3.7306 ≈ 7.461.
         // The noisy model should differ from original by roughly σ per parameter
         var dp = new GaussianDifferentialPrivacy<double>(clipNorm: 1.0, randomSeed: 42);
         var model = new Dictionary<string, double[]>
@@ -224,7 +221,7 @@ public class FederatedLearningDeepIntegrationTests
 
         // L2 norm of original is sqrt(10 * 0.01) = sqrt(0.1) ≈ 0.316
         // This is < clipNorm (1.0), so no clipping occurs
-        // Each parameter gets noise ~ N(0, σ²) where σ ≈ 4.845
+        // Each parameter gets noise ~ N(0, σ²) where σ ≈ 7.461
         // The noise should be significant compared to the 0.1 values
         double sumDiff = 0;
         for (int i = 0; i < 10; i++)
@@ -234,8 +231,8 @@ public class FederatedLearningDeepIntegrationTests
         }
         double rmsNoise = Math.Sqrt(sumDiff / 10.0);
 
-        // RMS noise should be roughly σ ≈ 4.845 (with some sampling variation)
-        Assert.True(rmsNoise > 0.5, $"RMS noise = {rmsNoise}, should be significantly > 0 for ε=1.0");
+        // Ten samples: the RMS is within a factor of two of σ ≈ 7.461 except with negligible probability.
+        Assert.InRange(rmsNoise, 3.7, 14.9);
     }
 
     [Fact(Timeout = 120000)]
@@ -254,11 +251,11 @@ public class FederatedLearningDeepIntegrationTests
 
         // Use very small epsilon so noise is minimal relative to clipping effect
         // Actually, smaller epsilon means MORE noise. Use large epsilon.
-        var noisy = dp.ApplyPrivacy(model, epsilon: 100.0, delta: 1e-5);
+        var noisy = dp.ApplyPrivacy(model, epsilon: 10000.0, delta: 1e-5);
 
-        // With large epsilon, noise is very small: σ = (1/100)*sqrt(2*ln(125000)) ≈ 0.048
+        // With large epsilon, the noise is small: σ ≈ 2 / sqrt(2 × 10000) ≈ 0.014
         // After clipping: [0.6, 0.8]
-        // After noise: approximately [0.6, 0.8] ± 0.048
+        // After noise: approximately [0.6, 0.8] ± 0.014
         double l2Clipped = Math.Sqrt(noisy["w"][0] * noisy["w"][0] + noisy["w"][1] * noisy["w"][1]);
 
         // Clipped + tiny noise should be close to 1.0 (the clip norm)
@@ -279,9 +276,9 @@ public class FederatedLearningDeepIntegrationTests
         };
 
         // Large epsilon → very little noise
-        var noisy = dp.ApplyPrivacy(model, epsilon: 1000.0, delta: 1e-5);
+        var noisy = dp.ApplyPrivacy(model, epsilon: 1e6, delta: 1e-5);
 
-        // σ = (10/1000)*sqrt(2*ln(125000)) ≈ 0.048
+        // σ ≈ 2 × 10 / sqrt(2 × 1e6) ≈ 0.014
         Assert.True(Math.Abs(noisy["w"][0] - 0.1) < 1.0,
             $"Value should be close to 0.1 (no clipping), got {noisy["w"][0]}");
     }

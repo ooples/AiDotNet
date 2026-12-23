@@ -445,7 +445,7 @@ public class FederatedHalfPrecisionReferenceTests
         await Task.Yield();
 
         // [30000, 40000] has norm 50000 (its square overflows Half); clipped to C = 1 it is [0.6, 0.8], and with
-        // epsilon = 1e9 the noise sigma is ~5e-9.
+        // epsilon = 1e9 the noise sigma is ~4.5e-5.
         var dp = new GaussianDifferentialPrivacy<Half>(clipNorm: 1.0, randomSeed: 7);
 
         var privatized = dp.ApplyPrivacy(new Dictionary<string, Half[]> { ["w"] = new[] { (Half)30000.0, (Half)40000.0 } }, 1e9, 1e-5);

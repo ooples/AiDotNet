@@ -335,7 +335,6 @@ public class GraphFederatedLearningTests
         Assert.Equal(2, options.NumGnnLayers);
         Assert.False(options.UsePrototypeLearning);
         Assert.Equal(5, options.PrototypesPerClass);
-        Assert.Equal(2.0, options.NeighborhoodPrivacyEpsilon);
         Assert.Null(options.NumberOfPartitions);
     }
 
