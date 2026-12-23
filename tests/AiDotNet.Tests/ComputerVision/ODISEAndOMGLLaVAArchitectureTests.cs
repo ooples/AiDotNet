@@ -510,4 +510,40 @@ public class ODISEAndOMGLLaVAArchitectureTests
         Assert.NotEqual(projector, model.Network.TextToVision2.GetParameters().ToArray());
         Assert.Equal(seg, model.Network.SegLayers[0].GetParameters().ToArray());
     }
+
+    /// <summary>
+    /// ODISE's paper states no gradient clipping and its official code is not readable here (non-commercial licence),
+    /// so the library's 1.0 stays; the network and the default optimizer both clip at <c>MaxGradNorm</c>, so a user's
+    /// value (0 turns clipping off) reaches both, for the panoptic model and the shared semantic network.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 1.0)]
+    [InlineData(0.25, 0.25)]
+    [InlineData(0.0, 0.0)]
+    public void ODISE_GradientClip_IsOneNormOnTheNetworkAndTheOptimizer(double? userNorm, double expected)
+    {
+        var panoptic = TinyPanopticODISE(3);
+        var semantic = TinyODISE(3);
+        if (userNorm is { } norm)
+        {
+            panoptic.MaxGradNorm = norm;
+            semantic.MaxGradNorm = norm;
+        }
+
+        using var odise = new ODISE<double>(Architecture(32, 3), new DeterministicTextEncoder<double>(16),
+            new DeterministicVisualEncoder<double>(16), options: panoptic);
+        using var segmentation = new ODISESegmentation<double>(Architecture(32, 3), options: semantic);
+        AssertOneClipNorm(odise, expected);
+        AssertOneClipNorm(segmentation, expected);
+    }
+
+    // The network's own clip, the default optimizer's clip, and the bound a tape step applies (the smaller positive one).
+    private static void AssertOneClipNorm(SegmentationModelBase<double> model, double expected)
+    {
+        var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+            ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+        Assert.Equal(expected, model.MaxGradNormValue, 12);
+        Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+        Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+    }
 }

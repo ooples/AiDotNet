@@ -1648,4 +1648,30 @@ public class Mask2FormerFamilyReferenceTests
         Assert.Equal(scaled.Length, scaled.Distinct().Count());
         Assert.All(scaled, e => Assert.True(e.EmbedDim % e.Heads == 0 && e.QueryBlocks <= e.Depth));
     }
+
+    /// <summary>
+    /// UniVS clips once, at configs/univs/Base.yaml's full-model CLIP_VALUE 0.01: the network and the detectron2 solver
+    /// both take <c>MaxGradNorm</c>, so neither the library's 1.0 nor a second bound applies, and a user's value reaches both.
+    /// </summary>
+    [Theory]
+    [InlineData(null, 0.01)]
+    [InlineData(0.5, 0.5)]
+    [InlineData(0.0, 0.0)]
+    public void UniVS_GradientClip_IsOneNormOnTheNetworkAndTheSolver(double? userNorm, double expected)
+    {
+        var options = new UniVSOptions { NumClasses = Classes, ArchitectureOverride = Tiny(TinyResNet()), Seed = 3 };
+        if (userNorm is { } norm) options.MaxGradNorm = norm;
+        using var model = new UniVS<double>(Architecture(), options: options);
+        AssertOneClipNorm(model, expected);
+    }
+
+    // The network's own clip, the default optimizer's clip, and the bound a tape step applies (the smaller positive one).
+    private static void AssertOneClipNorm(SegmentationModelBase<double> model, double expected)
+    {
+        var optimizer = model.TrainingOptimizer as AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>
+            ?? throw new InvalidOperationException("The model built no gradient-based optimizer.");
+        Assert.Equal(expected, model.MaxGradNormValue, 12);
+        Assert.Equal(expected, optimizer.TapeStepGradientClipNorm, 12);
+        Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, model.MaxGradNormValue), 12);
+    }
 }
