@@ -57,8 +57,7 @@ public class CycleGanIssue3019Tests
             Mlp(NeuralNetworkTaskType.Generative, 3), Mlp(NeuralNetworkTaskType.Generative, 3),
             Mlp(NeuralNetworkTaskType.BinaryClassification, 1), Mlp(NeuralNetworkTaskType.BinaryClassification, 1),
             InputType.OneDimensional,
-            generatorAtoBOptimizer: Adam(), generatorBtoAOptimizer: Adam(),
-            discriminatorAOptimizer: Adam(), discriminatorBOptimizer: Adam());
+            generatorOptimizer: Adam(), discriminatorOptimizer: Adam());
         Pin(cycleGan.GeneratorAtoB);
         Pin(cycleGan.GeneratorBtoA);
         Pin(cycleGan.DiscriminatorA);

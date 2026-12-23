@@ -387,8 +387,8 @@ public class GanFusedTrainingTests
     [Fact(Timeout = 120000)]
     public async Task CycleGanSteps_RunFused_WithBothGeneratorsOnOnePlan()
     {
-        // Both generators train on one plan per iteration (the reference's single optimizer over both), each
-        // discriminator on its own; all four must land where the eager iterations put them.
+        // As with the reference's two optimizers, both generators train on one plan per iteration and both discriminators
+        // on another; all four must land where the eager iterations put them.
         await Task.Yield();
         CycleGAN<double> Make()
         {
@@ -416,7 +416,7 @@ public class GanFusedTrainingTests
         var fused = RunSteps(twin.GeneratorAtoB, twin.GeneratorBtoA, Steps(twin), compile: true);
         AssertFusedMatchesEager("CycleGAN", 1, eager, fused, before);
 
-        Assert.Equal(8, twin.DiscriminatorA.CustomFusedStepCount + twin.DiscriminatorB.CustomFusedStepCount - discriminatorsFused);
+        Assert.Equal(4, twin.DiscriminatorA.CustomFusedStepCount + twin.DiscriminatorB.CustomFusedStepCount - discriminatorsFused);
         foreach (var (eagerNet, fusedNet, name) in new[]
         {
             (cyclegan.DiscriminatorA, twin.DiscriminatorA, "discriminator A"),

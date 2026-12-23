@@ -1,14 +1,10 @@
-﻿using AiDotNet.Optimizers;
-using AiDotNet.LearningRateSchedulers;
-using System.IO;
-using AiDotNet.Tensors.Engines.Autodiff;
+using System.Linq;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
-using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Options;
-
-using System.Linq;
+using AiDotNet.Optimizers;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks;
 
@@ -45,18 +41,13 @@ namespace AiDotNet.NeuralNetworks;
 /// </remarks>
 /// <example>
 /// <code>
-/// var options = new Pix2PixOptions { };
-/// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 3, 256, 256 });
-/// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
-/// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
-///     var generatorArchitecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 8);
-///     var discriminatorArchitecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 1);
+/// // Paired images, [batch, channels, height, width], scaled to [-1, 1].
+/// var sketches = Tensor&lt;float&gt;.CreateRandom(4, 3, 256, 256);
+/// var photos = Tensor&lt;float&gt;.CreateRandom(4, 3, 256, 256);
 /// var result = new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
-///     .ConfigureModel(new Pix2Pix&lt;float&gt;(
-///         generatorArchitecture, discriminatorArchitecture,
-///         inputType: InputType.ThreeDimensional))
-///     .Build(trainX, trainY);
-/// var translated = result.Predict(input);
+///     .ConfigureModel(new Pix2Pix&lt;float&gt;(new Pix2PixOptions { L1Lambda = 100 }))
+///     .Build(sketches, photos);
+/// var translated = result.Predict(sketches);
 /// </code>
 /// </example>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -81,204 +72,101 @@ namespace AiDotNet.NeuralNetworks;
                         + "one, so a factory-built optimizer would carry the wrong parameters.")]
 public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
 {
-
-    // Generator then Discriminator are discovered as sub-network members, in declaration order,
-    // which is the order this hook used and therefore the serialization order. Removed under AIDN082.
+    // Generator then Discriminator are discovered as sub-network members in declaration order, which is also the order
+    // they are saved in.
     private readonly Pix2PixOptions _options;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _generatorOptimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _discriminatorOptimizer;
 
-    /// <summary>
-    /// The optimizer for the generator network.
-    /// </summary>
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _generatorOptimizer;
-
-    /// <summary>
-    /// The optimizer for the discriminator network.
-    /// </summary>
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _discriminatorOptimizer;
-
-    /// <summary>
-    /// The coefficient for the L1 reconstruction loss.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Controls the trade-off between adversarial loss and L1 loss. Typical value is 100.
-    /// Higher values encourage outputs to be closer to ground truth.
-    /// </para>
-    /// <para><b>For Beginners:</b> How important is matching the target exactly.
-    ///
-    /// - Higher (e.g., 100): output closely matches target
-    /// - Lower (e.g., 10): more creative but less accurate
-    /// - Paper uses 100 as default
-    /// </para>
-    /// </remarks>
-    private readonly double _l1Lambda;
-
-    /// <summary>
-    /// Gets the U-Net generator network.
-    /// </summary>
-    public NeuralNetworkBase<T> Generator { get; private set; }
-
-    /// <summary>
-    /// Gets the PatchGAN discriminator network.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// PatchGAN classifies whether each N x N patch in an image is real or fake,
-    /// rather than classifying the entire image. This encourages sharp high-frequency
-    /// details and works well for image-to-image translation.
-    /// </para>
-    /// <para><b>For Beginners:</b> Discriminator checks local image quality.
-    ///
-    /// Instead of:
-    /// - "Is the whole image real?" (standard discriminator)
-    ///
-    /// PatchGAN asks:
-    /// - "Is this patch real? Is that patch real?" (many local checks)
-    /// - This catches more detailed mistakes
-    /// - Results in sharper, more realistic outputs
-    /// </para>
-    /// </remarks>
-    public NeuralNetworkBase<T> Discriminator { get; private set; }
-
-    private readonly ILossFunction<T> _lossFunction;
-
-    // Stored under the constructor's own parameter names so the clone plan replays the constructor
-    // with them. Without these it fell back to the model's outer Architecture for every sub-network.
+    // Under the constructor's parameter names, so that a clone is built with them.
     private readonly NeuralNetworkArchitecture<T> _generatorArchitecture;
     private readonly NeuralNetworkArchitecture<T> _discriminatorArchitecture;
 
-    /// <summary>
-    /// Creates the combined Pix2Pix architecture with correct dimension handling.
-    /// </summary>
-    /// <param name="generatorArchitecture">The generator architecture.</param>
-    /// <param name="inputType">The type of input.</param>
-    /// <returns>The combined architecture for Pix2Pix.</returns>
-    private static NeuralNetworkArchitecture<T> CreatePix2PixArchitecture(
-        NeuralNetworkArchitecture<T> generatorArchitecture,
-        InputType inputType)
-    {
-        if (inputType == InputType.ThreeDimensional)
-        {
-            return new NeuralNetworkArchitecture<T>(
-                inputType: inputType,
-                taskType: NeuralNetworkTaskType.Generative,
-                complexity: NetworkComplexity.Deep,
-                inputSize: 0,
-                inputHeight: generatorArchitecture.InputHeight,
-                inputWidth: generatorArchitecture.InputWidth,
-                inputDepth: generatorArchitecture.InputDepth,
-                outputSize: generatorArchitecture.OutputSize,
-                layers: null);
-        }
+    /// <summary>Gets the network that translates the source image; a U-Net unless configured otherwise.</summary>
+    public NeuralNetworkBase<T> Generator { get; private set; }
 
-        return new NeuralNetworkArchitecture<T>(
-            inputType: inputType,
-            taskType: NeuralNetworkTaskType.Generative,
-            complexity: NetworkComplexity.Deep,
-            inputSize: generatorArchitecture.InputSize,
-            outputSize: generatorArchitecture.OutputSize);
+    /// <summary>
+    /// Gets the network that judges a source image together with its translation; a PatchGAN unless configured otherwise.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> It does not give the whole image one mark. It marks every patch, which makes the
+    /// generator care about sharp detail everywhere.</para>
+    /// </remarks>
+    public NeuralNetworkBase<T> Discriminator { get; private set; }
+
+    /// <summary>Creates pix2pix with the networks that <paramref name="options"/> describe.</summary>
+    /// <param name="options">The settings; the published ones when null.</param>
+    /// <param name="generatorOptimizer">The generator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="discriminatorOptimizer">The discriminator's optimizer; Adam with the configured rates when null.</param>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range or the settings do not fit together.</exception>
+    public Pix2Pix(
+        Pix2PixOptions? options = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null)
+        : this(PublishedGenerator(options ??= new Pix2PixOptions()),
+            ImageTranslationNetworks<T>.Discriminator(options, options.InputChannels + options.OutputChannels),
+            InputType.ThreeDimensional, options, generatorOptimizer, discriminatorOptimizer)
+    {
     }
 
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Pix2Pix{T}"/> class.
-    /// </summary>
-    /// <param name="generatorArchitecture">U-Net generator architecture.</param>
-    /// <param name="discriminatorArchitecture">PatchGAN discriminator architecture.</param>
-    /// <param name="inputType">Input type.</param>
-    /// <param name="generatorOptimizer">Optional optimizer for the generator. If null, Adam optimizer is used.</param>
-    /// <param name="discriminatorOptimizer">Optional optimizer for the discriminator. If null, Adam optimizer is used.</param>
-    /// <param name="lossFunction">Optional loss function.</param>
-    /// <param name="l1Lambda">L1 loss coefficient. Default is 100.0.</param>
-    /// <remarks>
-    /// <para>
-    /// The Pix2Pix constructor initializes both the generator and discriminator networks along with their
-    /// respective optimizers. The L1 lambda coefficient controls how strongly the output should match
-    /// the target image.
-    /// </para>
-    /// <para><b>For Beginners:</b> This sets up Pix2Pix with sensible defaults.
-    ///
-    /// Key parameters:
-    /// - Generator/discriminator architectures define the network structures
-    /// - Optimizers control how the networks learn
-    /// - L1 lambda (100.0) controls how closely output matches target
-    /// </para>
-    /// </remarks>
+    /// <summary>Creates pix2pix with networks of your own.</summary>
+    /// <param name="generatorArchitecture">The generator: source in, translation out.</param>
+    /// <param name="discriminatorArchitecture">
+    /// The discriminator. Its input is the source and the judged image side by side: as channels for images, as features
+    /// for flat data.
+    /// </param>
+    /// <param name="inputType">Whether the data is images or flat.</param>
+    /// <param name="options">
+    /// The training settings; the published ones when null. The settings that describe the networks do not apply here.
+    /// </param>
+    /// <param name="generatorOptimizer">The generator's optimizer; Adam with the configured rates when null.</param>
+    /// <param name="discriminatorOptimizer">The discriminator's optimizer; Adam with the configured rates when null.</param>
+    /// <exception cref="ArgumentNullException">Thrown when an architecture is null.</exception>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     public Pix2Pix(
         NeuralNetworkArchitecture<T> generatorArchitecture,
         NeuralNetworkArchitecture<T> discriminatorArchitecture,
         InputType inputType,
         Pix2PixOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generatorOptimizer = null,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null,
-        ILossFunction<T>? lossFunction = null)
-        : base(CreatePix2PixArchitecture(generatorArchitecture, inputType),
-               lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Generative))
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? discriminatorOptimizer = null)
+        : base(ImageTranslationNetworks<T>.Combined(generatorArchitecture, inputType),
+            NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Generative),
+            (options ??= new Pix2PixOptions()).MaxGradNorm)
     {
-        _options = options ?? new Pix2PixOptions();
-        _options.Validate();
-        Options = _options;
-        if (generatorArchitecture is null)
-        {
-            throw new ArgumentNullException(nameof(generatorArchitecture), "Generator architecture cannot be null.");
-        }
         if (discriminatorArchitecture is null)
-        {
-            throw new ArgumentNullException(nameof(discriminatorArchitecture), "Discriminator architecture cannot be null.");
-        }
-        if (_options.L1Lambda < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(_options.L1Lambda), _options.L1Lambda, "L1 lambda must be non-negative.");
-        }
-
-        _l1Lambda = _options.L1Lambda;
+            throw new ArgumentNullException(nameof(discriminatorArchitecture), "The discriminator architecture cannot be null.");
+        options.Validate();
+        _options = options;
+        Options = _options;
 
         _generatorArchitecture = generatorArchitecture;
         _discriminatorArchitecture = discriminatorArchitecture;
-        Generator = CreateSubNetworkForInputType(generatorArchitecture, inputType);
-        Discriminator = CreateSubNetworkForInputType(discriminatorArchitecture, inputType);
-
-        _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Generative);
-
-        // Initialize optimizers (default to Adam if not provided)
+        Generator = ImageTranslationNetworks<T>.Network(generatorArchitecture, inputType, options.MaxGradNorm);
+        Discriminator = ImageTranslationNetworks<T>.Network(discriminatorArchitecture, inputType, options.MaxGradNorm);
         _generatorOptimizer = generatorOptimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(Generator, CreatePaperAdamOptions()));
+            ImageTranslationNetworks<T>.Optimizer(Generator, options));
         _discriminatorOptimizer = discriminatorOptimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(Discriminator, CreatePaperAdamOptions()));
+            ImageTranslationNetworks<T>.Optimizer(Discriminator, options));
 
         InitializeLayers();
     }
 
-    /// <summary>
-    /// Performs one training step for Pix2Pix.
-    /// </summary>
-    /// <param name="inputImages">Input images (e.g., sketches, semantic maps).</param>
-    /// <param name="targetImages">Target output images (e.g., photos).</param>
-    /// <returns>Tuple of (discriminator loss, generator loss, L1 loss).</returns>
-    /// <remarks>
-    /// <para>
-    /// This method implements the Pix2Pix training algorithm:
-    /// 1. Train discriminator on real and fake image pairs
-    /// 2. Train generator with combined adversarial and L1 loss
-    /// 3. The discriminator learns to distinguish real from fake
-    /// 4. The generator learns to both fool the discriminator and match the target
-    /// </para>
-    /// <para><b>For Beginners:</b> One training round for Pix2Pix.
-    ///
-    /// The training process:
-    /// - Discriminator learns to spot fake images
-    /// - Generator learns to create realistic images that match target
-    /// - L1 loss ensures output closely matches expected result
-    /// - Returns loss values for monitoring progress
-    /// </para>
-    /// </remarks>
-    public (T discriminatorLoss, T generatorLoss, T l1Loss) TrainStep(
-        Tensor<T> inputImages,
-        Tensor<T> targetImages)
+    private static NeuralNetworkArchitecture<T> PublishedGenerator(Pix2PixOptions options)
     {
-        if (inputImages is null)
-            throw new ArgumentNullException(nameof(inputImages), "Input images tensor cannot be null.");
-        if (targetImages is null)
-            throw new ArgumentNullException(nameof(targetImages), "Target images tensor cannot be null.");
+        options.Validate();
+        return ImageTranslationNetworks<T>.Generator(options, options.InputChannels, options.OutputChannels);
+    }
+
+    /// <summary>Takes one training step on a batch of image pairs.</summary>
+    /// <param name="inputImages">The source images, [batch, channels, height, width].</param>
+    /// <param name="targetImages">The image each source should become.</param>
+    /// <returns>The discriminator's loss, the generator's loss and the unweighted L1 distance to the targets.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
+    public (T discriminatorLoss, T generatorLoss, T l1Loss) TrainStep(Tensor<T> inputImages, Tensor<T> targetImages)
+    {
+        if (inputImages is null) throw new ArgumentNullException(nameof(inputImages));
+        if (targetImages is null) throw new ArgumentNullException(nameof(targetImages));
         Train(inputImages, targetImages);
         return (_lastDiscriminatorLoss, _lastGeneratorLoss, _lastL1Loss);
     }
@@ -295,48 +183,41 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// The pix2pix step (Isola et al. 2017): the PatchGAN discriminator on (source, target) against (source, generated),
-    /// halved, then the generator on the adversarial loss plus <c>lambda</c> times the L1 distance to the target, with the
-    /// discriminator frozen. Each network steps on its own fused session.
+    /// The published step (pix2pix_model.py, optimize_parameters): the discriminator on half the sum of its losses for the
+    /// generated and the real pairs, then the generator on the updated discriminator's verdict plus the weighted L1
+    /// distance. The discriminator stays in training mode while it judges for the generator.
     /// </remarks>
-    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        var (inputImages, preparedTarget) = PrepareTrainingPair(input, target, 0);
-        var targetImages = preparedTarget ?? target;
+        var (source, preparedTarget) = PrepareTrainingPair(input, target, 0);
+        var wanted = preparedTarget ?? target;
         Generator.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);
-        var fakeImages = Generator.ForwardForTrainingDetached(inputImages);
-        var l1Tensor = MeanAbsoluteError(fakeImages, targetImages);
-        _lastL1Loss = l1Tensor.Length > 0 ? l1Tensor[0] : NumOps.Zero;
+        var generated = Generator.ForwardForTrainingDetached(source);
+        _lastL1Loss = ImageTranslationNetworks<T>.MeanAbsoluteError(generated, wanted)[0];
         return new[]
         {
-            new Training.TrainingObjective<T>(
-                new[] { inputImages, targetImages, fakeImages },
-                data =>
-                {
-                    var realScores = Discriminator.ForwardForTraining(ConcatenateImages(data[0], data[1]));
-                    var fakeScores = Discriminator.ForwardForTraining(ConcatenateImages(data[0], data[2]));
-                    return Engine.TensorMultiplyScalar(
-                        Engine.TensorAdd(
-                            Discriminator.BinaryCrossEntropyOnTape(realScores, targetIsReal: true),
-                            Discriminator.BinaryCrossEntropyOnTape(fakeScores, targetIsReal: false)),
-                        NumOps.FromDouble(0.5));
-                })
+            new TrainingObjective<T>(
+                new[] { source, wanted, generated },
+                data => Engine.TensorMultiplyScalar(
+                    Engine.TensorAdd(
+                        Judge(Pair(data[0], data[2]), targetIsReal: false),
+                        Judge(Pair(data[0], data[1]), targetIsReal: true)),
+                    NumOps.FromDouble(0.5)))
             {
                 Network = Discriminator,
                 Optimizer = _discriminatorOptimizer,
                 OnLoss = loss => _lastDiscriminatorLoss = loss,
             },
-            new Training.TrainingObjective<T>(
-                new[] { inputImages, targetImages },
+            new TrainingObjective<T>(
+                new[] { source, wanted },
                 data =>
                 {
-                    var generated = Generator.ForwardForTraining(data[0]);
-                    var adversarialLoss = Discriminator.BinaryCrossEntropyOnTape(
-                        Discriminator.ForwardFrozenOnTape(ConcatenateImages(data[0], generated)), targetIsReal: true);
+                    var translated = Generator.ForwardForTraining(data[0]);
                     return Engine.TensorAdd(
-                        adversarialLoss,
-                        Engine.TensorMultiplyScalar(MeanAbsoluteError(generated, data[1]), NumOps.FromDouble(_l1Lambda)));
+                        Judge(Pair(data[0], translated), targetIsReal: true),
+                        Engine.TensorMultiplyScalar(ImageTranslationNetworks<T>.MeanAbsoluteError(translated, data[1]),
+                            NumOps.FromDouble(_options.L1Lambda)));
                 })
             {
                 Network = Generator,
@@ -345,74 +226,36 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
             },
         };
     }
+
+    private Tensor<T> Judge(Tensor<T> pairs, bool targetIsReal)
+        => ImageTranslationNetworks<T>.AdversarialLoss(Discriminator, Discriminator.ForwardForTraining(pairs), targetIsReal,
+            _options.AdversarialLoss);
+
+    /// <summary>Translates images.</summary>
+    /// <param name="inputImages">The source images, with or without a batch axis.</param>
+    /// <returns>The translated images.</returns>
+    /// <remarks>See <see cref="ImageTranslationGanOptions.EvaluationMode"/> for when two calls give the same picture.</remarks>
+    public Tensor<T> Translate(Tensor<T> inputImages) => Predict(inputImages);
+
     /// <summary>
-    /// Translates input images to output images.
+    /// The source next to the judged image, along the channels of images and the features of flat data (Isola et al. 2017,
+    /// equation 1).
     /// </summary>
-    /// <param name="inputImages">The input images to translate.</param>
-    /// <returns>The translated output images.</returns>
-    public Tensor<T> Translate(Tensor<T> inputImages)
+    private Tensor<T> Pair(Tensor<T> source, Tensor<T> judged)
     {
-        Generator.SetTrainingMode(false);
-        return Generator.Predict(inputImages);
+        int batch = source.Shape[0];
+        if (judged.Shape[0] != batch)
+            throw new ArgumentException($"There are {batch} source images but {judged.Shape[0]} images to judge.");
+        if (source.Rank == judged.Rank && source.Rank >= 2)
+            return Engine.TensorConcatenate(new[] { source, judged }, axis: 1);
+        return Engine.TensorConcatenate(new[]
+        {
+            Engine.Reshape(source, new[] { batch, source.Length / batch }),
+            Engine.Reshape(judged, new[] { batch, judged.Length / batch }),
+        }, axis: 1);
     }
 
-    /// <summary>The mean absolute error between two images, recorded for the step.</summary>
-    private Tensor<T> MeanAbsoluteError(Tensor<T> images, Tensor<T> targets)
-        => Engine.ReduceMean(
-            Engine.TensorAbs(Engine.TensorSubtract(images, targets)),
-            Enumerable.Range(0, images.Shape.Length).ToArray(),
-            keepDims: false);
-    /// <summary>
-    /// Pairs each input image with the image being judged, along the channel axis for spatial tensors
-    /// and the feature axis otherwise: the conditional discriminator's input (Isola et al. 2017).
-    /// </summary>
-    /// <remarks>
-    /// An Engine concatenation, not an element copy. The generator step passes its tape-tracked output
-    /// through here, and copying elements one by one into a fresh tensor severed the gradient from the
-    /// discriminator's input back to the generator.
-    /// </remarks>
-    private Tensor<T> ConcatenateImages(Tensor<T> images1, Tensor<T> images2)
-    {
-        if (images1.Shape.Length < 1 || images2.Shape.Length < 1)
-        {
-            throw new ArgumentException("Both image tensors must have at least one dimension.");
-        }
-
-        int batchSize = images1.Shape[0];
-        if (images2.Shape[0] != batchSize)
-        {
-            throw new ArgumentException(
-                $"Batch size mismatch: images1 has {batchSize} samples, images2 has {images2.Shape[0]} samples.");
-        }
-
-        if (Architecture.InputType == InputType.ThreeDimensional)
-        {
-            // [B, C, H, W]: this model's declared layout, so the pair stacks along channels.
-            if (images1.Shape.Length == 4 && images2.Shape.Length == 4)
-                return Engine.TensorConcatenate(new[] { images1, images2 }, axis: 1);
-
-            // [B, H*W, C]: channels are the last axis.
-            if (images1.Shape.Length == 3 && images2.Shape.Length == 3)
-                return Engine.TensorConcatenate(new[] { images1, images2 }, axis: 2);
-        }
-
-        var flat1 = images1.Shape.Length == 2 ? images1 : Engine.Reshape(images1, new[] { batchSize, images1.Length / batchSize });
-        var flat2 = images2.Shape.Length == 2 ? images2 : Engine.Reshape(images2, new[] { batchSize, images2.Length / batchSize });
-        return Engine.TensorConcatenate(new[] { flat1, flat2 }, axis: 1);
-    }
-
-    /// <summary>The optimizer settings of Isola et al. 2017, section 3.3.</summary>
-    private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> CreatePaperAdamOptions()
-        => new()
-        {
-            InitialLearningRate = 0.0002,
-            Beta1 = 0.5,
-            Beta2 = 0.999,
-        };
-
-    /// <summary>
-    /// Resets both optimizer states for a fresh training run.
-    /// </summary>
+    /// <summary>Clears what both optimizers remember of earlier gradients.</summary>
     public void ResetOptimizerState()
     {
         _generatorOptimizer.Reset();
@@ -422,55 +265,37 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        // Pix2Pix doesn't use layers directly
+        // The layers live in the generator and the discriminator.
     }
 
     /// <inheritdoc/>
-    /// <inheritdoc/>
-    /// <remarks>
-    /// The model's own Layers list is empty: its layers live in the generator and the PatchGAN discriminator.
-    /// The discriminator is read the way it is trained, on the source image paired with the translation.
-    /// </remarks>
+    /// <remarks>The discriminator is read the way it is trained: on the source image and its translation.</remarks>
     public override Dictionary<string, Tensor<T>> GetNamedLayerActivations(Tensor<T> input)
     {
         var result = new Dictionary<string, Tensor<T>>();
-        foreach (var kv in Generator.GetNamedLayerActivations(input))
-            result["Generator/" + kv.Key] = kv.Value;
+        foreach (var activation in Generator.GetNamedLayerActivations(input))
+            result["Generator/" + activation.Key] = activation.Value;
         var source = WithBatchAxis(input, Generator.Architecture.InputType);
         var translated = WithBatchAxis(Generator.Predict(input), Generator.Architecture.InputType);
-        foreach (var kv in Discriminator.GetNamedLayerActivations(ConcatenateImages(source, translated)))
-            result["Discriminator/" + kv.Key] = kv.Value;
+        foreach (var activation in Discriminator.GetNamedLayerActivations(Pair(source, translated)))
+            result["Discriminator/" + activation.Key] = activation.Value;
         return result;
     }
 
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-
-        return Generator.Predict(input);
-    }
+        => ImageTranslationNetworks<T>.Translate(Generator, input, _options.EvaluationMode);
 
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
-    {
-        return new ModelMetadata<T>
+        => new()
         {
             AdditionalInfo = new Dictionary<string, object>
             {
                 { "GeneratorParameters", Generator.GetParameterCount() },
                 { "DiscriminatorParameters", Discriminator.GetParameterCount() },
-                { "L1Lambda", _l1Lambda }
+                { "L1Lambda", _options.L1Lambda },
             },
-            ModelDataProvider = () => SerializeForMetadata()
+            ModelDataProvider = () => SerializeForMetadata(),
         };
-    }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
-
-    // UpdateParameters split the vector between Generator and Discriminator; GetExtraTrainableLayers
-    // yields the same two in the same order, so the base reproduces the split. Removed under AIDN082.
 }

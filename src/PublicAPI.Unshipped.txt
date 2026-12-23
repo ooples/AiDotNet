@@ -30415,3 +30415,99 @@ AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Auto = 0 -> AiDotNet.Pr
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.CovarianceEigen = 2 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Full = 1 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
 AiDotNet.Preprocessing.DimensionalityReduction.PCASolver.Randomized = 3 -> AiDotNet.Preprocessing.DimensionalityReduction.PCASolver
+*REMOVED*AiDotNet.NeuralNetworks.CycleGAN<T>.CycleGAN() -> void
+*REMOVED*AiDotNet.NeuralNetworks.CycleGAN<T>.CycleGAN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorAtoB, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorBtoA, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorA, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorB, AiDotNet.Enums.InputType inputType, AiDotNet.NeuralNetworks.Options.CycleGANOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorAtoBOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorBtoAOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorAOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorBOptimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleConsistencyLambda.get -> double
+*REMOVED*AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleConsistencyLambda.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Options.CycleGANOptions.IdentityLambda.get -> double
+*REMOVED*AiDotNet.NeuralNetworks.Options.CycleGANOptions.IdentityLambda.set -> void
+*REMOVED*AiDotNet.NeuralNetworks.Pix2Pix<T>.Pix2Pix(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorArchitecture, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorArchitecture, AiDotNet.Enums.InputType inputType, AiDotNet.NeuralNetworks.Options.Pix2PixOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.CycleGAN<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
+AiDotNet.NeuralNetworks.CycleGAN<T>.CycleGAN(AiDotNet.NeuralNetworks.Options.CycleGANOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null) -> void
+AiDotNet.NeuralNetworks.CycleGAN<T>.CycleGAN(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorAtoB, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorBtoA, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorA, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorB, AiDotNet.Enums.InputType inputType, AiDotNet.NeuralNetworks.Options.CycleGANOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null) -> void
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleGANOptions(AiDotNet.NeuralNetworks.Options.CycleGANOptions! other) -> void
+AiDotNet.NeuralNetworks.Pix2Pix<T>.Pix2Pix(AiDotNet.NeuralNetworks.Options.Pix2PixOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null) -> void
+AiDotNet.NeuralNetworks.Pix2Pix<T>.Pix2Pix(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! generatorArchitecture, AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! discriminatorArchitecture, AiDotNet.Enums.InputType inputType, AiDotNet.NeuralNetworks.Options.Pix2PixOptions? options = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? generatorOptimizer = null, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? discriminatorOptimizer = null) -> void
+AiDotNet.NeuralNetworks.Options.Pix2PixOptions.Pix2PixOptions(AiDotNet.NeuralNetworks.Options.Pix2PixOptions! other) -> void
+override AiDotNet.NeuralNetworks.CycleGAN<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.NeuralNetworks.CycleGAN<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.OutputChannels.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.OutputChannels.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageHeight.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageHeight.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageWidth.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageWidth.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Generator.get -> AiDotNet.Enums.ImageTranslationGeneratorType
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Generator.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.GeneratorChannels.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.GeneratorChannels.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ResidualBlocks.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ResidualBlocks.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ResidualPadding.get -> AiDotNet.Enums.ImageTranslationPadding
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ResidualPadding.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.UNetDepth.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.UNetDepth.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DropoutRate.get -> double
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DropoutRate.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Discriminator.get -> AiDotNet.Enums.ImageTranslationDiscriminatorType
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Discriminator.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DiscriminatorChannels.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DiscriminatorChannels.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DiscriminatorLayers.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DiscriminatorLayers.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Normalization.get -> AiDotNet.Enums.ImageTranslationNormalization
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Normalization.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Initialization.get -> AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Initialization.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InitializationGain.get -> double
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InitializationGain.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.AdversarialLoss.get -> AiDotNet.Enums.AdversarialLossType
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.AdversarialLoss.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InitialLearningRate.get -> double
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.InitialLearningRate.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Beta1.get -> double
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Beta1.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Beta2.get -> double
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.Beta2.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ConstantRateEpochs.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ConstantRateEpochs.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DecayEpochs.get -> int
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.DecayEpochs.set -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.EvaluationMode.get -> bool
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.EvaluationMode.set -> void
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleWeightA.get -> double
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleWeightA.set -> void
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleWeightB.get -> double
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.CycleWeightB.set -> void
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.IdentityWeight.get -> double
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.IdentityWeight.set -> void
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.PoolSize.get -> int
+AiDotNet.NeuralNetworks.Options.CycleGANOptions.PoolSize.set -> void
+AiDotNet.Enums.ImageTranslationGeneratorType
+AiDotNet.Enums.ImageTranslationGeneratorType.ResNet = 0 -> AiDotNet.Enums.ImageTranslationGeneratorType
+AiDotNet.Enums.ImageTranslationGeneratorType.UNet = 1 -> AiDotNet.Enums.ImageTranslationGeneratorType
+AiDotNet.Enums.ImageTranslationDiscriminatorType
+AiDotNet.Enums.ImageTranslationDiscriminatorType.Patch = 0 -> AiDotNet.Enums.ImageTranslationDiscriminatorType
+AiDotNet.Enums.ImageTranslationDiscriminatorType.Pixel = 1 -> AiDotNet.Enums.ImageTranslationDiscriminatorType
+AiDotNet.Enums.ImageTranslationNormalization
+AiDotNet.Enums.ImageTranslationNormalization.Batch = 0 -> AiDotNet.Enums.ImageTranslationNormalization
+AiDotNet.Enums.ImageTranslationNormalization.Instance = 1 -> AiDotNet.Enums.ImageTranslationNormalization
+AiDotNet.Enums.ImageTranslationNormalization.None = 2 -> AiDotNet.Enums.ImageTranslationNormalization
+AiDotNet.Enums.ImageTranslationPadding
+AiDotNet.Enums.ImageTranslationPadding.Reflect = 0 -> AiDotNet.Enums.ImageTranslationPadding
+AiDotNet.Enums.ImageTranslationPadding.Replicate = 1 -> AiDotNet.Enums.ImageTranslationPadding
+AiDotNet.Enums.ImageTranslationPadding.Zero = 2 -> AiDotNet.Enums.ImageTranslationPadding
+AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.Enums.ImageTranslationInitialization.Normal = 0 -> AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.Enums.ImageTranslationInitialization.Xavier = 1 -> AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.Enums.ImageTranslationInitialization.Kaiming = 2 -> AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.Enums.ImageTranslationInitialization.Orthogonal = 3 -> AiDotNet.Enums.ImageTranslationInitialization
+AiDotNet.Enums.AdversarialLossType
+AiDotNet.Enums.AdversarialLossType.Vanilla = 0 -> AiDotNet.Enums.AdversarialLossType
+AiDotNet.Enums.AdversarialLossType.LeastSquares = 1 -> AiDotNet.Enums.AdversarialLossType
+AiDotNet.Enums.AdversarialLossType.Wasserstein = 2 -> AiDotNet.Enums.AdversarialLossType
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageTranslationGanOptions() -> void
+AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions.ImageTranslationGanOptions(AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions! other) -> void

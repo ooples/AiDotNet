@@ -1,47 +1,36 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Enums;
 
 namespace AiDotNet.NeuralNetworks.Options;
 
 /// <summary>
-/// Configuration options for the Pix2Pix neural network.
+/// Settings of <see cref="Pix2Pix{T}"/>. The defaults are the published ones: a U-Net generator with dropout, a 70x70
+/// PatchGAN on the source and the judged image, batch normalization and an L1 weight of 100.
 /// </summary>
-public class Pix2PixOptions : GanOptions
+public class Pix2PixOptions : ImageTranslationGanOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="Pix2PixOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    /// <summary>Initializes the published settings.</summary>
     public Pix2PixOptions()
     {
-        L1Lambda = 100.0;
+        Generator = ImageTranslationGeneratorType.UNet;
+        Normalization = ImageTranslationNormalization.Batch;
+        AdversarialLoss = AdversarialLossType.Vanilla;
+        DropoutRate = 0.5;
     }
 
+    /// <summary>Copies the settings of <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
+    public Pix2PixOptions(Pix2PixOptions other) : base(other) => L1Lambda = other.L1Lambda;
 
-    /// <summary>
-    /// Gets or sets the l1 lambda.
-    /// </summary>
-    public double L1Lambda { get; set; }
+    /// <summary>Gets or sets the weight of the L1 distance between the translated and the target image. Default: 100.</summary>
+    /// <remarks><para><b>For Beginners:</b> Higher values keep the result closer to the target image, lower values let the
+    /// generator care more about looking real.</para></remarks>
+    public double L1Lambda { get; set; } = 100.0;
 
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
+    /// <summary>Throws when a setting is out of its range.</summary>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     public void Validate()
     {
-        // These values come from the model's constructor arguments and architectures, not these options.
-        ValidateCore(requireLatentSize: false, requireChannels: false);
+        ValidateImageTranslation();
+        RequireThat(L1Lambda >= 0.0, nameof(L1Lambda), "must be 0 or more");
     }
 }

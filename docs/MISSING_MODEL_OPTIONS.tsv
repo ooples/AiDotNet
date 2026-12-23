@@ -21,8 +21,6 @@ ConditionalGANOptions	NumClasses	src/NeuralNetworks/ConditionalGAN.cs	1	construc
 ConvolutionalNeuralNetworkOptions	InputChannels	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputDepth
 ConvolutionalNeuralNetworkOptions	InputHeight	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputHeight
 ConvolutionalNeuralNetworkOptions	InputWidth	src/NeuralNetworks/ConvolutionalNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture.InputWidth
-CycleGANOptions	ImageSize	src/NeuralNetworks/CycleGAN.cs	1	architecture	generator and discriminator architectures
-CycleGANOptions	NumResidualBlocks	src/NeuralNetworks/CycleGAN.cs	1	architecture	layers of the supplied generator architectures
 DCGANOptions	ImageSize	src/NeuralNetworks/DCGAN.cs	1	constructor	imageHeight, imageWidth
 DCGANOptions	LatentSize	src/NeuralNetworks/DCGAN.cs	1	exists	DCGANOptions.LatentSize, read by DCGAN; paper default declared ([PaperDefault], Fig. 1 caption (100))
 DeepBeliefNetworkOptions	HiddenLayers	src/NeuralNetworks/DeepBeliefNetwork.cs	1	implemented	DeepBeliefNetworkOptions.HiddenLayers = 500-500-2000 (Hinton, Osindero & Teh 2006); model size: kept at its test-scale default; the paper value is #2090's
@@ -130,9 +128,6 @@ NeuralTuringMachineOptions	MemorySize	src/NeuralNetworks/NeuralTuringMachine.cs	
 NeuralTuringMachineOptions	MemoryWordSize	src/NeuralNetworks/NeuralTuringMachine.cs	1	constructor	memoryVectorSize
 OctonionNeuralNetworkOptions	HiddenSize	src/NeuralNetworks/OctonionNeuralNetwork.cs	1	architecture	hidden widths of the architecture layers
 OctonionNeuralNetworkOptions	InputSize	src/NeuralNetworks/OctonionNeuralNetwork.cs	1	architecture	NeuralNetworkArchitecture input shape
-Pix2PixOptions	ImageSize	src/NeuralNetworks/Pix2Pix.cs	1	architecture	generator and discriminator architectures
-Pix2PixOptions	InputChannels	src/NeuralNetworks/Pix2Pix.cs	1	architecture	generator architecture input depth
-Pix2PixOptions	OutputChannels	src/NeuralNetworks/Pix2Pix.cs	1	architecture	generator architecture output depth
 QuantumNeuralNetworkOptions	NumLayers	src/NeuralNetworks/QuantumNeuralNetwork.cs	1	implemented	QuantumNeuralNetworkOptions.NumLayers = 2 quantum layers; model size: kept at its test-scale default; the paper value is #2090's
 QuantumNeuralNetworkOptions	NumQubits	src/NeuralNetworks/QuantumNeuralNetwork.cs	1	constructor	numQubits
 RWKV7Options	ModelDim	src/NeuralNetworks/RWKV7LanguageModel.cs	1	renamed	ModelDimension

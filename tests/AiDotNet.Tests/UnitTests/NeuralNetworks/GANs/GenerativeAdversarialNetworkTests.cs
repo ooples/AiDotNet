@@ -734,7 +734,7 @@ public class GenerativeAdversarialNetworkTests
         var discBArch = CreateThreeDimensionalDiscriminatorArchitecture();
 
         // Act
-        var cyclegan = new CycleGAN<double>(generatorAtoB: genAtoBArch, generatorBtoA: genBtoAArch, discriminatorA: discAArch, discriminatorB: discBArch, inputType: InputType.ThreeDimensional, options: new CycleGANOptions { CycleConsistencyLambda = 15.0, IdentityLambda = 7.5 });
+        var cyclegan = new CycleGAN<double>(generatorAtoB: genAtoBArch, generatorBtoA: genBtoAArch, discriminatorA: discAArch, discriminatorB: discBArch, inputType: InputType.ThreeDimensional, options: new CycleGANOptions { CycleWeightA = 15.0, CycleWeightB = 12.0, IdentityWeight = 0.25 });
 
         // Assert
         Assert.NotNull(cyclegan);

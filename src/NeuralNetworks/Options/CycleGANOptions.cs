@@ -1,53 +1,62 @@
-using AiDotNet.Models.Options;
+using AiDotNet.Enums;
 
 namespace AiDotNet.NeuralNetworks.Options;
 
 /// <summary>
-/// Configuration options for the CycleGAN neural network.
+/// Settings of <see cref="CycleGAN{T}"/>. The defaults are the published ones: generators with nine residual blocks,
+/// 70x70 PatchGANs, instance normalization, the least-squares loss and a pool of 50 generated images.
 /// </summary>
-public class CycleGANOptions : GanOptions
+public class CycleGANOptions : ImageTranslationGanOptions
 {
-    /// <summary>
-    /// Initializes a new instance of the <see cref="CycleGANOptions"/> class carrying
-    /// this model's shipped defaults.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
-    /// </remarks>
+    /// <summary>Initializes the published settings.</summary>
     public CycleGANOptions()
     {
-        CycleConsistencyLambda = 10.0;
-        IdentityLambda = 5.0;
+        Generator = ImageTranslationGeneratorType.ResNet;
+        Normalization = ImageTranslationNormalization.Instance;
+        AdversarialLoss = AdversarialLossType.LeastSquares;
     }
 
+    /// <summary>Copies the settings of <paramref name="other"/>.</summary>
+    /// <param name="other">The options to copy.</param>
+    public CycleGANOptions(CycleGANOptions other) : base(other)
+    {
+        CycleWeightA = other.CycleWeightA;
+        CycleWeightB = other.CycleWeightB;
+        IdentityWeight = other.IdentityWeight;
+        PoolSize = other.PoolSize;
+    }
+
+    /// <summary>Gets or sets the weight of the cycle A to B and back to A. Default: 10.</summary>
+    /// <remarks><para><b>For Beginners:</b> A horse turned into a zebra and back should be the horse you started with. This
+    /// is how strongly that is enforced.</para></remarks>
+    public double CycleWeightA { get; set; } = 10.0;
+
+    /// <summary>Gets or sets the weight of the cycle B to A and back to B. Default: 10.</summary>
+    public double CycleWeightB { get; set; } = 10.0;
 
     /// <summary>
-    /// Gets or sets the cycle consistency lambda.
+    /// Gets or sets the weight of the identity loss as a fraction of the cycle weights; 0 switches it off. Default: 0.5.
     /// </summary>
-    public double CycleConsistencyLambda { get; set; }
+    /// <remarks>
+    /// The identity loss asks a generator to leave an image alone that already belongs to its target domain, which keeps
+    /// the colours. It needs source and target images with the same number of channels.
+    /// </remarks>
+    public double IdentityWeight { get; set; } = 0.5;
 
     /// <summary>
-    /// Gets or sets the identity lambda.
+    /// Gets or sets how many earlier generated images the discriminators may be shown again; 0 always shows the newest.
+    /// Default: 50.
     /// </summary>
-    public double IdentityLambda { get; set; }
+    public int PoolSize { get; set; } = 50;
 
-    /// <summary>
-    /// Throws if a value this model requires has been left unset or is not positive.
-    /// </summary>
-    /// <exception cref="ArgumentException">
-    /// Thrown when a required dimension is zero or negative.
-    /// </exception>
+    /// <summary>Throws when a setting is out of its range.</summary>
+    /// <exception cref="ArgumentException">Thrown when a setting is out of its range.</exception>
     public void Validate()
     {
-        // These values come from the model's constructor arguments and architectures, not these options.
-        ValidateCore(requireLatentSize: false, requireChannels: false);
+        ValidateImageTranslation();
+        RequireThat(CycleWeightA >= 0.0, nameof(CycleWeightA), "must be 0 or more");
+        RequireThat(CycleWeightB >= 0.0, nameof(CycleWeightB), "must be 0 or more");
+        RequireThat(IdentityWeight >= 0.0, nameof(IdentityWeight), "must be 0 or more");
+        RequireThat(PoolSize >= 0, nameof(PoolSize), "must be 0 or more");
     }
 }

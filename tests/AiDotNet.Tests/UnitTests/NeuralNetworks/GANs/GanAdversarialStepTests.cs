@@ -339,13 +339,15 @@ public class GanAdversarialStepTests
     public async Task CycleGAN_TrainStep_TrainsBothGeneratorsAndBothDiscriminators()
     {
         await Task.Yield();
-        var cyclegan = new CycleGAN<double>();
+        NeuralNetworkArchitecture<double> Generator() => Dense(NeuralNetworkTaskType.Generative, 6, 16, 6, new TanhActivation<double>());
+        NeuralNetworkArchitecture<double> Judge() => Dense(NeuralNetworkTaskType.Regression, 6, 16, 1, new IdentityActivation<double>());
+        var cyclegan = new CycleGAN<double>(Generator(), Generator(), Judge(), Judge(), InputType.OneDimensional);
         var generatorAtoBBefore = Snapshot(cyclegan.GeneratorAtoB);
         var generatorBtoABefore = Snapshot(cyclegan.GeneratorBtoA);
         var discriminatorABefore = Snapshot(cyclegan.DiscriminatorA);
         var discriminatorBBefore = Snapshot(cyclegan.DiscriminatorB);
 
-        cyclegan.TrainStep(Random(2, 784, 81), Random(2, 784, 82));
+        cyclegan.TrainStep(Random(2, 6, 81), Random(2, 6, 82));
 
         AssertTrained("CycleGAN generator A->B", generatorAtoBBefore, cyclegan.GeneratorAtoB);
         AssertTrained("CycleGAN generator B->A", generatorBtoABefore, cyclegan.GeneratorBtoA);
