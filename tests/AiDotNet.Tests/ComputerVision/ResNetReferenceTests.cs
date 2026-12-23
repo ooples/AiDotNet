@@ -129,9 +129,9 @@ public class ResNetReferenceTests
         using (new NoGradScope<double>())
             trainProbabilities = engine.Softmax(net.Forward(images));
         AssertClose(Softmax(Values(k.GetProperty("train_logits")), classes), trainProbabilities, 1e-9, "training-mode probabilities");
-        AssertClose(Values(k.GetProperty("train_bn1_running_mean")), net.Trunk.StemNorm.GetRunningMean(), 1e-12, "bn1.running_mean");
-        AssertClose(Values(k.GetProperty("train_bn1_running_var")), net.Trunk.StemNorm.GetRunningVariance(), 1e-12, "bn1.running_var");
-        AssertClose(Values(k.GetProperty("train_last_running_var")), net.Trunk.Stages[3][^1].LastNorm.GetRunningVariance(), 1e-12,
+        AssertClose(Values(k.GetProperty("train_bn1_running_mean")), ((BatchNormalizationLayer<double>)net.Trunk.StemNorm).GetRunningMean(), 1e-12, "bn1.running_mean");
+        AssertClose(Values(k.GetProperty("train_bn1_running_var")), ((BatchNormalizationLayer<double>)net.Trunk.StemNorm).GetRunningVariance(), 1e-12, "bn1.running_var");
+        AssertClose(Values(k.GetProperty("train_last_running_var")), ((BatchNormalizationLayer<double>)net.Trunk.Stages[3][^1].LastNorm).GetRunningVariance(), 1e-12,
             "last running_var");
     }
 

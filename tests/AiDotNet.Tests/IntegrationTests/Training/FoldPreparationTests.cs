@@ -60,8 +60,7 @@ public class FoldPreparationTests
             .ConfigurePreprocessing(new StandardScaler<double>());
 
     /// <summary>
-    /// Fits the scalers by hand on the rows each fold trains on, which are all but the last sixth that its optimizer
-    /// validates on, and predicts the held-out rows with them.
+    /// Fits the scalers by hand on the training rows each direct-fit ridge model uses, and predicts the held-out rows with them.
     /// </summary>
     private static void CheckFolds(
         List<FoldResult<double, Matrix<double>, Vector<double>>> folds, Matrix<double> x, Vector<double> y, bool scaledTargets)
@@ -71,7 +70,7 @@ public class FoldPreparationTests
             int[] training = fold.TrainingIndices ?? throw new InvalidOperationException("No training rows.");
             int[] heldOut = fold.ValidationIndices ?? throw new InvalidOperationException("No held-out rows.");
             var model = fold.Model ?? throw new InvalidOperationException("No model.");
-            int[] fitted = training.Take(training.Length - (training.Length / 6)).ToArray();
+            int[] fitted = training;
             var scaler = new StandardScaler<double>();
             scaler.FitTransform(Select(x, fitted));
             double[] targets = Select(y, fitted).ToArray();
@@ -98,7 +97,7 @@ public class FoldPreparationTests
         var result = await builder.BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(4, folds.Count);
         CheckFolds(folds, x, y, scaleTargets);
     }
@@ -113,7 +112,7 @@ public class FoldPreparationTests
         var result = await Builder().ConfigureCrossValidation(nested).BuildAsync(x, y);
 
         var folds = result.CrossValidationResult?.FoldResults
-            ?? throw new InvalidOperationException("No folds.", result.CrossValidationError);
+            ?? throw new InvalidOperationException("No folds.");
         Assert.Equal(3, folds.Count);
         CheckFolds(folds, x, y, scaledTargets: false);
     }
@@ -124,11 +123,11 @@ public class FoldPreparationTests
         var (x, y) = Data();
         var augmentation = new AugmentationConfig();
         augmentation.SetCustomAugmenter(new FeatureNoise<double>());
-        var result = await Builder().ConfigureAugmentation(augmentation)
-            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureAugmentation(augmentation)
+            .ConfigureCrossValidation(KFold(4)).BuildAsync(x, y));
 
-        Assert.Null(result.CrossValidationResult);
-        var refused = Assert.IsType<NotSupportedException>(result.CrossValidationError);
+        var refused = Assert.IsType<NotSupportedException>(failure.InnerException);
         Assert.Contains("ConfigureAugmentation", refused.Message);
     }
 
@@ -136,17 +135,18 @@ public class FoldPreparationTests
     {
         public CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
             IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> X, Vector<double> y,
-            IOptimizer<double, Matrix<double>, Vector<double>> optimizer)
-            => KFold(2).Validate(model, X, y, optimizer);
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            AiDotNet.Models.Inputs.TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
+            => KFold(2).Validate(model, X, y, optimizer, rowData);
     }
 
     [Fact(Timeout = 120000)]
     public async Task AValidatorThatCannotPrepareFolds_ReportsIt()
     {
         var (x, y) = Data();
-        var refused = await Builder().ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y);
-        Assert.Null(refused.CrossValidationResult);
-        Assert.IsType<NotSupportedException>(refused.CrossValidationError);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+            .ConfigureCrossValidation(new OwnValidator()).BuildAsync(x, y));
+        Assert.IsType<NotSupportedException>(failure.InnerException);
 
         var plain = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(new RidgeRegression<double>())

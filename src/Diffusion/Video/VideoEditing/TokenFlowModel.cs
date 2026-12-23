@@ -112,7 +112,8 @@ public partial class TokenFlowModel<T> : VideoDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // The base model's noise process: scaled_linear 0.00085 to 0.012, epsilon (stabilityai/stable-diffusion-2-1-base scheduler_config.json (TokenFlow edits Stable Diffusion 2.1-base)).
+            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             defaultNumFrames,
             defaultFPS,
             architecture)

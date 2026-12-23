@@ -297,6 +297,11 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
         return true;
     }
 
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> expected)
+        => _usesSetPredictionLoss;
+
     /// <summary>SAN's training loss of one batch, recomputed from the input.</summary>
     internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
     {

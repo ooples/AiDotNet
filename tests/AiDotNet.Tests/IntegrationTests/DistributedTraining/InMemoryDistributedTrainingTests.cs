@@ -264,7 +264,7 @@ public class InMemoryDistributedTrainingTests : IDisposable
         int processes = reordered ? 2 : 3;
         var errors = await OnProcessesAsync(processes, async (rank, backend) =>
         {
-            int[] rows = rank < processes - 1 ? AllRows : reordered ? AllRows.Reverse().ToArray() : AllRows.Take(30).ToArray();
+            int[] rows = rank < processes - 1 ? AllRows : reordered ? AllRows.AsEnumerable().Reverse().ToArray() : AllRows.Take(30).ToArray();
             var (x, y) = Tensors(rows);
             return await Assert.ThrowsAsync<InvalidOperationException>(
                 () => TrainAsync("Adam", Network(), x, y, processes, backend));

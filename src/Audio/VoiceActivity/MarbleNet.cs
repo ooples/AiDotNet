@@ -41,6 +41,8 @@ namespace AiDotNet.Audio.VoiceActivity;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Low)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PreprocessesInput("The waveform becomes [batch, features, frames] before the network runs, so Layers[0] never sees the raw samples.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Channels, TensorAxis.Time)]
 [ResearchPaper("MarbleNet: Deep 1D Time-Channel Separable Convolutional Neural Network for Voice Activity Detection", "https://arxiv.org/abs/2010.13886", Year = 2021, Authors = "Fei Jia, Somshubra Majumdar, Boris Ginsburg")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, Momentum = 0.9, WeightDecay = 0.001,
                 LearningRate = 0.01, MinLearningRate = 0.001,
@@ -58,16 +60,22 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// classification". VAD emits ONE speech score per frame, so the width is a structural 1 - not
     /// <c>NumMels</c> (the input width) and not <c>InitialFilters</c> (an interior channel count).
     /// </remarks>
-    protected override int OutputFeatureWidth => 1;
+    protected override int OutputFeatureWidth => 2;
 
     #region Fields
 
     private readonly MarbleNetOptions _options;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
     private int _speechFrameCount;
     private int _silenceFrameCount;
+
+    /// <summary>The paper classifies segments of 0.63 s, so a frame is judged with the audio around it.</summary>
+    private const double SegmentSeconds = 0.63;
+
+    private Tensor<T>? _streamed;
+    private Features.TorchMfccFrontEnd<T>? _frontEnd;
 
     #endregion
 
@@ -77,13 +85,13 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public int FrameSize => _options.SampleRate * _options.FrameDurationMs / 1000;
 
     /// <inheritdoc />
-    public double Threshold { get; set; }
+    public double Threshold { get => _options.Threshold; set => _options.Threshold = value; }
 
     /// <inheritdoc />
-    public int MinSpeechDurationMs { get; set; }
+    public int MinSpeechDurationMs { get => _options.MinSpeechDurationMs; set => _options.MinSpeechDurationMs = value; }
 
     /// <inheritdoc />
-    public int MinSilenceDurationMs { get; set; }
+    public int MinSilenceDurationMs { get => _options.MinSilenceDurationMs; set => _options.MinSilenceDurationMs = value; }
 
     #endregion
 
@@ -93,7 +101,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// Creates a MarbleNet model in ONNX inference mode.
     /// </summary>
     public MarbleNet(NeuralNetworkArchitecture<T> architecture, string modelPath, MarbleNetOptions? options = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new MarbleNetOptions();
         Options = _options;
@@ -101,9 +109,6 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         base.SampleRate = _options.SampleRate;
         _options.ModelPath = modelPath;
         OnnxEncoder = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 
@@ -112,7 +117,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     /// </summary>
     public MarbleNet(NeuralNetworkArchitecture<T> architecture, MarbleNetOptions? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
-        : base(architecture)
+        : base(architecture, new CrossEntropyWithLogitsLoss<T>())
     {
         _options = options ?? new MarbleNetOptions();
         Options = _options;
@@ -121,14 +126,11 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
-        Threshold = _options.Threshold;
-        MinSpeechDurationMs = _options.MinSpeechDurationMs;
-        MinSilenceDurationMs = _options.MinSilenceDurationMs;
         InitializeLayers();
     }
 
@@ -164,9 +166,10 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         ThrowIfDisposed();
         var features = PreprocessAudio(audioFrame);
         Tensor<T> output = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
-        double v = output.Length > 0 ? NumOps.ToDouble(output[0]) : 0;
-        double prob = 1.0 / (1.0 + Math.Exp(-v));
-        return NumOps.FromDouble(prob);
+        if (output.Length != 2)
+            throw new InvalidOperationException($"MarbleNet returns background and speech logits, but got {output.Length} values.");
+        var logits = AudioEngineOps.Flatten(Engine, output);
+        return NumOps.FromDouble(1.0 / (1.0 + Math.Exp(NumOps.ToDouble(logits[0]) - NumOps.ToDouble(logits[1]))));
     }
 
     /// <inheritdoc />
@@ -174,6 +177,7 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         ThrowIfDisposed();
         var segments = new List<(int, int)>();
+        if (audio.Length < FrameSize) return segments;
         int minSpeechFrames = Math.Max(1, MinSpeechDurationMs * SampleRate / (1000 * FrameSize));
         int minSilenceFrames = Math.Max(1, MinSilenceDurationMs * SampleRate / (1000 * FrameSize));
 
@@ -181,11 +185,10 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         int speechCount = 0, silenceCount = 0;
         bool inSpeech = false;
 
-        ResetVadState();
+        var probabilities = Tensor<T>.FromVector(new Vector<T>(GetFrameProbabilities(audio))).Cast<double>().ToArray();
         for (int i = 0; i + FrameSize <= audio.Length; i += FrameSize)
         {
-            var frame = VadEngineOps.Frame(audio, i, FrameSize);
-            bool isSpeech = DetectSpeech(frame);
+            bool isSpeech = probabilities[i / FrameSize] >= Threshold;
 
             if (isSpeech)
             {
@@ -217,10 +220,11 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
         int numFrames = audio.Length / FrameSize;
         var probs = new T[numFrames];
         ResetVadState();
+        int segment = SegmentSamples;
+        var padded = Engine.TensorConstantPad(AudioEngineOps.Flatten(Engine, audio), new[] { segment / 2, segment }, NumOps.Zero);
         for (int i = 0; i < numFrames; i++)
         {
-            var frame = VadEngineOps.Frame(audio, i * FrameSize, FrameSize);
-            probs[i] = GetSpeechProbability(frame);
+            probs[i] = GetSpeechProbability(VadEngineOps.Frame(padded, (i * FrameSize) + (FrameSize / 2), segment));
         }
         return probs;
     }
@@ -229,7 +233,11 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public (bool IsSpeech, T Probability) ProcessChunk(Tensor<T> audioChunk)
     {
         ThrowIfDisposed();
-        var prob = GetSpeechProbability(audioChunk);
+        var chunk = AudioEngineOps.Flatten(Engine, audioChunk);
+        var heard = _streamed is null ? chunk : Engine.TensorConcatenate(new[] { _streamed, chunk }, 0);
+        int keep = Math.Min(heard.Length, Math.Max(SegmentSamples, chunk.Length));
+        _streamed = Engine.TensorSlice(heard, new[] { heard.Length - keep }, new[] { keep });
+        var prob = GetSpeechProbability(_streamed);
         bool isSpeech = NumOps.ToDouble(prob) >= Threshold;
         if (isSpeech) { _speechFrameCount++; _silenceFrameCount = 0; }
         else { _silenceFrameCount++; _speechFrameCount = 0; }
@@ -237,13 +245,21 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     }
 
     /// <inheritdoc />
-    void IVoiceActivityDetector<T>.ResetState() => ResetVadState();
+    /// <remarks>Forgets the audio that <see cref="ProcessChunk"/> has kept.</remarks>
+    public override void ResetState()
+    {
+        base.ResetState();
+        ResetVadState();
+    }
 
     private void ResetVadState()
     {
         _speechFrameCount = 0;
         _silenceFrameCount = 0;
+        _streamed = null;
     }
+
+    private int SegmentSamples => (int)(SegmentSeconds * SampleRate);
 
     #endregion
 
@@ -253,9 +269,10 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     {
         if (!_useNativeMode) return;
         if (Architecture.Layers is not null && Architecture.Layers.Count > 0) Layers.AddRange(Architecture.Layers);
-        else Layers.AddRange(LayerHelper<T>.CreateDefaultMarbleNetLayers(
+        else Layers.AddRange(LayerHelper<T>.CreateMarbleNetLayers(
             numMels: _options.NumMels, initialFilters: _options.InitialFilters,
             numBlocks: _options.NumBlocks, subBlocksPerBlock: _options.SubBlocksPerBlock,
+            kernelSize: _options.KernelSize,
             dropoutRate: _options.DropoutRate));
     }
 
@@ -274,6 +291,14 @@ public partial class MarbleNet<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     protected override bool SupportsParameterMutation => _useNativeMode;
 
     /// <inheritdoc />
+    /// <summary>marblenet_3x2x64.yaml's MFCCs of 25 ms windows, as <c>[1, NumMels, time]</c>.</summary>
+    protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
+    {
+        _frontEnd ??= new Features.TorchMfccFrontEnd<T>(_options.SampleRate, _options.FftSize,
+            Math.Min(_options.FftSize, _options.SampleRate / 40), _options.HopLength, _options.NumMels, _options.NumMels);
+        return _frontEnd.Extract(Engine, AudioEngineOps.Flatten(Engine, rawAudio));
+    }
+
     protected override Tensor<T> PostprocessOutput(Tensor<T> o) => o;
 
     /// <inheritdoc />

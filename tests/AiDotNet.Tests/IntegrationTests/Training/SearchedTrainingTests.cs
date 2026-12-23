@@ -114,7 +114,7 @@ public class SearchedTrainingTests
     public async Task ATrialsError_DoesNotDependOnTheTrialsBeforeIt()
     {
         var forwards = ErrorOfRate((await SearchAsync(maximize: false, Rates)).Search);
-        var backwards = ErrorOfRate((await SearchAsync(maximize: false, Rates.Reverse())).Search);
+        var backwards = ErrorOfRate((await SearchAsync(maximize: false, Rates.AsEnumerable().Reverse())).Search);
         foreach (double rate in Rates) Assert.Equal(forwards[rate], backwards[rate], 10);
     }
 }

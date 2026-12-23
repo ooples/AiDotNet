@@ -160,7 +160,12 @@ internal sealed class DataParallelRun<T, TInput, TOutput> : IDisposable
     private void RequireStandardStep(NeuralNetworkBase<T> network, Tensor<T> batchInput, Tensor<T> batchTarget)
     {
         if (ReferenceEquals(_checkedNetwork, network)) return;
-        if (network.DescribeOwnTrainingStep(batchInput, batchTarget) is { } own)
+        // Distributed accumulation bypasses Train, including overrides that declare no separate objective.
+        var train = network.GetType().GetMethod(nameof(network.Train), new[] { typeof(Tensor<T>), typeof(Tensor<T>) });
+        var own = train?.DeclaringType == typeof(NeuralNetworkBase<T>) || train?.DeclaringType == typeof(NeuralNetwork<T>)
+            ? network.DescribeOwnTrainingStep(batchInput, batchTarget)
+            : "overrides Train with its own training logic";
+        if (own is not null)
         {
             throw new NotSupportedException(
                 $"{network.GetType().Name} {own}, which cannot be divided between processes yet. " +

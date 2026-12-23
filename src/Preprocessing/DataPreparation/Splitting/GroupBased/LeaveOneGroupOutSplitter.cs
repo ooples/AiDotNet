@@ -40,8 +40,10 @@ public class LeaveOneGroupOutSplitter<T> : DataSplitterBase<T>
     /// Creates a new Leave-One-Group-Out splitter.
     /// </summary>
     /// <param name="groups">Array indicating group membership for each sample.</param>
-    public LeaveOneGroupOutSplitter(int[] groups) : base(shuffle: false, randomSeed: 42)
+    public LeaveOneGroupOutSplitter(int[] groups) : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (groups is null || groups.Length == 0)
         {
             throw new ArgumentNullException(nameof(groups), "Groups array cannot be null or empty.");

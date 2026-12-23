@@ -348,28 +348,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures GROUPED training for ranking-style objectives: each inner list is a set of TRAINING row
-    /// indices forming one coherent query group (e.g. one date's cross-section for a learning-to-rank
-    /// model). Per epoch the model trains once per GROUP slice instead of once on the pooled set —
-    /// pooled training gives pairwise/listwise ranking losses conflicting targets across groups (the same
-    /// features map to different within-group ranks on different dates), collapsing the net to a constant.
-    /// Neural models with Tensor inputs only; epochs come from the configured optimizer's MaxIterations.
-    /// </summary>
-    /// <param name="groups">The query groups; each inner list holds the training row indices of one group.</param>
-    /// <returns>This builder instance for method chaining.</returns>
-    /// <exception cref="ArgumentException"><paramref name="groups"/> is <c>null</c> or empty.</exception>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureTrainingGroups(IReadOnlyList<IReadOnlyList<int>> groups)
-    {
-        if (groups is null || groups.Count == 0)
-        {
-            throw new ArgumentException("At least one training group is required.", nameof(groups));
-        }
-
-        _trainingGroups = groups;
-        return this;
-    }
-
-    /// <summary>
     /// Configures the optimization algorithm to find the best model parameters.
     /// </summary>
     /// <param name="optimizationAlgorithm">The optimization algorithm to use.</param>
@@ -1343,7 +1321,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <c>ConfigureDataLoader</c> instead when it comes from a file, a stream, or anywhere that needs batching.</para>
     /// </remarks>
     public Task<AiModelResult<T, TInput, TOutput>> BuildAsync(
-        TInput features, TOutput labels, CancellationToken cancellationToken = default)
+        TInput features, TOutput labels, CancellationToken cancellationToken)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (labels is null) throw new ArgumentNullException(nameof(labels));
@@ -1517,7 +1495,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_dataLoader is not IStreamingDataLoader<T, TInput, TOutput>)
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
         RefuseTransformedDataLoader();
+        ResetTrainingReport();
         ResetPerBuildRobustnessState();
+        ThrowIfRowDataNeverReachesTraining();
 
         // Propagate the builder's license key to ModelPersistenceGuard so it can
         // validate during serialize/deserialize operations within BuildAsync.
@@ -1592,9 +1572,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // (e.g. diffusion noise prediction), so the supervised optimizer path (which fits
         // Predict(X) ≈ Y) cannot train it. Route it to a per-sample epoch loop that calls
         // the model's own Train. Detected by capability (ISelfSupervisedModel), not by type.
-        if (_model is Interfaces.ISelfSupervisedModel)
+        // One that takes its own steps on a batch trains from a streaming loader in the streaming path below.
+        if (_model is Interfaces.ISelfSupervisedModel
+            && !(_model is IOwnTrainingSetup<T> && _dataLoader is IStreamingDataLoader<T, TInput, TOutput>))
         {
-            result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                result = await BuildSelfSupervisedInternalAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseModelOptimizer();
+            }
+
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1617,8 +1607,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var labels = inputOutputLoader.Labels;
 
                 // Delegate to the internal supervised training method
-                return await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    return await BuildSupervisedInternalAsync(features, labels, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
             }).ConfigureAwait(false);
+
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -1637,8 +1635,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // True streaming training - train on batches without materializing all data
-                return await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    return await BuildStreamingSupervisedAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseModelOptimizer();
+                }
             }, streaming: true).ConfigureAwait(false);
+
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -2321,16 +2327,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             : null;
 
+        // Without a configured optimizer the epochs are those of the model's own, or of its paper.
+        AdoptModelOptimizer();
+        long? maxSteps = ApplyTrainingLength(_optimizer?.GetOptions(), samples.Count, lengthSetElsewhere: false);
         int epochs = _optimizer is not null
             ? Math.Max(1, _optimizer.GetOptions().MaxIterations)
             : 100;
+        var ownSetup = model as IOwnTrainingSetup<T>;
+        var run = ownSetup is null
+            ? null
+            : new DirectTrainingRun(this, model, ownSetup, _optimizer, evaluationData: null, epochBridge: null);
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int trainedSamples = 0;
 
         var rng = _allowNondeterminism ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom() : AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(42);
-        for (int epoch = 0; epoch < epochs; epoch++)
+        for (int epoch = 0; epoch < epochs && !(trainedSamples >= maxSteps); epoch++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            T lossSum = numOps.Zero;
+            int epochStart = trainedSamples;
             foreach (int index in Enumerable.Range(0, samples.Count).OrderBy(_ => rng.Next()))
             {
+                if (trainedSamples >= maxSteps) break;
                 var sample = samples[index];
                 if (sample is null) continue;
                 // Self-supervised: the target is ignored — the model derives its own objective
@@ -2338,13 +2356,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // models use compatible input/output types, so the input-derived target doubles
                 // as the expected-output argument.
                 model.Train(sample, targets[index]);
+                trainedSamples++;
+                if (ownSetup is not null) lossSum = AddLossScalars(lossSum, ownSetup.GetLastLoss());
             }
+
+            T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, trainedSamples - epochStart)));
+            if (run is not null && !run.EndEpoch(epoch, meanLoss, () => meanLoss)) break;
         }
+
+        run?.Finish();
 
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = model,
-            Iterations = epochs * samples.Count
+            Iterations = trainedSamples
         };
 
         QuantizationInfo? quantizationInfo = null;
@@ -2352,25 +2377,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_quantizer != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
-            try
-            {
-                int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
-                var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
-                var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
-                    optimizationResult.BestSolution,
-                    _quantizer,
-                    calibrationData);
+            int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
+            var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
+            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+                optimizationResult.BestSolution,
+                _quantizer,
+                calibrationData);
 
-                if (quantizedModel != null && quantizationInfoResult != null)
-                {
-                    optimizationResult.BestSolution = quantizedModel;
-                    quantizationInfo = quantizationInfoResult;
-                    quantizationRetentionReport = retentionReportResult;
-                }
-            }
-            catch (Exception ex)
+            if (quantizedModel != null && quantizationInfoResult != null)
             {
-                System.Diagnostics.Trace.TraceWarning($"Warning: Quantization failed: {ex}. Model will use original precision.");
+                optimizationResult.BestSolution = quantizedModel;
+                quantizationInfo = quantizationInfoResult;
+                quantizationRetentionReport = retentionReportResult;
             }
         }
 
@@ -3181,7 +3199,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var result = new AiModelResult<T, TInput, TOutput>();
             result.Model = fullModel;
             // After the model is set: the loss-attribution report measures it.
-            AttachDiagnostics(result);
+            AttachDiagnostics(result, trained: false);
 
             // Reattach Graph RAG components if configured
             if (_knowledgeGraph != null || _graphStore != null || _hybridGraphRetriever != null)

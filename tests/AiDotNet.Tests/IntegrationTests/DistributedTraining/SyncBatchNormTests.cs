@@ -58,7 +58,8 @@ public class SyncBatchNormTests : IDisposable
     private sealed record Pass(double[] Output, double[] InputGradient, double[] Scale, double[] Shift, double[] Mean, double[] Variance);
 
     // torch 2.16.0 on the CPU: nn.BatchNorm2d(3, eps=1e-5, momentum=0.1) in float64 over all 12 rows, weight
-    // [1.1, 0.8, 1.3], bias [0.2, -0.1, 0.05], loss mean((y - t)^2). nn.SyncBatchNorm itself needs a GPU.
+    // [1.1, 0.8, 1.3], bias [0.2, -0.1, 0.05], loss mean((y - t)^2). nn.SyncBatchNorm on a GPU gives the same values
+    // within 1e-15, with these rows on one process or divided between two (7, 5) or four (5, 1, 4, 2).
     private static readonly double[] TorchScaleGradient = { 0.7658457223817973, 0.5608023800842948, 0.8952247126289202 };
     private static readonly double[] TorchShiftGradient = { 0.14031857615167653, -0.06473896633022037, 0.02815441000478304 };
     private static readonly double[] TorchMean = { 0.10921027680271399, 0.10181080223124972, 0.08818585119137251 };

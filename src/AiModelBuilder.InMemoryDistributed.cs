@@ -144,7 +144,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         if (_continualLearningEnabled) refused.Add(nameof(ConfigureContinualLearning));
         if (_imageDataLoader is not null) refused.Add("An image data loader.");
-        if (_trainingGroups is not null) refused.Add(nameof(ConfigureTrainingGroups));
+        if (ConfiguredRowData() is not null) refused.Add("Training row data.");
         if (_optimizer is not null and not GradientBasedOptimizerBase<T, TInput, TOutput>
             && _model is not null && !UseDirectTrainingPath(_model)
             && _model is not IDirectFitModel { FitsInTrain: true })

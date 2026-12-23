@@ -130,6 +130,24 @@ internal sealed class EcapaTdnnBackbone<T>
     /// <summary>The encoder's layers, in a fixed order, for the owning model to publish.</summary>
     public IReadOnlyList<ILayer<T>> Layers => _layers;
 
+    /// <summary>
+    /// The fewest frames a SpeechBrain-layout encoder with these kernels and dilations accepts: each "same"
+    /// convolution reflects <c>dilation * (kernel - 1) / 2</c> frames, which needs more frames than that.
+    /// Shape probes use at least this many frames.
+    /// </summary>
+    internal static int MinimumFrames(int[] kernelSizes, int[] dilations)
+    {
+        if (kernelSizes is null) throw new ArgumentNullException(nameof(kernelSizes));
+        if (dilations is null) throw new ArgumentNullException(nameof(dilations));
+        int pad = 0;
+        for (int i = 0; i < Math.Min(kernelSizes.Length, dilations.Length); i++)
+            pad = Math.Max(pad, dilations[i] * (kernelSizes[i] - 1) / 2);
+        return pad + 1;
+    }
+
+    // The frame count of the shape probes: eight, or more where a dilated convolution's reflection needs it.
+    private int ProbeFrames => _sparkLayout ? 8 : Math.Max(8, MinimumFrames(_kernelSizes, _dilations));
+
     /// <summary>Loads the frame encoder under Spark-TTS's original ECAPA names.</summary>
     internal void LoadSparkFrameWeights(Func<string, int[], double[]> read, int featureDimension) =>
         LoadSparkFrameWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), featureDimension);
@@ -151,6 +169,36 @@ internal sealed class EcapaTdnnBackbone<T>
         }
         _mfaBlock.Load(read, "conv", null, _channels.Skip(1).Take(_channels.Length - 2).Sum(),
             _channels[_channels.Length - 1], _kernelSizes[_kernelSizes.Length - 1]);
+    }
+
+    /// <summary>
+    /// Loads the whole encoder from a SpeechBrain <c>ECAPA_TDNN</c> state dict (<c>blocks.*</c>, <c>mfa</c>,
+    /// <c>asp</c>, <c>asp_bn</c> and <c>fc</c>, as in speechbrain/spkrec-ecapa-voxceleb's embedding_model.ckpt).
+    /// </summary>
+    internal void LoadSpeechBrainWeights(AiDotNet.ModelLoading.TorchTensorSource read, int featureDimension)
+    {
+        if (read is null) throw new ArgumentNullException(nameof(read));
+        if (_sparkLayout) throw new InvalidOperationException("SpeechBrain weights require the SpeechBrain ECAPA layout.");
+        foreach (var norm in _layers.OfType<BatchNormalizationLayer<T>>()) norm.SetTrainingMode(false);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            Forward(new Tensor<T>(new[] { 1, featureDimension, ProbeFrames }));
+        _frameBlock.Load(read, "blocks.0.conv.conv", "blocks.0.norm.norm", featureDimension, _channels[0], _kernelSizes[0]);
+        int previous = _channels[0];
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            _blocks[i].LoadSpeechBrain(read, $"blocks.{i + 1}.", previous, _channels[i + 1],
+                _kernelSizes[i + 1], _res2NetScale, _seChannels);
+            previous = _channels[i + 1];
+        }
+
+        int width = _channels[_channels.Length - 1];
+        _mfaBlock.Load(read, "mfa.conv.conv", "mfa.norm.norm", _channels.Skip(1).Take(_channels.Length - 2).Sum(),
+            width, _kernelSizes[_kernelSizes.Length - 1]);
+        _attentionTdnn.Load(read, "asp.tdnn.conv.conv", "asp.tdnn.norm.norm", 3 * width, _attentionChannels, 1);
+        LoadConv(read, _attentionScore, "asp.conv.conv", _attentionChannels, width, 1);
+        LoadBatchNorm(read, _poolingNorm, "asp_bn.norm", 2 * width);
+        TorchParameters.Linear(AiDotNetEngine.Current, _embedding, 2 * width, _embeddingDimension, read,
+            "fc.conv.weight", "fc.conv.bias", new[] { _embeddingDimension, 2 * width, 1 });
     }
 
     /// <summary>Loads Spark's ASTP attention and optional utterance embedding head.</summary>
@@ -397,7 +445,8 @@ internal sealed class EcapaTdnnBackbone<T>
                 {
                     expected.TryGetValue(key, out var want);
                     found.TryGetValue(key, out var got);
-                    if (!string.Equals(want, got, StringComparison.Ordinal))
+                    if (!string.Equals(want, got, StringComparison.Ordinal)
+                        && !(key == "Padding" && IsLegacyZeroSamePadding(expected, want, got)))
                     {
                         throw new InvalidOperationException(
                             $"The layer graph does not match the ECAPA-TDNN layout at position {index}: the " +
@@ -413,15 +462,39 @@ internal sealed class EcapaTdnnBackbone<T>
         return layer;
     }
 
+    // Graphs saved before the SpeechBrain layout reflected its "same" padding let each convolution zero-pad
+    // itself by dilation * (kernel - 1) / 2. Such a convolution still binds; its block then keeps zero
+    // padding (see AddTdnn), so a saved model runs exactly as it did when it was saved.
+    private static bool IsLegacyZeroSamePadding(Dictionary<string, string> expected, string? want, string? got)
+    {
+        if (want != "0" || got is null) return false;
+        if (!expected.TryGetValue("KernelSize", out var k) || !expected.TryGetValue("Dilation", out var d)) return false;
+        if (!int.TryParse(k, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int kernel)
+            || !int.TryParse(d, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int dilation))
+            return false;
+        return string.Equals(got, (dilation * (kernel - 1) / 2).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
     // The convolution settings a bound layer must share with the one the layout builds.
     private static readonly string[] ConvolutionContractKeys =
         { "OutputChannels", "KernelSize", "Dilation", "Stride", "Padding", "Groups" };
 
     private TdnnBlock AddTdnn(int outputChannels, int kernelSize, int dilation, bool normalize = true, bool useRelu = true)
-        => new(
-            Add(new Conv1DLayer<T>(outputChannels, kernelSize, dilation: dilation,
-                activation: useRelu ? new ReLUActivation<T>() : new IdentityActivation<T>())),
-            normalize ? Add(new BatchNormalizationLayer<T>(outputChannels)) : null);
+    {
+        // SpeechBrain's Conv1d pads "same" by reflection (padding_mode="reflect"); Spark-TTS's encoder
+        // (nn.Conv1d) pads with zeros, which the convolution layer does itself.
+        int reflect = _sparkLayout ? 0 : dilation * (kernelSize - 1) / 2;
+        var conv = Add(new Conv1DLayer<T>(outputChannels, kernelSize, dilation: dilation, padding: _sparkLayout ? null : 0,
+            activation: useRelu ? new ReLUActivation<T>() : new IdentityActivation<T>()));
+        // A bound legacy convolution that pads itself keeps its zero padding instead of gaining reflection too.
+        if (reflect > 0 && _bindSource is not null
+            && conv.GetMetadata().TryGetValue("Padding", out var own) && own != "0")
+        {
+            reflect = 0;
+        }
+
+        return new(conv, normalize ? Add(new BatchNormalizationLayer<T>(outputChannels)) : null, reflect);
+    }
 
     private SeRes2Block AddSeRes2Block(int inputWidth, int width, int kernelSize, int dilation, int seChannels)
     {
@@ -444,16 +517,18 @@ internal sealed class EcapaTdnnBackbone<T>
     {
         private readonly Conv1DLayer<T> _conv;
         private readonly BatchNormalizationLayer<T>? _norm;
+        private readonly int _reflectPadding;
 
-        public TdnnBlock(Conv1DLayer<T> conv, BatchNormalizationLayer<T>? norm)
+        public TdnnBlock(Conv1DLayer<T> conv, BatchNormalizationLayer<T>? norm, int reflectPadding)
         {
             _conv = conv;
             _norm = norm;
+            _reflectPadding = reflectPadding;
         }
 
         public Tensor<T> Forward(IEngine engine, Tensor<T> x)
         {
-            var convolved = _conv.Forward(x);
+            var convolved = _conv.Forward(_reflectPadding > 0 ? ReflectPadTime(engine, x, _reflectPadding) : x);
             return _norm is null ? convolved : BatchNorm1d(engine, _norm, convolved);
         }
 
@@ -528,6 +603,43 @@ internal sealed class EcapaTdnnBackbone<T>
             TorchParameters.Linear(AiDotNetEngine.Current, _squeeze, width, seWidth, read, prefix + "3.linear1.weight", prefix + "3.linear1.bias");
             TorchParameters.Linear(AiDotNetEngine.Current, _excite, seWidth, width, read, prefix + "3.linear2.weight", prefix + "3.linear2.bias");
         }
+
+        /// <summary>Loads the block under SpeechBrain's <c>SERes2NetBlock</c> names.</summary>
+        internal void LoadSpeechBrain(AiDotNet.ModelLoading.TorchTensorSource read, string prefix, int input, int width, int kernel, int scale, int seWidth)
+        {
+            _reduce.Load(read, prefix + "tdnn1.conv.conv", prefix + "tdnn1.norm.norm", input, width, 1);
+            for (int i = 0; i < _branches.Length; i++)
+                _branches[i].Load(read, prefix + $"res2net_block.blocks.{i}.conv.conv", prefix + $"res2net_block.blocks.{i}.norm.norm",
+                    width / scale, width / scale, kernel);
+            _expand.Load(read, prefix + "tdnn2.conv.conv", prefix + "tdnn2.norm.norm", width, width, 1);
+            TorchParameters.Linear(AiDotNetEngine.Current, _squeeze, width, seWidth, read,
+                prefix + "se_block.conv1.conv.weight", prefix + "se_block.conv1.conv.bias", new[] { seWidth, width, 1 });
+            TorchParameters.Linear(AiDotNetEngine.Current, _excite, seWidth, width, read,
+                prefix + "se_block.conv2.conv.weight", prefix + "se_block.conv2.conv.bias", new[] { width, seWidth, 1 });
+            if (_shortcut is not null) LoadConv(read, _shortcut, prefix + "shortcut.conv", input, width, 1);
+        }
+    }
+
+    /// <summary>
+    /// Reflection padding of <c>[B, C, T]</c> by <paramref name="pad"/> frames on both ends of time (PyTorch
+    /// <c>F.pad(x, (pad, pad), mode="reflect")</c>, which SpeechBrain's Conv1d applies for "same" padding).
+    /// </summary>
+    private static Tensor<T> ReflectPadTime(IEngine engine, Tensor<T> x, int pad)
+    {
+        int batch = x.Shape[0], channels = x.Shape[1], frames = x.Shape[2];
+        if (frames <= pad)
+            throw new ArgumentException(
+                $"Reflect padding of {pad} needs more than {pad} frames; got {frames}.", nameof(x));
+        var positions = new int[frames + (2 * pad)];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            int j = i - pad;
+            positions[i] = j < 0 ? -j : j >= frames ? (2 * (frames - 1)) - j : j;
+        }
+
+        var rows = engine.Reshape(x, new[] { batch * channels, frames });
+        var padded = engine.TensorIndexSelect(rows, new Tensor<int>(positions, new[] { positions.Length }), 1);
+        return engine.Reshape(padded, new[] { batch, channels, positions.Length });
     }
 
     /// <summary>

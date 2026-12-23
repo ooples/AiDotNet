@@ -41,13 +41,13 @@ public class SimilarityBasedSplitter<T> : DataSplitterBase<T>
     /// <param name="threshold">Similarity threshold (0-1). Default is 0.5.</param>
     /// <param name="testSimilar">If true, similar samples go to test; if false, dissimilar go to test. Default is false.</param>
     /// <param name="shuffle">Whether to shuffle before splitting. Default is true.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public SimilarityBasedSplitter(
         double testSize = 0.2,
         double threshold = 0.5,
         bool testSimilar = false,
         bool shuffle = true,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle, randomSeed)
     {
         if (testSize <= 0 || testSize >= 1)
