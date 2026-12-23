@@ -141,7 +141,7 @@ public partial class PointLLM<T> : VisualChatModelBase<T>
     /// <summary>The parts the chosen stage trains: the projector with the token table, or the projector with the whole language
     /// model. The point encoder never trains.</summary>
     private protected override IReadOnlyList<LayerBase<T>> TrainableLayers =>
-        Network.Projector.Concat(Aligns ? new LayerBase<T>[] { TokenTable() } : Network.LanguageLayers).ToList();
+        Network.Projector.Cast<LayerBase<T>>().Concat(Aligns ? new LayerBase<T>[] { TokenTable() } : Network.LanguageLayers).ToList();
 
     private BiasFreeLinearLayer<T> TokenTable() => Network.Llm.Embeddings ?? throw new InvalidOperationException("PointLLM's LLaMA has a token table.");
 
