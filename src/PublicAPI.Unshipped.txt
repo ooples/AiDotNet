@@ -31740,3 +31740,14 @@ AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.get -> int
 AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraRank.set -> void
 AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.get -> double
 AiDotNet.VisionLanguage.Editing.SmartEditOptions<T>.LoraAlpha.set -> void
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.FlowFormerPlusPlus<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.MemFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.MemFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.MemFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+override AiDotNet.Video.Motion.VideoFlow<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Video.Motion.VideoFlow<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.Video.Motion.VideoFlow<T>.SupportsBatchedEstimateFlow.get -> bool
+AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.EulerDiscreteScheduler(AiDotNet.Diffusion.Schedulers.SchedulerConfig<T>! config, bool useKarrasSigmas, double? sigmaMin = null, double? sigmaMax = null, bool continuousTimesteps = false) -> void
+override AiDotNet.Diffusion.Schedulers.EulerDiscreteScheduler<T>.GetAlphaCumulativeProduct(int timestep) -> T

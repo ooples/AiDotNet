@@ -2364,6 +2364,9 @@ public abstract partial class NoisePredictorBase<T> : IRecordsUsedSeed, INoisePr
     [Scratch]
     private Func<int, double>? _continuousTimestepMap;
 
+    /// <summary>Whether timesteps are embedded through a map instead of as integers.</summary>
+    internal bool HasContinuousTimestepMap => _continuousTimestepMap is not null;
+
     /// <summary>
     /// Installs (or, with null, removes) the integer-to-continuous timestep map every <see cref="GetTimestepEmbedding(int)"/>
     /// reads, so each predictor path that embeds its timestep through the base embeds the continuous value.

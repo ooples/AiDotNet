@@ -40,7 +40,11 @@ internal static class DiffusionSchedulerCheckpoint<T>
         new("ddim", typeof(DDIMScheduler<T>), (c, _) => new DDIMScheduler<T>(c)),
         new("ddpm", typeof(DDPMScheduler<T>), (c, _) => new DDPMScheduler<T>(c)),
         new("pndm", typeof(PNDMScheduler<T>), (c, _) => new PNDMScheduler<T>(c)),
-        new("euler-discrete", typeof(EulerDiscreteScheduler<T>), (c, _) => new EulerDiscreteScheduler<T>(c)),
+        new("euler-discrete", typeof(EulerDiscreteScheduler<T>),
+            (c, s) => new EulerDiscreteScheduler<T>(c, s.Bool("use_karras_sigmas"), s.NullableDouble("sigma_min"),
+                s.NullableDouble("sigma_max"), s.Bool("continuous_timesteps")),
+            ("use_karras_sigmas", Field("_useKarrasSigmas")), ("sigma_min", Field("_sigmaMin")), ("sigma_max", Field("_sigmaMax")),
+            ("continuous_timesteps", Field("_continuousTimesteps"))),
         new("euler-ancestral-discrete", typeof(EulerAncestralDiscreteScheduler<T>),
             (c, _) => new EulerAncestralDiscreteScheduler<T>(c)),
         new("heun-discrete", typeof(HeunDiscreteScheduler<T>), (c, _) => new HeunDiscreteScheduler<T>(c)),
@@ -81,11 +85,13 @@ internal static class DiffusionSchedulerCheckpoint<T>
                 (FlowMatchingDynamicShiftRule)s.Int("dynamic_shift_rule"), s.NullableDouble("shift_terminal"))
             {
                 SigmaGrid = (FlowMatchingSigmaGrid)s.Int("sigma_grid"),
+                InvertSigmas = s.Bool("invert_sigmas"),
             },
             ("shift", Field("_shift")), ("use_dynamic_shifting", Field("_useDynamicShifting")), ("base_shift", Field("_baseShift")),
             ("max_shift", Field("_maxShift")), ("base_image_seq_len", Field("_baseImageSequenceLength")),
             ("max_image_seq_len", Field("_maxImageSequenceLength")), ("dynamic_shift_rule", Field("_dynamicShiftRule")),
-            ("shift_terminal", Field("_shiftTerminal")), ("sigma_grid", s => (int)((FlowMatchingScheduler<T>)s).SigmaGrid)),
+            ("shift_terminal", Field("_shiftTerminal")), ("sigma_grid", s => (int)((FlowMatchingScheduler<T>)s).SigmaGrid),
+            ("invert_sigmas", s => ((FlowMatchingScheduler<T>)s).InvertSigmas)),
         new("flow-dpmsolver", typeof(FlowDPMSolverScheduler<T>),
             (c, s) => new FlowDPMSolverScheduler<T>(c, s.Int("solver_order")), ("solver_order", Field("_solverOrder"))),
         new("rectified-flow", typeof(RectifiedFlowScheduler<T>), (c, _) => new RectifiedFlowScheduler<T>(c)),
@@ -544,6 +550,20 @@ internal static class DiffusionSchedulerCheckpoint<T>
                         $"The checkpoint's '{familyId}' scheduler record has the setting '{unknown}', which this "
                         + "version of the library does not know.");
                 }
+            }
+
+            // Earlier version-2 records predate these options. Normalize before checking whether
+            // the current scheduler can be reused and before reconstructing a different scheduler.
+            if (familyId == "euler-discrete")
+            {
+                if (!settings.ContainsKey("use_karras_sigmas")) settings.Add("use_karras_sigmas", false);
+                if (!settings.ContainsKey("sigma_min")) settings.Add("sigma_min", null);
+                if (!settings.ContainsKey("sigma_max")) settings.Add("sigma_max", null);
+                if (!settings.ContainsKey("continuous_timesteps")) settings.Add("continuous_timesteps", false);
+            }
+            else if (familyId == "flow-matching" && !settings.ContainsKey("invert_sigmas"))
+            {
+                settings.Add("invert_sigmas", false);
             }
 
             return new SchedulerRecord(familyId, trainTimesteps, betaStart, betaEnd, betaSchedule, predictionType,
