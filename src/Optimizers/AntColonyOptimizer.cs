@@ -114,7 +114,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     {
         double currentRate = Convert.ToDouble(_currentPheromoneEvaporationRate);
 
-        if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+        if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
             currentRate *= _antColonyOptions.PheromoneEvaporationRateIncrease;
         }
@@ -142,7 +142,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
     {
         double currentIntensity = Convert.ToDouble(_currentPheromoneIntensity);
 
-        if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+        if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
         {
             currentIntensity *= _antColonyOptions.PheromoneIntensityIncrease;
         }

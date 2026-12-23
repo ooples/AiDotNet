@@ -213,7 +213,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
             var extrapolatedStepData = EvaluateSolution(extrapolatedPoint, inputData);
             var currentStepData = EvaluateSolution(currentSolution, inputData);
 
-            if (IsHigher(extrapolatedStepData.FitnessScore, currentStepData.FitnessScore))
+            if (IsFitter(extrapolatedStepData.FitnessScore, currentStepData.FitnessScore))
             {
                 currentSolution = extrapolatedPoint;
                 currentStepData = extrapolatedStepData;
@@ -304,7 +304,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
     /// </para>
     /// </remarks>
     /// <summary>True when <paramref name="value"/> is strictly higher than <paramref name="other"/>.</summary>
-    private bool IsHigher(T value, T other) => NumOps.GreaterThan(value, other);
+    private bool IsFitter(T value, T other) => FitnessCalculator.IsBetterFitness(value, other);
 
     /// <summary>True when the interval [a, b] is wider than <paramref name="width"/>.</summary>
     private bool IsWiderThan(T a, T b, T width) => NumOps.GreaterThan(NumOps.Subtract(b, a), width);
@@ -329,7 +329,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
             var fc = EvaluateSolution(MoveInDirection(currentSolution, direction, c), inputData).FitnessScore;
             var fd = EvaluateSolution(MoveInDirection(currentSolution, direction, d), inputData).FitnessScore;
 
-            if (IsHigher(fc, fd))
+            if (IsFitter(fc, fd))
             {
                 b = d;
             }
@@ -449,10 +449,9 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
 
         if (_options.UseAdaptiveStepSize)
         {
-            var improvement = NumOps.Subtract(currentStepData.FitnessScore, previousStepData.FitnessScore);
             var adaptationRate = NumOps.FromDouble(_options.AdaptationRate);
 
-            if (NumOps.GreaterThan(improvement, NumOps.Zero))
+            if (IsFitter(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
                 _adaptiveStepSize = NumOps.Multiply(_adaptiveStepSize, NumOps.Add(NumOps.One, adaptationRate));
             }

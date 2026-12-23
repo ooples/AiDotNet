@@ -231,13 +231,13 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     /// </para>
     /// </remarks>
     /// <summary>True when <paramref name="candidate"/> is a strictly higher fitness than <paramref name="best"/>.</summary>
-    private bool IsFitter(T candidate, T best) => NumOps.GreaterThan(candidate, best);
+    private bool IsFitter(T candidate, T best) => FitnessCalculator.IsBetterFitness(candidate, best);
 
     /// <summary>Orders fitness values best (highest) first.</summary>
-    private int CompareFitnessDescending(T left, T right)
+    private int CompareBestFirst(T left, T right)
     {
-        if (NumOps.GreaterThan(left, right)) return -1;
-        if (NumOps.LessThan(left, right)) return 1;
+        if (IsFitter(left, right)) return -1;
+        if (IsFitter(right, left)) return 1;
         return 0;
     }
 
@@ -294,7 +294,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
     {
         var fitnessValues = new Vector<T>(population.Rows);
         IFullModel<T, TInput, TOutput>? bestModel = null;
-        T bestFitness = NumOps.MinValue;
+        T bestFitness = NumOps.Zero; // read only once there is a best model
 
         for (int i = 0; i < population.Rows; i++)
         {
@@ -332,15 +332,15 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
         int mu = lambda / 2;
 
         // Sort and select the best individuals
-        // Create index-fitness pairs and sort by fitness descending
+        // Create index-fitness pairs and sort them best first
         var indexedFitness = new List<(int index, T fitness)>();
         for (int i = 0; i < lambda; i++)
         {
             indexedFitness.Add((i, fitnessValues[i]));
         }
 
-        // Sort descending by fitness (best first)
-        indexedFitness.Sort((a, b) => CompareFitnessDescending(a.fitness, b.fitness));
+        // Best first, in the fitness calculator's direction
+        indexedFitness.Sort((a, b) => CompareBestFirst(a.fitness, b.fitness));
         var selectedPopulation = new Matrix<T>(mu, dimensions);
         for (int i = 0; i < mu; i++)
         {

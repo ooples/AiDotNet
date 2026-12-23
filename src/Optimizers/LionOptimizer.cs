@@ -211,7 +211,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (_options.UseAdaptiveBeta1)
         {
             // Increase Beta1 (more smoothing) if fitness is improving, decrease (faster adaptation) otherwise
-            if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+            if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
                 _currentBeta1 = NumOps.Multiply(_currentBeta1, NumOps.FromDouble(_options.Beta1IncreaseFactor));
             }
@@ -229,7 +229,7 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (_options.UseAdaptiveBeta2)
         {
             // Increase Beta2 (more stability) if fitness is improving, decrease otherwise
-            if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+            if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
                 _currentBeta2 = NumOps.Multiply(_currentBeta2, NumOps.FromDouble(_options.Beta2IncreaseFactor));
             }

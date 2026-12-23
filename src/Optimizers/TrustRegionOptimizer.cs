@@ -328,7 +328,12 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
 
             var predictedReduction = CalculatePredictedReduction(gradient, hessian, stepDirection);
 
-            if (IsAcceptedStep(currentStepData.FitnessScore, proposedStepData.FitnessScore, predictedReduction, out var rho))
+            // The step was predicted from the training loss, so that is what it is judged by, not the fitness score.
+            var currentLoss = CalculateLoss(currentSolution, inputData);
+            var proposedLoss = NumOps.Add(
+                CalculateLoss(proposedSolution, inputData), PenaltyChange(currentSolution, proposedSolution));
+
+            if (IsAcceptedStep(currentLoss, proposedLoss, predictedReduction, out var rho))
             {
                 currentSolution = proposedSolution;
                 currentStepData = proposedStepData;
@@ -363,31 +368,6 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
         }
 
         return CreateOptimizationResult(bestStepData, inputData);
-    }
-
-    /// <summary>
-    /// Calculates the Hessian matrix for the current solution.
-    /// </summary>
-    /// <param name="currentSolution">The current solution model.</param>
-    /// <param name="inputData">The input data for optimization.</param>
-    /// <returns>The Hessian matrix.</returns>
-    /// <remarks>
-    /// This method uses finite differences to approximate the Hessian matrix.
-    /// 
-    /// <para><b>For Beginners:</b> The Hessian is like a map of the terrain's curvature:
-    /// - It tells us how quickly the gradient changes in different directions.
-    /// - This information helps predict how the function behaves around the current point.
-    /// - Calculating it accurately is crucial for making good decisions in the optimization process.
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CalculateHessian(IFullModel<T, TInput, TOutput> currentSolution, OptimizationInputData<T, TInput, TOutput> inputData)
-    {
-        var coefficients = InterfaceGuard.Parameterizable(currentSolution).GetParameters();
-        return CentralDifferenceHessian(
-            coefficients,
-            NumOps.FromDouble(1e-8),
-            point => EvaluateSolution(
-                InterfaceGuard.Parameterizable(currentSolution.Clone()).WithParameters(point), inputData).FitnessScore);
     }
 
     /// <summary>
@@ -547,7 +527,8 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
         var linearTerm = gradient.DotProduct(stepDirection);
         var quadraticTerm = stepDirection.DotProduct(hessian.Multiply(stepDirection));
 
-        return NumOps.Add(linearTerm, NumOps.Multiply(NumOps.FromDouble(0.5), quadraticTerm));
+        // The model's change is g's + s'Hs / 2, which is negative for a step that lowers the loss.
+        return NumOps.Negate(NumOps.Add(linearTerm, NumOps.Multiply(NumOps.FromDouble(0.5), quadraticTerm)));
     }
 
     /// <summary>
@@ -723,9 +704,9 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
     /// <summary>
     /// rho = (current - proposed) / predicted reduction, and whether it clears the acceptance threshold.
     /// </summary>
-    private bool IsAcceptedStep(T currentFitness, T proposedFitness, T predictedReduction, out T rho)
+    private bool IsAcceptedStep(T currentLoss, T proposedLoss, T predictedReduction, out T rho)
     {
-        rho = NumOps.Divide(NumOps.Subtract(currentFitness, proposedFitness), predictedReduction);
+        rho = NumOps.Divide(NumOps.Subtract(currentLoss, proposedLoss), predictedReduction);
         return NumOps.GreaterThan(rho, NumOps.FromDouble(_options.AcceptanceThreshold));
     }
 

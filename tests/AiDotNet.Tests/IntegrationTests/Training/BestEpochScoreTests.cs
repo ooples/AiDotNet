@@ -205,6 +205,53 @@ public sealed class BestEpochScoreTests
         }
     }
 
+    /// <summary>
+    /// The case in which default options stopped a build after ten epochs at 0.41 accuracy, where training the network
+    /// directly reached 0.95: R-squared fell while the classifier learned.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("Adam", false)]
+    [InlineData("Adam", true)]
+    [InlineData("SGD", false)]
+    [InlineData("SGD", true)]
+    public async Task ABuildWithDefaultScoring_LearnsAsFarAsTrainingDirectly(string optimizer, bool indices)
+    {
+        const int rows = 150;
+        var x = new Tensor<double>(new[] { rows, 3 });
+        var y = indices ? new Tensor<double>(new[] { rows }) : new Tensor<double>(new[] { rows, 3 });
+        for (int i = 0; i < rows; i++)
+        {
+            int label = i % 3;
+            double[] shifts = { 1.5 * label, -1.0 * label, 0.2 * label };
+            for (int j = 0; j < 3; j++) x[i, j] = Math.Sin(1.7 * i + 2.1 * j) + shifts[j];
+            if (indices) y[i] = label;
+            else y[i, label] = 1.0;
+        }
+
+        var network = new FeedForwardNeuralNetwork<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                inputSize: 3, outputSize: 3, layers: new List<ILayer<double>>
+                {
+                    new DenseLayer<double>(16, activationFunction: new TanhActivation<double>()),
+                    new DenseLayer<double>(3, activationFunction: new IdentityActivation<double>()),
+                }) { RandomSeed = 11 },
+            lossFunction: new CrossEntropyWithLogitsLoss<double>());
+        IOptimizer<double, Tensor<double>, Tensor<double>> configured = optimizer == "Adam"
+            ? new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.01, MaxIterations = 60, BatchSize = 32 })
+            : new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(network,
+                new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.3, MaxIterations = 60, BatchSize = 32 });
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(network).ConfigureOptimizer(configured)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        var scores = result.Predict(x);
+        double accuracy = Enumerable.Range(0, rows)
+            .Count(i => Enumerable.Range(0, 3).OrderByDescending(c => scores[i, c]).First() == i % 3) / (double)rows;
+        Assert.True(accuracy >= 0.95, $"{optimizer} reached an accuracy of {accuracy:F3}.");
+    }
+
     private static NeuralNetworkBase<double> Tagger(string name)
     {
         var architecture = new NeuralNetworkArchitecture<double>(

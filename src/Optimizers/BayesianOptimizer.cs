@@ -260,13 +260,16 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
         var (mean, variance) = _gaussianProcess.Predict(point);
         var stdDev = NumOps.Sqrt(variance);
 
+        // The samples are fitness scores, so an error to minimize is minimized whatever the option says.
+        bool maximizes = _options.IsMaximization && FitnessCalculator.IsHigherScoreBetter;
+
         switch (_options.AcquisitionFunction)
         {
             case AcquisitionFunctionType.UpperConfidenceBound:
-                return NumOps.Add(mean, NumOps.Multiply(NumOps.FromDouble(_options.ExplorationFactor), stdDev));
+                return NumOps.Add(maximizes ? mean : NumOps.Negate(mean), NumOps.Multiply(NumOps.FromDouble(_options.ExplorationFactor), stdDev));
             case AcquisitionFunctionType.ExpectedImprovement:
-                var bestObserved = _options.IsMaximization ? _sampledValues.Max() : _sampledValues.Min();
-                var improvement = _options.IsMaximization ? NumOps.Subtract(mean, bestObserved) : NumOps.Subtract(bestObserved, mean);
+                var bestObserved = maximizes ? _sampledValues.Max() : _sampledValues.Min();
+                var improvement = maximizes ? NumOps.Subtract(mean, bestObserved) : NumOps.Subtract(bestObserved, mean);
                 var z = NumOps.Divide(improvement, stdDev);
                 var cdf = StatisticsHelper<T>.CalculateNormalCDF(mean, stdDev, z);
                 return NumOps.Multiply(improvement, cdf);

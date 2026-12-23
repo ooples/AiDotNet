@@ -439,7 +439,7 @@ public partial class LevenbergMarquardtOptimizer<T, TInput, TOutput> : GradientB
 
         if (_options.UseAdaptiveDampingFactor)
         {
-            if (NumOps.GreaterThan(currentStepData.FitnessScore, previousStepData.FitnessScore))
+            if (FitnessCalculator.IsBetterFitness(currentStepData.FitnessScore, previousStepData.FitnessScore))
             {
                 _dampingFactor = NumOps.Multiply(_dampingFactor, NumOps.FromDouble(_options.DampingFactorDecreaseFactor));
             }
