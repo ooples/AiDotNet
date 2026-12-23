@@ -28,5 +28,10 @@ public enum EdgeEndpoint
     Arrow,
 
     /// <summary>A circle (PAG only): the data do not determine whether this end is a tail or an arrowhead.</summary>
-    Circle
+    Circle,
+
+    /// <summary>
+    /// A conflict: tests of the method gave contradicting orientations for this end, so it is left undecided.
+    /// </summary>
+    Conflict
 }
