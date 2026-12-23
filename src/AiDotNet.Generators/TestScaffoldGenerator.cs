@@ -18060,6 +18060,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else
             {
+                if (model.ClassName == "Emotion2Vec")
+                {
+                    // Waveform normalization removes the difference between two constant levels. Vary the tone instead.
+                    string emotionScalar = useFloat ? "float" : "double";
+                    sb.AppendLine($"    protected override AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}> CreateDistinctProbe(int[] shape, double level)");
+                    sb.AppendLine("    {");
+                    sb.AppendLine($"        var audio = new AiDotNet.Tensors.LinearAlgebra.Tensor<{emotionScalar}>(shape);");
+                    sb.AppendLine("        for (int i = 0; i < audio.Length; i++)");
+                    sb.AppendLine($"            audio[i] = ({emotionScalar})System.Math.Sin((0.07 + (level * 0.31)) * i);");
+                    sb.AppendLine("        return audio;");
+                    sb.AppendLine("    }");
+                }
                 // The generic audio fixture is [1, 64, 32], but a model whose constructor was
                 // pinned per-model carries its own bounded geometry - MedicalASR at 64x16 with
                 // NumMels = 16, Emotion2Vec at 4x16, MT3 at 32x32. Emitting

@@ -1,6 +1,9 @@
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using AiDotNet.Audio.Emotion;
+using AiDotNet.Audio.Speaker;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Optimizers;
@@ -28,6 +31,35 @@ public class AudioModelsThroughTheBuilderTests
         "WavLMSpeaker" => WavLMSpeakerPaperTests.Create(("Seed", seed)),
         _ => throw new ArgumentException(model),
     };
+
+    [Theory]
+    [InlineData("Emotion2Vec")]
+    [InlineData("HuBERTSER")]
+    [InlineData("WavLMSER")]
+    [InlineData("WavLMSpeaker")]
+    public void NativeFactory_ReturnsLayersInModelOrder(string name)
+    {
+        using var model = Create(name, 4);
+        var architecture = new NeuralNetworkArchitecture<double>(inputFeatures: 1, outputSize: 5);
+        var sequence = model.GetOptions() switch
+        {
+            Emotion2VecOptions options => LayerHelper<double>.CreateDefaultEmotion2VecLayers(architecture, options),
+            HuBERTSEROptions options => LayerHelper<double>.CreateDefaultHuBERTSERLayers(architecture, options),
+            WavLMSEROptions options => LayerHelper<double>.CreateDefaultWavLMSERLayers(architecture, options),
+            WavLMSpeakerOptions options => LayerHelper<double>.CreateDefaultWavLMSpeakerLayers(architecture, options),
+            _ => throw new ArgumentException(name),
+        };
+        var layers = sequence.ToArray();
+        try
+        {
+            Assert.NotEmpty(layers);
+            Assert.Equal(model.Layers.Select(layer => layer.GetType()), layers.Select(layer => layer.GetType()));
+        }
+        finally
+        {
+            foreach (var layer in layers.OfType<IDisposable>()) layer.Dispose();
+        }
+    }
 
     private static Tensor<double> Filled(int[] shape, Func<int, double> value)
     {

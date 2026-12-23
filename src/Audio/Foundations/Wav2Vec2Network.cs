@@ -108,11 +108,20 @@ internal sealed class Wav2Vec2Network<T>
     public Wav2Vec2Network(IEngine engine, List<LayerBase<T>> layers, Wav2Vec2Configuration configuration)
     {
         _engine = engine;
-        Configuration = configuration;
+        Configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
         var c = configuration;
+        if (c.ConvDims is null || c.ConvKernels is null || c.ConvStrides is null)
+            throw new ArgumentNullException(nameof(configuration), "Convolution dimensions, kernels and strides are required.");
         if (c.ConvDims.Length == 0 || c.ConvDims.Length != c.ConvKernels.Length || c.ConvDims.Length != c.ConvStrides.Length)
             throw new ArgumentException("The feature encoder needs matching conv dims, kernels and strides.");
-        if (c.HiddenSize % c.Heads != 0) throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} heads.");
+        if (Array.Exists(c.ConvStrides, stride => stride <= 0))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Convolution strides must be positive.");
+        if (Array.Exists(c.ConvDims, width => width <= 0) || Array.Exists(c.ConvKernels, kernel => kernel <= 0))
+            throw new ArgumentOutOfRangeException(nameof(configuration), "Convolution dimensions and kernels must be positive.");
+        if (c.LeadingTokens < 0)
+            throw new ArgumentOutOfRangeException(nameof(configuration), "The number of leading tokens cannot be negative.");
+        if (c.Heads <= 0 || c.HiddenSize <= 0 || c.HiddenSize % c.Heads != 0)
+            throw new ArgumentException($"The width {c.HiddenSize} must divide into {c.Heads} positive-width heads.", nameof(configuration));
         // transformers adds the adapter only to Wav2Vec2EncoderLayerStableLayerNorm.
         if (c.AdapterAttentionDim < 0 || (c.AdapterAttentionDim > 0 && !c.StableLayerNorm))
             throw new ArgumentException("An attention adapter needs a positive width and the stable-layer-norm encoder.");

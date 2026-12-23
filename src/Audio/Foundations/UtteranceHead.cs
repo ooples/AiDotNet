@@ -16,6 +16,18 @@ internal sealed class UtteranceHead<T>
 {
     // The x-vector's time-delay layers (Snyder et al. 2018).
     private static readonly int[] DelayKernels = { 5, 3, 3, 1, 1 }, DelayDilations = { 1, 2, 3, 1, 1 };
+    internal static void ValidateDelayWidths(int[]? delayWidths)
+    {
+        if (delayWidths is null || delayWidths.Length != DelayKernels.Length || delayWidths.Any(width => width <= 0))
+            throw new ArgumentException($"An x-vector network needs {DelayKernels.Length} positive time-delay widths.", nameof(delayWidths));
+    }
+
+    internal static void ValidateProbability(double value, string option)
+    {
+        if (!(value >= 0 && value <= 1))
+            throw new ArgumentOutOfRangeException(option, "The probability must be finite and between zero and one.");
+    }
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _engine;
     private readonly int _states, _width, _projection, _outputs;
@@ -28,9 +40,8 @@ internal sealed class UtteranceHead<T>
     /// <param name="delayWidths">Widths of the five time-delay layers; null for a classifier.</param>
     public UtteranceHead(IEngine engine, List<LayerBase<T>> layers, int states, int width, int projection, int outputs, int[]? delayWidths = null)
     {
-        if (delayWidths is not null && (delayWidths.Length != DelayKernels.Length || delayWidths.Any(w => w < 1)))
-            throw new ArgumentException($"An x-vector network has {DelayKernels.Length} time-delay layers, each at least one wide.", nameof(delayWidths));
-        (_engine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths ?? Array.Empty<int>());
+        if (delayWidths is not null) ValidateDelayWidths(delayWidths);
+        (_engine, _states, _width, _projection, _outputs, _delayWidths) = (engine, states, width, projection, outputs, delayWidths?.ToArray() ?? Array.Empty<int>());
         static DenseLayer<T> Linear(int size) => new(size, (IActivationFunction<T>)new IdentityActivation<T>());
         LayerWeights = new BiasFreeLinearLayer<T>(1, states);
         Projector = Linear(projection);

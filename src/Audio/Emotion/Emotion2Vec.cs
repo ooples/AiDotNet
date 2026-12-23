@@ -255,19 +255,33 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        var native = BuildNativeLayers(Architecture, _options, Engine);
+        _network = native.Network;
+        _head = native.Head;
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        Layers.AddRange(native.Layers);
+    }
+
+    /// <summary>Constructs the native encoder and head in parameter order for the model and its layer factory.</summary>
+    internal static (List<LayerBase<T>> Layers, AiDotNet.Audio.Foundations.Wav2Vec2Network<T> Network, DenseLayer<T> Head) BuildNativeLayers(
+        NeuralNetworkArchitecture<T> architecture, Emotion2VecOptions options, IEngine engine)
+    {
+        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        if (architecture.Layers is not null && architecture.Layers.Count > 0)
             throw new ArgumentException("Emotion2Vec builds the emotion2vec network; custom layers in the architecture are not supported.");
         var layers = new List<LayerBase<T>>();
-        _network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<T>(Engine, layers, _options.ToConfiguration());
-        _head = new DenseLayer<T>(_options.NumClasses, (IActivationFunction<T>)new IdentityActivation<T>());
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
-        _network.InitializeLikeReference(seed);
-        double bound = 1 / Math.Sqrt(_options.TransformerDim);
+        // Extract waveform features and encode their context across the clip.
+        var network = new AiDotNet.Audio.Foundations.Wav2Vec2Network<T>(engine, layers, options.ToConfiguration());
+
+        // Project the pooled recording into emotion logits.
+        var head = new DenseLayer<T>(options.NumClasses, (IActivationFunction<T>)new IdentityActivation<T>());
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        network.InitializeLikeReference(seed);
+        double bound = 1 / Math.Sqrt(options.TransformerDim);
         double Even() => bound * ((2 * seed.NextDouble()) - 1);
-        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, _head, _options.TransformerDim, _options.NumClasses, Even, Even);
-        Layers.AddRange(layers);
-        Layers.Add(_head);
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(engine, head, options.TransformerDim, options.NumClasses, Even, Even);
+        layers.Add(head);
+        return (layers, network, head);
     }
 
     internal AiDotNet.Audio.Foundations.Wav2Vec2Network<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
@@ -281,12 +295,21 @@ public partial class Emotion2Vec<T> : AudioClassifierBase<T>, IEmotionRecognizer
     /// <param name="read">Gives a tensor's values by its name (without <c>d2v_model.</c>) and shape.</param>
     /// <param name="audioEncoderLayers">How many of the transformer layers the checkpoint keeps in its audio encoder; the published models keep 4.</param>
     /// <param name="head">Whether to load the emotion head. The models that were only pre-trained have none.</param>
-    public void LoadTorchWeights(Func<string, int[], double[]> read, int audioEncoderLayers = 4, bool head = true)
+    internal void LoadTorchWeights(Func<string, int[], double[]> read, int audioEncoderLayers = 4, bool head = true)
     {
-        int width = _options.TransformerDim, classes = _options.NumClasses;
-        AiDotNet.Audio.Foundations.Data2Vec2<T>.LoadTorchWeights(Engine, Network, null, read, audioEncoderLayers, decoder: false);
-        if (head)
-            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Head, width, classes, read("proj.weight", new[] { classes, width }), read("proj.bias", new[] { classes }));
+        if (read is null) throw new ArgumentNullException(nameof(read));
+        try
+        {
+            int width = _options.TransformerDim, classes = _options.NumClasses;
+            AiDotNet.Audio.Foundations.Data2Vec2<T>.LoadTorchWeights(Engine, Network, null, read, audioEncoderLayers, decoder: false);
+            if (head)
+                AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(Engine, Head, width, classes, read("proj.weight", new[] { classes, width }), read("proj.bias", new[] { classes }));
+        }
+        finally
+        {
+            // Loading writes tensors in place, including when a later checkpoint entry is invalid.
+            InvalidateCachesAfterParameterWrite();
+        }
     }
 
     // The mean of the encoder's frames, [B, H].

@@ -252,22 +252,38 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        var native = BuildNativeLayers(Architecture, _options, Engine);
+        _network = native.Network;
+        _head = native.Head;
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        Layers.AddRange(native.Layers);
+    }
+
+    /// <summary>Constructs the native encoder and head in parameter order for the model and its layer factory.</summary>
+    internal static (List<LayerBase<T>> Layers, Wav2Vec2Network<T> Network, UtteranceHead<T> Head) BuildNativeLayers(
+        NeuralNetworkArchitecture<T> architecture, HuBERTSEROptions options, IEngine engine)
+    {
+        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        UtteranceHead<T>.ValidateProbability(options.LayerDropRate, nameof(options.LayerDropRate));
+        UtteranceHead<T>.ValidateProbability(options.MaskTimeProbability, nameof(options.MaskTimeProbability));
+        if (architecture.Layers is not null && architecture.Layers.Count > 0)
             throw new ArgumentException("HubertForSequenceClassification builds its published network; custom layers in the architecture are not supported.");
         var layers = new List<LayerBase<T>>();
-        _network = new Wav2Vec2Network<T>(Engine, layers, new Wav2Vec2Configuration
+        // Extract waveform features and encode their context across the clip.
+        var network = new Wav2Vec2Network<T>(engine, layers, new Wav2Vec2Configuration
         {
-            ConvDims = Enumerable.Repeat(_options.FeatureEncoderDim, 7).ToArray(), HiddenSize = _options.TransformerDim, Layers = _options.NumTransformerLayers,
-            Heads = _options.NumAttentionHeads, IntermediateSize = _options.FeedForwardDim, FeatureProjectionDropout = _options.DropoutRate,
-            HiddenDropout = _options.DropoutRate, AttentionDropout = _options.DropoutRate, ActivationDropout = _options.DropoutRate,
-            LayerDrop = _options.LayerDropRate, MaskTimeProbability = _options.MaskTimeProbability,
+            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(), HiddenSize = options.TransformerDim, Layers = options.NumTransformerLayers,
+            Heads = options.NumAttentionHeads, IntermediateSize = options.FeedForwardDim, FeatureProjectionDropout = options.DropoutRate,
+            HiddenDropout = options.DropoutRate, AttentionDropout = options.DropoutRate, ActivationDropout = options.DropoutRate,
+            LayerDrop = options.LayerDropRate, MaskTimeProbability = options.MaskTimeProbability,
         });
-        _head = new UtteranceHead<T>(Engine, layers, _options.NumTransformerLayers + 1, _options.TransformerDim, _options.ClassifierHiddenDim, _options.NumClasses);
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
-        _network.InitializeLikeReference(seed);
-        _head.InitializeLikeReference(seed);
-        Layers.AddRange(layers);
+
+        // Combine encoder states and classify the pooled utterance.
+        var head = new UtteranceHead<T>(engine, layers, options.NumTransformerLayers + 1, options.TransformerDim, options.ClassifierHiddenDim, options.NumClasses);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        network.InitializeLikeReference(seed);
+        head.InitializeLikeReference(seed);
+        return (layers, network, head);
     }
 
     internal Wav2Vec2Network<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
@@ -279,10 +295,19 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
 
     /// <summary>Loads the weights of transformers' HubertForSequenceClassification, the format the published models use.</summary>
     /// <param name="read">Gives a tensor's values by its name and shape.</param>
-    public void LoadTorchWeights(Func<string, int[], double[]> read)
+    internal void LoadTorchWeights(Func<string, int[], double[]> read)
     {
-        Network.LoadTorchWeights((name, shape) => read("hubert." + name, shape));
-        Head.LoadTorchWeights(read);
+        if (read is null) throw new ArgumentNullException(nameof(read));
+        try
+        {
+            Network.LoadTorchWeights((name, shape) => read("hubert." + name, shape));
+            Head.LoadTorchWeights(read);
+        }
+        finally
+        {
+            // Loading writes tensors in place, including when a later checkpoint entry is invalid.
+            InvalidateCachesAfterParameterWrite();
+        }
     }
 
     // Every waveform's hidden states, [1 or B, L, H] each.

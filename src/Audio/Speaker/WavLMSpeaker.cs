@@ -216,6 +216,9 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     public Tensor<T> ExtractEmbedding(Tensor<T> audio)
     {
         ThrowIfDisposed();
+        if (audio is null) throw new ArgumentNullException(nameof(audio));
+        if (audio.Rank > 1 && audio.Shape[0] != 1)
+            throw new ArgumentException("ExtractEmbedding accepts one clip. Use ExtractEmbeddings for several clips.", nameof(audio));
         var features = PreprocessAudio(audio);
         Tensor<T> raw = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(features) : Predict(features);
         return NormalizeEmbedding(raw);
@@ -246,20 +249,37 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
-        if (Architecture.Layers is not null && Architecture.Layers.Count > 0)
+        var native = BuildNativeLayers(Architecture, _options, Engine);
+        _network = native.Network;
+        _head = native.Head;
+        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        Layers.AddRange(native.Layers);
+    }
+
+    /// <summary>Constructs the native encoder and head in parameter order for the model and its layer factory.</summary>
+    internal static (List<LayerBase<T>> Layers, WavLmNetwork<T> Network, UtteranceHead<T> Head) BuildNativeLayers(
+        NeuralNetworkArchitecture<T> architecture, WavLMSpeakerOptions options, IEngine engine)
+    {
+        if (architecture is null) throw new ArgumentNullException(nameof(architecture));
+        UtteranceHead<T>.ValidateProbability(options.LayerDropRate, nameof(options.LayerDropRate));
+        UtteranceHead<T>.ValidateProbability(options.MaskTimeProbability, nameof(options.MaskTimeProbability));
+        UtteranceHead<T>.ValidateDelayWidths(options.DelayWidths);
+        if (architecture.Layers is not null && architecture.Layers.Count > 0)
             throw new ArgumentException("WavLMForXVector builds its published network; custom layers in the architecture are not supported.");
         var layers = new List<LayerBase<T>>();
-        _network = new WavLmNetwork<T>(Engine, layers, new WavLmConfiguration
+        // Extract waveform features and encode their context across the clip.
+        var network = new WavLmNetwork<T>(engine, layers, new WavLmConfiguration
         {
-            ConvDims = Enumerable.Repeat(_options.FeatureEncoderDim, 7).ToArray(), HiddenSize = _options.HiddenDim, Layers = _options.NumLayers,
-            Heads = _options.NumAttentionHeads, IntermediateSize = _options.FeedForwardDim, UseMaskEmbedding = true,
+            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(), HiddenSize = options.HiddenDim, Layers = options.NumLayers,
+            Heads = options.NumAttentionHeads, IntermediateSize = options.FeedForwardDim, UseMaskEmbedding = true,
         });
-        _head = new UtteranceHead<T>(Engine, layers, _options.NumLayers + 1, _options.HiddenDim, _options.DelayWidths[0], _options.EmbeddingDim, _options.DelayWidths);
-        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
-        _random = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
-        _network.InitializeLikeReference(seed);
-        _head.InitializeLikeReference(seed);
-        Layers.AddRange(layers);
+
+        // Combine encoder states and pool time-delay features into the speaker embedding.
+        var head = new UtteranceHead<T>(engine, layers, options.NumLayers + 1, options.HiddenDim, options.DelayWidths[0], options.EmbeddingDim, options.DelayWidths);
+        var seed = Tensors.Helpers.RandomHelper.CreateSeededRandom(options.Seed ?? 42);
+        network.InitializeLikeReference(seed);
+        head.InitializeLikeReference(seed);
+        return (layers, network, head);
     }
 
     internal WavLmNetwork<T> Network => _network ?? throw new InvalidOperationException("The native network is not initialized.");
@@ -283,9 +303,17 @@ public partial class WavLMSpeaker<T> : SpeakerRecognitionBase<T>, ISpeakerVerifi
             : !has(prefix + "weight_g") || !has(prefix + "weight_v")))
             throw new ArgumentException("The positional convolution weight normalization pair is incomplete.", nameof(has));
 
-        Network.LoadTorchWeights((name, shape) => read("wavlm." + name, shape),
-            name => has?.Invoke("wavlm." + name) ?? true);
-        Head.LoadTorchWeights(read);
+        try
+        {
+            Network.LoadTorchWeights((name, shape) => read("wavlm." + name, shape),
+                name => has?.Invoke("wavlm." + name) ?? true);
+            Head.LoadTorchWeights(read);
+        }
+        finally
+        {
+            // A later invalid tensor can interrupt the import after earlier weights were already replaced.
+            InvalidateCachesAfterParameterWrite();
+        }
     }
 
     // Every waveform's hidden states, [1 or B, L, H] each.

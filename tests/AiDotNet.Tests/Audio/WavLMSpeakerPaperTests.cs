@@ -175,6 +175,34 @@ public class WavLMSpeakerPaperTests
     }
 
     [Fact]
+    public void ExtractEmbedding_RequiresASingleClip()
+    {
+        using var model = Create();
+        Assert.Throws<ArgumentException>(() => model.ExtractEmbedding(Clips(2)));
+    }
+
+    [Theory]
+    [InlineData("LayerDropRate", -0.1)]
+    [InlineData("LayerDropRate", 1.5)]
+    [InlineData("LayerDropRate", double.NaN)]
+    [InlineData("MaskTimeProbability", -0.1)]
+    [InlineData("MaskTimeProbability", double.PositiveInfinity)]
+    [InlineData("MaskTimeProbability", double.NaN)]
+    public void InvalidTrainingProbabilities_AreRejectedBeforeBuildingTheEncoder(string option, double value)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create((option, value)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WavLMSERPaperTests.Create((option, value)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => HuBERTSERPaperTests.Create((option, value)));
+    }
+
+    [Fact]
+    public void MissingDelayWidths_AreRejectedBeforeBuildingTheEncoder()
+    {
+        Assert.Throws<ArgumentException>(() => Create(("DelayWidths", Array.Empty<int>())));
+        Assert.Throws<ArgumentException>(() => Create(("DelayWidths", global::AiDotNet.Tests.TestNull.Of<int[]>())));
+    }
+
+    [Fact]
     public void ShortAudio_IsRefused()
     {
         // The five time-delay layers read 15 frames at once, and a deviation needs two outputs: 16 frames, 5,200 samples.

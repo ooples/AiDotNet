@@ -59,6 +59,17 @@ public class Emotion2VecPaperTests
         => model.Layers.SelectMany(l => ((LayerBase<double>)l).GetTrainableParameters()).Select(t => t.ToArray()).ToArray();
 
     [Fact]
+    public void InvalidConvolutionOrTokenCounts_AreRejectedAtConstruction()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create(("ConvStrides", new[] { 5, 0 })));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Create(("NumUtteranceTokens", -1)));
+        foreach (string option in new[] { "ConvChannels", "ConvKernels", "ConvStrides" })
+            Assert.Throws<ArgumentNullException>(() => Create((option, global::AiDotNet.Tests.TestNull.Of<int[]>())));
+        using var withoutTokens = Create(("NumUtteranceTokens", 0));
+        Assert.Null(withoutTokens.Network.LeadingTokens);
+    }
+
+    [Fact]
     public void Logits_MatchTheReference()
     {
         using var model = Create();
@@ -66,6 +77,27 @@ public class Emotion2VecPaperTests
         var y = model.Predict(Clips());
         Assert.Equal(new[] { 2, 5 }, y.Shape.ToArray());
         for (int k = 0; k < Logits.Length; k++) Assert.InRange(y.ToArray()[k] - Logits[k], -1e-7, 1e-7);
+    }
+
+    [Fact]
+    public void LoadingAnotherCheckpoint_ReplacesTheCachedPrediction()
+    {
+        using var warmed = Create();
+        using var fresh = Create();
+        var input = Clips();
+        warmed.LoadTorchWeights(Weight, audioEncoderLayers: 1);
+        var before = warmed.Predict(input).ToArray();
+        double[] Changed(string key, int[] shape)
+        {
+            var values = Weight(key, shape);
+            if (key == "proj.bias") values[0] += 1.0;
+            return values;
+        }
+        warmed.LoadTorchWeights(Changed, audioEncoderLayers: 1);
+        fresh.LoadTorchWeights(Changed, audioEncoderLayers: 1);
+        var after = warmed.Predict(input).ToArray();
+        Assert.NotEqual(before, after);
+        Assert.Equal(fresh.Predict(input).ToArray(), after);
     }
 
     [Fact]
