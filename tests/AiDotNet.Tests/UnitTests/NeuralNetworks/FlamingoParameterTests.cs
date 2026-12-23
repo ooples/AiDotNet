@@ -92,6 +92,30 @@ public sealed class FlamingoParameterTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task FileOfRelease0236_Loads_KeepingTheModelsOwnQueries()
+    {
+        await Task.Yield();
+        using var model = Create();
+        model.Predict(Image());
+        var own = LatentQueries(model);
+        model.Deserialize(File.ReadAllBytes(SavedByRelease0236()));
+        Assert.Equal(own, LatentQueries(model));
+        // The first scores that release gave for this image.
+        var scores = model.Predict(Image()).ToArray();
+        var expected = new[] { 0.6767602934565302, 0.052097415630386945, 0.4126738645015834, 0.3417228700229281 };
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], scores[i], 10);
+    }
+
+    private static string SavedByRelease0236()
+    {
+        string relative = Path.Combine("NeuralNetworks", "ReferenceData", "flamingo_0.236.1.bin");
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "tests", "AiDotNet.Tests", relative)))
+            directory = directory.Parent;
+        return Path.Combine(directory?.FullName ?? throw new FileNotFoundException(relative), "tests", "AiDotNet.Tests", relative);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task TrainedQueries_SurviveSavingCloningAndTheParameterVector()
     {
         await Task.Yield();
