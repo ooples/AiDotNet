@@ -30874,3 +30874,138 @@ virtual AiDotNet.ReinforcementLearning.Agents.DeepQAgentBase<T>.ComputeGradients
 virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.ObserveReward(AiDotNet.Tensors.LinearAlgebra.Vector<T>! action, T reward) -> void
 virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.StartEpisode() -> void
 virtual AiDotNet.ReinforcementLearning.Policies.Exploration.ExplorationStrategyBase<T>.UsesActionValues.get -> bool
+AiDotNet.Interfaces.IRecordsUsedSeed
+AiDotNet.Interfaces.IRecordsUsedSeed.UsedSeed.get -> int?
+AiDotNet.Models.ModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Regression.RegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.NonLinearRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.DecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Regression.AsyncDecisionTreeRegressionBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.ClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.UsedSeed.get -> int?
+AiDotNet.TimeSeries.TimeSeriesModelBase<T>.UsedSeed.get -> int?
+AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.DiffusionModelBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.NoisePredictors.NoisePredictorBase<T>.UsedSeed.get -> int?
+AiDotNet.Diffusion.VAE.VAEModelBase<T>.UsedSeed.get -> int?
+AiDotNet.SurvivalAnalysis.SurvivalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalInference.CausalModelBase<T>.UsedSeed.get -> int?
+AiDotNet.CausalDiscovery.CausalDiscoveryBase<T>.UsedSeed.get -> int?
+AiDotNet.OnlineLearning.OnlineLearningModelBase<T>.UsedSeed.get -> int?
+AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>.UsedSeed.get -> int?
+AiDotNet.AutoML.AutoMLModelBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Optimizers.OptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.TransformerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.UsedSeed.get -> int?
+AiDotNet.CrossValidators.CrossValidatorBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.HyperparameterOptimization.HyperparameterOptimizerBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.FineTuning.FineTuningBase<T, TInput, TOutput>.UsedSeed.get -> int?
+AiDotNet.Genetics.GeneticBase<T, TInput, TOutput>.UsedSeed.get -> int?
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.DataSplitterBase<T>.DataSplitterBase(bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithKFold(int k = 5, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithKFold(int k = 5, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedKFold(int k = 5, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedKFold(int k = 5, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithStratifiedSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainTestSplit(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainValTestSplit(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>.WithTrainValTestSplit(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> AiDotNet.Preprocessing.DataPreparation.DataPreparationPipeline<T>!
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.PoolBasedSplitter(double initialLabeledRatio = 0.1, int minLabeledSamples = 10, AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy strategy = AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy.Random, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.PoolBasedSplitter(double initialLabeledRatio = 0.1, int minLabeledSamples = 10, AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy strategy = AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.PoolBasedSplitter<T>.SelectionStrategy.Random, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.QueryByCommitteeSplitter<T>.QueryByCommitteeSplitter(int committeeSize = 5, double subsampleRatio = 0.7, double initialLabeledRatio = 0.1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.ActiveLearning.QueryByCommitteeSplitter<T>.QueryByCommitteeSplitter(int committeeSize = 5, double subsampleRatio = 0.7, double initialLabeledRatio = 0.1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.HoldoutSplitter<T>.HoldoutSplitter(int numHoldouts = 5, double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.HoldoutSplitter<T>.HoldoutSplitter(int numHoldouts = 5, double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.RandomSplitter<T>.RandomSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.RandomSplitter<T>.RandomSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.ShuffleSplitter<T>.ShuffleSplitter(int nSplits = 10, double testSize = 0.2, double? trainSize = null, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.ShuffleSplitter<T>.ShuffleSplitter(int nSplits = 10, double testSize = 0.2, double? trainSize = null, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<T>.TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainTestSplitter<T>.TrainTestSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainValTestSplitter<T>.TrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Basic.TrainValTestSplitter<T>.TrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632PlusSplitter<T>.Bootstrap632PlusSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632PlusSplitter<T>.Bootstrap632PlusSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632Splitter<T>.Bootstrap632Splitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.Bootstrap632Splitter<T>.Bootstrap632Splitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.BootstrapSplitter<T>.BootstrapSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.BootstrapSplitter<T>.BootstrapSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.StratifiedBootstrapSplitter<T>.StratifiedBootstrapSplitter(int nIterations = 100, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Bootstrap.StratifiedBootstrapSplitter<T>.StratifiedBootstrapSplitter(int nIterations = 100, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.KFoldSplitter<T>.KFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.KFoldSplitter<T>.KFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedKFoldSplitter<T>.RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedKFoldSplitter<T>.RepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedStratifiedKFoldSplitter<T>.RepeatedStratifiedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.RepeatedStratifiedKFoldSplitter<T>.RepeatedStratifiedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedKFoldSplitter<T>.StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedKFoldSplitter<T>.StratifiedKFoldSplitter(int k = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedRepeatedKFoldSplitter<T>.StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedRepeatedKFoldSplitter<T>.StratifiedRepeatedKFoldSplitter(int k = 5, int nRepeats = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedShuffleSplitter<T>.StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.CrossValidation.StratifiedShuffleSplitter<T>.StratifiedShuffleSplitter(int nSplits = 10, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitter(double testSize = 0.2, AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType splitType = AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType.Node, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitter(double testSize = 0.2, AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType splitType = AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.GraphSplitter<T>.GraphSplitType.Node, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.ImagePatchSplitter<T>.ImagePatchSplitter(double testSize = 0.2, int patchSize = 64, int overlap = 0, int imageIdColumn = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.ImagePatchSplitter<T>.ImagePatchSplitter(double testSize = 0.2, int patchSize = 64, int overlap = 0, int imageIdColumn = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.MultiTaskSplitter<T>.MultiTaskSplitter(double testSize = 0.2, int taskColumn = -1, bool stratifyByTask = false, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.MultiTaskSplitter<T>.MultiTaskSplitter(double testSize = 0.2, int taskColumn = -1, bool stratifyByTask = false, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SequenceSplitter<T>.SequenceSplitter(double testSize = 0.2, int sequenceColumn = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SequenceSplitter<T>.SequenceSplitter(double testSize = 0.2, int sequenceColumn = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SpatialSplitter<T>.SpatialSplitter(double testSize = 0.2, int nBlocksX = 5, int nBlocksY = 5, int xColumn = 0, int yColumn = 1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.SpatialSplitter<T>.SpatialSplitter(double testSize = 0.2, int nBlocksX = 5, int nBlocksY = 5, int xColumn = 0, int yColumn = 1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.TemporalSpatialSplitter<T>.TemporalSpatialSplitter(double testSize = 0.2, double temporalWeight = 0.5, double spatialWeight = 0.5, int timeColumn = 0, int xColumn = 1, int yColumn = 2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.DomainSpecific.TemporalSpatialSplitter<T>.TemporalSpatialSplitter(double testSize = 0.2, double temporalWeight = 0.5, double spatialWeight = 0.5, int timeColumn = 0, int xColumn = 1, int yColumn = 2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.DirichletSplitter<T>.DirichletSplitter(int numClients = 10, double alpha = 0.5, double testRatio = 0.1, int minSamplesPerClient = 10, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.DirichletSplitter<T>.DirichletSplitter(int numClients = 10, double alpha = 0.5, double testRatio = 0.1, int minSamplesPerClient = 10, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.IIDClientSplitter<T>.IIDClientSplitter(int numClients = 10, double[]? clientRatios = null, double testRatio = 0.1, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.IIDClientSplitter<T>.IIDClientSplitter(int numClients = 10, double[]? clientRatios = null, double testRatio = 0.1, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.NonIIDClientSplitter<T>.NonIIDClientSplitter(int numClients = 10, int classesPerClient = 2, double testRatio = 0.1, bool allowOverlap = true, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.FederatedLearning.NonIIDClientSplitter<T>.NonIIDClientSplitter(int numClients = 10, int classesPerClient = 2, double testRatio = 0.1, bool allowOverlap = true, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupKFoldSplitter<T>.GroupKFoldSplitter(int[]! groups, int? k = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupKFoldSplitter<T>.GroupKFoldSplitter(int[]! groups, int? k = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupShuffleSplitter<T>.GroupShuffleSplitter(int[]! groups, int nSplits = 10, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupShuffleSplitter<T>.GroupShuffleSplitter(int[]! groups, int nSplits = 10, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.LeavePGroupsOutSplitter<T>.LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.LeavePGroupsOutSplitter<T>.LeavePGroupsOutSplitter(int p = 2, int[]? groups = null, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.StratifiedGroupKFoldSplitter<T>.StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.StratifiedGroupKFoldSplitter<T>.StratifiedGroupKFoldSplitter(int k = 5, int[]? groups = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.DoubleCVSplitter<T>.DoubleCVSplitter(int folds = 5, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.DoubleCVSplitter<T>.DoubleCVSplitter(int folds = 5, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.HierarchicalSplitter<T>.HierarchicalSplitter(double testSize = 0.2, int splitLevel = 0, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.HierarchicalSplitter<T>.HierarchicalSplitter(double testSize = 0.2, int splitLevel = 0, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.NestedCVSplitter<T>.NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Nested.NestedCVSplitter<T>.NestedCVSplitter(int outerFolds = 5, int innerFolds = 3, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.LandmarkWindowSplitter<T>.LandmarkWindowSplitter(int landmarkPosition = 0, int initialTestPosition = 100, int stepSize = 50, int testWindowSize = 50, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.LandmarkWindowSplitter<T>.LandmarkWindowSplitter(int landmarkPosition = 0, int initialTestPosition = 100, int stepSize = 50, int testWindowSize = 50, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.OnlineSlidingWindowSplitter<T>.OnlineSlidingWindowSplitter(int windowSize = 500, int stepSize = 100, int testSize = 100, int gapSize = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.OnlineSlidingWindowSplitter<T>.OnlineSlidingWindowSplitter(int windowSize = 500, int stepSize = 100, int testSize = 100, int gapSize = 0, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Online.PrequentialSplitter<T>.PrequentialSplitter(int initialTrainSize = 100, int batchSize = 1, bool forgetOldSamples = false, int maxTrainSize = 1000, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Online.PrequentialSplitter<T>.PrequentialSplitter(int initialTrainSize = 100, int batchSize = 1, bool forgetOldSamples = false, int maxTrainSize = 1000, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AdversarialValidationSplitter<T>.AdversarialValidationSplitter(double[]! testProbabilities, double testSize = 0.2, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AdversarialValidationSplitter<T>.AdversarialValidationSplitter(double[]! testProbabilities, double testSize = 0.2, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AntiClusteringSplitter<T>.AntiClusteringSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.AntiClusteringSplitter<T>.AntiClusteringSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.ClusterBasedSplitter<T>.ClusterBasedSplitter(int[]! clusterLabels, double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.ClusterBasedSplitter<T>.ClusterBasedSplitter(int[]! clusterLabels, double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.CovariateShiftSplitter<T>.CovariateShiftSplitter(double testSize = 0.2, double shiftStrength = 0.5, int shiftDimension = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.CovariateShiftSplitter<T>.CovariateShiftSplitter(double testSize = 0.2, double shiftStrength = 0.5, int shiftDimension = 0, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.OutOfDistributionSplitter<T>.OutOfDistributionSplitter(double testSize = 0.2, double oodPercentile = 0.9, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.OutOfDistributionSplitter<T>.OutOfDistributionSplitter(double testSize = 0.2, double oodPercentile = 0.9, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.SimilarityBasedSplitter<T>.SimilarityBasedSplitter(double testSize = 0.2, double threshold = 0.5, bool testSimilar = false, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Specialized.SimilarityBasedSplitter<T>.SimilarityBasedSplitter(double testSize = 0.2, double threshold = 0.5, bool testSimilar = false, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.BalancedSplitter<T>.BalancedSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.BalancedSplitter<T>.BalancedSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.DistributionPreservingSplitter<T>.DistributionPreservingSplitter(double testSize = 0.2, int nBins = 10, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.DistributionPreservingSplitter<T>.DistributionPreservingSplitter(double testSize = 0.2, int nBins = 10, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.IterativeStratificationSplitter<T>.IterativeStratificationSplitter(double testSize = 0.2, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? labelMatrix = null, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.IterativeStratificationSplitter<T>.IterativeStratificationSplitter(double testSize = 0.2, AiDotNet.Tensors.LinearAlgebra.Matrix<T>? labelMatrix = null, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainTestSplitter<T>.StratifiedTrainTestSplitter(double testSize = 0.2, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainTestSplitter<T>.StratifiedTrainTestSplitter(double testSize = 0.2, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainValTestSplitter<T>.StratifiedTrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.Stratified.StratifiedTrainValTestSplitter<T>.StratifiedTrainValTestSplitter(double trainSize = 0.7, double validationSize = 0.15, bool shuffle = true, int? randomSeed = null) -> void
+*REMOVED*AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int randomSeed = 42) -> void
+AiDotNet.Preprocessing.DataPreparation.Splitting.TimeSeries.CombinatorialPurgedSplitter<T>.CombinatorialPurgedSplitter(int nGroups = 6, int nTestGroups = 2, int purgeSize = 0, int embargoSize = 0, int? randomSeed = null) -> void
