@@ -85,7 +85,11 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     private readonly List<ILayer<T>> _gatedFeedForwardContract = [];
     private readonly List<ILayer<T>> _gatedFeedForwardGates = [];
     private readonly List<ILayer<T>> _languageModelLayers = [];
+
+    /// <summary>The learned latent queries of the Perceiver Resampler (Alayrac et al. 2022, Sec. 3.1.1).</summary>
+    [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T>? _perceiverQueries;
+
     private Tensor<T>? _visionPositionalEmbeddings;
     private ILayer<T>? _patchEmbedding;
     private ILayer<T>? _textTokenEmbedding;
@@ -1178,6 +1182,18 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
             ["vision_features"] = visionFeatures.Clone(),
             ["perceiver_features"] = perceiverFeatures.Clone(),
         };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Releases before the latent queries were parameters gave vectors without them. The queries come last, so such a
+    /// vector is shorter by exactly their size, and this model's own are put in their place.</remarks>
+    private protected override Vector<T> UpgradeParameters(Vector<T> parameters)
+    {
+        if (_perceiverQueries is not { Length: > 0 } queries || parameters.Length != ParameterCount - queries.Length) return parameters;
+        System.Diagnostics.Trace.TraceWarning(
+            $"These Flamingo parameters come from a release that did not train the {_numPerceiverTokens} latent queries of the "
+            + "Perceiver Resampler. The model keeps its own queries; train it further to fit them.");
+        return Vector<T>.Concatenate(parameters, new Vector<T>(queries.ToArray()));
     }
 
     // The layer streams this model holds outside Layers are discovered by ModelParameterGenerator and surfaced automatically; the hand-written hook that used to sit here was an override wearing a different name.
