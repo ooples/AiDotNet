@@ -112,7 +112,8 @@ public partial class VideoCrafter2Model<T> : VideoDiffusionModelBase<T>
                 BetaEnd = 0.012,
                 BetaSchedule = BetaSchedule.ScaledLinear
             },
-            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateDefault()),
+            // The base model's noise process: scaled_linear 0.00085 to 0.012, epsilon (VideoCrafter configs/inference_t2v_512_v2.0.yaml: linear_start 0.00085, linear_end 0.012 (LDM sqrt-linear = scaled_linear)).
+            scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             defaultNumFrames,
             defaultFPS,
             architecture)

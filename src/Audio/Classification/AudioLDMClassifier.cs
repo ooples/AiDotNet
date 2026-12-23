@@ -66,6 +66,7 @@ public partial class AudioLDMClassifier<T> : AudioClassifierBase<T>, IAudioEvent
         : base(architecture)
     {
         _options = options ?? new AudioLDMClassifierOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = false;
         base.SampleRate = _options.SampleRate;
@@ -81,6 +82,7 @@ public partial class AudioLDMClassifier<T> : AudioClassifierBase<T>, IAudioEvent
         : base(architecture)
     {
         _options = options ?? new AudioLDMClassifierOptions();
+        AudioEventDetectionOps.CheckWindowOverlap(_options.WindowOverlap);
         Options = _options;
         _useNativeMode = true;
         // The rate this model publishes on its own options. Built bare, the optimizer

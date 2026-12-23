@@ -185,7 +185,7 @@ public abstract partial class DeepReinforcementLearningAgentBase<T> : Reinforcem
     protected int? NextNetworkInitializationSeed()
     {
         int networkIndex = _networksSeeded++;
-        return Options.Seed is int seed ? unchecked(seed * 31 + networkIndex * 1009) : null;
+        return (Options.Seed ?? UsedSeed) is int seed ? unchecked(seed * 31 + networkIndex * 1009) : null;
     }
 
     // Construction bookkeeping only: a rebuilt agent recounts as it builds its networks, so it is not persisted.

@@ -315,6 +315,8 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
         return $"{baseKey}_MiniBatchGD_{_options.BatchSize}_{_options.MaxEpochs}";
     }
 
+    private protected override bool CanStepOwnObjective => true;
+
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

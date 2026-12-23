@@ -170,6 +170,8 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
     /// applies it to the scaled step instead (<see cref="ActiveMomentum"/>).</summary>
     private protected override double TrainingLoopMomentum => _options.Centered ? 0.0 : _options.InitialMomentum;
 
+    private protected override bool AppliesMomentumInLoop => !SupportsModelOwnStep;
+
     /// <summary>
     /// Performs the RMSProp optimization to find the best solution for the given input data.
     /// </summary>

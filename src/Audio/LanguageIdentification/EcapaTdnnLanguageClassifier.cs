@@ -77,7 +77,9 @@ internal sealed class EcapaTdnnLanguageClassifier<T>
 
     /// <summary>The shortest raw clip whose MFCC features exercise the whole network.</summary>
     internal static Tensor<T> CreateProbeClip(LanguageIdentifierOptions options)
-        => new Tensor<T>(new[] { options.FftSize + ProbeExtraFrames * options.HopLength });
+        => new Tensor<T>(new[] { options.FftSize + Math.Max(ProbeExtraFrames,
+            options is ECAPATDNNOptions ecapa ? EcapaTdnnBackbone<T>.MinimumFrames(ecapa.KernelSizes, ecapa.Dilations) : 0)
+            * options.HopLength });
 
     /// <summary>Every layer of the network, in a fixed order, for the owning model to publish.</summary>
     public IReadOnlyList<ILayer<T>> Layers => _layers;

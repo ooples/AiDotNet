@@ -299,6 +299,10 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
     }
 
     /// <inheritdoc />
+    // The vocoder's step on a random segment; a network built from given layers takes the standard step.
+    private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

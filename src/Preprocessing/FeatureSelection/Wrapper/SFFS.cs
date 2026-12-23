@@ -75,7 +75,11 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
 
         var selected = new HashSet<int>();
         var remaining = new HashSet<int>(Enumerable.Range(0, p));
-        double currentScore = double.NegativeInfinity;
+
+        // The best score seen for each subset size. A feature is dropped only for a new best at the smaller size (Pudil
+        // et al. 1994); comparing scores across sizes could add and drop the same features for ever.
+        var bestScores = new double[p + 1];
+        for (int size = 0; size <= p; size++) bestScores[size] = double.NegativeInfinity;
 
         _featureImportances = new double[p];
 
@@ -102,7 +106,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             // Add the best feature
             selected.Add(bestToAdd);
             remaining.Remove(bestToAdd);
-            currentScore = bestAddScore;
+            bestScores[selected.Count] = Math.Max(bestScores[selected.Count], bestAddScore);
             _featureImportances[bestToAdd] = bestAddScore;
 
             // Step 2: Backward - try removing each selected feature (except the one just added)
@@ -111,7 +115,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
             {
                 improved = false;
                 int bestToRemove = -1;
-                double bestRemoveScore = currentScore;
+                double bestRemoveScore = bestScores[selected.Count - 1];
 
                 foreach (int j in selected)
                 {
@@ -131,7 +135,7 @@ public class SFFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeat
                 {
                     selected.Remove(bestToRemove);
                     remaining.Add(bestToRemove);
-                    currentScore = bestRemoveScore;
+                    bestScores[selected.Count] = bestRemoveScore;
                     improved = true;
                 }
             }

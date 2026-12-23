@@ -117,28 +117,50 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
 
         T c = NumOps.FromDouble(Options.C);
 
-        // Training loop
+        // scikit-learn's stopping rule (PassiveAggressiveClassifier, tol and n_iter_no_change = 5): an epoch whose
+        // summed loss is not below the best epoch's by more than Tolerance * n counts as no improvement, and five in a
+        // row end the fit. Stopping only after an epoch without a single update never happens on overlapping classes,
+        // so every fit used to run to MaxIterations.
+        double bestLoss = double.PositiveInfinity;
+        double tolerance = Options.Tolerance * x.Rows;
+        int epochsWithoutImprovement = 0;
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
         {
             int[] indices = ShuffleIndices(x.Rows);
             bool anyUpdate = false;
+            double epochLoss = 0.0;
 
             foreach (int i in indices)
             {
                 // Hinge-loss violators update w = w + tau * y * x
-                if (PassiveAggressiveStep(GetSample(x, i), yBinary[i], c))
+                double loss = PassiveAggressiveStep(GetSample(x, i), yBinary[i], c);
+                if (loss > 0.0)
                 {
                     anyUpdate = true;
+                    epochLoss += loss;
                 }
             }
 
-            // Check for convergence
+            // No update: the weights can no longer change
             if (!anyUpdate)
+            {
+                break;
+            }
+
+            epochsWithoutImprovement = epochLoss > bestLoss - tolerance ? epochsWithoutImprovement + 1 : 0;
+            bestLoss = Math.Min(bestLoss, epochLoss);
+            if (epochsWithoutImprovement >= EpochsWithoutImprovementToStop)
             {
                 break;
             }
         }
     }
+
+    /// <summary>
+    /// Consecutive epochs without enough improvement of the summed loss that end the fit (scikit-learn's
+    /// <c>n_iter_no_change</c> default).
+    /// </summary>
+    private const int EpochsWithoutImprovementToStop = 5;
 
     /// <summary>
     /// Computes the update step tau based on the PA variant.
@@ -190,9 +212,10 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
     }
 
     /// <summary>
-    /// One passive-aggressive update on a single sample; returns true when the weights changed.
+    /// One passive-aggressive update on a single sample; returns the sample's hinge loss before the update (the loss
+    /// scikit-learn sums for its stopping rule for every PA variant), zero when the weights did not change.
     /// </summary>
-    private bool PassiveAggressiveStep(Vector<T> sample, T target, T c)
+    private double PassiveAggressiveStep(Vector<T> sample, T target, T c)
     {
         // Include bias in norm if fitting intercept
         T squaredNorm = Engine.DotProduct(sample, sample);
@@ -207,7 +230,7 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
         if (NumOps.Compare(loss, NumOps.Zero) <= 0)
         {
             // Correct classification with sufficient margin
-            return false;
+            return 0.0;
         }
 
         // Compute update step (depends on PA variant)
@@ -219,7 +242,7 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
             Intercept = NumOps.Add(Intercept, scale);
         }
 
-        return true;
+        return NumOps.ToDouble(loss);
     }
 }
 

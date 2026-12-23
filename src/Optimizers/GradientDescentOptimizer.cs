@@ -216,6 +216,8 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
     /// </para>
     /// </remarks>
 
+    private protected override bool AppliesMomentumInLoop => true;
+
     /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {

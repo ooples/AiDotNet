@@ -121,6 +121,8 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     // ApplyMomentum uses the configured coefficient throughout; it does not follow the adaptive one.
     private protected override double TrainingLoopMomentum => GradientOptions.InitialMomentum;
 
+    private protected override bool AppliesMomentumInLoop => !SupportsModelOwnStep;
+
     /// <summary>
     /// Performs the optimization process to find the best solution for the given input data.
     /// </summary>
