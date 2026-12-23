@@ -29,32 +29,27 @@ public class TempogramOptions : ModelOptions
     public int FftSize { get; set; } = 2048;
 
     /// <summary>Gets or sets the hop length between frames.</summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "librosa.beat.plp's defaults.")]
     public int HopLength { get; set; } = 512;
 
     #endregion
 
     #region Architecture
 
-    /// <summary>Gets or sets the hidden dimension of the onset detector.</summary>
-    public int OnsetHiddenDim { get; set; } = 256;
-
-    /// <summary>Gets or sets the number of onset detector layers.</summary>
-    public int NumOnsetLayers { get; set; } = 3;
-
     /// <summary>Gets or sets the tempo estimation window in frames.</summary>
+    [AiDotNet.Attributes.PaperDefault(384, Source = "librosa.beat.plp's defaults.")]
     public int TempoWindowFrames { get; set; } = 384;
 
     /// <summary>Gets or sets the minimum BPM to detect.</summary>
+    [AiDotNet.Attributes.PaperDefault(30.0, Source = "librosa.beat.plp's defaults.")]
     public double MinBPM { get; set; } = 30;
 
     /// <summary>Gets or sets the maximum BPM to detect.</summary>
+    [AiDotNet.Attributes.PaperDefault(300.0, Source = "librosa.beat.plp's defaults.")]
     public double MaxBPM { get; set; } = 300;
 
     /// <summary>Gets or sets the number of tempo bins in the output.</summary>
     public int NumTempoBins { get; set; } = 300;
-
-    /// <summary>Gets or sets the dropout rate.</summary>
-    public double DropoutRate { get; set; } = 0.1;
 
     #endregion
 

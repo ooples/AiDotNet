@@ -554,6 +554,11 @@ public partial class SpeakerEmbeddingExtractor<T> : SpeakerRecognitionBase<T>, I
         }, _optimizer);
         return true;
     }
+
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _network?.Classifier is not null && target.Shape[^1] == _options.NumTrainingSpeakers;
     /// <summary>
     /// Gets metadata about the model.
     /// </summary>
