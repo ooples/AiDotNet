@@ -268,7 +268,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         var predictions = Vector<T>.CreateDefault(input.Rows, _initialPrediction);
 
         var treePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(
-            _trees.Select(tree => Task.Run(() => tree.Predict(input)))).ConfigureAwait(false);
+            _trees.Select(tree => ParallelProcessingHelper.Run(() => tree.Predict(input)))).ConfigureAwait(false);
 
         var engine = AiDotNetEngine.Current;
         var learningRate = NumOps.FromDouble(_options.LearningRate);

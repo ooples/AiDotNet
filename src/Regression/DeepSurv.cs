@@ -268,7 +268,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
 
         _maxObservedTime = Engine.TensorMaxValue(timeTensor);
 
-        await Task.Run(() => FitNetwork(x, times, events)).ConfigureAwait(false);
+        await ParallelProcessingHelper.Run(() => FitNetwork(x, times, events)).ConfigureAwait(false);
 
         ComputeBaselineHazard(x, times, events);
 
@@ -296,7 +296,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// </remarks>
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
-        return await Task.Run(() => PredictExpectedSurvivalTime(input)).ConfigureAwait(false);
+        return await ParallelProcessingHelper.Run(() => PredictExpectedSurvivalTime(input)).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -274,7 +274,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public void Train(Matrix<T> x, Vector<T> y)
     {
         ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
-        Task.Run(() => TrainAsync(x, y)).GetAwaiter().GetResult();
+        ParallelProcessingHelper.WaitFor(() => TrainAsync(x, y));
     }
 
     /// <inheritdoc/>
@@ -318,7 +318,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public Vector<T> Predict(Matrix<T> input)
     {
-        return Task.Run(() => PredictAsync(input)).GetAwaiter().GetResult();
+        return ParallelProcessingHelper.WaitFor(() => PredictAsync(input));
     }
 
     // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.

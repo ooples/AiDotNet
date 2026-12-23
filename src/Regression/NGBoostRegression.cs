@@ -260,7 +260,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
         var current = start.Select(value => Enumerable.Repeat(value, n).ToArray()).ToArray();
 
         var treePredictionTasks = _trees.Select(iterTrees =>
-            Task.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
+            ParallelProcessingHelper.Run(() => iterTrees.Select(tree => DecisionTreeRegression<T>.ToDoubles(tree.Predict(input))).ToArray()));
         var allTreePredictions = await ParallelProcessingHelper.ProcessTasksInParallel(treePredictionTasks).ConfigureAwait(false);
 
         var scalings = DecisionTreeRegression<T>.ToDoubles(_scalings);
@@ -623,7 +623,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         // Aggregate importances from all trees
         var importanceTasks = _trees.SelectMany(iterTrees =>
-            iterTrees.Select(tree => Task.Run(() =>
+            iterTrees.Select(tree => ParallelProcessingHelper.Run(() =>
             {
                 var fi = tree.FeatureImportances;
                 int copyCount = Math.Min(featureCount, fi.Length);
