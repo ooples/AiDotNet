@@ -235,7 +235,7 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         _options = options ?? new TimeMachineOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateForecastOptimizer(null);
 
@@ -271,7 +271,7 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         _useNativeMode = true;
         _options = options ?? new TimeMachineOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateForecastOptimizer(null);
 

@@ -264,7 +264,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -314,7 +314,7 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate }));
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;

@@ -262,7 +262,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -309,7 +309,7 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;

@@ -291,7 +291,7 @@ public partial class Mamba<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -335,7 +335,7 @@ public partial class Mamba<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;

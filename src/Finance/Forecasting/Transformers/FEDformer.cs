@@ -276,7 +276,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             session = new InferenceSession(onnxModelPath);
             OnnxSession = session;
             _optimizer = optimizer ?? CreatePaperOptimizer();
-            _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+            _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
         catch
@@ -362,7 +362,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         _dropout = options.Dropout;
 
         _optimizer = optimizer ?? CreatePaperOptimizer();
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();
     }

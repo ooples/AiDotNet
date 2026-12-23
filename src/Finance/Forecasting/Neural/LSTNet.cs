@@ -309,7 +309,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer ?? CreateForecastOptimizer(
             _options.LearningRate, gradientClipNorm: 10.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -361,7 +361,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer ?? CreateForecastOptimizer(
             _options.LearningRate, gradientClipNorm: 10.0, epochs: _options.Epochs, batchSize: _options.BatchSize);
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;

@@ -251,7 +251,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         _options = options ?? new S4Options<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
             ?? CreateForecastOptimizer(_options.LearningRate, warmupSteps: _options.WarmupSteps);
 
@@ -289,7 +289,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         _useNativeMode = true;
         _options = options ?? new S4Options<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
             ?? CreateForecastOptimizer(_options.LearningRate, warmupSteps: _options.WarmupSteps);
 

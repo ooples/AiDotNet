@@ -234,7 +234,7 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         _options = options ?? new HippoOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateForecastOptimizer(null);
         SetBaseTrainOptimizer(_optimizer);
@@ -280,7 +280,7 @@ public partial class Hippo<T> : ForecastingModelBase<T>
         _useNativeMode = true;
         _options = options ?? new HippoOptions<T>();
         Options = _options;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateForecastOptimizer(null);
         SetBaseTrainOptimizer(_optimizer);

@@ -153,7 +153,7 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
         _useNativeMode = false;
         OnnxModelPath = onnxModelPath;
         OnnxSession = new InferenceSession(onnxModelPath);
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         ApplyOptions(options);
         _numFeatures = 1;
         InitializeLayers();
@@ -177,7 +177,7 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
         _options = options;
         Options = _options;
         _useNativeMode = true;
-        _lossFunction = lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         ApplyOptions(options);
         _numFeatures = (options ??= new RWKVForecastingOptions<T>()).NumFeatures;
         InitializeLayers();
