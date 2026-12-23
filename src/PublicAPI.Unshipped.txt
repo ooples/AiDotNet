@@ -30362,8 +30362,6 @@ AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopP.get -> double
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TopP.set -> void
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.RepetitionPenalty.get -> double
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.RepetitionPenalty.set -> void
-AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Seed.get -> int
-AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.Seed.set -> void
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextTokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?
 AiDotNet.TextToSpeech.FromPapers.XTTSv2Options.TextTokenizer.set -> void
 AiDotNet.TextToSpeech.FromPapers.XTTSv2TrainingStage

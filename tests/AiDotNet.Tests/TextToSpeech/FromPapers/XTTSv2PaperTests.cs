@@ -209,6 +209,21 @@ public class XTTSv2PaperTests
     }
 
     [Fact]
+    public void Seed_OfTheBaseOptionsReachesTheModel()
+    {
+        double[] Weights(int? seed)
+        {
+            var o = Small();
+            ((ModelOptions)o).Seed = seed;
+            return Values(Create(new XTTSv2Options(o)).ComponentParts()["language"]);
+        }
+        var seven = Weights(7);
+        Assert.Equal(seven, Weights(7));
+        Assert.NotEqual(seven, Weights(8));
+        Assert.Equal(Weights(null), Weights(5));                                                      // the architecture's seed is 5
+    }
+
+    [Fact]
     public void Frames_FollowTheTwoSampleRates()
     {
         var model = Create(new XTTSv2Options(Small()));

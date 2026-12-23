@@ -75,7 +75,6 @@ public class XTTSv2Options : TtsModelOptions
         TopK = other.TopK;
         TopP = other.TopP;
         RepetitionPenalty = other.RepetitionPenalty;
-        Seed = other.Seed;
         TextTokenizer = other.TextTokenizer;
     }
 
@@ -226,9 +225,6 @@ public class XTTSv2Options : TtsModelOptions
 
     /// <summary>How strongly codes that were already written are held back; 1 turns it off (Sec. 4: 10).</summary>
     public double RepetitionPenalty { get; set; } = 10;
-
-    /// <summary>The seed of synthesis and of the training segments.</summary>
-    public int Seed { get; set; }
 
     /// <summary>Turns text into token ids below <c>VocabSize</c>. Without it, only token ids can be read.</summary>
     /// <remarks>The paper romanizes Korean, Japanese and Chinese text first; do the same before you pass such text.</remarks>

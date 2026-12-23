@@ -106,7 +106,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>, IEpochEndAware
         base.HiddenDim = _options.HiddenDim;
         _optimizer = optimizer;
         _stage = _options.TrainingStage;
-        _trainingRandom = RandomHelper.CreateSeededRandom(_options.Seed);
+        _trainingRandom = NewRandom();
         InitializeLayers();
     }
 
@@ -146,7 +146,7 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>, IEpochEndAware
     {
         if (_network is not null) return;
         var o = _options;
-        var random = RandomHelper.CreateSeededRandom(Architecture.RandomSeed ?? o.Seed);
+        var random = NewRandom();
         var autoencoder = new MelVqVae<T>(Engine, _autoencoderLayers, new MelVqVaeConfiguration
         {
             MelChannels = o.MelChannels, TopWidth = o.AutoencoderTopWidth, BottomWidth = o.AutoencoderBottomWidth,
@@ -250,11 +250,16 @@ public partial class XTTSv2<T> : TtsModelBase<T>, ITtsModel<T>, IEpochEndAware
     /// <inheritdoc />
     protected override Tensor<T> PostprocessAudio(Tensor<T> modelOutput) => modelOutput;
 
+    // The starting weights, the training segments and synthesis repeat themselves if the options have a seed or, failing
+    // that, the architecture has one.
+    private Random NewRandom() => (_options.Seed ?? Architecture.RandomSeed) is { } seed
+        ? RandomHelper.CreateSeededRandom(seed) : RandomHelper.CreateSecureRandom();
+
     private Tensor<T> Speak(int[] text)
     {
         var recording = Waveform(RequireVoice().ReferenceAudio, nameof(Voice));
         using var _ = new NoGradScope<T>();
-        var (_, activations) = Write(Condition(recording), text, RandomHelper.CreateSeededRandom(_options.Seed));
+        var (_, activations) = Write(Condition(recording), text, NewRandom());
         return Decode(Frames(activations), Speaker(recording));
     }
 
