@@ -1002,6 +1002,10 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         base.OnTrainingStepEnded(succeeded);
     }
 
+    /// <inheritdoc />
+    // The tokens the decoder is given.
+    private protected override bool StepHooksChangeTraining => true;
+
     /// <summary>
     /// Converts a raw waveform to log-mel features, passing through tensors that are already
     /// mel-shaped. Shared by <see cref="PredictCore"/> and <see cref="Train"/> so the inference and

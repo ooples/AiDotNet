@@ -638,18 +638,18 @@ public enum MetaLearningAlgorithmType
     FewTURE,
 
     /// <summary>
-    /// NPBML - Neural Process-Based Meta-Learning.
-    /// Probabilistic meta-learner that captures task-level uncertainty.
+    /// NPBML - Neural Procedural Bias Meta-Learning (Raymond, Chen, Xue and Zhang, 2024).
+    /// Gradient-based learner that meta-learns its initialization, optimizer and loss function together.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Key Idea:</b> Encode support sets into a latent DISTRIBUTION (not just a point).
-    /// Multiple samples from this distribution give different predictions, and their
-    /// disagreement quantifies uncertainty about the task.
+    /// <b>Key Idea:</b> A MAML-style inner loop in which three procedural biases are learned: a task-adaptive
+    /// (FiLM-modulated) initialization, warp layers that precondition the inner gradients, and a loss built from
+    /// small networks conditioned on the support labels, the query inputs and the parameters.
     /// </para>
     /// <para>
-    /// <b>Use When:</b> You need uncertainty estimates for your few-shot predictions,
-    /// such as safety-critical applications or active learning.
+    /// <b>Use When:</b> Few-shot classification on top of a pretrained feature extractor, where a handful of
+    /// fine-tuning steps should go as far as possible.
     /// </para>
     /// </remarks>
     NPBML,

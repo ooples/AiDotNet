@@ -163,7 +163,7 @@ public partial class WarpGradAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     public WarpGradAlgorithm(WarpGradOptions<T, TInput, TOutput> options)
         : base(
             options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            options.LossFunction ?? ClassificationLossFor(options.MetaModel),
             options,
             options.DataLoader,
             options.MetaOptimizer,

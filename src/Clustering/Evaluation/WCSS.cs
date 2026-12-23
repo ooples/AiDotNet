@@ -48,6 +48,9 @@ public class WCSS<T> : IClusterMetric<T>
     /// <inheritdoc />
     public string Name => "Within-Cluster Sum of Squares";
 
+    /// <summary>Gets a value indicating whether a higher value means better clusters.</summary>
+    public bool HigherIsBetter => false;
+
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)
     {
@@ -163,6 +166,9 @@ public class BCSS<T> : IClusterMetric<T>
 
     /// <inheritdoc />
     public string Name => "Between-Cluster Sum of Squares";
+
+    /// <summary>Gets a value indicating whether a higher value means better clusters.</summary>
+    public bool HigherIsBetter => true;
 
     /// <inheritdoc />
     public double Compute(Matrix<T> data, Vector<T> labels)

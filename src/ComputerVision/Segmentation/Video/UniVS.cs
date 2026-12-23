@@ -37,15 +37,13 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <b>Reference:</b> Li et al., "UniVS: Unified and Universal Video Segmentation with Prompts as Queries", CVPR 2024.
 /// </para>
 /// <para>
-/// <b>Implementation status:</b> this class does not build the architecture described above. This note describes its
-/// default native layers; layers supplied through <c>Architecture.Layers</c>, or an ONNX model, run in their place
-/// and are whatever the caller provides. The default layers are the library's shared convolutional segmentation
-/// baseline: strided convolution stages with normalization and
-/// ReLU, followed by a small convolutional head that predicts per-pixel class logits. Several segmentation
-/// classes use this same network, so it trains and predicts as a dense segmentation CNN but has none of this
-/// paper's specific components (such as transformer attention, mask queries, state-space blocks or prompt
-/// encoders), its receptive field is bounded by its convolutions, and the paper's published checkpoints do not
-/// load into it.
+/// <b>Implementation status:</b> the native layers are UniVS's segmentation network (MinghanLi/UniVS,
+/// configs/univs/Base.yaml): a ResNet-50 (or Swin-L) backbone, Mask2Former's multi-scale deformable pixel decoder and
+/// Mask2Former's masked-attention transformer decoder with 200 learnable queries and 9 layers; the per-frame output is
+/// MaskFormer's semantic inference. Tracking uses UniVS's prompts-as-queries scheme on the pixel decoder's mask
+/// features (sampled visual prompt tokens, prompt cross-attention, a prompt memory of the last five prompts). The
+/// paper's CLIP text prompt encoder and the learned visual prompt encoder / ProCA layers are not available here: the
+/// prompt query is formed parameter-free from the prompt tokens, as described on <see cref="PromptQuery"/>.
 /// </para>
 /// </remarks>
 /// <example>
@@ -72,23 +70,31 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("UniVS: Unified and Universal Video Segmentation with Prompts as Queries", "https://arxiv.org/abs/2402.18115", Year = 2024, Authors = "Li et al.")]
-public partial class UniVS<T> : Common.VideoSegmentationBase<T>
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.00005, WeightDecay = 0.05, MaxGradientNorm = 0.01,
+                Schedule = AiDotNet.LearningRateSchedulers.LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
+                MilestoneFractions = [0.9661],
+                Source = "UniVS (Li et al. 2024), configs/univs/Base.yaml SOLVER: AdamW with BASE_LR 0.00005 and weight decay 0.05, BACKBONE_MULTIPLIER 0.1 and full-model gradient clipping at 0.01; univs_r50_stage1.yaml decays the rate by detectron2's default GAMMA 0.1 at STEPS (342000,) of MAX_ITER 354000 (0.9661 of training).")]
+public partial class UniVS<T> : Common.VideoSegmentationBase<T>, AiDotNet.Interfaces.ITrainingObjectiveProvider<T>
 {
     private readonly UniVSOptions _options;
 
     #region Fields
     // Only UniVS's OWN configuration lives here. _height, _width, _channels, _numClasses,
     // _useNativeMode, _onnxModelPath, _onnxSession, _optimizer, _disposed and _encoderLayerEnd all
-    // come from VideoSegmentationBase -> SegmentationModelBase. _optimizer in particular still holds
-    // EXACTLY what the caller passed (the base never defaults it eagerly), which is what
-    // GetOrCreateBaseOptimizer below relies on.
+    // come from VideoSegmentationBase -> SegmentationModelBase.
     private readonly UniVSModelSize _modelSize;
-    private readonly int[] _channelDims;
-    private readonly int _decoderDim;
-    private readonly int[] _depths;
-    private readonly double _dropRate;
-    private readonly bool _hasUserSuppliedOptimizer;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTapeOptimizer;
+    // UniVS's segmentation network: backbone, MSDeformAttn pixel decoder and Mask2Former's masked-attention decoder.
+    private readonly Common.Mask2FormerNetworkConfiguration _configuration;
+    private Common.Mask2FormerNetwork<T>? _network;
+
+    // Draws the set-prediction loss's sampled points. The network shares this instance; as the model's own field it is part
+    // of the model's state, so a clone or a restored checkpoint continues the stream.
+    private Random? _trainingRandom;
+    // True when no loss function was supplied: training then uses Mask2Former's set-prediction loss, as UniVS does.
+    // The caller's loss function, null when none was given (then the set-prediction loss trains). A clone replays the
+    // constructor with this, not with the base's resolved LossFunction, so it trains the same objective.
+    private ILossFunction<T>? _lossFunction;
+    private bool _usesSetPredictionLoss => _lossFunction is null;
     private bool _lazyShapesWarmed;
     #endregion
 
@@ -118,23 +124,20 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         UniVSOptions? options = null)
-        // `optimizer` is passed straight through INCLUDING null, exactly as before: UniVS must NOT
-        // get a defaulted AdamW, because GetOrCreateBaseOptimizer below installs its own tuned
-        // warmup Adam whenever the caller supplied nothing. The base stores the argument verbatim
-        // and only ever defaults it lazily through the Optimizer property, which UniVS never reads.
+        // The base stores the optimizer verbatim and defaults it lazily through CreateDefaultOptimizer.
         : base(architecture, optimizer, lossFunction, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        _hasUserSuppliedOptimizer = optimizer is not null;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
+        _lossFunction = lossFunction;
+        _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
         // Materialize every lazy conv/BN layer up front (one real eval-mode forward). DeepCopy /
         // Clone serialize the trained weights then rebuild a fresh instance and apply them via
         // SetParameters — which silently skips any layer still in its lazy, shape-unresolved state,
         // dropping those weights (Clone_AfterTraining, #1221 class). Resolving here guarantees the
         // freshly-constructed clone target already has concrete-shaped layers to receive them.
-        ResolveLazyLayerShapes();
+        ProbeLazyLayerShapes();
     }
 
     /// <summary>
@@ -157,8 +160,8 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         : base(architecture, onnxModelPath, Validated(options ??= new UniVSOptions()).NumClasses, maxTrackedObjects: 256)
     {
         _options = options; Options = _options;
-        _modelSize = _options.ModelSize; _dropRate = _options.DropRate;
-        (_channelDims, _depths, _decoderDim) = GetModelConfig(_options.ModelSize);
+        _modelSize = _options.ModelSize;
+        _configuration = CreateConfiguration(_options, _height, _width, _channels);
         InitializeLayers();
     }
 
@@ -194,98 +197,151 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
         return Forward(input);
     }
 
-    /// <summary>The backbone's learning rate relative to the decoder's (Mask2Former's BACKBONE_MULTIPLIER).</summary>
-    private const double BackboneLearningRateMultiplier = 0.1;
-
     /// <summary>
-    /// Supplies the training optimizer. Honors a constructor-supplied optimizer; otherwise
-    /// uses a linear-warmup Adam at 1e-3 rather than the framework-default rate.
+    /// Builds the optimizer used when the constructor was given none: UniVS's detectron2 solver (configs/univs/Base.yaml:
+    /// AdamW at 5e-5 with weight decay 0.05, BACKBONE_MULTIPLIER 0.1, full-model gradient clipping at 0.01; detectron2's
+    /// WEIGHT_DECAY_NORM and WEIGHT_DECAY_EMBED of 0).
     /// </summary>
     /// <remarks>
-    /// The from-scratch ResNet-50 backbone + Mask2Former-style decoder is a deep encoder-decoder
-    /// whose per-pixel cross-entropy does NOT descend under a plain high-rate step — a loss probe
-    /// showed the CE loss holding / rising (10.95 -> 11.11) with the default optimizer, i.e. the
-    /// deep stack overshoots. A small linear warmup into 1e-3 gives a stable monotonic descent
-    /// (same fix as ODISE's from-scratch SD-U-Net). Without this override the constructor-built
-    /// optimizer was never consulted at all (GetOrCreateBaseOptimizer fell through to the base
-    /// default), so training used an untuned rate.
+    /// The set-prediction loss uses Hungarian matching, so a small parameter change can flip an assignment and produce
+    /// an abrupt gradient; clipping bounds what one such flip can do.
     /// </remarks>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
     {
-        if (_hasUserSuppliedOptimizer && _optimizer is not null)
-            return _optimizer;
-
-        // Mask2Former's recipe, which UniVS trains with (SOLVER.BACKBONE_MULTIPLIER = 0.1): the backbone learns at a
-        // tenth of the decoder's rate. Without it Adam moves all 23.5M ResNet-50 weights by the full rate every step.
-        for (int i = 0; i < _encoderLayerEnd && i < Layers.Count; i++)
-        {
-            if (Layers[i] is LayerBase<T> backboneLayer)
-                backboneLayer.LearningRateScale = BackboneLearningRateMultiplier;
-        }
-
-        // Small warmup into 3e-4, then linear DECAY to ~0 over the training horizon. A loss probe
-        // showed a held 1e-3 rate lets the deep from-scratch backbone DIVERGE over longer training
-        // (MoreData: 50-iter loss 11.9 -> 200-iter loss 18.9). The lower peak rate plus a decay
-        // phase keeps the descent monotonic across both the short (Training_ShouldReduceLoss) and
-        // long (MoreData) invariants. totalSteps=300 comfortably covers MoreData's 200 iterations.
-        return _baseTapeOptimizer ??= new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                UseAMSGrad = false,
-                InitialLearningRate = 0.0001,
-                SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
-                LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LinearWarmupScheduler(
-                    baseLearningRate: 0.0001,
-                    warmupSteps: 5,
-                    totalSteps: 300,
-                    warmupInitLr: 0.00001)
-            });
+        if (_network is null) return base.CreateDefaultOptimizer();
+        var solver = new Common.DetectronSolver(5e-5, 0.05, BackboneMultiplier: 0.1, ClipValue: 0.01, NoNormDecay: true, NoEmbeddingDecay: true);
+        var spec = _network.Spec;
+        var embeddings = new[] { spec.QueryFeaturesIndex, spec.QueryEmbedIndex, spec.LevelIndex }
+            .Where(index => index >= 0).Select(index => _network.DecoderLayers[index]);
+        return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(),
+            Layers.Take(_network.PixelDecoderLayerStart), embeddings,
+            LayersIncludingComponents().Cast<object?>().Concat(_network.PixelDecoder.EncoderLayers)));
     }
 
-    /// <summary>
-    /// Resolves each layer's lazy shape by running the REAL forward once, so serialize/clone
-    /// round-trips preserve trained weights.
-    /// </summary>
-    /// <remarks>
-    /// UniVS's backbone mixes BottleneckBlock / MaxPooling / BatchNorm layers whose output shapes
-    /// the base's sequential shape walk cannot always advance, leaving some conv layers lazy
-    /// (input depth unresolved). SetParameters silently skips an unresolved layer, so a
-    /// serialize -> new-instance -> deserialize clone dropped those layers' trained weights and the
-    /// clone predicted differently (Clone_AfterTraining, #1221 class). One real eval-mode forward
-    /// materializes every layer up front. Idempotent.
-    /// </remarks>
-    protected override void ResolveLazyLayerShapes()
-    {
-        if (_lazyShapesWarmed || !_useNativeMode) return;
-        _lazyShapesWarmed = true; // set first so any reentrancy is a no-op
-
-        var dummy = new Tensor<T>([1, _channels, _height, _width]);
-        bool wasTraining = IsTrainingMode;
-        if (wasTraining) SetTrainingMode(false);
-        try { Forward(dummy); }
-        catch { /* best-effort; a genuine forward failure surfaces on the real Train/Predict */ }
-        finally { if (wasTraining) SetTrainingMode(true); }
-    }
     #endregion
 
     #region Private Methods
-    private static (int[] ChannelDims, int[] Depths, int DecoderDim) GetModelConfig(UniVSModelSize modelSize) => modelSize switch
+    /// <summary>
+    /// UniVS's segmentation network for <paramref name="options"/> (configs/univs/Base.yaml): the R50 or Swin-L backbone,
+    /// Mask2Former's MSDeformAttnPixelDecoder (6 layers over res3-res5, 1024-wide FFNs) and Mask2Former's masked-attention
+    /// decoder with 200 queries and 9 layers.
+    /// </summary>
+    internal static Common.Mask2FormerNetworkConfiguration CreateConfiguration(UniVSOptions options, int height, int width, int channels = 3)
     {
-        UniVSModelSize.R50 => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256),
-        UniVSModelSize.SwinLarge => ([192, 384, 768, 1536], [2, 2, 18, 2], 256),
-        _ => ([256, 512, 1024, 2048], [3, 4, 6, 3], 256)
-    };
+        if (options.NumQueries < 1) throw new ArgumentException("NumQueries must be positive.", nameof(options));
+        var backbone = options.ModelSize == UniVSModelSize.SwinLarge
+            ? Common.MultiScaleBackboneConfiguration.Swin(192, new[] { 2, 2, 18, 2 }, new[] { 6, 12, 24, 48 }, 12, height, width, 0.3, channels)
+            : Common.MultiScaleBackboneConfiguration.ResNet(new[] { 3, 4, 6, 3 }, channels);
+        var configuration = options.ArchitectureOverride
+            ?? new Common.Mask2FormerNetworkConfiguration { Backbone = backbone, Queries = options.NumQueries };
+        return configuration with { Classes = options.NumClasses };
+    }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Backbone, pixel decoder and masked-attention decoder, then Mask2Former's semantic inference on the last decoder
+    /// layer's prediction <c>[B, K, H, W]</c> at the input size. Layers supplied through <c>Architecture.Layers</c> run
+    /// as a sequential chain instead.
+    /// </remarks>
     protected override Tensor<T> Forward(Tensor<T> input)
     {
-        bool hasBatch = input.Rank == 4; if (!hasBatch) input = AddBatchDimension(input);
-        var features = input;
-        for (int i = 0; i < _encoderLayerEnd; i++) features = Layers[i].Forward(features);
-        for (int i = _encoderLayerEnd; i < Layers.Count; i++) features = Layers[i].Forward(features);
-        if (!hasBatch) features = RemoveBatchDimension(features); return features;
+        bool hasBatch = input.Rank == 4;
+        if (!hasBatch) input = AddBatchDimension(input);
+        Tensor<T> output;
+        if (_network is null)
+        {
+            output = input;
+            foreach (var layer in Layers) output = layer.Forward(output);
+        }
+        else
+        {
+            var predictions = _network.Forward(input);
+            output = Common.Mask2FormerNetwork<T>.SemanticInference(Engine, predictions[predictions.Count - 1], input.Shape[2], input.Shape[3]);
+        }
+
+        if (!hasBatch) output = RemoveBatchDimension(output);
+        return output;
     }
+
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        EnsureLayerRandomSeedsWired();
+        return Forward(input);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A loss configured after construction replaces the set-prediction objective, as the constructor's does.</remarks>
+    private protected override void OnLossFunctionConfigured(ILossFunction<T> lossFunction) => _lossFunction = lossFunction;
+
+    /// <summary>Trains with Mask2Former's set-prediction loss (UniVS's segmentation loss) when no loss function was given.</summary>
+    protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expected)
+    {
+        if (!_usesSetPredictionLoss || _network is null) return false;
+        if (!_useNativeMode) throw new NotSupportedException("Training is not supported in ONNX inference mode.");
+        TrainWithCustomObjective(input, expected, SetPredictionLoss, Optimizer);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <summary>
+    /// The objective a training step minimizes: the set-prediction loss (Hungarian-matched class cross-entropy, mask
+    /// BCE and Dice over every decoder layer), or the configured loss when one was given. It goes through the family's
+    /// evaluation, so it is not a step and reads a fixed point sample: evaluating it no longer advanced the generator the
+    /// next step draws from, nor compared a different sample before and after a step.
+    /// </summary>
+    T AiDotNet.Interfaces.ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+        => Common.Mask2FormerNetwork<T>.EvaluateTrainingObjective(this,
+            _usesSetPredictionLoss && _network is not null && _useNativeMode ? SetPredictionLoss : null, input, target,
+            _network?.TrainingRandom);
+
+    /// <summary>The set-prediction loss of one training batch, recomputed from the input.</summary>
+    internal Tensor<T> SetPredictionLoss(Tensor<T> input, Tensor<T> expected)
+    {
+        var network = _network ?? throw new InvalidOperationException("The native network is not initialized.");
+        bool hasBatch = input.Rank == 4;
+        var batched = hasBatch ? input : AddBatchDimension(input);
+        var target = hasBatch ? expected : Engine.Reshape(expected, new[] { 1 }.Concat(expected.Shape.ToArray()).ToArray());
+        return Common.Mask2FormerNetwork<T>.SetPredictionLoss(Engine, network.Forward(batched), target, _numClasses, _options.IgnoreIndex,
+            network.TrainingRandom);
+    }
+
+    /// <summary>
+    /// Resolves the lazy layers through one real forward: the network is not a sequential layer chain. A ResNet backbone
+    /// sizes every weight by channel count, so it is probed at 64x64; a Swin backbone's token grid is fixed at construction.
+    /// </summary>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_lazyShapesWarmed) return;
+        if (_network is null) { if (_useNativeMode) base.ResolveLazyLayerShapes(); _lazyShapesWarmed = true; return; }
+        using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        // Supplied layers were measured at the model's size, which decides the map each stride reads.
+        bool resnet = _configuration.Backbone.Kind == Common.MultiScaleBackboneKind.ResNet
+            && Architecture.Layers is not { Count: > 0 };
+        int probeHeight = resnet ? Math.Min(_height, 64) : _height, probeWidth = resnet ? Math.Min(_width, 64) : _width;
+        using (InferenceMode.Enter())
+        {
+            _network.Forward(new Tensor<T>(new[] { 1, _channels, probeHeight, probeWidth }));
+        }
+
+        _lazyShapesWarmed = true;
+    }
+
+    /// <summary>Registers the pixel decoder's deformable encoder layers, which are parameter modules rather than layers.</summary>
+    protected override void RegisterComponents()
+    {
+        base.RegisterComponents();
+        RegisterParameterComponent("univs-pixel-decoder-encoder", new DelegatingCvParameterModule<T>(EncoderParameterSources));
+    }
+
+    private IEnumerable<AiDotNet.Interfaces.IParameterSource<T>?> EncoderParameterSources()
+        => _network is null ? Enumerable.Empty<AiDotNet.Interfaces.IParameterSource<T>?>() : _network.PixelDecoder.EncoderLayers;
 
     /// <inheritdoc />
     protected override Tensor<T> PredictOnnx(Tensor<T> input)
@@ -319,17 +375,26 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     /// </remarks>
     protected override void InitializeLayers()
     {
+        if (_configuration is null || _network is not null) return;
         if (!_useNativeMode) { ClearLayers(); return; }
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        { Layers.AddRange(Architecture.Layers); _encoderLayerEnd = Architecture.Layers.Count / 2; }
-        else
+        Common.IMultiScaleBackbone<T>? supplied = null;
+        if (Architecture.Layers is { Count: > 0 })
         {
-            var encoderLayers = LayerHelper<T>.CreateUniVSEncoderLayers(_channels, _height, _width, _channelDims, _depths, _dropRate).ToList();
-            _encoderLayerEnd = encoderLayers.Count; Layers.AddRange(encoderLayers);
-            int fH = _height / 32, fW = _width / 32;
-            var decoderLayers = LayerHelper<T>.CreateUniVSDecoderLayers(_channelDims[^1], _decoderDim, _numClasses, fH, fW);
-            Layers.AddRange(decoderLayers);
+            if (Layers.Count == 0) Layers.AddRange(Architecture.Layers);
+            if (!SuppliesBackbone(_options.CustomLayerRole))
+            {
+                _encoderLayerEnd = Architecture.Layers.Count;
+                return;
+            }
+
+            supplied = SuppliedBackbone();
         }
+
+        var layers = new List<LayerBase<T>>();
+        _network = new Common.Mask2FormerNetwork<T>(Engine, layers, _configuration,
+            _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42), supplied);
+        Layers.AddRange(layers);
+        _encoderLayerEnd = Layers.Count;
     }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
@@ -367,15 +432,30 @@ public partial class UniVS<T> : Common.VideoSegmentationBase<T>
     [Scratch]
     private readonly Dictionary<int, Tensor<T>> _corrections = [];
 
-    /// <summary>The pixel embedding <c>[D, h*w]</c> of <paramref name="frame"/> (the network output).</summary>
+    /// <summary>The pixel embedding <c>[D, h*w]</c> of <paramref name="frame"/>: the pixel decoder's stride-4 mask features.</summary>
     private (Tensor<T> Embedding, int Height, int Width) EmbedFrame(Tensor<T> frame)
     {
         if (frame is null) throw new ArgumentNullException(nameof(frame));
         var batched = frame.Rank == 4 ? frame : AddBatchDimension(frame);
         using var noGrad = new NoGradScope<T>();
-        var output = Predict(batched);
-        int d = output.Shape[1], h = output.Shape[2], w = output.Shape[3];
-        return (Engine.Reshape(output, new[] { d, h * w }), h, w);
+        if (!_useNativeMode)
+        {
+            var output = Predict(batched);
+            int od = output.Shape[1], oh = output.Shape[2], ow = output.Shape[3];
+            return (Engine.Reshape(output, new[] { od, oh * ow }), oh, ow);
+        }
+
+        SetTrainingMode(false);
+        if (_network is null)
+        {
+            var chained = Predict(batched);
+            int cd = chained.Shape[1], ch = chained.Shape[2], cw = chained.Shape[3];
+            return (Engine.Reshape(chained, new[] { cd, ch * cw }), ch, cw);
+        }
+
+        var (features, _) = _network.Encode(batched);                                                             // [1, D, h, w]
+        int d = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
+        return (Engine.Reshape(features, new[] { d, h * w }), h, w);
     }
 
     /// <summary>
