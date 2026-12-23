@@ -84,45 +84,24 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     public double BoxCoxLambda { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the order of the ARMA (AutoRegressive Moving Average) component.
+    /// Gets or sets the order of the ARMA (AutoRegressive Moving Average) model of the errors, or -1 to have it chosen.
     /// </summary>
-    /// <value>A positive integer, defaulting to 1.</value>
+    /// <value>-1 by default: the model chooses. 0 fits no ARMA model; a positive k fits ARMA(k, k).</value>
     /// <remarks>
     /// <para>
-    /// This property specifies the order of the ARMA (AutoRegressive Moving Average) component in the TBATS model, 
-    /// which captures short-term dependencies in the time series. The ARMA component combines an autoregressive 
-    /// (AR) model, where the current value depends on previous values, and a moving average (MA) model, where 
-    /// the current value depends on previous errors. A higher order allows the model to capture more complex 
-    /// dependencies but increases the risk of overfitting and the computational cost. The default value of 1 
-    /// provides a simple ARMA component suitable for many applications, capturing first-order dependencies. The 
-    /// optimal value depends on the autocorrelation structure of the time series after removing seasonal and 
-    /// trend components.
+    /// The ARMA model describes what one-step errors still say about the errors after them. With -1 the model is first fitted
+    /// without one. A stepwise search (Hyndman and Khandakar 2008) then looks for the autoregressive and moving-average orders,
+    /// each up to 5, with the least AIC on its errors, and the model fitted again with those is kept if its own AIC is lower.
+    /// R's forecast::tbats and Python's tbats do the same. The metadata entries "AutoregressiveOrder" and "MovingAverageOrder"
+    /// tell what was chosen.
     /// </para>
-    /// <para><b>For Beginners:</b> This setting controls how the model captures short-term patterns in your data.
-    /// 
-    /// The ARMA order:
-    /// - Determines how many past values and errors influence the current prediction
-    /// - Helps the model capture short-term dependencies and patterns
-    /// - Higher values can model more complex relationships but risk overfitting
-    /// 
-    /// The default value of 1 means:
-    /// - The model considers the immediate past values and errors
-    /// - This is sufficient for many time series with simple short-term patterns
-    /// 
-    /// Think of it like this:
-    /// - Higher values (e.g., 2 or 3): Can capture more complex short-term patterns
-    /// - Lower values (e.g., 0): Ignore short-term dependencies entirely
-    /// 
-    /// When to adjust this value:
-    /// - Increase it when your data shows complex short-term dependencies
-    /// - Decrease it or set to 0 when your data doesn't show significant short-term patterns
-    /// - Consider using model selection criteria (AIC, BIC) to determine the optimal value
-    /// 
-    /// For example, for financial time series with complex short-term dependencies,
-    /// you might increase this to 2 or 3 to better capture those patterns.
+    /// <para><b>For Beginners:</b> Sometimes a surprise carries over: if today was busier than expected, tomorrow often is too.
+    /// The ARMA part learns such patterns. Leave this at -1 and the model checks whether your data have one; set it to 0 to
+    /// save time when you know they don't, or to 1 or 2 to always include it.
     /// </para>
     /// </remarks>
-    public int ARMAOrder { get; set; } = 1;
+    [PaperDefault(-1, Source = "R forecast::tbats (use.arma.errors = TRUE) and Python tbats 1.2.1 (use_arma_errors = True): orders chosen by AIC")]
+    public int ARMAOrder { get; set; } = -1;
 
     /// <summary>
     /// Gets or sets the damping factor for the trend component.

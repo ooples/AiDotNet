@@ -96,7 +96,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     /// When you create a TBATS model, you can customize it with various options:
     /// 
     /// - Seasonal periods: The lengths of different seasonal patterns (e.g., 7 for weekly, 12 for monthly)
-    /// - ARMA order: How many past observations and errors to consider for the error model
+    /// - ARMA order: How many past observations and errors to consider for the error model (chosen by AIC unless set)
     /// - Box-Cox lambda: A parameter that controls the non-linear transformation (0 = log transform)
     /// - Max iterations: How long the model should try to improve its estimates
     /// - Tolerance: When to stop training (when improvements become smaller than this value)
@@ -110,8 +110,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
 
         _level = new Vector<T>(1);
         _trend = new Vector<T>(1);
-        _arCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
-        _maCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
+        _arCoefficients = new Vector<T>(Math.Max(0, _tbatsOptions.ARMAOrder));
+        _maCoefficients = new Vector<T>(Math.Max(0, _tbatsOptions.ARMAOrder));
     }
 
     /// <summary>
@@ -330,12 +330,12 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
     // makes it smallest. The errors are linear in that state, so it is a regression (De Livera, Hyndman and Snyder, section 3):
     // the errors from a zero state on what each state component alone adds to them, both freed of the ARMA model.
     private static double Concentrated(
-        double[] series, Rotation rotation, double phi, double[] coefficients, int order, out double[] seed)
+        double[] series, Rotation rotation, double phi, double[] coefficients, int p, int q, out double[] seed)
     {
         seed = Array.Empty<double>();
-        int n = series.Length, weights = coefficients.Length - (2 * order);
+        int n = series.Length, weights = coefficients.Length - p - q;
         double[] smoothing = coefficients.Take(weights).ToArray();
-        double[] ar = coefficients.Skip(weights).Take(order).ToArray(), ma = coefficients.Skip(weights + order).ToArray();
+        double[] ar = coefficients.Skip(weights).Take(p).ToArray(), ma = coefficients.Skip(weights + p).ToArray();
         if (!Admissible(smoothing) || !Forgets(rotation, phi, smoothing) || !ArimaEstimation.IsInvertibleMa(ma) ||
             !ArimaEstimation.IsInvertibleMa(Array.ConvertAll(ar, value => -value)))
         {
@@ -350,7 +350,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             for (int t = 0; t < n; t++)
             {
                 double value = errors[t];
-                for (int i = 1; i <= Math.Min(order, t); i++) value -= (ar[i - 1] * errors[t - i]) + (ma[i - 1] * innovations[t - i]);
+                for (int i = 1; i <= Math.Min(p, t); i++) value -= ar[i - 1] * errors[t - i];
+                for (int i = 1; i <= Math.Min(q, t); i++) value -= ma[i - 1] * innovations[t - i];
                 innovations[t] = value;
             }
 
@@ -568,7 +569,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var expected = new double[n + steps];
         for (int t = 0; t < expected.Length; t++)
         {
-            for (int i = 1; i <= Math.Min(ar.Length, t); i++) expected[t] += (ar[i - 1] * known[t - i]) + (ma[i - 1] * innovations[t - i]);
+            for (int i = 1; i <= Math.Min(ar.Length, t); i++) expected[t] += ar[i - 1] * known[t - i];
+            for (int i = 1; i <= Math.Min(ma.Length, t); i++) expected[t] += ma[i - 1] * innovations[t - i];
             known[t] = t < n ? errors[t] : expected[t];
             innovations[t] = known[t] - expected[t];
         }
@@ -720,8 +722,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         _trend = new Vector<T>(1);
 
 
-        _arCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
-        _maCoefficients = new Vector<T>(_tbatsOptions.ARMAOrder);
+        _arCoefficients = new Vector<T>(Math.Max(0, _tbatsOptions.ARMAOrder));
+        _maCoefficients = new Vector<T>(Math.Max(0, _tbatsOptions.ARMAOrder));
     }
 
     /// <summary>
@@ -791,6 +793,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
                 // Include configuration options
                 { "SeasonalPeriods", (double[])_activePeriods.Clone() },
                 { "ARMAOrder", _tbatsOptions.ARMAOrder },
+                { "AutoregressiveOrder", _arCoefficients.Length },
+                { "MovingAverageOrder", _maCoefficients.Length },
                 { "BoxCoxLambda", _tbatsOptions.BoxCoxLambda },
                 { "MaxIterations", _tbatsOptions.MaxIterations },
                 { "Tolerance", _tbatsOptions.Tolerance },
@@ -836,6 +840,12 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         {
             throw new InvalidOperationException(
                 $"TrendDampingFactor must be above 0 and at most 1 (1 leaves the trend undamped); it is {phi}.");
+        }
+
+        if (_tbatsOptions.ARMAOrder < -1)
+        {
+            throw new InvalidOperationException(
+                $"ARMAOrder must be -1 (chosen from the data), 0 (no ARMA errors) or a positive order; it is {_tbatsOptions.ARMAOrder}.");
         }
 
         _trainingSeries = y.Clone();
@@ -894,52 +904,49 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         var errors = new double[n];
         Filter(series, rotation, phi, _smoothing, (double[])seed.Clone(), null, errors);
 
-        // What the state recursion leaves is described by an ARMA model of the configured order.
-        int order = Math.Max(0, _tbatsOptions.ARMAOrder);
-        var fit = ArimaEstimation.FitArma(errors, Enumerable.Range(1, order).ToArray(), Enumerable.Range(1, order).ToArray(), constant: false);
-        double[] coefficients = _smoothing.Concat(PadTo(fit.Ar, order)).Concat(PadTo(fit.Ma, order)).ToArray();
-
-        // Then, from there, weights, ARMA coefficients and starting state together, for the least squared innovations: the
-        // model's likelihood. A series with fewer values than that needs keeps the first fit.
-        if (n > coefficients.Length + rotation.States)
+        // What the state recursion leaves is described by an ARMA model of the configured order, or without one by the orders
+        // R's forecast::tbats and Python's tbats choose: a stepwise search by AIC on the errors of the model fitted without ARMA
+        // errors, kept when the model fitted with them has the lower AIC itself.
+        double[] none = Array.Empty<double>();
+        var fitted = FitTogether(series, rotation, phi, steps, new[] { _smoothing, starts[0] }, none, none, _seedState);
+        if (_tbatsOptions.ARMAOrder != 0)
         {
-            // The optimum often lies on the edge of the forecastible region, where a simplex flattens and stops early: it is
-            // set up again around its best point, with ARMA coefficients of either sign beside it, while that still gains.
-            double Innovations(double[] candidate) => Concentrated(series, rotation, phi, candidate, order, out _);
-            double[] sizes = steps.Concat(Enumerable.Repeat(0.05, 2 * order)).ToArray();
-            double[] together = coefficients;
-            double reached = double.PositiveInfinity;
-            for (int round = 0; round < 10; round++)
+            bool choose = _tbatsOptions.ARMAOrder < 0;
+            var left = new double[n];
+            Filter(series, rotation, phi, fitted.Smoothing, (double[])fitted.Seed.Clone(), null, left);
+            double squares = SumOfSquares(left);
+            double[] ar, ma;
+            if (choose)
             {
-                var candidates = new List<double[]> { together };
-                if (round == 0) candidates.Add(starts[0].Concat(new double[2 * order]).ToArray());
-                foreach (double shift in order > 0 ? new[] { 0.3, -0.3 } : Array.Empty<double>())
-                {
-                    var beside = (double[])together.Clone();
-                    beside[steps.Length] = Math.Max(-0.9, Math.Min(0.9, beside[steps.Length] + shift));
-                    beside[steps.Length + order] = Math.Max(-0.9, Math.Min(0.9, beside[steps.Length + order] - shift));
-                    candidates.Add(beside);
-                }
-
-                double[] next = HoltWintersEstimation.MinimizeFromStarts(
-                    Innovations, candidates, sizes, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
-                double value = Innovations(next);
-                if (!(value < reached)) break;
-                bool settled = reached - value <= 1e-6 * value;
-                (together, reached) = (next, value);
-                if (settled) break;
+                // Rounding errors have no structure to model.
+                (ar, ma) = squares > 1e-24 * SumOfSquares(series) ? ChooseErrorModel(left, n - steps.Length - rotation.States - 1) : (none, none);
+            }
+            else
+            {
+                (ar, ma, _) = FitErrorModel(left, _tbatsOptions.ARMAOrder, _tbatsOptions.ARMAOrder);
             }
 
-            if (!double.IsInfinity(Concentrated(series, rotation, phi, together, order, out double[] seeded)))
+            if (ar.Length + ma.Length > 0)
             {
-                coefficients = together;
-                _seedState = seeded;
-                _smoothing = together.Take(steps.Length).ToArray();
+                // The model without ARMA errors is the special case of zero coefficients, so the fit is never worse than it.
+                var (firstAr, firstMa, _) = FitErrorModel(errors, ar.Length, ma.Length);
+                var with = FitTogether(
+                    series, rotation, phi, steps,
+                    new[]
+                    {
+                        fitted.Smoothing.Concat(ar).Concat(ma).ToArray(),
+                        fitted.Smoothing.Concat(new double[ar.Length + ma.Length]).ToArray(),
+                        _smoothing.Concat(firstAr).Concat(firstMa).ToArray(),
+                    },
+                    ar, ma, fitted.Seed);
+                if (!choose || (n * Math.Log(with.Squares)) + (2.0 * (ar.Length + ma.Length)) < n * Math.Log(squares)) fitted = with;
             }
         }
 
-        _arCoefficients = ArimaEstimation.ToVector<T>(coefficients.Skip(steps.Length).Take(order).ToArray());
-        _maCoefficients = ArimaEstimation.ToVector<T>(coefficients.Skip(steps.Length + order).ToArray());
+        _smoothing = fitted.Smoothing;
+        _seedState = fitted.Seed;
+        _arCoefficients = ArimaEstimation.ToVector<T>(fitted.Ar);
+        _maCoefficients = ArimaEstimation.ToVector<T>(fitted.Ma);
 
         var state = (double[])_seedState.Clone();
         var levels = new double[n];
@@ -957,6 +964,103 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         // Store learned state as ModelParameters for GetParameters(): [level, trend, AR..., MA...]
         ModelParameters = Vector<T>.Concatenate(
             new Vector<T>(new[] { _level[n - 1], _trend[n - 1] }), _arCoefficients, _maCoefficients);
+    }
+
+    private static double SumOfSquares(double[] values)
+    {
+        double total = 0.0;
+        foreach (double value in values) total += value * value;
+        return total;
+    }
+
+    // Smoothing weights, ARMA coefficients and starting state together, for the least squared innovations: the model's
+    // likelihood. A series with fewer values than that needs keeps the given ones, whose squared innovations are infinite.
+    private (double[] Smoothing, double[] Ar, double[] Ma, double[] Seed, double Squares) FitTogether(
+        double[] series, Rotation rotation, double phi, double[] steps, double[][] starts, double[] ar, double[] ma, double[] seed)
+    {
+        int weights = steps.Length, p = ar.Length, q = ma.Length;
+        double[] together = starts[0], smoothing = together.Take(weights).ToArray();
+        if (series.Length <= together.Length + rotation.States) return (smoothing, ar, ma, seed, double.PositiveInfinity);
+
+        // The optimum often lies on the edge of the forecastible region, where a simplex flattens and stops early: it is
+        // set up again around its best point, with ARMA coefficients of either sign beside it, while that still gains.
+        double Innovations(double[] candidate) => Concentrated(series, rotation, phi, candidate, p, q, out _);
+        double[] sizes = steps.Concat(Enumerable.Repeat(0.05, p + q)).ToArray();
+        double reached = double.PositiveInfinity;
+        for (int round = 0; round < 10; round++)
+        {
+            var candidates = new List<double[]> { together };
+            if (round == 0) candidates.AddRange(starts.Skip(1));
+            foreach (double shift in p + q > 0 ? new[] { 0.3, -0.3 } : Array.Empty<double>())
+            {
+                var beside = (double[])together.Clone();
+                if (p > 0) beside[weights] = Math.Max(-0.9, Math.Min(0.9, beside[weights] + shift));
+                if (q > 0) beside[weights + p] = Math.Max(-0.9, Math.Min(0.9, beside[weights + p] - shift));
+                candidates.Add(beside);
+            }
+
+            double[] next = HoltWintersEstimation.MinimizeFromStarts(
+                Innovations, candidates, sizes, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+            double value = Innovations(next);
+            if (!(value < reached)) break;
+            bool settled = reached - value <= 1e-6 * value;
+            (together, reached) = (next, value);
+            if (settled) break;
+        }
+
+        double squares = Concentrated(series, rotation, phi, together, p, q, out double[] seeded);
+        return double.IsInfinity(squares)
+            ? (smoothing, ar, ma, seed, squares)
+            : (together.Take(weights).ToArray(), together.Skip(weights).Take(p).ToArray(), together.Skip(weights + p).ToArray(), seeded, squares);
+    }
+
+    // The ARMA(p, q) model of the errors by exact maximum likelihood, or by its first estimate where that
+    // cannot be evaluated (its log-likelihood is then minus infinity).
+    private static (double[] Ar, double[] Ma, double LogLikelihood) FitErrorModel(double[] errors, int p, int q)
+    {
+        double[] none = Array.Empty<double>();
+        var start = ArimaEstimation.FitArma(errors, Enumerable.Range(1, p).ToArray(), Enumerable.Range(1, q).ToArray(), constant: false);
+        var fit = ArimaMaximumLikelihood.Fit(errors, start.Ar, none, start.Ma, none, 0, constant: false, maxIterations: 200, tolerance: 1e-8);
+        return fit is null
+            ? (PadTo(start.Ar, p), PadTo(start.Ma, q), double.NegativeInfinity)
+            : (fit.Ar, fit.Ma, fit.LogLikelihood);
+    }
+
+    // The ARMA model of the errors with the least AIC that a stepwise search from (2, 2), (0, 0), (1, 0) and (0, 1) finds
+    // (Hyndman and Khandakar 2008): stationary, without a constant, up to order 5, exact likelihood, no root within 1% of the
+    // unit circle. `available` is the number of coefficients the series still has room for.
+    internal static (double[] Ar, double[] Ma) ChooseErrorModel(double[] errors, int available)
+    {
+        const int limit = 5;
+        int n = errors.Length;
+        var tried = new HashSet<(int, int)>();
+        double best = double.PositiveInfinity;
+        double[] bestAr = Array.Empty<double>(), bestMa = Array.Empty<double>();
+        bool Clear(double[] ma) => ArimaEstimation.IsInvertibleMa(ma.Select((value, i) => value / Math.Pow(0.99, i + 1)).ToArray());
+        bool Improves(int p, int q)
+        {
+            if (p < 0 || q < 0 || p > limit || q > limit || p + q > available || !tried.Add((p, q))) return false;
+            double[] ar = Array.Empty<double>(), ma = ar;
+            double likelihood = -0.5 * n * (Math.Log(2.0 * Math.PI * SumOfSquares(errors) / n) + 1.0);
+            if (p + q > 0)
+            {
+                (ar, ma, likelihood) = FitErrorModel(errors, p, q);
+                if (!Clear(ma) || !Clear(Array.ConvertAll(ar, value => -value))) return false;
+            }
+
+            double aic = (2.0 * (p + q)) - (2.0 * likelihood);
+            if (!(aic < best)) return false;
+            (best, bestAr, bestMa) = (aic, ar, ma);
+            return true;
+        }
+
+        foreach (var (p, q) in new[] { (2, 2), (0, 0), (1, 0), (0, 1) }) Improves(p, q);
+        var moves = new[] { (-1, 0), (0, -1), (1, 0), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1) };
+        while (moves.Any(move => Improves(bestAr.Length + move.Item1, bestMa.Length + move.Item2)))
+        {
+        }
+
+        return (bestAr, bestMa);
     }
 
     // Predict(history, horizon) is Forecast(history, horizon): PredictSingle does not take a history (it takes one feature row),

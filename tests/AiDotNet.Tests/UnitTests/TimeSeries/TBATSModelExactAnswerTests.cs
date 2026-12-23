@@ -161,6 +161,89 @@ public class TBATSModelExactAnswerTests
         for (int h = 0; h < 12; h++) Assert.True(Math.Abs(forecast[h] - ahead[h]) < 0.05, found);
     }
 
+    // Standard normal shocks from a fixed generator, run through 1 - phi L ... = 1 + theta L ....
+    private static double[] ArmaSeries(double[] phi, double[] theta, long seed, int count)
+    {
+        long state = seed;
+        double Uniform() => (state = state * 16807 % 2147483647) / 2147483647.0;
+        var values = new double[count];
+        var shocks = new double[count];
+        for (int t = 0; t < count; t++)
+        {
+            double radius = Math.Sqrt(-2.0 * Math.Log(Uniform()));
+            shocks[t] = values[t] = radius * Math.Cos(2.0 * Math.PI * Uniform());
+            for (int i = 1; i <= Math.Min(phi.Length, t); i++) values[t] += phi[i - 1] * values[t - i];
+            for (int i = 1; i <= Math.Min(theta.Length, t); i++) values[t] += theta[i - 1] * shocks[t - i];
+        }
+
+        return values;
+    }
+
+    // The orders pmdarima 2.1.1 finds, with the call Python's tbats makes on the errors of its first fit:
+    // auto_arima(errors, stationary=True, trend='n').
+    [Theory]
+    [InlineData(new double[0], new double[0], 7, 2, 0)]
+    [InlineData(new[] { 0.7 }, new double[0], 7, 1, 0)]
+    [InlineData(new double[0], new[] { 0.6 }, 7, 1, 1)]
+    [InlineData(new[] { 0.5, -0.4 }, new double[0], 7, 2, 3)]
+    [InlineData(new[] { 0.6 }, new[] { 0.5 }, 7, 1, 1)]
+    [InlineData(new double[0], new double[0], 21, 0, 0)]
+    [InlineData(new[] { -0.7 }, new double[0], 77, 1, 0)]
+    [InlineData(new double[0], new[] { -0.5, 0.4 }, 3, 0, 2)]
+    public void The_error_orders_are_those_auto_arima_finds(double[] phi, double[] theta, long seed, int p, int q)
+    {
+        var (ar, ma) = TBATSModel<double>.ChooseErrorModel(ArmaSeries(phi, theta, seed, 200), 100);
+        Assert.Equal((p, q), (ar.Length, ma.Length));
+    }
+
+    [Fact]
+    public void The_model_adds_arma_errors_only_when_they_lower_its_aic()
+    {
+        const int count = 120;
+        (double Aic, int P, int Q, double[] Ahead) Fit(double[] errors, int order)
+        {
+            var x = new Matrix<double>(count, 1);
+            var y = new Vector<double>(count);
+            for (int t = 0; t < count; t++)
+            {
+                x[t, 0] = t;
+                y[t] = 50.0 + (0.2 * t) + (6.0 * Math.Cos(2.0 * Math.PI * t / 12)) - (3.0 * Math.Sin(2.0 * Math.PI * t / 12)) + errors[t];
+            }
+
+            var model = new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 12.0 }, ARMAOrder = order });
+            model.Train(x, y);
+            var fitted = model.Predict(x);
+            double squares = 0.0;
+            for (int t = 0; t < count; t++) squares += (y[t] - fitted[t]) * (y[t] - fitted[t]);
+            var info = model.GetModelMetadata().AdditionalInfo;
+            int p = (int)info["AutoregressiveOrder"], q = (int)info["MovingAverageOrder"];
+            return ((count * Math.Log(squares)) + (2.0 * (p + q)), p, q, model.Forecast(y, 12).ToArray());
+        }
+
+        Assert.Equal(-1, new TBATSModelOptions<double>().ARMAOrder);
+
+        // Errors that swing back and forth, which a level cannot follow.
+        double[] swinging = ArmaSeries(new[] { -0.7 }, Array.Empty<double>(), 77, count);
+        var chosen = Fit(swinging, -1);
+        var plain = Fit(swinging, 0);
+        Assert.True(chosen.P + chosen.Q > 0);
+        Assert.True(chosen.Aic < plain.Aic - 10.0, $"{chosen.Aic} against {plain.Aic}");
+
+        // These have hardly any memory: an ARMA(1, 1) model fits them closer, but not by its two coefficients' worth.
+        double[] weak = ArmaSeries(new[] { -0.5 }, new[] { 0.6 }, 5, count);
+        chosen = Fit(weak, -1);
+        plain = Fit(weak, 0);
+        Assert.Equal((0, 0), (chosen.P, chosen.Q));
+        Assert.Equal(plain.Ahead, chosen.Ahead);
+        var configured = Fit(weak, 1);
+        Assert.Equal((1, 1), (configured.P, configured.Q));
+        Assert.InRange(configured.Aic, plain.Aic, plain.Aic + 4.0);
+
+        var refused = new TBATSModel<double>(new TBATSModelOptions<double> { ARMAOrder = -2 });
+        var (times, series) = Observed();
+        Assert.Contains("ARMAOrder", Assert.Throws<InvalidOperationException>(() => refused.Train(times, series)).Message);
+    }
+
     [Fact]
     public void Without_periods_the_model_uses_the_seasonal_period_when_one_is_set()
     {
