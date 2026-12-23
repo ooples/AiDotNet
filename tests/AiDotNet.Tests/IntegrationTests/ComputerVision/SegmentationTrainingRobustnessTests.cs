@@ -1608,6 +1608,78 @@ public class SegmentationTransUNetDiagnosticTests
         }
     }
 
+    // The CPU kernel choices the first-difference log follows: the managed GEMM's autotuned kernel and the depthwise
+    // convolution's same-padding tile key (thread-static: read on the test's thread).
+    private static readonly (string Type, string Member)[] KernelSelections =
+    {
+        ("BlasManagedAutotune", "GemmKernelId"), ("CpuEngine", "t_depthwiseSameTileKey"),
+    };
+
+    private void LogKernelSelections(string step)
+    {
+        var parts = new List<string>();
+        foreach (var (typeName, member) in KernelSelections)
+        {
+            string text;
+            try
+            {
+                Type[] all;
+                try { all = typeof(AiDotNet.Tensors.Engines.AiDotNetEngine).Assembly.GetTypes(); }
+                catch (System.Reflection.ReflectionTypeLoadException ex) { all = ex.Types.OfType<Type>().ToArray(); }
+                var type = all.FirstOrDefault(t => t.Name == typeName && !t.ContainsGenericParameters);
+                const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public
+                    | System.Reflection.BindingFlags.NonPublic;
+                // The field first: reading a property may run the lazy selection this log is watching.
+                var field = type?.GetField(member, Flags);
+                var property = field is null ? type?.GetProperty(member, Flags) : null;
+                text = type is null ? "(type absent)"
+                    : field is not null ? DescribeValue(field.GetValue(null), 0)
+                    : property is not null ? DescribeValue(property.GetValue(null), 0)
+                    : "(member absent)";
+            }
+            catch (Exception ex)
+            {
+                text = "unreadable " + ex.GetType().Name;
+            }
+            parts.Add($"{typeName}.{member}={text}");
+        }
+        Log($"{step}: kernel selections: " + string.Join("; ", parts));
+    }
+
+    // A value with its contents: primitives, strings and enums as text, a type with its own ToString through it, and
+    // anything else as its fields and properties (two levels), so a kernel id or a tile key shows what it holds.
+    private static string DescribeValue(object? value, int depth)
+    {
+        if (value is null) return "null";
+        var type = value.GetType();
+        if (value is string text) return "\"" + text + "\"";
+        if (type.IsPrimitive || type.IsEnum || value is decimal) return value.ToString() ?? "?";
+        if (value is Delegate method) return $"delegate {method.Method.DeclaringType?.Name}.{method.Method.Name}";
+        var toString = type.GetMethod("ToString", Type.EmptyTypes);
+        if (toString is not null && toString.DeclaringType != typeof(object) && toString.DeclaringType != typeof(ValueType))
+            return $"{type.Name}({value})";
+        if (depth >= 2) return type.Name;
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic;
+        var members = new List<string>();
+        foreach (var field in type.GetFields(Flags).Take(12))
+        {
+            string shown;
+            try { shown = DescribeValue(field.GetValue(value), depth + 1); }
+            catch (Exception ex) { shown = "unreadable " + ex.GetType().Name; }
+            members.Add($"{field.Name}={shown}");
+        }
+        foreach (var property in type.GetProperties(Flags).Where(pr => pr.GetIndexParameters().Length == 0
+            && !type.GetFields(Flags).Any(f => f.Name.Contains("<" + pr.Name + ">"))).Take(8))
+        {
+            string shown;
+            try { shown = DescribeValue(property.GetValue(value), depth + 1); }
+            catch (Exception ex) { shown = "unreadable " + (ex.InnerException ?? ex).GetType().Name; }
+            members.Add($"{property.Name}={shown}");
+        }
+        return $"{type.Name}{{{string.Join(", ", members)}}}";
+    }
+
     private void LogEnvironment(string step, bool readRouting = true)
     {
         // Reading the routing properties runs their lazy initializers, so the start of the run leaves them alone.
@@ -1745,9 +1817,11 @@ public class SegmentationTransUNetDiagnosticTests
         var second = default(TransUNet<double>);
         try
         {
+            LogKernelSelections("before build 1's first forward");
             var o1 = Observe(first, input);
             Log($"build 1 observed: output {o1.Output} parameters {o1.Parameters}");
             RoutingChanges("after build 1's first forward");
+            LogKernelSelections("after build 1's first forward");
             var o1Again = Observe(first, input);
             Log($"build 1 re-observed: output {(o1Again.Output == o1.Output ? "same" : "DIFFERS")} ({o1Again.Output})");
             var trace1 = Trace(first, input, out long traced1);
@@ -1756,8 +1830,10 @@ public class SegmentationTransUNetDiagnosticTests
             LogEnvironment("before build 1 training");
             Train(first, input, target);
             RoutingChanges("after build 1's training");
+            LogKernelSelections("after build 1's training");
 
             second = Rebuild();
+            LogKernelSelections("after build 2's construction");
             var o2 = Observe(second, input);
             Log($"build 2 observed: output {o2.Output} ({(o2.Output == o1.Output ? "same as" : "DIFFERS from")} build 1) "
                 + $"parameters {(o2.Parameters == o1.Parameters ? "same" : "DIFFER")}");
@@ -1773,6 +1849,7 @@ public class SegmentationTransUNetDiagnosticTests
                 + (differingWeights.Count > 0 ? ": " + string.Join(", ", differingWeights.Take(30)) : string.Empty));
             Train(second, input, target);
             RoutingChanges("after build 2's training");
+            LogKernelSelections("after build 2's training");
 
             using var third = Rebuild();
             var o3 = Observe(third, input);
