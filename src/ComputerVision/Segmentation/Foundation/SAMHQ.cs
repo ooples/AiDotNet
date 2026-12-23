@@ -283,16 +283,12 @@ public partial class SAMHQ<T> : Common.PromptableSegmentationBase<T>, ISamFamily
     /// <remarks>A model loaded from ONNX runs the exported model.</remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
-    /// <inheritdoc/>
-    /// <exception cref="NotSupportedException">Splitting the batch bypasses the prompt-based SAM objective.</exception>
-    public override void TrainWithGradientAccumulation(Tensor<T> input, Tensor<T> target, int batchSize)
-    {
-        if (input is null) throw new ArgumentNullException(nameof(input));
-        if (target is null) throw new ArgumentNullException(nameof(target));
-        if (input.Rank == 4 && input.Shape[0] > Math.Max(1, batchSize))
-            throw new NotSupportedException("SAM needs prompt-based training and its selected parameters. Use Train on the full batch.");
-        Train(input, target);
-    }
+    // Micro-batches must optimize the same HQ mask objective and keep the base SAM frozen.
+    private protected override bool AccumulatesDeclaredObjective => true;
+
+    /// <summary>Accumulated steps collect their own parameters. Keep the same frozen SAM weights as the declared objective.</summary>
+    protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
+        => _network?.HighQualityParameters() ?? base.SelectTrainableParametersForTraining(parameters);
 
     /// <summary>
     /// One step of sam-hq's training (train/train.py) on an image <c>[C,H,W]</c> (at most the encoder size) and its

@@ -159,8 +159,10 @@ public class SamFamilyPaperConfigTests
         });
     }
 
-    [Fact(Timeout = 300000)]
-    public async Task RepViTSam_TinyConfig_PredictsAtTheImagesSize_AndTrains()
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RepViTSam_TinyConfig_PredictsAtTheImagesSize_AndTrains(bool accumulate)
     {
         await Task.Run(() =>
         {
@@ -173,7 +175,17 @@ public class SamFamilyPaperConfigTests
             Assert.Equal(new[] { 1, 1, 32, 32 }, model.Predict(image).Shape.ToArray());
             var parameters = TrainableValues(model.Network);
             model.SetTrainingMode(true);
-            model.Train(image, Mask(32, 32));
+            if (accumulate)
+            {
+                var images = image.ToArray().Concat(Picture(3, 32, 32, 0.5).ToArray()).ToArray();
+                var masks = Mask(32, 32).ToArray().Concat(Mask(32, 32).ToArray()).ToArray();
+                model.TrainWithGradientAccumulation(new Tensor<double>(images, new[] { 2, 3, 32, 32 }),
+                    new Tensor<double>(masks, new[] { 2, 1, 32, 32 }), batchSize: 1);
+            }
+            else
+            {
+                model.Train(image, Mask(32, 32));
+            }
             var after = TrainableValues(model.Network);
             Assert.All(after, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
             Assert.Contains(Enumerable.Range(0, parameters.Length), i => parameters[i] != after[i]);
@@ -309,8 +321,10 @@ public class SamFamilyPaperConfigTests
 
     /// <summary>sam-hq's train/train.py freezes SAM (its encoders under no_grad, its decoder's requires_grad False) and
     /// trains the HQ token, its MLP and the fusion layers on the HQ token's own mask: a step must run and move only those.</summary>
-    [Fact(Timeout = 300000)]
-    public async Task SamHq_TrainingStep_UpdatesOnlyTheHqParameters()
+    [Theory(Timeout = 300000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SamHq_TrainingStep_UpdatesOnlyTheHqParameters(bool accumulate)
     {
         await Task.Run(() =>
         {
@@ -323,7 +337,17 @@ public class SamFamilyPaperConfigTests
             var all = net.OwnedLayers.SelectMany(layer => layer.GetTrainableParameters()).ToList();
             var before = all.Select(t => t.ToArray()).ToList();
             model.SetTrainingMode(true);
-            for (int step = 0; step < 3; step++) model.Train(Picture(3, 32, 32), Mask(32, 32));
+            if (accumulate)
+            {
+                var images = Picture(3, 32, 32).ToArray().Concat(Picture(3, 32, 32, 0.5).ToArray()).ToArray();
+                var masks = Mask(32, 32).ToArray().Concat(Mask(32, 32).ToArray()).ToArray();
+                model.TrainWithGradientAccumulation(new Tensor<double>(images, new[] { 2, 3, 32, 32 }),
+                    new Tensor<double>(masks, new[] { 2, 1, 32, 32 }), batchSize: 1);
+            }
+            else
+            {
+                for (int step = 0; step < 3; step++) model.Train(Picture(3, 32, 32), Mask(32, 32));
+            }
             bool hqMoved = false;
             for (int i = 0; i < all.Count; i++)
             {

@@ -163,6 +163,12 @@ public class SegGPTArchitectureTests
             for (int x = 0; x < 40; x++) smaller[0, c, 24, x] = 100.0;
         Assert.Equal(resized.ToArray(), model.Predict(smaller).ToArray());
 
+        var singleRow = Canvas(1, 6, 1, 32);
+        var noPrompt = model.Predict(singleRow).ToArray();
+        for (int c = 3; c < 6; c++)
+            for (int x = 0; x < 32; x++) singleRow[0, c, 0, x] = 100.0;
+        Assert.Equal(noPrompt, model.Predict(singleRow).ToArray());
+
         var altered = canvas.Clone();
         for (int c = 3; c < 6; c++)
             for (int y = 32; y < 64; y++)
@@ -187,6 +193,9 @@ public class SegGPTArchitectureTests
         double score = scorer.Score(predicted, target);
         Assert.True(score > 0);
         Assert.Equal(loss.ComputeTapeLoss(predicted, target).ToArray()[0], score);
+        // Sample ranking can retain a batch of one on one side and remove it on the other.
+        var unbatched = new Tensor<double>(target.ToArray(), new[] { 3, 64, 32 });
+        Assert.Equal(score, scorer.Score(predicted, unbatched));
     }
 
     [Fact]

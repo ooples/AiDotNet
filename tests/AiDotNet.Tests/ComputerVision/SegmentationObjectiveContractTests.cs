@@ -1,10 +1,6 @@
 using System;
 using AiDotNet.ComputerVision.Segmentation.Common;
-using AiDotNet.ComputerVision.Segmentation.Efficient;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
-using AiDotNet.Enums;
-using AiDotNet.NeuralNetworks;
-using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.ComputerVision;
@@ -46,25 +42,5 @@ public sealed class SegmentationObjectiveContractTests
         Assert.Equal(0, copy.NumInstanceClasses);
         Assert.Throws<ArgumentException>(() => new U2SegOptions { NumClasses = 0 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new U2SegOptions { NumInstanceClasses = -1 }.Validate());
-    }
-
-    [Fact]
-    public void SamModels_RejectSplittingThePromptObjectiveAcrossMicroBatches()
-    {
-        static NeuralNetworkArchitecture<float> Architecture() => new(
-            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageSegmentation,
-            inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1);
-        var images = new Tensor<float>(new[] { 2, 3, 32, 32 });
-        var masks = new Tensor<float>(new[] { 2, 1, 32, 32 });
-        using var hq = new SAMHQ<float>(Architecture(), options: new SAMHQOptions
-        {
-            EncoderDim = 32, EncoderDepth = 2, EncoderHeads = 2, GlobalAttentionBlocks = new[] { 1 }
-        });
-        using var rep = new RepViTSAM<float>(Architecture(), options: new RepViTSAMOptions
-        {
-            StageWidths = new[] { 16, 32, 64, 128 }, StageDepths = new[] { 1, 2, 2, 2 }
-        });
-        Assert.Throws<NotSupportedException>(() => hq.TrainWithGradientAccumulation(images, masks, 1));
-        Assert.Throws<NotSupportedException>(() => rep.TrainWithGradientAccumulation(images, masks, 1));
     }
 }
