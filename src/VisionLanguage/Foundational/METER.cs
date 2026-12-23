@@ -30,7 +30,8 @@ namespace AiDotNet.VisionLanguage.Foundational;
 /// <list type="bullet">
 /// <item>The image encoder is CLIP's ViT with 16-pixel patches: a bias-free patch convolution, a class token, positions
 /// learned for an <c>ImageSize / 16</c> grid (resized bicubically for other inputs), <c>ln_pre</c>, pre-norm blocks with
-/// QuickGELU, and <c>ln_post</c> on every token. METER takes the tokens, not CLIP's projection.</item>
+/// QuickGELU, and <c>ln_post</c> on every token. METER takes the tokens, not CLIP's projection, and its CLIP builds one
+/// block fewer than the checkpoint has (11 of ViT-B/16's 12), which <c>METEROptions.NumVisionLayers</c> defaults to.</item>
 /// <item>The text encoder is a BERT-style encoder: word embeddings for <c>VocabSize</c> tokens, positions for
 /// <c>MaxSequenceLength</c> tokens, a LayerNorm, then post-norm blocks with exact GELU.</item>
 /// <item>Linear maps take each stream to the fusion width, where a token-type embedding marks text (0) and image
