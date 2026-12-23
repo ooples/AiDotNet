@@ -118,24 +118,24 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     /// <summary>
     /// Creates a new DAGMM anomaly detector.
     /// </summary>
-    /// <param name="latentDim">Dimensions of the latent space. Default is 1.</param>
-    /// <param name="hiddenSizes">Units of the encoder's hidden layers. Null (the default) means 60, 30 and 10. The decoder mirrors them.</param>
-    /// <param name="estimationSizes">Units of the estimation network's hidden layers. Null (the default) means one layer of 10.</param>
-    /// <param name="numMixtures">Number of Gaussian mixtures. Default is 4.</param>
-    /// <param name="epochs">Passes over the training rows. Default is 200.</param>
-    /// <param name="learningRate">Adam's learning rate. Default is 0.0001.</param>
+    /// <param name="latentDim">Dimensions of the latent space. Default is 1, the paper's for KDD Cup (section 4.3).</param>
+    /// <param name="hiddenSizes">Units of the encoder's hidden layers. Null (the default) means 60, 30 and 10 (section 4.3, KDD Cup). The decoder mirrors them.</param>
+    /// <param name="estimationSizes">Units of the estimation network's hidden layers. Null (the default) means one layer of 10 (section 4.3).</param>
+    /// <param name="numMixtures">Number of Gaussian mixtures. Default is 4 (section 4.3, KDD Cup).</param>
+    /// <param name="epochs">Passes over the training rows. Default is 200 (section 4.3, KDD Cup).</param>
+    /// <param name="learningRate">Adam's learning rate. Default is 0.0001 (section 4.3).</param>
     /// <param name="batchSize">
-    /// Rows per training step. Default is 1024. An incomplete last batch is left out, unless it is the only one: a mixture of a
-    /// handful of rows would mislead the training.
+    /// Rows per training step. Default is 1024 (section 4.3, KDD Cup). An incomplete last batch is left out, unless it is the
+    /// only one: a mixture of a handful of rows would mislead the training. The paper doesn't mention such batches.
     /// </param>
-    /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
+    /// <param name="contamination">Expected proportion of anomalies, which sets the threshold as in section 4.4. Default is 0.1 (10%), this library's; the paper takes each data set's known share.</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    /// <param name="energyWeight">Weight of the energy in the objective, 0 or more. Default is 0.1.</param>
-    /// <param name="covariancePenalty">Weight of the penalty on small variances, 0 or more. Default is 0.005.</param>
-    /// <param name="activation">Activation of all hidden layers. Default is tanh. Softmax is not supported.</param>
-    /// <param name="dropoutRate">Share of the estimation network's hidden units dropped during training, from 0 to below 1. Default is 0.5.</param>
-    /// <param name="weightDecay">Adam's weight decay (an L2 penalty). Default is 0.</param>
-    /// <param name="standardize">Whether to scale every column to mean 0 and standard deviation 1 first. Default is true.</param>
+    /// <param name="energyWeight">Weight of the energy in the objective, 0 or more. Default is 0.1 (section 3.4).</param>
+    /// <param name="covariancePenalty">Weight of the penalty on small variances, 0 or more. Default is 0.005 (section 3.4).</param>
+    /// <param name="activation">Activation of all hidden layers. Default is tanh (section 4.3). Softmax is not supported.</param>
+    /// <param name="dropoutRate">Share of the estimation network's hidden units dropped during training, from 0 to below 1. Default is 0.5 (section 4.3).</param>
+    /// <param name="weightDecay">Adam's weight decay (an L2 penalty). Default is 0; the paper has none.</param>
+    /// <param name="standardize">Whether to scale every column to mean 0 and standard deviation 1 first. Default is true, this library's choice; the paper doesn't say how it scales.</param>
     /// <param name="covarianceRegularization">
     /// Added to the diagonal of every covariance to keep it invertible; more than 0. Default is 1e-6. Not from the paper, which
     /// relies on the penalty alone.
