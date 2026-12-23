@@ -30379,3 +30379,21 @@ AiDotNet.Models.Results.FoldResult<T, TInput, TOutput>.SurvivalStats.get -> AiDo
 AiDotNet.Models.Results.CrossValidationResult<T, TInput, TOutput>.ConcordanceIndexStats.get -> AiDotNet.Statistics.BasicStats<T>?
 AiDotNet.Statistics.ErrorStats<T>.IsApplicable.get -> bool
 AiDotNet.Statistics.PredictionStats<T>.IsApplicable.get -> bool
+AiDotNet.Models.Options.DeepFactorOptions<T>.CellType.get -> AiDotNet.NeuralNetworks.Layers.RecurrentCellType
+AiDotNet.Models.Options.DeepFactorOptions<T>.CellType.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.ExponentialFixedEffect.get -> bool
+AiDotNet.Models.Options.DeepFactorOptions<T>.ExponentialFixedEffect.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.MaxGradientValue.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.MaxGradientValue.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.MinimumNoiseScale.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.MinimumNoiseScale.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.NumSeries.get -> int
+AiDotNet.Models.Options.DeepFactorOptions<T>.NumSeries.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.SeriesEmbeddingDimension.get -> int
+AiDotNet.Models.Options.DeepFactorOptions<T>.SeriesEmbeddingDimension.set -> void
+AiDotNet.Models.Options.DeepFactorOptions<T>.WeightDecay.get -> double
+AiDotNet.Models.Options.DeepFactorOptions<T>.WeightDecay.set -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int numSeries = 1, int seriesEmbeddingDim = 10, int numFactors = 10, int factorHiddenDim = 50, int localHiddenDim = 5, int numFactorLayers = 1, int numLocalLayers = 1, AiDotNet.NeuralNetworks.Layers.RecurrentCellType cellType = AiDotNet.NeuralNetworks.Layers.RecurrentCellType.Lstm, double dropout = 0) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultDeepFactorLayers(int lookbackWindow = 168, int forecastHorizon = 24, int numFeatures = 1, int numFactors = 10, int factorHiddenDim = 64, int localHiddenDim = 32, int numFactorLayers = 2, int numLocalLayers = 1, double dropout = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

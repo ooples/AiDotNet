@@ -254,8 +254,8 @@ public sealed class FinanceRoundFiveRegressionTests
     [Trait("category", "unit")]
     public void DeepFactor_custom_layers_must_cover_every_role_the_extraction_binds()
     {
-        // NumFactorLayers = 2, NumLocalLayers = 1, no dropout: input projection, 2 RNN, generation, loading, local
-        // projection, 1 local dense and the noise-scale layer, 8 in all.
+        // NumFactorLayers = 2, NumLocalLayers = 1, no dropout: series embedding, loadings, 2 recurrent layers, factor
+        // output, 1 local recurrent layer and the noise-scale layer, 7 in all.
         static DeepFactor<double> Build(int count)
         {
             var arch = Arch(1, 4);
@@ -267,12 +267,12 @@ public sealed class FinanceRoundFiveRegressionTests
             });
         }
 
-        var error = Assert.Throws<ArgumentException>(() => Build(7));
-        Assert.Contains("exactly 8 layers", error.Message);
-        Assert.NotNull(Build(8));
-        // A ninth layer would be bound to no role (the noise-scale role takes the eighth) and never run.
-        error = Assert.Throws<ArgumentException>(() => Build(9));
-        Assert.Contains("exactly 8 layers", error.Message);
+        var error = Assert.Throws<ArgumentException>(() => Build(6));
+        Assert.Contains("exactly 7 layers", error.Message);
+        Assert.NotNull(Build(7));
+        // An eighth layer would be bound to no role (the noise-scale role takes the seventh) and never run.
+        error = Assert.Throws<ArgumentException>(() => Build(8));
+        Assert.Contains("exactly 7 layers", error.Message);
     }
 
     [Fact]
