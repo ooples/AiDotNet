@@ -13,7 +13,8 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Follows Coqui's <c>ResNetSpeakerEncoder</c> with the released model's <c>config_se.json</c>: 16 kHz audio,
+/// Follows the authors' code, clovaai/voxceleb_trainer (MIT, Copyright (c) 2020-present NAVER Corp.), with the settings of
+/// the checkpoint released for YourTTS: 16 kHz audio,
 /// pre-emphasis 0.97, a 512-point STFT with a 400-sample periodic Hamming window and hop 160 (torchaudio
 /// <c>MelSpectrogram</c>: centered with reflect padding, power 2, 64 HTK mel bands from 0 to 8 kHz, no filter
 /// normalization), <c>log(x + 1e-6)</c>, instance normalization over time; a 3×3 convolution with ReLU and batch norm;
@@ -23,7 +24,7 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 /// </para>
 /// <para>
 /// The encoder is pretrained and frozen: YourTTS never trains it, and its batch norms use their running statistics.
-/// <see cref="LoadState"/> takes a Coqui checkpoint's state dictionary. <see cref="Embed"/> is the encoder's forward with
+/// <see cref="LoadState"/> takes the state dictionary of a checkpoint in Coqui's format. <see cref="Embed"/> is the encoder's forward with
 /// L2 normalization (the speaker consistency loss); <see cref="DVector"/> averages it over ten evenly spaced
 /// 250-frame windows (Coqui <c>compute_embedding</c>, how YourTTS's d-vectors are made).
 /// </para>
@@ -148,7 +149,7 @@ internal sealed class HaspSpeakerEncoder<T>
     }
 
     /// <summary>
-    /// Copies a Coqui <c>ResNetSpeakerEncoder</c> state dictionary into the encoder. Linear and 1-D convolution weights
+    /// Copies the state dictionary of a checkpoint in Coqui's format into the encoder. Linear and 1-D convolution weights
     /// (<c>[out, in]</c>, <c>[out, in, 1]</c>) load into the 1×1 convolutions in the same element order. The frontend's
     /// buffers (<c>torch_spec.*</c>) and <c>num_batches_tracked</c> counters are recomputed or unused here and skipped;
     /// every other key must be known and every tensor of the encoder must be present.
@@ -200,8 +201,8 @@ internal sealed class HaspSpeakerEncoder<T>
         }
     }
 
-    /// <summary>The L2-normalized embedding <c>[projectionDim]</c> of a 16 kHz waveform <c>[samples]</c> (Coqui
-    /// <c>forward(x, l2_norm=True)</c>); differentiable with respect to the waveform.</summary>
+    /// <summary>The L2-normalized embedding <c>[projectionDim]</c> of a 16 kHz waveform <c>[samples]</c>;
+    /// differentiable with respect to the waveform.</summary>
     public Tensor<T> Embed(Tensor<T> audio)
     {
         var x = Embedding(audio);                                                        // [proj]

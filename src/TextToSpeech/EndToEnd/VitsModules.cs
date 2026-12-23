@@ -193,8 +193,8 @@ internal sealed class VitsStochasticDurationPredictor<T>
 
     /// <param name="engine">The engine.</param>
     /// <param name="inChannels">The text encoding's width (the hidden width, plus the language embedding in YourTTS).</param>
-    /// <param name="filters">The convolutions' width (the hidden width: VITS overrides filter_channels with in_channels,
-    /// Coqui passes 192 with a 196-wide multilingual encoding).</param>
+    /// <param name="filters">The convolutions' width (the hidden width, without the language embedding; jaywalnut310/vits, MIT,
+    /// Copyright (c) 2021 Jaehyeon Kim, overrides filter_channels with in_channels).</param>
     /// <param name="kernelSize">The DDS convolutions' kernel.</param>
     /// <param name="dropout">Dropout.</param>
     /// <param name="flows">Spline flows.</param>

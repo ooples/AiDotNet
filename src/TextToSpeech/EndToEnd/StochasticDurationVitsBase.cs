@@ -11,8 +11,8 @@ namespace AiDotNet.TextToSpeech.EndToEnd;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
 /// <para>VITS, Piper and YourTTS share this duration model; the predictor reads the stop-gradient text encoding and,
-/// when present, the stop-gradient speaker and language embeddings (reference <c>StochasticDurationPredictor</c>, Coqui
-/// <c>stochastic_duration_predictor.py</c>). Its convolutions are <see cref="VitsModelOptions"/>' hidden width wide.</para>
+/// when present, the stop-gradient speaker and language embeddings (YourTTS §2). The predictor is the
+/// <c>StochasticDurationPredictor</c> of jaywalnut310/vits (MIT, Copyright (c) 2021 Jaehyeon Kim). Its convolutions are <see cref="VitsModelOptions"/>' hidden width wide.</para>
 /// <para><b>For Beginners:</b> This model learns a distribution of how long each sound lasts, so the same text can be
 /// spoken with natural variations in rhythm.</para>
 /// </remarks>
