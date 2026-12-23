@@ -31488,3 +31488,17 @@ AiDotNet.Audio.Classification.PANNsOptions.TimeMaskWidth.set -> void
 *REMOVED*AiDotNet.Audio.MusicAnalysis.CREPEOptions.HopLength.set -> void
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.get -> int
 *REMOVED*AiDotNet.Audio.Foundations.Data2Vec2Options.SampleRate.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL25Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL2Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.InternVL3Options.PixelShuffleFactor.set -> void
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.get -> int
+*REMOVED*AiDotNet.VisionLanguage.InstructionTuned.NVLMOptions.CrossAttentionDim.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.DiffusionSteps.set -> void
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.get -> int
+*REMOVED*AiDotNet.VisionLanguage.Unified.ShowOOptions.ImageTokenCount.set -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.DeserializeNetworkSpecificData(System.IO.BinaryReader! reader) -> void
+override AiDotNet.VisionLanguage.VisionLanguageModelBase<T>.Deserialize(System.IO.Stream! source) -> void

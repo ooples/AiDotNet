@@ -9,8 +9,6 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
-using AiDotNet.Tokenization;
-using AiDotNet.Tokenization.Interfaces;
 using AiDotNet.VisionLanguage.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Generative;
@@ -68,7 +66,6 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
     private readonly InstructBLIPOptions _options;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
-    private readonly ITokenizer? _tokenizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -96,7 +93,6 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
             throw new FileNotFoundException($"ONNX model not found: {modelPath}", modelPath);
         _options.ModelPath = modelPath;
         OnnxModel = new OnnxModel<T>(modelPath, _options.OnnxOptions);
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -118,7 +114,6 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.DecoderDim;
         PromptVocabularySize = _options.VocabSize;
-        _tokenizer = ClipTokenizerFactory.CreateSimple(vocabSize: _options.VocabSize);
         InitializeLayers();
     }
 
@@ -163,6 +158,7 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
     /// (3) Instruction-tuned on 26 datasets with task-diverse instructions for zero-shot
     ///     generalization to unseen vision-language tasks.
     /// </summary>
+    /// <exception cref="NotSupportedException">Always in native mode, until the model is rebuilt after its paper.</exception>
     public Tensor<T> GenerateFromImage(Tensor<T> image, string? prompt = null)
     {
         ThrowIfDisposed();
@@ -170,33 +166,7 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(p);
 
-        // Step 1: Frozen ViT vision encoder
-        var visionOut = p;
-        foreach (var l in Layers)
-            visionOut = l.Forward(visionOut);
-
-        // Step 2: Instruction-aware Q-Former
-        var qFormerOut = visionOut;
-        foreach (var l in _qFormerLayers)
-            qFormerOut = l.Forward(qFormerOut);
-
-        // Step 3: Tokenize instruction for dual routing
-        Tensor<T>? promptTokens = null;
-        if (prompt is not null)
-            promptTokens = TokenizeText(prompt);
-
-        // Step 4: Concatenate Q-Former output with instruction tokens for LLM input
-        // InstructBLIP routes instruction to both Q-Former and LLM decoder
-        var decoderInput = qFormerOut;
-        if (promptTokens is not null)
-            decoderInput = FusePromptTokens(qFormerOut, promptTokens);
-
-        // Step 5: LLM decoder generates text conditioned on visual + instruction
-        var output = decoderInput;
-        foreach (var l in _decoderLayers)
-            output = l.Forward(output);
-
-        return output;
+        throw TextUnavailable();
     }
 
     protected override void InitializeLayers()
@@ -248,16 +218,6 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
         RegisterAuxiliaryEncoderStream(_decoderLayers);
     }
 
-    private Tensor<T> TokenizeText(string text)
-    {
-        if (_tokenizer is null)
-            throw new InvalidOperationException("Tokenizer not initialized.");
-        var encoding = _tokenizer.Encode(text);
-        int seqLen = Math.Min(encoding.TokenIds.Count, _options.MaxSequenceLength);
-        var tokens = TokenIdsToTensor(encoding.TokenIds, seqLen);
-        return tokens;
-    }
-
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
@@ -297,10 +257,6 @@ public partial class InstructBLIP<T> : VisionLanguageModelBase<T>, IGenerativeVi
         m.AdditionalInfo["GenerativeType"] = _options.ArchitectureType.ToString();
         return m;
     }
-
-
-
-
 
     private void ThrowIfDisposed()
     {
