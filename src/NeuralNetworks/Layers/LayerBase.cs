@@ -773,7 +773,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal int StochasticStream { get; set; }
 
     /// <summary>
-    /// The seed per-step draws use when <see cref="RandomSeed"/> is unset: training draws one (rank 0, shared) and
+    /// The seed per-step draws use when nobody chose <see cref="RandomSeed"/>: training draws one (rank 0, shared) and
     /// checkpoints it, so a resumed run draws the masks the uninterrupted one would. Null leaves such draws unseeded.
     /// </summary>
     internal int? StochasticFallbackSeed { get; set; }
@@ -789,13 +789,13 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     }
 
     /// <summary>
-    /// The seed of per-step draw <paramref name="counter"/>: <see cref="RandomSeed"/> (else
-    /// <see cref="StochasticFallbackSeed"/>) mixed with the counter, then with <see cref="StochasticStream"/> when it is
+    /// The seed of per-step draw <paramref name="counter"/>: <see cref="StochasticFallbackSeed"/> (else
+    /// <see cref="RandomSeed"/>) mixed with the counter, then with <see cref="StochasticStream"/> when it is
     /// not 0, so stream 0 draws exactly the masks a single process does. Null when neither seed is set.
     /// </summary>
     private protected int? StochasticDrawSeed(ulong counter)
     {
-        if ((RandomSeed ?? StochasticFallbackSeed) is not int seed) return null;
+        if ((StochasticFallbackSeed ?? RandomSeed) is not int seed) return null;
         uint mixed = unchecked(((uint)seed * 2654435761u) ^ (uint)counter);
         if (StochasticStream != 0)
         {
@@ -807,14 +807,22 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         return unchecked((int)mixed);
     }
 
+    internal void AssignModelSeed(int? seed)
+    {
+        int? fallback = StochasticFallbackSeed;
+        RandomSeed = seed;
+        StochasticFallbackSeed = fallback;
+        RandomSeedCameFromConstructionScope = seed.HasValue;
+    }
+
     public int? RandomSeed
     {
         get => _randomSeed;
         set
         {
-            // Anyone setting the seed directly chose it; only AssignInitializationSeedFromScope marks a scope draw and
-            // only AssignInheritedSeed marks one handed down by a composed parent.
+            // A direct assignment wins even if the value is unchanged. Internal wiring restores its provenance.
             RandomSeedCameFromConstructionScope = false;
+            StochasticFallbackSeed = null;
             _randomSeedInherited = false;
             if (_randomSeed == value) return;
             _randomSeed = value;
@@ -1004,7 +1012,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     {
         if (RandomSeed.HasValue && !RandomSeedCameFromConstructionScope && !_randomSeedInherited)
             return;
-        RandomSeed = seed;
+        AssignModelSeed(seed);
         _randomSeedInherited = true;
     }
 
