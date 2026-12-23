@@ -2751,7 +2751,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
-            RefuseAugmentation();
             result.CrossValidationResult = CrossValidators.CrossValidatorBase<T, TInput, TOutput>.Validate(
                 _crossValidator, untrained, x, y, CreateFoldOptimizer(untrained, optimizer), FoldPreparation(), rowData);
         }
@@ -6667,6 +6666,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 });
         }
 
+        // Before the training, which a refusal at its end would waste.
+        if (_crossValidator is not null) RefuseAugmentation();
         ShareStartingWeights(processes, model);
         KeepUntrainedModelForFolds();
 

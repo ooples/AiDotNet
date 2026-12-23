@@ -698,6 +698,23 @@ public sealed class UncertaintyQuantificationFacadeTests
 
         var varianceVector = uq.Variance.ToVector();
         Assert.Contains(varianceVector, v => v > 0.0);
+
+        // Saving and loading, and copying, keep the ensemble; both used to fall back to one model with no variance.
+        var loaded = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+        loaded.Deserialize(result.Serialize());
+        var copy = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.DeepCopy());
+        foreach (var other in new[] { loaded, copy })
+        {
+            var again = other.PredictWithUncertainty(x);
+            Assert.NotNull(again.Variance);
+            var predicted = again.Prediction.ToVector();
+            var variance = again.Variance.ToVector();
+            for (int i = 0; i < varianceVector.Length; i++)
+            {
+                Assert.Equal(uq.Prediction.ToVector()[i], predicted[i], 10);
+                Assert.Equal(varianceVector[i], variance[i], 10);
+            }
+        }
     }
 
     [Fact(Timeout = 120000)]
