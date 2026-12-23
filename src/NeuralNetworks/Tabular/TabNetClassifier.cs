@@ -165,7 +165,7 @@ public class TabNetClassifier<T> : TabNetBase<T>
     /// </remarks>
     public int[] Predict(Tensor<T> input)
     {
-        var probabilities = Forward(input);
+        var probabilities = ForwardInference(input);
         int batchSize = probabilities.Shape[0];
         return TabularMetrics.ArgMaxRows(
             probabilities, batchSize, _numClasses, ArgMaxScan.GreaterThanFromMinValue).ToArray();
@@ -188,7 +188,7 @@ public class TabNetClassifier<T> : TabNetBase<T>
     /// </remarks>
     public Tensor<T> PredictProbabilities(Tensor<T> input)
     {
-        return Forward(input);
+        return ForwardInference(input);
     }
 
     /// <summary>

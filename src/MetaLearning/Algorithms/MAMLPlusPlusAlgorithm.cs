@@ -151,7 +151,7 @@ public partial class MAMLPlusPlusAlgorithm<T, TInput, TOutput> : MetaLearnerBase
     public MAMLPlusPlusAlgorithm(MAMLPlusPlusOptions<T, TInput, TOutput> options)
         : base(
             options.MetaModel,
-            options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.MultiClassClassification),
+            options.LossFunction ?? ClassificationLossFor(options.MetaModel),
             options,
             options.DataLoader,
             options.MetaOptimizer,

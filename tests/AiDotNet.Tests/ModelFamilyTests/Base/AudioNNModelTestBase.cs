@@ -83,6 +83,9 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
     // and CTC log probabilities normalized.
     // =====================================================
 
+    /// <summary>The part of an output whose size is loudness. A phase, for example, says nothing about it.</summary>
+    protected virtual Tensor<T> Loudness(Tensor<T> output) => output;
+
     [ScaledFact(120000)]
     public async Task SilenceIn_NearSilenceOut()
     {
@@ -129,6 +132,13 @@ public abstract class AudioNNModelTestBase<T> : NeuralNetworkModelTestBase<T>
         }
 
         // Compute RMS of output
+        for (int i = 0; i < output.Length; i++)
+        {
+            double value = ConvertToDouble(output[i]);
+            Assert.False(double.IsNaN(value) || double.IsInfinity(value), $"Silence gave {value} at {i}.");
+        }
+
+        output = Loudness(output);
         double sumSq = 0;
         for (int i = 0; i < output.Length; i++)
         {

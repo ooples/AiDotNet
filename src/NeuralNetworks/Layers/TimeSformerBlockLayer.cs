@@ -44,6 +44,10 @@ public sealed partial class TimeSformerBlockLayer<T> : LayerBase<T>, IShapeContr
     private readonly LayerNormalizationLayer<T> _temporalNorm;
     [SubLayerInput("1, _hiddenSize")]
     private readonly MultiHeadAttentionLayer<T> _temporalAttention;
+    // The official divided space-time block projects the temporal attention output through temporal_fc, a D x D
+    // linear layer, before the residual add (facebookresearch/TimeSformer vit.py, Block, divided_space_time).
+    [SubLayerInput("_hiddenSize")]
+    private readonly DenseLayer<T> _temporalFc;
     [SubLayerInput("_hiddenSize")]
     private readonly LayerNormalizationLayer<T> _spatialNorm;
     [SubLayerInput("1, _hiddenSize")]
@@ -87,6 +91,7 @@ public sealed partial class TimeSformerBlockLayer<T> : LayerBase<T>, IShapeContr
         var identity = new IdentityActivation<T>() as IActivationFunction<T>;
         _temporalNorm = new LayerNormalizationLayer<T>(hiddenSize);
         _temporalAttention = new MultiHeadAttentionLayer<T>(numHeads, hiddenSize / numHeads, activationFunction: identity);
+        _temporalFc = new DenseLayer<T>(hiddenSize, identity);
         _spatialNorm = new LayerNormalizationLayer<T>(hiddenSize);
         _spatialAttention = new MultiHeadAttentionLayer<T>(numHeads, hiddenSize / numHeads, activationFunction: identity);
         _ffnNorm = new LayerNormalizationLayer<T>(hiddenSize);
@@ -95,6 +100,7 @@ public sealed partial class TimeSformerBlockLayer<T> : LayerBase<T>, IShapeContr
 
         RegisterSubLayer(_temporalNorm);
         RegisterSubLayer(_temporalAttention);
+        RegisterSubLayer(_temporalFc);
         RegisterSubLayer(_spatialNorm);
         RegisterSubLayer(_spatialAttention);
         RegisterSubLayer(_ffnNorm);
@@ -130,7 +136,8 @@ public sealed partial class TimeSformerBlockLayer<T> : LayerBase<T>, IShapeContr
 
         var temporalInput = Engine.TensorPermute(patches4D, [0, 2, 1, 3]);
         temporalInput = Engine.Reshape(temporalInput, [batch * spatialPatches, frames, _hiddenSize]);
-        var temporalAttn = _temporalAttention.Forward(_temporalNorm.Forward(temporalInput));
+        // res_temporal = temporal_fc(temporal_attn(temporal_norm1(x))); xt = x + res_temporal.
+        var temporalAttn = _temporalFc.Forward(_temporalAttention.Forward(_temporalNorm.Forward(temporalInput)));
         var temporalOut = Engine.TensorAdd(temporalInput, temporalAttn);
         var temporal4D = Engine.Reshape(temporalOut, [batch, spatialPatches, frames, _hiddenSize]);
         var patchesAfterTemporal = Engine.TensorPermute(temporal4D, [0, 2, 1, 3]);
@@ -214,6 +221,7 @@ public sealed partial class TimeSformerBlockLayer<T> : LayerBase<T>, IShapeContr
     [
         _temporalNorm,
         _temporalAttention,
+        _temporalFc,
         _spatialNorm,
         _spatialAttention,
         _ffnNorm,

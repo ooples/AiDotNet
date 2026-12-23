@@ -64,7 +64,8 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         if (minResource > maxResource)
             throw new ArgumentException("minResource cannot exceed maxResource.", nameof(minResource));
 
-        _random = seed.HasValue ? RandomHelper.CreateSeededRandom(seed.Value) : RandomHelper.CreateSecureRandom();
+        _random = AiDotNet.Helpers.FitSeed.Start(seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _numOps = MathHelper.GetNumericOperations<T>();
         _maxResource = maxResource;
         _reductionFactor = reductionFactor;
