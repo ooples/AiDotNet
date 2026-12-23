@@ -663,6 +663,7 @@ public abstract partial class ShardedOptimizerBase<T, TInput, TOutput> : ISharde
     {
         // Delegate reset to wrapped optimizer
         WrappedOptimizer.Reset();
+        _flatGradientPresence = null;
     }
 
     /// <inheritdoc/>

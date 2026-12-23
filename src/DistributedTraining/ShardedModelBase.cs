@@ -330,16 +330,18 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
     }
 
     /// <summary>
-    /// Whether <see cref="LocalShard"/> is the whole model on every process, as when only the optimizer state or the
-    /// gradients are divided. Gathering such shards would put the copies of all processes after each other.
+    /// Whether every rank's <see cref="LocalShard"/> is the whole parameter vector. ZeRO-1 and ZeRO-2 shard only the
+    /// optimizer's state and the gradients, so gathering their local vectors would return one copy per rank.
     /// </summary>
-    private protected virtual bool HoldsAllParameters => false;
+    private bool ReplicatesParameters
+        => this is ZeRO1Model<T, TInput, TOutput> or ZeRO2Model<T, TInput, TOutput>;
 
     /// <inheritdoc/>
     public virtual Vector<T> GatherFullParameters()
     {
         EnsureShardingInitialized();
-        if (HoldsAllParameters) return LocalShard.Clone();
+
+        if (ReplicatesParameters) return LocalShard.Clone();
 
         // Use cached version if available
         if (CachedFullParameters != null)
