@@ -1802,7 +1802,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.VisionLanguage.Robotics.ThreeDVLAOptions",
             "AiDotNet.VisionLanguage.ThreeD.GPT4PointOptions",
             "AiDotNet.VisionLanguage.ThreeD.LEOVLOptions",
-            "AiDotNet.VisionLanguage.ThreeD.SceneLLMOptions",
             "AiDotNet.VisionLanguage.ThreeD.ThreeDLLMOptions",
             "AiDotNet.VisionLanguage.Unified.ChameleonOptions",
             "AiDotNet.VisionLanguage.Unified.JanusOptions",

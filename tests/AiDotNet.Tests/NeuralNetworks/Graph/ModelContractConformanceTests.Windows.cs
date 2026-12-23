@@ -170,7 +170,6 @@ public partial class ModelContractConformanceTests
         ["AiDotNet.VisionLanguage.Encoders.RemoteCLIP`1"] = 27,
         ["AiDotNet.VisionLanguage.Encoders.SAM`1"] = 27,
         ["AiDotNet.VisionLanguage.Unified.SEEDX`1"] = 27,
-        ["AiDotNet.VisionLanguage.ThreeD.SceneLLM`1"] = 27,
         ["AiDotNet.VisionLanguage.Grounding.Shikra`1"] = 27,
         ["AiDotNet.VisionLanguage.Unified.ShowO2`1"] = 28,
         ["AiDotNet.VisionLanguage.Unified.ShowO`1"] = 28,
