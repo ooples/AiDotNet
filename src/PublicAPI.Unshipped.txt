@@ -1,4 +1,6 @@
 #nullable enable
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 *REMOVED*AiDotNet.VisionLanguage.Interfaces.IProprietaryVLM<T>
