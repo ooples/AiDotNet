@@ -164,7 +164,6 @@ public class DINOXPaperTests
         Assert.Equal((512, 12, 8, 2048, 512, 77), (c.TextHidden, c.TextLayers, c.TextHeads, c.TextIntermediate, c.ProjectionDim, c.TextLength));
         Assert.Equal((3, 1024, 1), (c.PromptLayers, c.PromptFfn, c.CustomPrompts));
         Assert.Equal(new[] { 17, 21 }, c.Keypoints);
-        Assert.Contains("ViT backbone", Assert.Throws<NotSupportedException>(() => new DINOX<double>(Architecture(), new DINOXOptions { Variant = DINOXVariant.Pro })).Message);
     }
 
     private static NeuralNetworkArchitecture<double> Architecture() => new(inputType: InputType.ThreeDimensional,

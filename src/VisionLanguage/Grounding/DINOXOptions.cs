@@ -4,17 +4,6 @@ using AiDotNet.Tokenization.Interfaces;
 
 namespace AiDotNet.VisionLanguage.Grounding;
 
-/// <summary>The two models of the DINO-X paper.</summary>
-public enum DINOXVariant
-{
-    /// <summary>DINO-X Edge: an EfficientViT-L2 backbone and Grounding DINO 1.5 Edge's enhancer.</summary>
-    Edge,
-
-    /// <summary>DINO-X Pro: "a pre-trained ViT", whose size and weights the paper does not name, so building it throws a
-    /// <see cref="NotSupportedException"/>.</summary>
-    Pro,
-}
-
 /// <summary>What a training step of DINO-X teaches (Ren et al. 2024, section 3, "Model Training").</summary>
 public enum DINOXTrainingStage
 {
@@ -57,7 +46,6 @@ public class DINOXOptions : GroundingDetectorOptions
     public DINOXOptions(DINOXOptions other)
         : base(other)
     {
-        Variant = other.Variant;
         TrainingStage = other.TrainingStage;
         Tokenizer = other.Tokenizer;
         BackboneDepths = (int[])other.BackboneDepths.Clone();
@@ -91,9 +79,6 @@ public class DINOXOptions : GroundingDetectorOptions
         TextHeads = 8;
         TextIntermediateSize = 2048;
     }
-
-    /// <summary>Gets or sets which model of the paper to build.</summary>
-    public DINOXVariant Variant { get; set; } = DINOXVariant.Edge;
 
     /// <summary>Gets or sets what training teaches.</summary>
     public DINOXTrainingStage TrainingStage { get; set; } = DINOXTrainingStage.Grounding;
@@ -170,25 +155,22 @@ public class DINOXOptions : GroundingDetectorOptions
     public double VisibilityLossWeight { get; set; } = 1.0;
 
     /// <summary>The network these options describe.</summary>
-    internal DinoXConfiguration NetworkConfiguration => Variant == DINOXVariant.Edge
-        ? new DinoXConfiguration
+    internal DinoXConfiguration NetworkConfiguration => new DinoXConfiguration
+    {
+        Detector = new GroundingDinoConfiguration
         {
-            Detector = new GroundingDinoConfiguration
+            EfficientVit = new EfficientVitConfiguration
             {
-                EfficientVit = new EfficientVitConfiguration
-                {
-                    Widths = Enumerable.Range(0, BackboneDepths.Length).Select(i => VisionDim << i).ToArray(),
-                    Depths = (int[])BackboneDepths.Clone(), HeadDim = BackboneHeadDim, OutStages = [1, 2, 3, 4],
-                },
-                StrideFour = true, EfficientEnhancer = true, Text = null, Dim = DecoderDim, EncoderLayers = NumVisionLayers,
-                DecoderLayers = NumDecoderLayers, EncoderHeads = NumHeads, DecoderHeads = NumHeads, EncoderFfn = FeedForwardDim,
-                DecoderFfn = FeedForwardDim, Levels = 3, DecoderPoints = NumSamplingPoints, Queries = NumQueryPositions,
-                MaxTextLength = MaxSequenceLength, Dropout = DropoutRate, FusionDropPath = FusionDropPathRate,
+                Widths = Enumerable.Range(0, BackboneDepths.Length).Select(i => VisionDim << i).ToArray(),
+                Depths = (int[])BackboneDepths.Clone(), HeadDim = BackboneHeadDim, OutStages = [1, 2, 3, 4],
             },
-            VocabSize = VocabSize, TextLength = MaxPhraseLength, TextHidden = TextHiddenSize, TextIntermediate = TextIntermediateSize,
-            TextLayers = TextLayers, TextHeads = TextHeads, ProjectionDim = TextProjectionSize, PromptLayers = VisualPromptLayers,
-            PromptFfn = VisualPromptFeedForwardDim, KeypointLayers = NumKeypointLayers, CustomPrompts = CustomPrompts.Length,
-        }
-        : throw new NotSupportedException(
-            "DINO-X Pro is not available: its paper names neither the size of its ViT backbone nor its weights. Use DINOXVariant.Edge.");
+            StrideFour = true, EfficientEnhancer = true, Text = null, Dim = DecoderDim, EncoderLayers = NumVisionLayers,
+            DecoderLayers = NumDecoderLayers, EncoderHeads = NumHeads, DecoderHeads = NumHeads, EncoderFfn = FeedForwardDim,
+            DecoderFfn = FeedForwardDim, Levels = 3, DecoderPoints = NumSamplingPoints, Queries = NumQueryPositions,
+            MaxTextLength = MaxSequenceLength, Dropout = DropoutRate, FusionDropPath = FusionDropPathRate,
+        },
+        VocabSize = VocabSize, TextLength = MaxPhraseLength, TextHidden = TextHiddenSize, TextIntermediate = TextIntermediateSize,
+        TextLayers = TextLayers, TextHeads = TextHeads, ProjectionDim = TextProjectionSize, PromptLayers = VisualPromptLayers,
+        PromptFfn = VisualPromptFeedForwardDim, KeypointLayers = NumKeypointLayers, CustomPrompts = CustomPrompts.Length,
+    };
 }

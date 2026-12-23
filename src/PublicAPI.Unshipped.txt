@@ -31548,11 +31548,6 @@ AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.EvaluateGroundingLoss
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.GetNamedLayerActivations(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> System.Collections.Generic.Dictionary<string!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Ground(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, string! caption) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingDetection<T>!>!
 AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Edge = 0 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant.Pro = 1 -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.Variant.get -> AiDotNet.VisionLanguage.Grounding.GroundingDINO15Variant
-AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.Variant.set -> void
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.get -> double
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.TextThreshold.set -> void
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15Options.BackboneDepths.get -> int[]!
@@ -31988,17 +31983,12 @@ AiDotNet.VisionLanguage.Grounding.DINOXDetection<T>.PersonKeypoints.init -> void
 AiDotNet.VisionLanguage.Grounding.DINOXDetection<T>.HandKeypoints.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.GroundingKeypoint!>?
 AiDotNet.VisionLanguage.Grounding.DINOXDetection<T>.HandKeypoints.init -> void
 AiDotNet.VisionLanguage.Grounding.DINOX<T>.Perceive(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! image, System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.DINOXPrompt<T>!>! prompts, AiDotNet.VisionLanguage.Grounding.DINOXOutputs outputs = AiDotNet.VisionLanguage.Grounding.DINOXOutputs.Boxes) -> System.Collections.Generic.IReadOnlyList<AiDotNet.VisionLanguage.Grounding.DINOXDetection<T>!>!
-AiDotNet.VisionLanguage.Grounding.DINOXVariant
-AiDotNet.VisionLanguage.Grounding.DINOXVariant.Edge = 0 -> AiDotNet.VisionLanguage.Grounding.DINOXVariant
-AiDotNet.VisionLanguage.Grounding.DINOXVariant.Pro = 1 -> AiDotNet.VisionLanguage.Grounding.DINOXVariant
 AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage.Grounding = 0 -> AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage.PersonKeypoints = 1 -> AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage.HandKeypoints = 2 -> AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage.PromptTuning = 3 -> AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 const AiDotNet.VisionLanguage.Grounding.DINOXOptions.AnyObject = "<object>" -> string!
-AiDotNet.VisionLanguage.Grounding.DINOXOptions.Variant.get -> AiDotNet.VisionLanguage.Grounding.DINOXVariant
-AiDotNet.VisionLanguage.Grounding.DINOXOptions.Variant.set -> void
 AiDotNet.VisionLanguage.Grounding.DINOXOptions.TrainingStage.get -> AiDotNet.VisionLanguage.Grounding.DINOXTrainingStage
 AiDotNet.VisionLanguage.Grounding.DINOXOptions.TrainingStage.set -> void
 AiDotNet.VisionLanguage.Grounding.DINOXOptions.Tokenizer.get -> AiDotNet.Tokenization.Interfaces.ITokenizer?

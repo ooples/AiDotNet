@@ -75,7 +75,7 @@ public sealed record DINOXDetection<T>(GroundingDetection<T> Region)
 /// </para>
 /// <para>
 /// <b>What the paper leaves out, and this class does not have:</b> the Pro model, whose ViT backbone the paper does not
-/// specify (<see cref="DINOXVariant.Pro"/> throws); the language head, whose language model it does not name; and the
+/// specify, so this class is the Edge model; the language head, whose language model it does not name; and the
 /// distillation of Edge from Pro, for which there is no Pro. T-Rex2's denoising queries are left out of training.
 /// </para>
 /// <para><b>References:</b>
@@ -123,7 +123,6 @@ public partial class DINOX<T> : GroundingDetectorBase<T>
     /// <param name="architecture">The input and output shape.</param>
     /// <param name="options">The options; the Edge model's when omitted.</param>
     /// <param name="optimizer">The optimizer; the paper's AdamW when omitted.</param>
-    /// <exception cref="NotSupportedException">The options ask for the Pro model, which the paper does not specify.</exception>
     public DINOX(
         NeuralNetworkArchitecture<T> architecture,
         DINOXOptions? options = null,
@@ -171,7 +170,7 @@ public partial class DINOX<T> : GroundingDetectorBase<T>
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "DINO-X";
-        m.AdditionalInfo["Variant"] = _options.Variant.ToString();
+        m.AdditionalInfo["Variant"] = "Edge";
         m.AdditionalInfo["TrainingStage"] = _options.TrainingStage.ToString();
         m.AdditionalInfo["NumQueryPositions"] = _options.NumQueryPositions.ToString();
         return m;
