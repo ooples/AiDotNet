@@ -920,8 +920,9 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         GarchForecastDistribution? ahead = steps > 0 ? DistributionAfter(_trainingSeries, steps) : null;
 
         var half = new Dictionary<int, double>();
-        var lower = new Vector<T>(positions.Length);
-        var upper = new Vector<T>(positions.Length);
+        double[] centers = ArimaEstimation.ToDoubles(predictions), variances = ArimaEstimation.ToDoubles(_conditionalVariances);
+        var lower = new double[positions.Length];
+        var upper = new double[positions.Length];
         for (int i = 0; i < positions.Length; i++)
         {
             int position = positions[i];
@@ -929,16 +930,15 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             {
                 width = ahead is not null && position >= trained
                     ? ahead.Quantile(position - trained, 0.5 + (confidence / 2.0))
-                    : normal * Math.Sqrt(NumOps.ToDouble(_conditionalVariances[position]));
+                    : normal * Math.Sqrt(variances[position]);
                 half[position] = width;
             }
 
-            double prediction = NumOps.ToDouble(predictions[i]);
-            lower[i] = NumOps.FromDouble(prediction - width);
-            upper[i] = NumOps.FromDouble(prediction + width);
+            lower[i] = centers[i] - width;
+            upper[i] = centers[i] + width;
         }
 
-        return (predictions, lower, upper);
+        return (predictions, ArimaEstimation.ToVector<T>(lower), ArimaEstimation.ToVector<T>(upper));
     }
 
     // The distribution of the values after a history, around their forecasts.
@@ -964,6 +964,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         return new GarchForecastDistribution(NumOps.ToDouble(_omega[0]), alpha, beta, shocks, variances, response, _garchOptions.Seed ?? 0);
     }
 
+    private double NextMean(Vector<T> history) => NumOps.ToDouble(Forecast(history, 1)[0]);
+
     // The one-step errors of the mean model over a history and their variances. Those of the training series are known; of
     // the values after it, or of another series, as many are computed as still weigh in the variance equation.
     private (double[] Shocks, double[] Variances) ShocksOf(Vector<T> history, double[] alpha, double[] beta)
@@ -972,15 +974,16 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         double omega = NumOps.ToDouble(_omega[0]);
         int trained = _trainingSeries.Length;
         bool continues = history.Length >= trained
-            && Enumerable.Range(0, trained).All(t => NumOps.Equals(history[t], _trainingSeries[t]));
+            && history.AsSpan().Slice(0, trained).SequenceEqual(_trainingSeries.AsSpan());
         var shocks = continues ? ArimaEstimation.ToDoubles(_residuals).ToList() : new List<double>();
         var variances = continues ? ArimaEstimation.ToDoubles(_conditionalVariances).ToList() : new List<double>();
 
         int first = continues ? trained : Math.Max(1, history.Length - Longest);
+        double[] values = ArimaEstimation.ToDoubles(history);
         double unconditional = omega / Math.Max(1e-6, 1.0 - alpha.Sum() - beta.Sum());
         for (int t = first; t < history.Length; t++)
         {
-            double expected = NumOps.ToDouble(Forecast(history.Slice(0, t), 1)[0]);
+            double expected = NextMean(history.Slice(0, t));
             double variance = omega;
             for (int i = 0; i < alpha.Length; i++)
             {
@@ -993,7 +996,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
                 variance += beta[j] * (variances.Count - 1 - j >= 0 ? variances[variances.Count - 1 - j] : unconditional);
             }
 
-            shocks.Add(NumOps.ToDouble(history[t]) - expected);
+            shocks.Add(values[t] - expected);
             variances.Add(variance);
         }
 

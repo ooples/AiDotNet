@@ -434,9 +434,10 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
 
         // Build observation matrix based on configured ObservationSize.
         // For the default univariate case (ObservationSize = 1), the observation is the target series (y).
-        for (int t = 0; t < y.Length; t++)
+        double[] targets = ArimaEstimation.ToDoubles(y);
+        for (int t = 0; t < targets.Length; t++)
         {
-            double value = NumOps.ToDouble(y[t]);
+            double value = targets[t];
             if (double.IsNaN(value) || double.IsInfinity(value))
             {
                 throw new ArgumentException(
@@ -481,15 +482,14 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
                 nameof(x));
         }
 
-        for (int t = 0; t < x.Rows && _observationSize > 1; t++)
+        int missing = _observationSize > 1
+            ? Array.FindIndex(ArimaEstimation.ToDoubles(new Vector<T>(x.AsSpan().ToArray())), value => double.IsNaN(value) || double.IsInfinity(value))
+            : -1;
+        if (missing >= 0)
         {
-            for (int k = 0; k < x.Columns; k++)
-            {
-                double value = NumOps.ToDouble(x[t, k]);
-                if (!double.IsNaN(value) && !double.IsInfinity(value)) continue;
-                throw new ArgumentException(
-                    $"The value in row {t}, column {k} is missing or infinite. This model needs every observation of every series.", nameof(x));
-            }
+            throw new ArgumentException(
+                $"The value in row {missing / x.Columns}, column {missing % x.Columns} is missing or infinite. This model needs every " +
+                "observation of every series.", nameof(x));
         }
 
         // The fit is not a training step that recurs, and the fitted matrices and smoothed states outlive the call.

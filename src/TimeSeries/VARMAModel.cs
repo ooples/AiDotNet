@@ -327,7 +327,7 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         var block = new Matrix<T>(m, m);
         for (int i = 0; i < m; i++)
         {
-            for (int j = 0; j < m; j++) block[i, j] = _maCoefficients[i, ((lag - 1) * m) + j];
+            _maCoefficients.AsSpan().Slice((i * _maCoefficients.Columns) + ((lag - 1) * m), m).CopyTo(block.AsWritableSpan().Slice(i * m, m));
         }
 
         return block;

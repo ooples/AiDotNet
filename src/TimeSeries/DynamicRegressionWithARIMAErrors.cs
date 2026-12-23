@@ -291,7 +291,7 @@ public partial class DynamicRegressionWithARIMAErrors<T> : TimeSeriesModelBase<T
     internal override string? TrainingNotice => _rowsNeeded == 0
         ? null
         : $"The dynamic regression fitted only its regression, not the ARIMA model of the errors: that needs {_rowsNeeded} " +
-          $"observations, and there were {_trainingSeries.ToArray().Count(value => !double.IsNaN(NumOps.ToDouble(value)))}. " +
+          $"observations, and there were {ArimaEstimation.ToDoubles(_trainingSeries).Count(value => !double.IsNaN(value))}. " +
           "Train on more observations, or lower AROrder, MAOrder or DifferenceOrder.";
 
     // The strength of the penalty on the regression coefficients and the share of it on their absolute values, or null
