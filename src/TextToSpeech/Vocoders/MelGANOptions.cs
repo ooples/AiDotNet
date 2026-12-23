@@ -23,6 +23,7 @@ public class MelGANOptions : VocoderOptions
         UpsampleRates = (int[])other.UpsampleRates.Clone();
         Ngf = other.Ngf;
         ResidualLayers = other.ResidualLayers;
+        ResidualOutputKernelSize = other.ResidualOutputKernelSize;
         NumDiscriminators = other.NumDiscriminators;
         DiscriminatorWidthDivisor = other.DiscriminatorWidthDivisor;
         FeatureMatchingWeight = other.FeatureMatchingWeight;
@@ -40,13 +41,19 @@ public class MelGANOptions : VocoderOptions
         MelChannels = 80;
         HopSize = 256;
         FftSize = 1024;
-        UpsampleRates = [8, 8, 2, 2];
         LearningRate = 1e-4;
         WeightDecay = 0.0;
     }
 
+    /// <summary>Gets or sets the upsampling factor of each generator stage.</summary>
+    public int[] UpsampleRates { get; set; } = [8, 8, 2, 2];
+
     /// <summary>Gets or sets the generator's base width ngf (32); the first convolution has ngf · 2^ratios channels.</summary>
     public int Ngf { get; set; } = 32;
+
+    /// <summary>Gets or sets the kernel of the second convolution of each residual block: 1 as in the official code, or 3 as
+    /// drawn in the MelGAN paper's Figure 4 (1).</summary>
+    public int ResidualOutputKernelSize { get; set; } = 1;
 
     /// <summary>Gets or sets the residual blocks per stack (3: dilations 1, 3, 9).</summary>
     public int ResidualLayers { get; set; } = 3;

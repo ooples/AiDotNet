@@ -49,13 +49,13 @@ public class OnlineSlidingWindowSplitter<T> : DataSplitterBase<T>
     /// <param name="stepSize">How many samples to advance each iteration. Default is 100.</param>
     /// <param name="testSize">Number of samples to test on. Default is 100.</param>
     /// <param name="gapSize">Gap between training and test to prevent leakage. Default is 0.</param>
-    /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
+    /// <param name="randomSeed">Seed for repeatable splits, or null (the default) to draw a random one, which <see cref="DataSplitterBase{T}.UsedSeed"/> reports.</param>
     public OnlineSlidingWindowSplitter(
         int windowSize = 500,
         int stepSize = 100,
         int testSize = 100,
         int gapSize = 0,
-        int randomSeed = 42)
+        int? randomSeed = null)
         : base(shuffle: false, randomSeed) // No shuffle for streaming data
     {
         if (windowSize < 1)

@@ -43,8 +43,10 @@ public class BlockedTimeSeriesSplitter<T> : DataSplitterBase<T>
     /// <param name="nSplits">Number of splits. Default is 5.</param>
     /// <param name="gap">Number of samples to skip between train and test. Default is 0.</param>
     public BlockedTimeSeriesSplitter(int nSplits = 5, int gap = 0)
-        : base(shuffle: false, randomSeed: 42)
+        : base(shuffle: false)
     {
+        // This split draws nothing, so there is no seed to report.
+        UsedSeed = null;
         if (nSplits < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(nSplits), "Number of splits must be at least 1.");

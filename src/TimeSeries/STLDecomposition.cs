@@ -59,19 +59,19 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// The trend component of the time series.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _trend;
 
     /// <summary>
     /// The seasonal component of the time series.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _seasonal;
 
     /// <summary>
     /// The residual component of the time series.
     /// </summary>
-    [Buffer]
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
     private Vector<T> _residual;
 
     /// <summary>
@@ -596,6 +596,7 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
     // The training series less its seasonal component, and the autoregression fitted to what the shared
     // baseline leaves of it: together they forecast the seasonally adjusted series.
     private Vector<T> _adjusted = Vector<T>.Empty();
+    [AiDotNet.Attributes.FittedParameter]
     private double[] _adjustedAr = Array.Empty<double>();
 
     // The dates of the rows (milliseconds, and any future ones given), how they go on, and the calendar factors in use.
@@ -1214,12 +1215,11 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
         // autoregression on the rest.
         double[] adjusted = ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(fitted, _seasonal));
         _adjusted = ArimaEstimation.ToVector<T>(adjusted);
-        _adjustedAr = ArimaEstimation.FitArma(FitBaselineAndRemove(adjusted, 1), new[] { 1 }, Array.Empty<int>(), constant: false).Ar;
+        double[] ar = ArimaEstimation.FitArma(FitBaselineAndRemove(adjusted, 1), new[] { 1 }, Array.Empty<int>(), constant: false).Ar;
+        _adjustedAr = new[] { ar.Length > 0 ? ar[0] : 0.0 };
 
-        // Populate ModelParameters from seasonal pattern (one period) for GetParameters()
-        int period = _stlOptions.SeasonalPeriod;
-        int copied = Math.Max(0, Math.Min(period, _seasonal.Length));
-        ModelParameters = Vector<T>.Concatenate(_seasonal.GetSubVector(0, copied), new Vector<T>(period - copied));
+        // The autoregression is the one coefficient a forecast reads; the components are fitted state, not parameters.
+        ModelParameters = ArimaEstimation.ToVector<T>(_adjustedAr);
     }
 
     /// <summary>

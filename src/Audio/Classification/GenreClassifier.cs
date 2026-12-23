@@ -594,6 +594,11 @@ public partial class GenreClassifier<T> : AudioClassifierBase<T>, IGenreClassifi
         layer.Fit(vectors, labels, _options.EmIterations, _options.Seed ?? 0);
         return true;
     }
+
+    /// <inheritdoc />
+    // The condition under which the rule above takes the step.
+    private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
+        => _optimizer is null && Layers.Count == 1 && Layers[0] is AiDotNet.NeuralNetworks.Layers.GaussianMixtureClassifierLayer<T>;
     #endregion
 
     #region AudioNeuralNetworkBase Implementation
