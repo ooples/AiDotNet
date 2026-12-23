@@ -35,7 +35,7 @@ internal sealed record VisionTowerCall<T>
     /// <summary>What a block adds to its attention scores: <c>[B or 1, N, N]</c>, or null for nothing.</summary>
     public Func<int, Tensor<T>?>? AttentionBias { get; init; }
 
-    /// <summary>The generator of the dropped branches; null outside training.</summary>
+    /// <summary>The generator of the dropped branches and values; null outside training.</summary>
     public Random? DropPath { get; init; }
 }
 
@@ -146,28 +146,69 @@ internal sealed class VisionTower<T>
     /// <summary>Encodes normalized images <c>[B, Channels, H, W]</c>.</summary>
     public VisionTowerOutput<T> Forward(Tensor<T> images, VisionTowerCall<T>? call = null)
     {
-        call ??= new VisionTowerCall<T>();
+        var x = EmbedPatches(images);
+        int gh = images.Shape[2] / Configuration.PatchSize, gw = images.Shape[3] / Configuration.PatchSize;
+        if (call?.MaskedPatches is { } masked) x = Mask(x, masked);
+        return Encode(AddPositions(x, gh, gw), gh, gw, call);
+    }
+
+    /// <summary>The patches of normalized images <c>[B, Channels, H, W]</c> as tokens <c>[B, patches, Hidden]</c>, row by row and
+    /// without positions.</summary>
+    public Tensor<T> EmbedPatches(Tensor<T> images)
+    {
         var c = Configuration;
         if (images.Rank != 4 || images.Shape[1] != c.Channels)
             throw new ArgumentException($"The vision tower reads [B, {c.Channels}, H, W] images.", nameof(images));
-        int b = images.Shape[0], p = c.PatchSize, h = c.Hidden, gh = images.Shape[2] / p, gw = images.Shape[3] / p;
+        int b = images.Shape[0], p = c.PatchSize, gh = images.Shape[2] / p, gw = images.Shape[3] / p;
         if (gh < 1 || gw < 1) throw new ArgumentException($"The image must hold at least one {p}-pixel patch.", nameof(images));
         if (images.Shape[2] != gh * p || images.Shape[3] != gw * p)
             images = _engine.TensorSlice(images, new[] { 0, 0, 0, 0 }, new[] { b, c.Channels, gh * p, gw * p });
 
         var columns = _engine.Unfold(images, new[] { p, p }, new[] { p, p }, new[] { 0, 0 });              // [B, C·p·p, P]
-        var x = Rows(PatchEmbedding, _engine.TensorPermute(columns, new[] { 0, 2, 1 }));                   // [B, P, H]
-        if (call.MaskedPatches is { } masked) x = Mask(x, masked);
+        return Rows(PatchEmbedding, _engine.TensorPermute(columns, new[] { 0, 2, 1 }));                    // [B, P, H]
+    }
+
+    /// <summary>Adds the learned positions of a grid to its patch tokens <c>[B, gridHeight · gridWidth, Hidden]</c>; a tower without a
+    /// position table returns them unchanged.</summary>
+    public Tensor<T> AddPositions(Tensor<T> patches, int gridHeight, int gridWidth)
+    {
+        RequirePatches(patches);
+        if (patches.Shape[1] != gridHeight * gridWidth)
+            throw new ArgumentException($"A grid of {gridHeight}x{gridWidth} has {gridHeight * gridWidth} patches, not {patches.Shape[1]}.", nameof(patches));
+        return Positions is null ? patches
+            : _engine.TensorAdd(patches, _engine.TensorBroadcastTo(PatchPositions(gridHeight, gridWidth), patches.Shape.ToArray()));
+    }
+
+    private void RequirePatches(Tensor<T> patches)
+    {
+        if (patches.Rank != 3 || patches.Shape[2] != Configuration.Hidden)
+            throw new ArgumentException($"Patch tokens are [B, patches, {Configuration.Hidden}].", nameof(patches));
+    }
+
+    /// <summary>
+    /// Runs the blocks on patch tokens <c>[B, n, Hidden]</c> that have their positions, behind the class and register tokens.
+    /// The patches may be any subset of the grid's, except with rotary positions or windows, which need all of them in order.
+    /// </summary>
+    public VisionTowerOutput<T> Encode(Tensor<T> patches, int gridHeight, int gridWidth, VisionTowerCall<T>? call = null)
+    {
+        call ??= new VisionTowerCall<T>();
+        var c = Configuration;
+        RequirePatches(patches);
+        int b = patches.Shape[0], count = patches.Shape[1], h = c.Hidden, gh = gridHeight, gw = gridWidth;
+        if (count != gh * gw && (c.RotaryBase is not null || c.WindowSize > 0))
+            throw new ArgumentException($"Rotary positions and windowed attention need all {gh * gw} patches of the grid.", nameof(patches));
+        var x = patches;
         var prefix = new List<Tensor<T>>();
-        if (ClassToken is not null) prefix.Add(Tokens(ClassToken, b, 1));
-        if (Positions is not null)
+        if (ClassToken is not null)
         {
-            var (first, patches) = PositionTable(gh, gw);
-            x = _engine.TensorAdd(x, _engine.TensorBroadcastTo(patches, x.Shape.ToArray()));
-            if (first is not null) prefix[0] = _engine.TensorAdd(prefix[0], _engine.TensorBroadcastTo(first, new[] { b, 1, h }));
+            var token = Tokens(ClassToken, b, 1);
+            if (c.Positions == VisionPositions.ClassAndPatches)
+                token = _engine.TensorAdd(token, _engine.TensorBroadcastTo(PositionRows(0, 1), new[] { b, 1, h }));
+            prefix.Add(token);
         }
         if (RegisterTokens is not null) prefix.Add(Tokens(RegisterTokens, b, c.RegisterTokens));
         if (prefix.Count > 0) x = _engine.TensorConcatenate(prefix.Append(x).ToArray(), 1);
+        x = Dropped(x, c.Dropout, call.DropPath);
         if (PreNorm is not null) x = Rows(PreNorm, x);
 
         (Tensor<T>, Tensor<T>)? Turns(int rows, int columns) => c.RotaryBase is { } rotaryBase ? Rotary(rows, columns, rotaryBase) : null;
@@ -179,11 +220,12 @@ internal sealed class VisionTower<T>
             if (call.BeforeBlock is { } before) x = before(i, x);
             if (call.HiddenStates && i == 0) states.Add(x);
             bool windowed = c.WindowSize > 0 && !c.GlobalBlocks.Contains(i);
-            x = Run(Blocks[i], x, windowed ? windowRotary : rotary, call.AttentionBias?.Invoke(i), call.DropPath, windowed ? (gh, gw) : null);
+            double dropPath = !c.DropPathIncreases ? c.DropPathRate : Blocks.Count > 1 ? c.DropPathRate * i / (Blocks.Count - 1) : 0;
+            x = Run(Blocks[i], x, windowed ? windowRotary : rotary, call.AttentionBias?.Invoke(i), dropPath, call.DropPath, windowed ? (gh, gw) : null);
             if (call.HiddenStates) states.Add(x);
         }
         if (FinalNorm is not null) x = Rows(FinalNorm, x);
-        return new VisionTowerOutput<T>(x, Pool(x, gh * gw), states, gh, gw);
+        return new VisionTowerOutput<T>(x, Pool(x, count), states, gh, gw);
     }
 
     /// <summary>The patch tokens of <paramref name="tokens"/> (which end with the patches) as a map <c>[B, Hidden, gridHeight, gridWidth]</c>.</summary>
@@ -206,29 +248,41 @@ internal sealed class VisionTower<T>
         return _engine.TensorAdd(x, _engine.TensorMultiply(weight, _engine.TensorSubtract(token, x)));
     }
 
-    /// <summary>The class token's position <c>[1, 1, H]</c> (null without one) and the patches' <c>[1, gh·gw, H]</c>.</summary>
-    private (Tensor<T>? First, Tensor<T> Patches) PositionTable(int gh, int gw)
+    /// <summary>Rows of the position table: <c>[1, count, H]</c>.</summary>
+    private Tensor<T> PositionRows(int start, int count)
+    {
+        var c = Configuration;
+        var holder = Positions ?? throw new InvalidOperationException("The tower has no position table.");
+        var table = _engine.Reshape(Value(holder), new[] { 1, c.PositionCount, c.Hidden });
+        return count == c.PositionCount ? table : _engine.TensorSlice(table, new[] { 0, start, 0 }, new[] { 1, count, c.Hidden });
+    }
+
+    /// <summary>The positions <c>[1, gh·gw, H]</c> of a grid's patches.</summary>
+    private Tensor<T> PatchPositions(int gh, int gw)
     {
         var c = Configuration;
         int h = c.Hidden, h0 = c.GridHeight, w0 = c.GridWidth;
-        var holder = Positions ?? throw new InvalidOperationException("The tower has no position table.");
-        var table = _engine.Reshape(Value(holder), new[] { 1, c.PositionCount, h });
-        Tensor<T>? first = null;
-        if (c.Positions == VisionPositions.ClassAndPatches)
-        {
-            first = _engine.TensorSlice(table, new[] { 0, 0, 0 }, new[] { 1, 1, h });
-            table = _engine.TensorSlice(table, new[] { 0, 1, 0 }, new[] { 1, h0 * w0, h });
-        }
-        if (gh == h0 && gw == w0) return (first, table);
+        var table = PositionRows(c.PositionCount - h0 * w0, h0 * w0);
+        if (gh == h0 && gw == w0) return table;
         double[,] Weights(int input, int output) => c.PositionResize switch
         {
             VisionPositionResize.BicubicAntialias => SpatialResampling.BicubicAntialias(input, output),
             VisionPositionResize.BilinearAntialias => SpatialResampling.BilinearAntialias(input, output),
+            VisionPositionResize.BicubicOffset => SpatialResampling.Bicubic(input, output, input / (output + 0.1)),
             _ => SpatialResampling.Bicubic(input, output),
         };
         var planes = _engine.TensorPermute(_engine.Reshape(table, new[] { 1, h0, w0, h }), new[] { 0, 3, 1, 2 });
         var resized = SpatialResampling.Apply(_engine, planes, Weights(h0, gh), Weights(w0, gw));
-        return (first, _engine.Reshape(_engine.TensorPermute(resized, new[] { 0, 2, 3, 1 }), new[] { 1, gh * gw, h }));
+        return _engine.Reshape(_engine.TensorPermute(resized, new[] { 0, 2, 3, 1 }), new[] { 1, gh * gw, h });
+    }
+
+    /// <summary>Zeroes values with probability <paramref name="rate"/> and scales the others up; unchanged without a generator.</summary>
+    private Tensor<T> Dropped(Tensor<T> x, double rate, Random? random)
+    {
+        if (rate <= 0 || random is null) return x;
+        var kept = new double[x.Length];
+        for (int i = 0; i < kept.Length; i++) kept[i] = random.NextDouble() < rate ? 0.0 : 1.0 / (1.0 - rate);
+        return _engine.TensorMultiply(x, new Tensor<double>(kept, x.Shape.ToArray()).Cast<T>());
     }
 
     /// <summary>
@@ -290,10 +344,10 @@ internal sealed class VisionTower<T>
         return before == 0 ? y : _engine.TensorConcatenate(new[] { _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { b, heads, before, d }), y }, 2);
     }
 
-    private Tensor<T> Run(Block block, Tensor<T> x, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, Random? dropPath,
+    private Tensor<T> Run(Block block, Tensor<T> x, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, double dropPath, Random? random,
         (int Height, int Width)? windowsOf)
     {
-        double drop = Configuration.DropPathRate;
+        double dropout = Configuration.Dropout;
         var normed = Rows(block.Norm1, x);
         if (windowsOf is { } grid)
         {
@@ -305,16 +359,17 @@ internal sealed class VisionTower<T>
         var v = Rows(block.Value, normed);
         if (block.QueryNorm is not null) q = Rows(block.QueryNorm, q);
         if (block.KeyNorm is not null) k = Rows(block.KeyNorm, k);
-        var attended = Rows(block.Output, Attend(q, k, v, rotary, bias));
+        var attended = Dropped(Rows(block.Output, Attend(q, k, v, rotary, bias, random)), dropout, random);
         if (windowsOf is { } whole) attended = Joined(attended, whole.Height, whole.Width);
         var branch = Scale(block.Scale1, attended);
-        x = _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
+        x = _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, dropPath, random));
         normed = Rows(block.Norm2, x);
         var hidden = Activate(Rows(block.Gate ?? block.Up, normed));
         if (block.Gate is not null) hidden = _engine.TensorMultiply(hidden, Rows(block.Up, normed));
+        hidden = Dropped(hidden, dropout, random);
         if (block.InnerNorm is not null) hidden = Rows(block.InnerNorm, hidden);
-        branch = Scale(block.Scale2, Rows(block.Down, hidden));
-        return _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, drop, dropPath));
+        branch = Scale(block.Scale2, Dropped(Rows(block.Down, hidden), dropout, random));
+        return _engine.TensorAdd(x, VfiformerOps.DropPath(_engine, branch, dropPath, random));
     }
 
     /// <summary>The windows <c>[B · windows, size², H]</c> of patch tokens <c>[B, gh·gw, H]</c>; a grid that does not divide is filled
@@ -353,7 +408,7 @@ internal sealed class VisionTower<T>
     };
 
     /// <summary>Multi-head attention of projected queries <c>[B, M, H]</c> over keys and values <c>[B, N, H]</c>.</summary>
-    private Tensor<T> Attend(Tensor<T> q, Tensor<T> k, Tensor<T> v, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias)
+    private Tensor<T> Attend(Tensor<T> q, Tensor<T> k, Tensor<T> v, (Tensor<T>, Tensor<T>)? rotary, Tensor<T>? bias, Random? random = null)
     {
         int b = q.Shape[0], m = q.Shape[1], n = k.Shape[1], h = Configuration.Hidden, heads = Configuration.Heads, d = h / heads;
         Tensor<T> Split(Tensor<T> x) =>
@@ -366,22 +421,26 @@ internal sealed class VisionTower<T>
             qh = Rotate(qh, table);
             kh = Rotate(kh, table);
         }
-        double scale = 1.0 / Math.Sqrt(d);
+        double scale = 1.0 / Math.Sqrt(d), dropout = random is null ? 0 : Configuration.AttentionDropout;
         Tensor<T> attended;
-        if (bias is null && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+        if (bias is null && dropout == 0 && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             attended = _engine.FlashAttention(qh, kh, vh, scale: scale, isCausal: false, out _, attentionBias: null);
-        else if (bias is null)
+        else if (bias is null && dropout == 0)
             attended = _engine.ScaledDotProductAttention(qh, kh, vh, mask: null, scale: scale, out _);
         else
         {
             Tensor<T> Flat(Tensor<T> x) => _engine.Reshape(x, new[] { b * heads, x.Shape[2], d });
-            if (bias.Rank != 3 || (bias.Shape[0] != b && bias.Shape[0] != 1) || bias.Shape[1] != m || bias.Shape[2] != n)
-                throw new ArgumentException($"The attention bias must be [{b} or 1, {m}, {n}].", nameof(bias));
             var scores = _engine.TensorMultiplyScalar(
                 _engine.BatchMatMul(Flat(qh), _engine.TensorPermute(Flat(kh), new[] { 0, 2, 1 })), NumOps.FromDouble(scale));
-            var perHead = _engine.TensorBroadcastTo(_engine.Reshape(bias, new[] { bias.Shape[0], 1, m, n }), new[] { b, heads, m, n });
-            scores = _engine.TensorAdd(scores, _engine.Reshape(perHead, new[] { b * heads, m, n }));
-            attended = _engine.Reshape(_engine.BatchMatMul(_engine.Softmax(scores, axis: 2), Flat(vh)), new[] { b, heads, m, d });
+            if (bias is not null)
+            {
+                if (bias.Rank != 3 || (bias.Shape[0] != b && bias.Shape[0] != 1) || bias.Shape[1] != m || bias.Shape[2] != n)
+                    throw new ArgumentException($"The attention bias must be [{b} or 1, {m}, {n}].", nameof(bias));
+                var perHead = _engine.TensorBroadcastTo(_engine.Reshape(bias, new[] { bias.Shape[0], 1, m, n }), new[] { b, heads, m, n });
+                scores = _engine.TensorAdd(scores, _engine.Reshape(perHead, new[] { b * heads, m, n }));
+            }
+            var weights = Dropped(_engine.Softmax(scores, axis: 2), dropout, random);
+            attended = _engine.Reshape(_engine.BatchMatMul(weights, Flat(vh)), new[] { b, heads, m, d });
         }
         return _engine.Reshape(_engine.TensorPermute(attended, new[] { 0, 2, 1, 3 }), new[] { b, m, h });
     }
@@ -531,6 +590,15 @@ internal sealed class VisionTower<T>
             if (norm) return Draw(count, () => bias ? 0.0 : 1.0);
             if (name.Contains("layer_scale")) return Draw(count, () => c.LayerScale ?? 1.0);
             if (name.EndsWith("mask_token", StringComparison.Ordinal)) return new double[count];
+            if (c.Initialization == VisionInitialization.Dinov2)
+            {
+                if (name.EndsWith("class_embedding", StringComparison.Ordinal) || name.EndsWith("register_tokens", StringComparison.Ordinal))
+                    return Draw(count, () => 1e-6 * Normal());
+                // PyTorch's default for a convolution and its bias: uniform within 1 / sqrt(fan-in).
+                if (name.StartsWith("embeddings.patch_embedding", StringComparison.Ordinal))
+                    return Draw(count, () => Uniform(1.0 / Math.Sqrt(PatchValues)));
+                return bias ? new double[count] : Draw(count, Truncated(0.02, 2.0));
+            }
             if (name.EndsWith("register_tokens", StringComparison.Ordinal))
                 return c.Positions == VisionPositions.None ? Draw(count, Truncated(c.InitializerRange, 2.0)) : new double[count];
             switch (c.Initialization)

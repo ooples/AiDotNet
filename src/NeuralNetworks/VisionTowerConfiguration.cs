@@ -16,8 +16,11 @@ internal enum VisionPositions
 /// <summary>How the position table is resized for an image whose patch grid is not the configured one.</summary>
 internal enum VisionPositionResize
 {
-    /// <summary>PyTorch's bicubic interpolation (CLIP, SigLIP, DINOv2).</summary>
+    /// <summary>PyTorch's bicubic interpolation (CLIP, SigLIP, and DINOv2 as Hugging Face runs it).</summary>
     Bicubic,
+
+    /// <summary>Bicubic with sample points for a grid 0.1 patches larger, as the original DINO and DINOv2 code has it.</summary>
+    BicubicOffset,
 
     /// <summary>Bicubic with antialiasing (DINOv2 with registers).</summary>
     BicubicAntialias,
@@ -88,6 +91,10 @@ internal enum VisionInitialization
 
     /// <summary>CLIP's width- and depth-dependent normal distributions.</summary>
     Clip,
+
+    /// <summary>The original DINOv2 code's: truncated N(0, 0.02²) projections and positions, N(0, 1e-6²) class and register
+    /// tokens, a zero mask token, and PyTorch's default uniform patch projection.</summary>
+    Dinov2,
 
     /// <summary>SigLIP's Xavier-uniform projections, N(0, 1/width) positions and LeCun-normal patch projection.</summary>
     Siglip,
@@ -174,8 +181,19 @@ internal sealed record VisionTowerConfiguration
     /// <summary>The initial value of a learned scale per channel on each residual branch; null for no scale.</summary>
     public double? LayerScale { get; init; }
 
-    /// <summary>The probability of dropping a residual branch for a sample during training, the same for every block.</summary>
+    /// <summary>The probability of dropping a residual branch for a sample during training.</summary>
     public double DropPathRate { get; init; }
+
+    /// <summary>Whether the drop-path rate grows evenly from 0 in the first block to <see cref="DropPathRate"/> in the last (DINO,
+    /// InternViT); otherwise every block has the same (DINOv2).</summary>
+    public bool DropPathIncreases { get; init; }
+
+    /// <summary>The dropout after the positions, after the attention's output projection, and after the feed-forward block's
+    /// activation and last projection, during training.</summary>
+    public double Dropout { get; init; }
+
+    /// <summary>The dropout of the attention weights during training.</summary>
+    public double AttentionDropout { get; init; }
 
     public VisionPooling Pooling { get; init; } = VisionPooling.ClassToken;
 
@@ -224,5 +242,6 @@ internal sealed record VisionTowerConfiguration
         Require(WindowSize == 0 || PrefixTokens == 0, "Windowed attention needs a tower without class and register tokens.");
         Require(GlobalBlocks.All(i => i >= 0 && i < Layers), "The global blocks must be among the tower's blocks.");
         Require(DropPathRate >= 0 && DropPathRate < 1, "The drop-path rate must be in [0, 1).");
+        Require(Dropout >= 0 && Dropout < 1 && AttentionDropout >= 0 && AttentionDropout < 1, "The dropout rates must be in [0, 1).");
     }
 }
