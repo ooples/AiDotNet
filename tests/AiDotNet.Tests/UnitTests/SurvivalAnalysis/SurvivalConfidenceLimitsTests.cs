@@ -30,8 +30,8 @@ public class SurvivalConfidenceLimitsTests
             greenwood += counts.Events[k] / (atRisk * (atRisk - counts.Events[k]));
             if (counts.Times[k] != expected[next].Time) continue;
             var (lower, upper) = SurvivalConfidenceLimits.LogLog(survival[k], greenwood, 0.9);
-            Assert.Equal(expected[next].Lower, lower, 10);
-            Assert.Equal(expected[next].Upper, upper, 10);
+            Assert.Equal(expected[next].Lower, lower, 1e-11);
+            Assert.Equal(expected[next].Upper, upper, 1e-11);
             next++;
         }
 
