@@ -102,6 +102,64 @@ public class FlowMatchingInfillingPaperTests
         Assert.True(after < before, $"Objective did not fall ({before} -> {after}).");
     }
 
+    /// <summary>The released trainer keeps <c>ema_pytorch.EMA</c> of the weights and synthesizes with it. The decays at steps
+    /// 4, 6 and 8 are that package's (0.8.5) for <c>update_after_step=2, update_every=2</c>.</summary>
+    [Theory(Timeout = 240000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Synthesis_UsesTheAveragedWeights(bool f5)
+    {
+        await Task.Yield();
+        TtsModelBase<double> Create(double decay, int after = 2) => f5
+            ? new F5TTS<double>(Architecture(), new F5TTSOptions
+            {
+                HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, TextDim = 8, TextConvLayers = 1, VocabSize = 32, MelChannels = MelBins,
+                DropoutRate = 0.0, NumFunctionEvaluations = 4, EmaDecay = decay, EmaUpdateEvery = 2, EmaUpdateAfterStep = after,
+            }, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null))
+            : new E2TTS<double>(Architecture(), new E2TTSOptions
+            {
+                HiddenDim = 16, NumHeads = 2, HeadDim = 8, NumLayers = 2, VocabSize = 32, MelChannels = MelBins, DropoutRate = 0.0,
+                NumFunctionEvaluations = 4, EmaDecay = decay, EmaUpdateEvery = 2, EmaUpdateAfterStep = after,
+            }, new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null));
+
+        var model = Create(0.9999);
+        var (tokens, mel) = Example();
+        double[]? average = null;
+        for (int step = 0; step < 9; step++)
+        {
+            model.Train(tokens, mel);
+            if (step is not (4 or 6 or 8)) continue;
+            double decay = step == 4 ? 0.5192501432 : step == 6 ? 0.6580048106 : 0.7267241167;
+            var weights = model.GetParameters().ToArray();
+            average = average is null ? weights : average.Zip(weights, (a, w) => decay * a + (1 - decay) * w).ToArray();
+        }
+        if (average is null) throw new InvalidOperationException("No average was taken.");
+        var trained = model.GetParameters();
+        var spoken = model.Synthesize("hello").ToArray();
+        Assert.Equal(trained.ToArray(), model.GetParameters().ToArray());
+
+        var expected = Create(0);
+        _ = expected.Synthesize("hello");
+        expected.SetParameters(new Vector<double>(average));
+        var reference = expected.Synthesize("hello").ToArray();
+        for (int i = 0; i < reference.Length; i++) Assert.Equal(reference[i], spoken[i], 6);
+
+        // The average travels with a saved model.
+        var loaded = Create(0.9999);
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(spoken, loaded.Synthesize("hello").ToArray());
+
+        // Weights set from outside replace it, and before it starts the trained weights speak.
+        expected.SetParameters(trained);
+        var online = expected.Synthesize("hello").ToArray();
+        Assert.Contains(Enumerable.Range(0, online.Length), i => Math.Abs(online[i] - spoken[i]) > 1e-9);
+        model.SetParameters(trained);
+        Assert.Equal(online, model.Synthesize("hello").ToArray());
+        var early = Create(0.9999, after: 100);
+        for (int step = 0; step < 9; step++) early.Train(tokens, mel);
+        Assert.Equal(online, early.Synthesize("hello").ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task Synthesis_WithoutAPrompt_UsesTheCharacterRate_AndIsRepeatable()
     {

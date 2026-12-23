@@ -72,10 +72,13 @@ internal sealed class EmaTeacher<T>
     }
 
     /// <summary>Moves the teacher toward the student: <c>θ_t ← m·θ_t + (1 − m)·θ_s</c>; the first call copies the student.</summary>
-    public void Update()
+    public void Update() => Update(Momentum);
+
+    /// <summary><see cref="Update()"/> with the momentum of this update, for averages whose momentum grows.</summary>
+    public void Update(double momentum)
     {
         var teacher = Synchronized();
-        var rate = NumOps.FromDouble(1 - Momentum);
+        var rate = NumOps.FromDouble(1 - momentum);
         // The teacher outlives the step: copy each result out of the engine, whose buffers may be per-step arena scratch.
         for (int i = 0; i < _student.Count; i++)
             teacher[i] = Copy(_engine.Lerp(teacher[i], _student[i].Read(), rate));

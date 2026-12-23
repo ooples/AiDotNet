@@ -13280,6 +13280,12 @@ AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.TotalSteps.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MaxGradientNorm.get -> double
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.SamplingSeed.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.SamplingSeed.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaDecay.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaDecay.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaUpdateEvery.get -> int
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaUpdateEvery.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaUpdateAfterStep.get -> int
+AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.EmaUpdateAfterStep.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.F5TTSOptions.MaxGradientNorm.set -> void
 abstract AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.Settings.get -> AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.FlowMatchingSettings!
 abstract AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.HasPaperBackbone.get -> bool
@@ -13319,6 +13325,12 @@ AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.TotalSteps.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MaxGradientNorm.get -> double
 AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.MaxGradientNorm.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.SamplingSeed.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaDecay.get -> double
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaDecay.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaUpdateEvery.get -> int
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaUpdateEvery.set -> void
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaUpdateAfterStep.get -> int
+AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.EmaUpdateAfterStep.set -> void
 AiDotNet.TextToSpeech.FlowDiffusion.E2TTSOptions.SamplingSeed.get -> int
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.DecoderDimMultipliers.get -> int[]!
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechOptions.DecoderDimMultipliers.set -> void
@@ -13387,6 +13399,9 @@ override AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.Evaluat
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.TextToSpeech.FlowDiffusion.E2TTS<T>.PredictFlow(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! noisy, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! condition, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! tokens, double t, bool dropAudio, bool dropText) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.SetParameters(AiDotNet.Tensors.LinearAlgebra.Vector<T>! parameters) -> void
+override AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.SetParameterChunks(System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! chunks) -> void
+override AiDotNet.TextToSpeech.FlowDiffusion.FlowMatchingTtsModelBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.CopyGeneratedLayerAliasesTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.TextToSpeech.FlowDiffusion.F5TTS<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!

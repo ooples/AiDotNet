@@ -36,6 +36,10 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
     /// <summary>Whether the paper's backbone was built (false for caller-supplied layers).</summary>
     protected abstract bool HasPaperBackbone { get; }
 
+    /// <summary>The weight average the released trainer keeps (<c>ema_pytorch.EMA</c>) and synthesizes with: its largest
+    /// decay (0 keeps none), the steps between updates and the steps before it starts.</summary>
+    private protected virtual (double Decay, int UpdateEvery, int UpdateAfterStep) WeightAverageSettings => default;
+
     /// <summary>The backbone's predicted flow <c>[frames, mel]</c> for the noisy mel, the audio condition, the
     /// character tokens and the flow step.</summary>
     protected abstract Tensor<T> PredictFlow(Tensor<T> noisy, Tensor<T> condition, Tensor<T> tokens, double t, bool dropAudio, bool dropText);
@@ -50,6 +54,89 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
 
     private Tensor<T> Gaussian(int[] shape, Random random)
         => AiDotNet.Helpers.SeededNoiseTensors.StandardNormal<T>(shape, random);
+
+    // ---------------------------------------------------------------- weight average
+
+    [AiDotNet.Attributes.Scratch] private AiDotNet.VisionLanguage.EmaTeacher<T>? _weightAverage;
+    [AiDotNet.Attributes.Scratch] private long _weightAverageSteps;
+    [AiDotNet.Attributes.Scratch] private Vector<T>[]? _restoredAverage;
+    [AiDotNet.Attributes.Scratch] private long _restoredAverageSteps;
+    [AiDotNet.Attributes.Scratch] private bool _takingStep;
+
+    /// <summary>Refuses weight-average settings outside their ranges.</summary>
+    private protected static void ValidateWeightAverage(double decay, int updateEvery, int updateAfterStep)
+    {
+        if (!(decay >= 0 && decay <= 1)) throw new ArgumentOutOfRangeException(nameof(decay), "EmaDecay must lie in [0, 1].");
+        if (updateEvery < 1) throw new ArgumentOutOfRangeException(nameof(updateEvery), "EmaUpdateEvery must be positive.");
+        if (updateAfterStep < 0) throw new ArgumentOutOfRangeException(nameof(updateAfterStep), "EmaUpdateAfterStep must not be negative.");
+    }
+
+    private AiDotNet.VisionLanguage.EmaTeacher<T> NewWeightAverage() => new(Engine,
+        Layers.Concat(ComponentLayers).Where(layer => layer.ParameterCount > 0).ToArray(), WeightAverageSettings.Decay);
+
+    // ema_pytorch.EMA.update with its inv_gamma 1 and power 2/3. Before the average starts the package copies the
+    // weights; synthesis then uses the weights themselves.
+    private void UpdateWeightAverage()
+    {
+        var (decay, every, after) = WeightAverageSettings;
+        if (decay <= 0) return;
+        long step = _weightAverageSteps++;
+        if (step <= after || step % every != 0) return;
+        _weightAverage ??= NewWeightAverage();
+        _weightAverage.Update(Math.Min(decay, 1 - Math.Pow(1.0 + step - after, -2.0 / 3)));
+    }
+
+    // Weights set from outside are not the ones the average followed.
+    private void ForgetWeightAverage()
+    {
+        if (_takingStep) return;
+        _weightAverage = null;
+        _weightAverageSteps = 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Starts a new weight average: the old one followed other weights.</remarks>
+    public override void SetParameters(Vector<T> parameters)
+    {
+        base.SetParameters(parameters);
+        ForgetWeightAverage();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Starts a new weight average: the old one followed other weights.</remarks>
+    public override void SetParameterChunks(IEnumerable<Tensor<T>> chunks)
+    {
+        base.SetParameterChunks(chunks);
+        ForgetWeightAverage();
+    }
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare("WeightAverage", () => _weightAverage?.Parameters.ToArray(), (Vector<T>[]? average) => _restoredAverage = average);
+        state.ResetWhenAbsent("WeightAverage", () => _restoredAverage = null);
+        state.DeclareInt64("WeightAverageSteps", () => _weightAverageSteps, steps => _restoredAverageSteps = steps);
+        state.ResetWhenAbsent("WeightAverageSteps", () => _restoredAverageSteps = 0);
+        // After the weights, whose restore may pass through SetParameters.
+        state.DeclareAfterParameterRestore("WeightAverageRestored", RestoreWeightAverage);
+        state.ResetWhenAbsent("WeightAverageRestored", RestoreWeightAverage);
+    }
+
+    private void RestoreWeightAverage()
+    {
+        var saved = _restoredAverage;
+        _weightAverage = null;
+        _weightAverageSteps = _restoredAverageSteps;
+        if (saved is { Length: > 0 })
+        {
+            var average = NewWeightAverage();
+            average.Load(saved, updates: 0);
+            _weightAverage = average;
+        }
+        _restoredAverage = null;
+        _restoredAverageSteps = 0;
+    }
 
     // ---------------------------------------------------------------- training
 
@@ -111,7 +198,16 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
         }
         var (tokens, mel) = Prepare(input, expectedOutput);
         var draw = DrawTraining(mel.Shape[0], _trainingRandom);
-        TrainWithCustomObjective(tokens, mel, (x, y) => Objective(x, y, draw), TrainingOptimizer);
+        _takingStep = true;
+        try
+        {
+            TrainWithCustomObjective(tokens, mel, (x, y) => Objective(x, y, draw), TrainingOptimizer);
+        }
+        finally
+        {
+            _takingStep = false;
+        }
+        UpdateWeightAverage();
     }
 
     /// <inheritdoc />
@@ -171,7 +267,11 @@ public abstract class FlowMatchingTtsModelBase<T> : TtsModelBase<T>, ITrainingOb
             input = Engine.Reshape(input, new[] { input.Shape[1] });
         if (input.Rank != 1)
             throw new ArgumentException($"Expected characters [tokens], got [{string.Join(", ", input.Shape)}].", nameof(input));
-        return Generate(input);
+        if (_weightAverage is not { } average) return Generate(input);
+        // A traced graph would keep the tensors the average is swapped into, not its values.
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
+            throw new NotSupportedException("Synthesis with averaged weights cannot be traced. Set EmaDecay to 0, or synthesize without compiling.");
+        return average.Run(() => Generate(input));
     }
 
     /// <summary>

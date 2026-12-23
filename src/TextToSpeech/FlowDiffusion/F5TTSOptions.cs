@@ -48,6 +48,9 @@ public class F5TTSOptions : TtsModelOptions
         TotalSteps = other.TotalSteps;
         MaxGradientNorm = other.MaxGradientNorm;
         SamplingSeed = other.SamplingSeed;
+        EmaDecay = other.EmaDecay;
+        EmaUpdateEvery = other.EmaUpdateEvery;
+        EmaUpdateAfterStep = other.EmaUpdateAfterStep;
     }
 
     /// <summary>Creates F5-TTS Base.</summary>
@@ -124,6 +127,18 @@ public class F5TTSOptions : TtsModelOptions
 
     /// <summary>Gets or sets the gradient-norm clip (1).</summary>
     public double MaxGradientNorm { get; set; } = 1.0;
+
+    /// <summary>Gets or sets the largest decay of the weight average that training keeps and synthesis uses (0.9999, the
+    /// release's <c>ema_pytorch</c> default; 0 keeps none and synthesizes with the trained weights). The average needs as
+    /// much memory again as the weights.</summary>
+    public double EmaDecay { get; set; } = 0.9999;
+
+    /// <summary>Gets or sets the training steps between two updates of the weight average (10).</summary>
+    public int EmaUpdateEvery { get; set; } = 10;
+
+    /// <summary>Gets or sets the training steps before the weight average starts (100); until then synthesis uses the
+    /// trained weights.</summary>
+    public int EmaUpdateAfterStep { get; set; } = 100;
 
     /// <summary>Gets or sets the seed of the training draws and the sampling noise, for repeatable runs.</summary>
     public int SamplingSeed { get; set; }

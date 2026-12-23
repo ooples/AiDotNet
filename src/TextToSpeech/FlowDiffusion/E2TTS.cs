@@ -111,6 +111,7 @@ public partial class E2TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
         if (double.IsNaN(_options.MaxGradientNorm) || double.IsInfinity(_options.MaxGradientNorm))
             throw new ArgumentOutOfRangeException(nameof(options), "MaxGradientNorm must be finite.");
         MaxGradNorm = NumOps.FromDouble(Math.Max(0, _options.MaxGradientNorm));
+        ValidateWeightAverage(_options.EmaDecay, _options.EmaUpdateEvery, _options.EmaUpdateAfterStep);
         _optimizer = optimizer ?? CreateDefaultOptimizer();
         InitializeLayers();
     }
@@ -133,6 +134,10 @@ public partial class E2TTS<T> : FlowMatchingTtsModelBase<T>, IAcousticModel<T>
         _options.MaskFractionMax, _options.AudioDropProbability, _options.ConditionDropProbability,
         _options.NumFunctionEvaluations, _options.CfgStrength, _options.SwayCoefficient, _options.FramesPerCharacter,
         _options.Speed, _options.SamplingSeed);
+
+    /// <inheritdoc/>
+    private protected override (double Decay, int UpdateEvery, int UpdateAfterStep) WeightAverageSettings
+        => (_options.EmaDecay, _options.EmaUpdateEvery, _options.EmaUpdateAfterStep);
 
     /// <inheritdoc/>
     protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
