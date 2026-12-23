@@ -19,10 +19,10 @@ public class TemporalConvolutionForecasterTests
     private static double[] Sine(int length) =>
         Enumerable.Range(0, length).Select(i => Math.Sin(2 * Math.PI * i / 12) + 2).ToArray();
 
-    private static NeuralNetworkArchitecture<double> Univariate(int horizon) =>
+    internal static NeuralNetworkArchitecture<double> Univariate(int horizon) =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: horizon);
 
-    private static double MaxChange(Func<Tensor<double>, Tensor<double>> predict, int length, int bumpedStep)
+    internal static double MaxChange(Func<Tensor<double>, Tensor<double>> predict, int length, int bumpedStep)
     {
         var baseline = predict(new Tensor<double>(Sine(length), new[] { 1, length, 1 })).ToArray();
         var bumped = Sine(length);
@@ -54,19 +54,6 @@ public class TemporalConvolutionForecasterTests
 
         Assert.Equal(0.0, MaxChange(x => model.Predict(x), 96, 92));
         Assert.True(MaxChange(x => model.Predict(x), 96, 93) > 1e-9);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(64)]
-    [InlineData(126)]
-    public void WaveNet_ForecastDependsOnEarlierSteps(int bumpedStep)
-    {
-        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 511 for the defaults, over a 128-step window.
-        var model = new WaveNet<double>(Univariate(24), new WaveNetOptions<double> { Seed = 42 });
-
-        Assert.True(MaxChange(x => model.Predict(x), 128, bumpedStep) > 1e-9,
-            $"Changing step {bumpedStep} did not change the WaveNet forecast: the convolution does not see it.");
     }
 
     private static LSTNet<double> SmallLstNet(int kernel, int skipSize = 5) => new(Univariate(24),
@@ -128,5 +115,22 @@ public class TemporalConvolutionForecasterTests
         model.Train(LstNetWindows(8), y);
 
         Assert.Equal(new[] { 8, 24 }, model.Predict(LstNetWindows(8)).Shape.ToArray());
+    }
+}
+
+/// <summary>WaveNet forecasting uses a stack of dilated causal convolutions (van den Oord et al. 2016).</summary>
+public class WaveNetPaperTests
+{
+    [Theory]
+    [InlineData(0)]
+    [InlineData(64)]
+    [InlineData(126)]
+    public void WaveNet_ForecastDependsOnEarlierSteps(int bumpedStep)
+    {
+        // Receptive field NumStacks (k - 1)(2^D - 1) + 1 = 511 for the defaults, over a 128-step window.
+        var model = new WaveNet<double>(TemporalConvolutionForecasterTests.Univariate(24), new WaveNetOptions<double> { Seed = 42 });
+
+        Assert.True(TemporalConvolutionForecasterTests.MaxChange(x => model.Predict(x), 128, bumpedStep) > 1e-9,
+            $"Changing step {bumpedStep} did not change the WaveNet forecast: the convolution does not see it.");
     }
 }
