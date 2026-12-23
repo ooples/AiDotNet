@@ -69,10 +69,11 @@ internal sealed partial class HiFiGanGenerator<T>
     /// (XTTS-v2's <c>cond_in_each_up_layer</c>).</param>
     /// <param name="defaultInitialization">Optional stream for every layer's default weights, biases and spectral
     /// vectors, separate from the paper's normal reinitialization stream.</param>
+    /// <param name="conditionInput">Whether the global condition is also added after the input convolution.</param>
     public HiFiGanGenerator(IEngine engine, int inChannels, int initialChannels, int[] upsampleRates, int[] upsampleKernels,
         int[] resblockKernels, int[][] resblockDilations, bool resblockType1, int conditionChannels = 0, bool plainEnds = false,
         int outputChannels = 1, bool tanhOutput = true, int outputReflectPad = 0, Random? initialization = null, bool plainOutputBias = false,
-        bool conditionInEachUpsamplingLayer = false, Random? defaultInitialization = null)
+        bool conditionInEachUpsamplingLayer = false, Random? defaultInitialization = null, bool conditionInput = true)
     {
         _engine = engine;
         _upsampleGeometry = upsampleRates.Select((rate, i) =>
@@ -88,7 +89,7 @@ internal sealed partial class HiFiGanGenerator<T>
         _pre = Add(plainEnds
             ? new NormedConv1DLayer<T>(inChannels, initialChannels, 7, 1, 1, 1, 3, false, ConvolutionNormalization.None, 0, true, defaultInitialization)
             : Conv(inChannels, initialChannels, 7, 1, 1, 3, defaultInitialization));
-        if (conditionChannels > 0) Condition = Add(new NormedConv1DLayer<T>(conditionChannels, initialChannels, 1, 1, 1, 1, 0, false, ConvolutionNormalization.None, 0, true, defaultInitialization));
+        if (conditionChannels > 0 && conditionInput) Condition = Add(new NormedConv1DLayer<T>(conditionChannels, initialChannels, 1, 1, 1, 1, 0, false, ConvolutionNormalization.None, 0, true, defaultInitialization));
         int channels = initialChannels;
         for (int i = 0; i < upsampleRates.Length; i++)
         {
