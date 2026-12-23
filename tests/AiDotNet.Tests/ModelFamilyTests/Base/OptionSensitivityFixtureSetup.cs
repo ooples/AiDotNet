@@ -1629,6 +1629,8 @@ internal static class OptionSensitivityFixtureSetup
         => AiDotNet.Tests.VisionLanguage.NormalizationOptionFixture.Handles(network, option) ? 0
         // The generated ChronosBolt has two warmup steps. Its endpoint first affects an update during decay.
         : network is AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T> && option == "EndLearningRate" ? Math.Max(steps, 4)
+        // One complete builder run, not a number of single steps (see TryTrainOptionCore).
+        : network is AiDotNet.Finance.Forecasting.Neural.DeepFactor<T> && option is "Epochs" or "BatchSize" ? 1
         : network is AiDotNet.TextToSpeech.MultiModal.Moshi<T> && MoshiOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Vevo<T> && VevoOptionFixture.IsSampling(option) ? 0
         : network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> && option == "IncludePromptAudio" ? 0
@@ -1769,6 +1771,26 @@ internal static class OptionSensitivityFixtureSetup
             var series = new Tensor<T>(new[] { 240 });
             series = Shaped(AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorAdd(SineRamp<T>(series.Length, 0.21, 1.0, 10.0), CosineRamp<T>(series.Length, 0.05, 0.3)), series.Shape.ToArray());
             chronos.TrainOnSeries(series);
+            return true;
+        }
+        if (network is AiDotNet.Finance.Forecasting.Neural.DeepFactor<T> deepFactor && option is "Epochs" or "BatchSize")
+        {
+            // Both options shape a whole training run: how often the windows are passed over, and how many of them make
+            // one step. A single step on one window has neither, so the model trains through the builder on twelve windows.
+            const int windows = 12;
+            int[] windowShape = input.Shape.ToArray();
+            windowShape[0] = windows;
+            var x = Shaped(SineRamp<T>(windowShape.Aggregate(1, (product, size) => product * size), 0.5, 1.0), windowShape);
+            int horizon = deepFactor.Predict(input).Length / input.Shape[0];
+            var y = Shaped(CosineRamp<T>(windows * horizon, 0.5, 1.0), new[] { windows, horizon });
+            var trained = new AiDotNet.AiModelBuilder<T, Tensor<T>, Tensor<T>>()
+                .ConfigureModel(deepFactor)
+                .ConfigureDataLoader(new AiDotNet.Data.Loaders.InMemoryDataLoader<T, Tensor<T>, Tensor<T>>(x, y))
+                .BuildAsync().GetAwaiter().GetResult();
+            // The builder may train a copy; the probe compares the instance it holds.
+            if (trained.Model is not AiDotNet.Finance.Forecasting.Neural.DeepFactor<T> fitted)
+                throw new InvalidOperationException("The builder returned no DeepFactor model.");
+            if (!ReferenceEquals(fitted, deepFactor)) deepFactor.SetParameters(fitted.GetParameters());
             return true;
         }
         if (network is AiDotNet.SpeechRecognition.Robust.RobustConformer<T> robust && option is "DiversityWeight" or "ReconstructionWeight")
@@ -2360,6 +2382,13 @@ internal static class OptionSensitivityFixtureSetup
                 medicalAsr.DecoderType = AiDotNet.Enums.MedicalAsrDecoderType.Ctc;
                 medicalAsr.Bidirectional = false;
             }
+        }
+        if (IsGenericOptions(options, typeof(AiDotNet.Models.Options.DeepFactorOptions<>)) && option is "Epochs" or "BatchSize")
+        {
+            // A short builder run with several batches per pass, in a repeatable order.
+            SetOption(options, "Epochs", 2);
+            SetOption(options, "BatchSize", 4);
+            SetOption(options, "Seed", 5);
         }
         if (IsGenericOptions(options, typeof(AiDotNet.Models.Options.ChronosFinanceOptions<>)))
         {

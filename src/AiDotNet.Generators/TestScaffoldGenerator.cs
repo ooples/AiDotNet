@@ -9964,12 +9964,13 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             else if (model.ClassName == "DeepFactor" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
             {
-                // One feature per step and the paper's sizes. The family's fallback architecture (inputSize: 512) means 512
-                // features per step here.
+                // Two features per step and the paper's sizes: with NumSeries above 1 the last feature is the index of the
+                // series, so the option test can raise it. The family's fallback architecture (inputSize: 512)
+                // means 512 features per step here.
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.TimeSeriesForecasting, " +
-                    "inputSize: 1, outputSize: 24))";
+                    "inputSize: 2, outputSize: 24))";
             }
             else if (model.ClassName == "DeepAR" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Finance.", System.StringComparison.Ordinal))
@@ -23702,8 +23703,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // tripped ValidateInputShape.
             "DeepAR" => $"1, {ctx}, 1",
 
-            // DeepFactor (Wang et al. 2019) reads a window [batch, steps, features] of one feature by default.
-            "DeepFactor" => $"1, {ctx}, 1",
+            // DeepFactor (Wang et al. 2019) reads a window [batch, steps, features]; its fixture has two features.
+            "DeepFactor" => $"1, {ctx}, 2",
 
             // Autoformer (Wu et al. 2021) RevIN/attention needs rank-3
             // [batch, seqLen, features] with seqLen == LookbackWindow (96) and
