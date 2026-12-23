@@ -177,6 +177,23 @@ public class TabNetNetworkPaperTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task Training_UsesTheRateAndDecayOfTheOptions()
+    {
+        await Task.Yield();
+        var options = Small();
+        options.LearningRate = 0.005;
+        options.LearningRateDecayRate = 0.5;
+        options.LearningRateDecaySteps = 2;
+        var used = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(
+            Classifier(options).ResolveTrainingOptimizer().GetOptions());
+        Assert.Equal(0.005, used.InitialLearningRate);
+        var schedule = Assert.IsType<AiDotNet.LearningRateSchedulers.ExponentialLRScheduler>(used.LearningRateScheduler);
+        // Halved over two steps, smoothly: 0.005 * 0.5^(step / 2).
+        foreach (double expected in new[] { 0.0035355339059327377, 0.0025, 0.0017677669529663688, 0.00125 })
+            Assert.Equal(expected, schedule.Step(), 12);
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task LearningRate_FollowsTheAuthorsExponentialDecay()
     {
         await Task.Yield();

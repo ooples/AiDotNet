@@ -107,7 +107,7 @@ public partial class TabNetNetwork<T> : TabularNeuralNetworkBase<T>, IPretrainsO
         TabNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), (options ??= new TabNetOptions<T>()).MaxGradNorm)
+        : base(architecture, lossFunction ??= NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), options ??= new TabNetOptions<T>())
     {
         options.Validate(architecture.CalculatedInputSize);
         _options = options;
