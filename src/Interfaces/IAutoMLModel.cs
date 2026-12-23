@@ -94,6 +94,37 @@ namespace AiDotNet.Interfaces
             CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Searches for the best model configuration with sample weights or other per-row training data.
+        /// </summary>
+        /// <param name="inputs">Training inputs</param>
+        /// <param name="targets">Training targets</param>
+        /// <param name="validationInputs">The inputs the trials are scored on</param>
+        /// <param name="validationTargets">The targets the trials are scored on</param>
+        /// <param name="rowData">The per-row data, in the row order of <paramref name="inputs"/></param>
+        /// <param name="timeLimit">Time limit for the search</param>
+        /// <param name="cancellationToken">Cancellation token</param>
+        /// <returns>The best model found</returns>
+        /// <exception cref="NotSupportedException">The search, or every candidate, cannot use the data.</exception>
+        /// <remarks>
+        /// <para>
+        /// Candidates that cannot use the data are skipped. Each has a failed entry in the trial history that says why.
+        /// Scores are not weighted.
+        /// </para>
+        /// <para>
+        /// A validation set in <paramref name="rowData"/> is passed on to the candidates that can use one while they
+        /// train; pass it as the validation inputs and targets too to have the trials scored on it.
+        /// </para>
+        /// </remarks>
+        Task<IFullModel<T, TInput, TOutput>> SearchWithRowDataAsync(
+            TInput inputs,
+            TOutput targets,
+            TInput validationInputs,
+            TOutput validationTargets,
+            AiDotNet.Models.Inputs.TrainingRowData<T, TInput, TOutput> rowData,
+            TimeSpan timeLimit,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Sets the search space for hyperparameters
         /// </summary>
         /// <param name="searchSpace">Dictionary defining parameter ranges to search</param>

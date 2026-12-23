@@ -5677,6 +5677,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var convertedX = ConversionsHelper.ConvertToMatrix<T, TInput>(x);
         var convertedY = ConversionsHelper.ConvertToVector<T, TOutput>(y);
 
+        // The row data that the model itself uses. A model chosen by AutoML can do without what the search used.
+        var usedRowData = rowData;
+
         // AUTOML SEARCH (if configured and no model explicitly set)
         // AutoML finds the best model type and hyperparameters automatically
         AutoMLRunSummary? autoMLSummary = null;
@@ -5727,12 +5730,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 || supervisedSearch?.CrossValidationOptions?.ValidationType == CrossValidationType.TimeSeries
                 || searchSpace?.CandidateModels?.Any(AiDotNet.AutoML.TrialFolds.IsTimeSeriesModel) == true);
 
-            var splitResult = DataSplitter.Split<T, TInput, TOutput>(
-                autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
-            var autoMLXTrain = splitResult.XTrain;
-            var autoMLYTrain = splitResult.yTrain;
-            var autoMLXVal = splitResult.XVal;
-            var autoMLYVal = splitResult.yVal;
+            TInput autoMLXTrain, autoMLXVal;
+            TOutput autoMLYTrain, autoMLYVal;
+            TrainingRowData<T, TInput, TOutput>? searchRowData = null;
+            if (rowData is not null)
+            {
+                var split = SplitRows(autoMLPreparedX, autoMLPreparedY, rowData, shuffleBeforeSplit, embargo: 0);
+                searchRowData = TrainingRows.Select(rowData, split.Train);
+                (autoMLXTrain, autoMLYTrain) =
+                    (SelectRows(autoMLPreparedX, split.Train), SelectRows(autoMLPreparedY, split.Train));
+
+                // A given validation set scores the trials in place of held-out rows.
+                (autoMLXVal, autoMLYVal) = rowData.ValidationFeatures is { } givenX && rowData.ValidationLabels is { } givenY
+                    ? (givenX, givenY)
+                    : (SelectRows(autoMLPreparedX, split.Validation), SelectRows(autoMLPreparedY, split.Validation));
+            }
+            else
+            {
+                (autoMLXTrain, autoMLYTrain, autoMLXVal, autoMLYVal, _, _) = DataSplitter.Split<T, TInput, TOutput>(
+                    autoMLPreparedX, autoMLPreparedY, trainRatio: 0.7, validationRatio: 0.15, shuffle: shuffleBeforeSplit);
+            }
+
+            var (untransformedX, untransformedY) = (autoMLXTrain, autoMLYTrain);
 
             // The loader's own transform learns from the search's training rows.
             autoMLXTrain = FitLoaderTransform(autoMLXTrain);
@@ -5779,7 +5798,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             (autoMLYTrain, autoMLYVal) = ScaleSearchTargets(autoMLXTrain, autoMLYTrain, autoMLYVal);
-            supervisedSearch?.CheckCrossValidation(autoMLYTrain);
+            supervisedSearch?.CheckCrossValidation(autoMLYTrain, rowData?.QueryGroups is not null);
 
             // Wire the per-candidate hook so the user's WeightStreamingConfig
             // (force-on, force-off, or threshold override) applies to every
@@ -5801,19 +5820,33 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _autoMLModel.OnCandidateCreated += OnAutoMLCandidate;
 
             // Cross-validated trials fit the same transforms on each fold instead of using the ones fitted above.
-            if (supervisedSearch is not null) supervisedSearch.UntransformedRows = AutoMLFoldRows(splitResult.XTrain, splitResult.yTrain);
+            if (supervisedSearch is not null) supervisedSearch.UntransformedRows = AutoMLFoldRows(untransformedX, untransformedY, searchRowData);
+            if (searchRowData?.ValidationFeatures is not null)
+            {
+                searchRowData = TrainingRows.Copy(searchRowData);
+                (searchRowData.ValidationFeatures, searchRowData.ValidationLabels) = (autoMLXVal, autoMLYVal);
+            }
 
             IFullModel<T, TInput, TOutput> bestModel;
             try
             {
                 // Run AutoML search to find the best model
-                bestModel = await _autoMLModel.SearchAsync(
-                    autoMLXTrain,
-                    autoMLYTrain,
-                    autoMLXVal,
-                    autoMLYVal,
-                    _autoMLModel.TimeLimit,
-                    CancellationToken.None).ConfigureAwait(false);
+                bestModel = searchRowData is null
+                    ? await _autoMLModel.SearchAsync(
+                        autoMLXTrain,
+                        autoMLYTrain,
+                        autoMLXVal,
+                        autoMLYVal,
+                        _autoMLModel.TimeLimit,
+                        CancellationToken.None).ConfigureAwait(false)
+                    : await _autoMLModel.SearchWithRowDataAsync(
+                        autoMLXTrain,
+                        autoMLYTrain,
+                        autoMLXVal,
+                        autoMLYVal,
+                        searchRowData,
+                        _autoMLModel.TimeLimit,
+                        CancellationToken.None).ConfigureAwait(false);
             }
             finally
             {
@@ -5822,6 +5855,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _model = bestModel;
+            usedRowData = TrainingRows.ForSearchedModel(
+                bestModel, rowData, supervisedSearch is { GroupsDecideTheFolds: true });
+            if (usedRowData is not null) ValidateRowData(usedRowData, xSamples);
+
             // Re-apply checkpointing config now that AutoML has selected the
             // model — the BuildAsync entry-point applied it once against the
             // pre-AutoML _model (often null), so the AutoML-chosen model would
@@ -6249,10 +6286,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        if (rowData is not null)
+        if (usedRowData is not null)
         {
-            fullRowData = TrainingRows.Copy(rowData);
-            if (rowData.ValidationFeatures is not null)
+            fullRowData = TrainingRows.Copy(usedRowData);
+            if (usedRowData.ValidationFeatures is not null)
             {
                 (fullRowData.ValidationFeatures, fullRowData.ValidationLabels) = (XVal, yVal);
             }
@@ -6429,7 +6466,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 trainRowData,
                 () => TrySliceFirstSampleForLoRAWarmup(x),
                 rawXTrain, rawYTrain,
-                rowData is null ? null : TrainingRows.Select(rowData, trainRows));
+                TrainingRows.Select(usedRowData, trainRows));
 #pragma warning restore CS8604
             try
             {
@@ -7415,7 +7452,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dropped its argument and AiModelResult.CrossValidationResult stayed null — which its own
         // documentation reads as "cross-validation was not performed", so a caller who asked for it was
         // told it had not run.
-        RunConfiguredCrossValidation(finalResult, x, y, optimizer, rowData);
+        RunConfiguredCrossValidation(finalResult, x, y, optimizer, usedRowData);
         ComputeConfiguredMetrics(finalResult, optimizationResult.TestResult);
         ComputeClusterEvaluation(finalResult, preparedX, preparedY);
         ComputeFinancialEvaluation(finalResult, optimizationResult.TestResult);
@@ -7438,7 +7475,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finalResult.SetConfiguredTools(_configuredTools);
 
         finalResult.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
-        TryComputeAndAttachDeepEnsembleModels(finalResult, deepEnsembleTemplate, optimizationInputData, optimizer, _uncertaintyQuantificationOptions);
+        TryComputeAndAttachDeepEnsembleModels(
+            finalResult, deepEnsembleTemplate, optimizationInputData, trainRowData, optimizer, _uncertaintyQuantificationOptions);
         TryComputeAndAttachUncertaintyCalibrationArtifacts(finalResult);
 
         if (causalDiscoveryResult != null)

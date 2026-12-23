@@ -73,8 +73,8 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     /// <see cref="CrossValidationOptions.ValidationType"/> decides how the folds are cut. A time series, meaning a time series
     /// task or a time series model among the candidates, always gets
     /// <see cref="CrossValidationType.TimeSeries"/> folds in place of k-fold ones: every fold trains on the rows before the
-    /// ones it is scored on, and rows are never shuffled. <see cref="CrossValidationType.GroupKFold"/> and
-    /// <see cref="CrossValidationType.Nested"/> are not supported.
+    /// ones it is scored on, and rows are never shuffled. <see cref="CrossValidationType.GroupKFold"/> needs the query
+    /// groups of the search's row data, and <see cref="CrossValidationType.Nested"/> is not supported.
     /// </para>
     /// <para><b>For Beginners:</b> Cross-validation trains the model k times, each on a different
     /// portion of the data. The final score is the average, giving a more reliable estimate.</para>
@@ -174,6 +174,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                     trainInputs,
                     trainTargets,
                     selectedRows,
+                    SelectedRowData(selectedRows),
                     cancellationToken).ConfigureAwait(false);
             }
             else
@@ -187,7 +188,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 // NN models. NeuralBatchHelper dispatches to mini-batched Train
                 // calls for NeuralNetworkBase<T>, falls through unchanged for
                 // closed-form / tree / linear / ensemble models.
-                NeuralBatchHelper.TrainMaybeBatched(model, trainInputs, trainTargets);
+                TrainCandidate(model, trainInputs, trainTargets, SelectedRowData(selectedRows));
 
                 cancellationToken.ThrowIfCancellationRequested();
                 score = await EvaluateModelAsync(model, validationInputs, validationTargets).ConfigureAwait(false);
@@ -263,15 +264,17 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         TInput trainInputs,
         TOutput trainTargets,
         (int[] Rows, int Of)? selectedRows,
+        TrainingRowData<T, TInput, TOutput>? trainRowData,
         CancellationToken cancellationToken)
     {
         var cvOptions = CrossValidationOptions
             ?? throw new InvalidOperationException("CrossValidationOptions is null where it is required.");
         bool timeSeries = IsTimeSeriesSearch;
-        TrialFolds.Check(cvOptions, timeSeries, _optimizationMetric);
+        var untransformed = UntransformedRows;
+        var allRowData = untransformed is null ? trainRowData : untransformed.RowData;
+        TrialFolds.Check(cvOptions, timeSeries, _optimizationMetric, allRowData?.QueryGroups is not null);
 
         // With transforms to fit, the folds are cut from the untransformed rows.
-        var untransformed = UntransformedRows;
         var allInputs = untransformed is null ? trainInputs : untransformed.Features;
         var allTargets = untransformed is null ? trainTargets : untransformed.Targets;
         int[] rows = untransformed is null
@@ -291,7 +294,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         }
 
         var rng = cvOptions.Seed.HasValue ? RandomHelper.CreateSeededRandom(cvOptions.Seed.Value) : Random;
-        var folds = TrialFolds.Create(cvOptions, rows, timeSeries, rng, LabelOf);
+        var folds = TrialFolds.Create(cvOptions, rows, timeSeries, rng, LabelOf, allRowData?.QueryGroups);
         var foldScores = new List<double>();
 
         foreach (var (trainIndices, valIndices) in folds)
@@ -300,11 +303,13 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
 
             var (foldTrainInputs, foldTrainTargets) = CreateSubset(allInputs, allTargets, trainIndices);
             var (foldValInputs, foldValTargets) = CreateSubset(allInputs, allTargets, valIndices);
+            var foldRowData = TrainingRows.Select(allRowData, trainIndices);
             if (untransformed is not null)
             {
                 var prepared = untransformed.Prepare(foldTrainInputs, foldTrainTargets);
                 (foldTrainInputs, foldTrainTargets) = (prepared.TrainingFeatures, prepared.TrainingTargets);
                 foldValInputs = prepared.Features(foldValInputs);
+                foldRowData = prepared.RowData(foldRowData);
                 if (prepared.ScalesTargets)
                 {
                     var scaled = prepared.Targets(foldValTargets);
@@ -316,7 +321,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             // Create and train model for this fold
             var foldModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
             // Chunked AutoML CV fold Train (#1296): see comment at line ~134.
-            NeuralBatchHelper.TrainMaybeBatched(foldModel, foldTrainInputs, foldTrainTargets);
+            TrainCandidate(foldModel, foldTrainInputs, foldTrainTargets, foldRowData);
 
             // Evaluate on validation fold
             var foldScore = await EvaluateModelAsync(foldModel, foldValInputs, foldValTargets).ConfigureAwait(false);
@@ -329,7 +334,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         // Retrain final model on full training data
         var finalModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
         // Chunked AutoML final retrain (#1296): see comment at line ~134.
-        NeuralBatchHelper.TrainMaybeBatched(finalModel, trainInputs, trainTargets);
+        TrainCandidate(finalModel, trainInputs, trainTargets, trainRowData);
 
         return (finalModel, avgScore);
     }
@@ -501,7 +506,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
 
                 // Chunked AutoML ensembling Train (#1296): see comment at line ~134.
-                NeuralBatchHelper.TrainMaybeBatched(model, trainInputs, trainTargets);
+                TrainCandidate(model, trainInputs, trainTargets, _rowData);
 
                 Vector<T> validationPrediction;
                 try
@@ -679,11 +684,13 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
     }
 
     /// <summary>Throws when the configured cross-validation cannot be used, before any trial runs.</summary>
-    internal void CheckCrossValidation(TOutput targets)
+    /// <param name="targets">The training targets.</param>
+    /// <param name="grouped">Whether the row data has query groups.</param>
+    internal void CheckCrossValidation(TOutput targets, bool grouped)
     {
         if (CrossValidationOptions is null) return;
         EnsureDefaultOptimizationMetric(targets);
-        TrialFolds.Check(CrossValidationOptions, IsTimeSeriesSearch, _optimizationMetric);
+        TrialFolds.Check(CrossValidationOptions, IsTimeSeriesSearch, _optimizationMetric, grouped);
     }
 
     private protected AutoMLTaskFamily TaskFamilyOf(TOutput targets)

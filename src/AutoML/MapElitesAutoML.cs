@@ -130,6 +130,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
                 ? EvolutionOptimizationDirection.Maximize
                 : EvolutionOptimizationDirection.Minimize;
             string dataHash = ComputeDataHash(
+                RowData,
                 inputs,
                 targets,
                 validationInputs,
@@ -342,6 +343,7 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
     }
 
     private static string ComputeDataHash(
+        TrainingRowData<T, TInput, TOutput>? rowData,
         TInput inputs,
         TOutput targets,
         TInput validationInputs,
@@ -361,11 +363,35 @@ public sealed class MapElitesAutoML<T, TInput, TOutput> :
             AppendVector(hash, "train-targets", trainY, cancellationToken);
             AppendMatrix(hash, "validation-inputs", validationX, cancellationToken);
             AppendVector(hash, "validation-targets", validationY, cancellationToken);
+            AppendRowData(hash, "row-data", rowData, cancellationToken);
             hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
             byte[] digest = hash.Hash
                 ?? throw new InvalidOperationException("The SHA-256 data hash was not finalized.");
             return ToHex(digest);
         }
+    }
+
+    /// <summary>Adds what is set, so that a search without row data keeps its hash.</summary>
+    private static void AppendRowData(
+        SHA256 hash,
+        string name,
+        TrainingRowData<T, TInput, TOutput>? data,
+        CancellationToken cancellationToken)
+    {
+        if (data is null) return;
+        if (data.SampleWeights is { } weights) AppendVector(hash, name + "-weights", weights, cancellationToken);
+        if (data.InitialScores is { } scores) AppendMatrix(hash, name + "-scores", scores, cancellationToken);
+        if (data.LabelLowerBounds is { } lower) AppendVector(hash, name + "-lower", lower, cancellationToken);
+        if (data.LabelUpperBounds is { } upper) AppendVector(hash, name + "-upper", upper, cancellationToken);
+        if (data.ValidationFeatures is Matrix<T> features) AppendMatrix(hash, name + "-features", features, cancellationToken);
+        if (data.ValidationLabels is Vector<T> labels) AppendVector(hash, name + "-labels", labels, cancellationToken);
+        if (data.QueryGroups is { } groups)
+        {
+            AppendHashComponent(hash, name + "-groups");
+            foreach (int group in groups) AppendHashComponent(hash, group.ToString(CultureInfo.InvariantCulture));
+        }
+
+        AppendRowData(hash, name + "-validation", data.ValidationRowData, cancellationToken);
     }
 
     private static void AppendMatrix(

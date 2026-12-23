@@ -1,4 +1,5 @@
 using AiDotNet.CrossValidators;
+using AiDotNet.Models.Inputs;
 
 namespace AiDotNet.AutoML;
 
@@ -16,18 +17,23 @@ internal sealed class UntransformedRows<T, TInput, TOutput>
     /// <param name="targets">Their targets.</param>
     /// <param name="rowsKept">Whether the transformed training rows are these rows, one for one.</param>
     /// <param name="prepare">Fits the transforms on a fold's training rows.</param>
+    /// <param name="rowData">The rows' weights and other per-row data, or null. Its validation set is untransformed too.</param>
     public UntransformedRows(
-        TInput features, TOutput targets, bool rowsKept, Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>> prepare)
+        TInput features, TOutput targets, bool rowsKept, Func<TInput, TOutput, PreparedFold<T, TInput, TOutput>> prepare,
+        TrainingRowData<T, TInput, TOutput>? rowData = null)
     {
         Features = features;
         Targets = targets;
         _rowsKept = rowsKept;
         _prepare = prepare;
+        RowData = rowData;
     }
 
     public TInput Features { get; }
 
     public TOutput Targets { get; }
+
+    public TrainingRowData<T, TInput, TOutput>? RowData { get; }
 
     // Trials can run in parallel, and data preparation is one shared object.
     public PreparedFold<T, TInput, TOutput> Prepare(TInput features, TOutput targets)

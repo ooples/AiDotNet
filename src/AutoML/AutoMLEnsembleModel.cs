@@ -55,7 +55,8 @@ namespace AiDotNet.AutoML;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Ensemble Methods in Machine Learning", "https://doi.org/10.1007/3-540-45014-9_1")]
-public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vector<T>>
+public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vector<T>>,
+    IRowDataModel<T, Matrix<T>, Vector<T>>, IDirectFitModel
 {
 
     [JsonProperty("Members")]
@@ -134,6 +135,40 @@ public sealed partial class AutoMLEnsembleModel<T> : ModelBase<T, Matrix<T>, Vec
             member.Train(input, expectedOutput);
         }
     }
+
+    /// <summary>Trains every member with sample weights or other per-row data.</summary>
+    /// <param name="x">The features, one row per sample.</param>
+    /// <param name="y">The targets.</param>
+    /// <param name="rowData">The extra data. Its per-row settings have one entry per row of <paramref name="x"/>.</param>
+    /// <exception cref="NotSupportedException">
+    /// A member cannot use a setting. A validation set and query groups only need one member that can use them.
+    /// </exception>
+    public void Train(Matrix<T> x, Vector<T> y, AiDotNet.Models.Inputs.TrainingRowData<T, Matrix<T>, Vector<T>> rowData)
+    {
+        if (rowData is null) throw new ArgumentNullException(nameof(rowData));
+        if (Members.Count == 0)
+        {
+            throw new InvalidOperationException("Ensemble has no members.");
+        }
+
+        bool shared = Members.Any(member => member is IRowDataModel<T, Matrix<T>, Vector<T>>);
+        var plans = Members
+            .Select(member => (Member: member,
+                Data: shared ? TrainingRows.ForSearchedModel(member, rowData, groupsDecideTheFolds: true) : rowData))
+            .ToList();
+
+        // Every member is checked first, so that a refusal leaves all of them as they were.
+        foreach (var (member, data) in plans)
+        {
+            if (data is not null) TrainingRows.RequireSupport(member, data);
+        }
+
+        foreach (var (member, data) in plans) TrainingRows.Train(member, x, y, data);
+    }
+
+    /// <summary>Gets whether every member fits completely in its own <c>Train</c>.</summary>
+    public bool FitsInTrain
+        => Members.Count > 0 && Members.All(member => member is IDirectFitModel { FitsInTrain: true });
 
     /// <inheritdoc />
     public override Vector<T> Predict(Matrix<T> input)

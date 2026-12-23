@@ -18,12 +18,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     // AutoML trains its trials without augmentation, so their folds go without it too.
-    private AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>? AutoMLFoldRows(TInput x, TOutput y)
+    private AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>? AutoMLFoldRows(
+        TInput x, TOutput y, TrainingRowData<T, TInput, TOutput>? rowData)
     {
         bool resamples = _dataPreparationPipeline is { Count: > 0 };
         if (UnfittedLoader is null && _preprocessingPipeline is null && _targetPipeline is null && !resamples) return null;
         return new AiDotNet.AutoML.UntransformedRows<T, TInput, TOutput>(
-            x, y, !resamples, (rows, targets) => PrepareFold(rows, targets, privilegedColumns: 0, forAutoML: true));
+            x, y, !resamples, (rows, targets) => PrepareFold(rows, targets, privilegedColumns: 0, forAutoML: true), rowData);
     }
 
     /// <summary>

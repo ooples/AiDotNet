@@ -98,7 +98,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TrainingRows.Validate(rowData, rows);
 
         var refused = new List<string>();
-        if (_model is null or IAutoMLModel<T, TInput, TOutput>) refused.Add("AutoML");
         if (_federatedLearningOptions is not null) refused.Add(nameof(ConfigureFederatedLearning));
         if (_distributedBackend is not null || _distributedConfiguration is not null) refused.Add("distributed training");
         if (_knowledgeDistillationOptions is not null || _configuredDistillationStrategy is not null)
@@ -106,8 +105,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_continualLearningEnabled) refused.Add(nameof(ConfigureContinualLearning));
         if (_dataPreparationPipeline is { Count: > 0 })
             refused.Add($"{nameof(ConfigureDataPreparation)}, which adds and removes rows");
-        if (_uncertaintyQuantificationOptions is { Enabled: true, Method: UncertaintyQuantificationMethod.DeepEnsemble })
-            refused.Add("deep ensembles");
         if (ActiveRobustnessConfiguration is { Options.EnableAdversarialTraining: true }) refused.Add("adversarial training");
         if (_imageDataLoader is not null) refused.Add("an image data loader");
         if (refused.Count > 0)
@@ -117,13 +114,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "fit. Remove one of the two.");
         }
 
-        if (_model is not { } model) return;
         if (_targetPipeline is not null
             && (rowData.InitialScores is not null || rowData.LabelLowerBounds is not null || rowData.LabelUpperBounds is not null))
         {
             throw new NotSupportedException(
                 $"InitialScores and label bounds are in the units of the targets, which {nameof(ConfigureTargetScaling)} " +
                 "changes. Remove the target scaling.");
+        }
+
+        // A search checks its candidates itself. The model it chooses comes back here before it is trained.
+        if (_model is not { } model || _model is IAutoMLModel<T, TInput, TOutput>)
+        {
+            if (_optimizer is null or IGradientBasedOptimizer<T, TInput, TOutput> or NormalOptimizer<T, TInput, TOutput>) return;
+            throw new NotSupportedException(
+                "Row data needs a model that trains itself, and the configured optimizer trains the model AutoML chooses. " +
+                "Remove the row data or the optimizer.");
         }
 
         if (TrainsInGroups(model))
@@ -275,12 +280,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Trains a network once per query group per epoch. Pairwise and listwise ranking losses need this: on pooled rows
     /// they get conflicting targets from different groups and the network collapses to a constant.
     /// </summary>
+    /// <param name="memberOptimizer">The optimizer of a deep ensemble's member, which must not share the main one.</param>
     /// <returns>Whether early stopping ended the training before <paramref name="epochs"/>.</returns>
     private bool TrainInGroups(
         NeuralNetworkBase<T> network, Tensor<T> x, Tensor<T> y, int[] queryGroups,
-        IOptimizer<T, TInput, TOutput> optimizer, int epochs, int startEpoch = 0)
+        IOptimizer<T, TInput, TOutput> optimizer, int epochs, int startEpoch = 0,
+        IOptimizer<T, TInput, TOutput>? memberOptimizer = null)
     {
-        if ((_optimizer ?? optimizer) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer)
+        if ((memberOptimizer ?? _optimizer ?? optimizer) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer)
         {
             InstallTrainingOptimizer(network, trainingOptimizer);
         }

@@ -47,6 +47,13 @@ public abstract class BuiltInSupervisedAutoMLModelBase<T, TInput, TOutput> : Sup
         return AutoMLTabularSearchSpaceRegistry.GetDefaultSearchSpace(modelType);
     }
 
+    /// <inheritdoc />
+    private protected override void PrepareDefaults(TInput inputs, TOutput targets)
+    {
+        base.PrepareDefaults(inputs, targets);
+        EnsureDefaultCandidateModels(inputs, targets);
+    }
+
     /// <summary>
     /// Applies built-in default candidate models when the user has not configured candidates explicitly.
     /// </summary>

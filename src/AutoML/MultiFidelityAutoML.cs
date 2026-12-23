@@ -560,7 +560,10 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             (indices[i], indices[j]) = (indices[j], indices[i]);
         }
 
-        return indices;
+        // Part of a query group is a different ranking task, so a subset takes the groups one after the other.
+        return RowData?.QueryGroups is { } groups
+            ? indices.GroupBy(row => groups[row]).SelectMany(group => group.OrderBy(row => row)).ToArray()
+            : indices;
     }
 
     private (TInput Inputs, TOutput Targets, (int[] Rows, int Of)? Selected) CreateRungTrainingSubset(
