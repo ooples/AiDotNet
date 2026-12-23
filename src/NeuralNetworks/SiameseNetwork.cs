@@ -211,7 +211,7 @@ public partial class SiameseNetwork<T> : DeclaredModelLayoutBase<T>, IAuxiliaryL
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
     }
 
-    private static NeuralNetworkArchitecture<T> CreateEmbeddingArchitecture(
+    private NeuralNetworkArchitecture<T> CreateEmbeddingArchitecture(
         NeuralNetworkArchitecture<T> architecture,
         int embeddingSize)
     {
@@ -231,7 +231,7 @@ public partial class SiameseNetwork<T> : DeclaredModelLayoutBase<T>, IAuxiliaryL
             imageEmbeddingDim: architecture.ImageEmbeddingDim,
             textEmbeddingDim: architecture.TextEmbeddingDim,
             inputFrames: architecture.InputFrames);
-        embeddingArchitecture.RandomSeed = architecture.RandomSeed;
+        embeddingArchitecture.RandomSeed = UsedSeed ?? architecture.RandomSeed;
         return embeddingArchitecture;
     }
 

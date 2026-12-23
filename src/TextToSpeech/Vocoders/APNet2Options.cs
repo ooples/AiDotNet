@@ -34,6 +34,7 @@ public class APNet2Options : AmplitudePhaseVocoderOptions
         ResolutionWindowSizes = (int[])other.ResolutionWindowSizes.Clone();
         ResolutionDiscriminatorChannels = other.ResolutionDiscriminatorChannels;
         ResolutionFeatureMatchingWeight = other.ResolutionFeatureMatchingWeight;
+        ResolutionAdversarialWeight = other.ResolutionAdversarialWeight;
         FeatureMatchingWeight = other.FeatureMatchingWeight;
     }
 
@@ -73,6 +74,9 @@ public class APNet2Options : AmplitudePhaseVocoderOptions
 
     /// <summary>Gets or sets the weight of the MRD's feature-matching terms relative to the MPD's (0.1).</summary>
     public double ResolutionFeatureMatchingWeight { get; set; } = 0.1;
+
+    /// <summary>Gets or sets the weight of the MRD's hinge terms relative to the MPD's (0.1, the official code's).</summary>
+    public double ResolutionAdversarialWeight { get; set; } = 0.1;
 
     /// <summary>Gets or sets the feature-matching weight (1).</summary>
     public double FeatureMatchingWeight { get; set; } = 1;

@@ -47,7 +47,7 @@ public class SimulatedAnnealingOptions<T, TInput, TOutput> : OptimizationAlgorit
     public SimulatedAnnealingOptions()
     {
         // SA typically needs more iterations than the base default of 100
-        MaxIterations = 10000;
+        DefaultMaxIterations = 10000;
     }
 
     /// <summary>

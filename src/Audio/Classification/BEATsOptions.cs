@@ -70,8 +70,10 @@ public class BEATsOptions : ModelOptions
     public BEATsOptions(BEATsOptions other)
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
+        Seed = other.Seed;
         SampleRate = other.SampleRate;
-        FftSize = other.FftSize;
+#pragma warning disable CS0618 // Copied for callers that still set it.
+#pragma warning restore CS0618
         HopLength = other.HopLength;
         NumMels = other.NumMels;
         FMin = other.FMin;
@@ -79,15 +81,14 @@ public class BEATsOptions : ModelOptions
         PatchSize = other.PatchSize;
         PatchStride = other.PatchStride;
         EmbeddingDim = other.EmbeddingDim;
+        PatchEmbeddingDim = other.PatchEmbeddingDim;
         NumEncoderLayers = other.NumEncoderLayers;
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardDim = other.FeedForwardDim;
         DropoutRate = other.DropoutRate;
         AttentionDropoutRate = other.AttentionDropoutRate;
-        MaskProbability = other.MaskProbability;
-        MinMaskSpanLength = other.MinMaskSpanLength;
-        TokenizerIterations = other.TokenizerIterations;
-        CodebookSize = other.CodebookSize;
+        LayerDropRate = other.LayerDropRate;
+        LayerGradientDecay = other.LayerGradientDecay;
         Threshold = other.Threshold;
         WindowSize = other.WindowSize;
         WindowOverlap = other.WindowOverlap;
@@ -95,7 +96,6 @@ public class BEATsOptions : ModelOptions
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         LearningRate = other.LearningRate;
-        WarmUpSteps = other.WarmUpSteps;
         LabelSmoothing = other.LabelSmoothing;
     }
 
@@ -110,17 +110,6 @@ public class BEATsOptions : ModelOptions
     /// 16000 Hz is standard for speech and general audio classification tasks.</para>
     /// </remarks>
     public int SampleRate { get; set; } = 16000;
-
-    /// <summary>
-    /// Gets or sets the FFT window size for spectrogram computation.
-    /// </summary>
-    /// <remarks>
-    /// <para>BEATs uses a 25ms window at 16 kHz, which is 400 samples. This provides good
-    /// frequency resolution while maintaining sufficient temporal detail.</para>
-    /// <para><b>For Beginners:</b> FFT size controls the trade-off between frequency and time resolution.
-    /// Larger values give better frequency detail but coarser time detail.</para>
-    /// </remarks>
-    public int FftSize { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the hop length between consecutive FFT frames.
@@ -149,10 +138,9 @@ public class BEATsOptions : ModelOptions
     /// Gets or sets the minimum frequency for the mel filterbank in Hz.
     /// </summary>
     /// <remarks>
-    /// <para>Setting to 0 Hz ensures the model captures the full frequency range, including
-    /// low-frequency environmental sounds like traffic rumble and bass instruments.</para>
+    /// <para>Kaldi's filterbanks, which BEATs was trained on, start at 20 Hz.</para>
     /// </remarks>
-    public int FMin { get; set; } = 0;
+    public int FMin { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the maximum frequency for the mel filterbank in Hz.
@@ -177,6 +165,7 @@ public class BEATsOptions : ModelOptions
     /// <para><b>For Beginners:</b> The spectrogram is divided into small tiles (patches).
     /// Each patch captures a small region of time and frequency, like pixels in an image.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(16, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
     public int PatchSize { get; set; } = 16;
 
     /// <summary>
@@ -201,7 +190,14 @@ public class BEATsOptions : ModelOptions
     /// <para><b>For Beginners:</b> Each audio patch is represented as a vector of this many numbers.
     /// Larger values can capture more detail but need more computation and data to train.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(768, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
     public int EmbeddingDim { get; set; } = 768;
+
+    /// <summary>
+    /// Gets or sets the number of features of a patch before it becomes a token of <see cref="EmbeddingDim"/> features.
+    /// </summary>
+    [AiDotNet.Attributes.PaperDefault(512, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
+    public int PatchEmbeddingDim { get; set; } = 512;
 
     /// <summary>
     /// Gets or sets the number of Transformer encoder layers.
@@ -214,6 +210,7 @@ public class BEATsOptions : ModelOptions
     /// Early layers learn simple patterns (pitch, loudness), while later layers learn
     /// complex concepts (speech vs. music, types of instruments).</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
     public int NumEncoderLayers { get; set; } = 12;
 
     /// <summary>
@@ -227,6 +224,7 @@ public class BEATsOptions : ModelOptions
     /// audio from different perspectives simultaneously, similar to having multiple
     /// listeners each focusing on different aspects of a sound.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(12, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
     public int NumAttentionHeads { get; set; } = 12;
 
     /// <summary>
@@ -239,6 +237,7 @@ public class BEATsOptions : ModelOptions
     /// <para><b>For Beginners:</b> After the attention mechanism combines information,
     /// this larger network processes the combined information to extract useful features.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(3072, Source = "The released BEATs_iter3+ configuration (microsoft/unilm).")]
     public int FeedForwardDim { get; set; } = 3072;
 
     /// <summary>
@@ -262,60 +261,23 @@ public class BEATsOptions : ModelOptions
     /// </remarks>
     public double AttentionDropoutRate { get; set; } = 0.1;
 
+    /// <summary>
+    /// Gets or sets how often training skips a transformer block.
+    /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("A few steps of a two-block network rarely skip a block. BEATsPaperTests.LayerDrop_SkipsBlocks checks it.")]
+    public double LayerDropRate { get; set; } = 0.05;
+
+    /// <summary>
+    /// Gets or sets what every transformer block passes on of the gradient, so that early blocks change less than late ones.
+    /// </summary>
+    /// <remarks>
+    /// <para>The authors fine-tune their pre-trained models with 0.6. Training from random weights needs 1.</para>
+    /// </remarks>
+    public double LayerGradientDecay { get; set; } = 1.0;
+
     #endregion
 
     #region Pre-Training (Masked Prediction)
-
-    /// <summary>
-    /// Gets or sets the mask probability for masked patch prediction pre-training.
-    /// </summary>
-    /// <remarks>
-    /// <para>During pre-training, this fraction of patches is randomly masked.
-    /// BEATs uses 0.75 (75%) masking, which is higher than typical NLP models (15%)
-    /// because audio spectrograms have high spatial redundancy.</para>
-    /// <para><b>For Beginners:</b> During training, the model hides 75% of the audio patches
-    /// and tries to predict what was hidden. This forces the model to learn meaningful
-    /// audio representations, similar to a fill-in-the-blank exercise.</para>
-    /// </remarks>
-    public double MaskProbability { get; set; } = 0.75;
-
-    /// <summary>
-    /// Gets or sets the minimum span length for contiguous masking.
-    /// </summary>
-    /// <remarks>
-    /// <para>Instead of masking individual patches randomly, BEATs masks contiguous spans
-    /// of patches. This prevents the model from trivially interpolating from neighbors.</para>
-    /// </remarks>
-    public int MinMaskSpanLength { get; set; } = 2;
-
-    /// <summary>
-    /// Gets or sets the number of acoustic tokenizer iterations.
-    /// </summary>
-    /// <remarks>
-    /// <para>BEATs uses iterative self-distillation between the audio model and the acoustic
-    /// tokenizer. BEATs_iter3 uses 3 iterations, where each iteration produces better
-    /// discrete labels for pre-training the next version of the audio model.</para>
-    /// <para><b>For Beginners:</b> The model improves itself in cycles. In each cycle:
-    /// <list type="number">
-    /// <item>The current model creates labels for audio patches (tokenizer)</item>
-    /// <item>A new model is trained to predict those labels (audio SSL)</item>
-    /// <item>The improved model creates better labels for the next cycle</item>
-    /// </list>
-    /// Three iterations (iter3) gives the best results.</para>
-    /// </remarks>
-    public int TokenizerIterations { get; set; } = 3;
-
-    /// <summary>
-    /// Gets or sets the codebook size for the acoustic tokenizer.
-    /// </summary>
-    /// <remarks>
-    /// <para>The acoustic tokenizer maps each audio patch to one of K discrete codes.
-    /// BEATs uses 8192 codes, providing a rich vocabulary for describing audio patterns.</para>
-    /// <para><b>For Beginners:</b> Think of this as the size of the "audio vocabulary."
-    /// Each audio patch is assigned one of 8192 possible labels, like categorizing sounds
-    /// into 8192 different types.</para>
-    /// </remarks>
-    public int CodebookSize { get; set; } = 8192;
 
     #endregion
 
@@ -394,22 +356,12 @@ public class BEATsOptions : ModelOptions
     public double LearningRate { get; set; } = 5e-4;
 
     /// <summary>
-    /// Gets or sets the number of warm-up steps for learning rate scheduling.
+    /// Gets or sets how far labels move from 0 and 1 toward one half in training.
     /// </summary>
     /// <remarks>
-    /// <para>During warm-up, the learning rate linearly increases from 0 to the peak rate.
-    /// BEATs uses 32000 warm-up steps to stabilize early training.</para>
+    /// <para>The authors do not smooth their labels.</para>
     /// </remarks>
-    public int WarmUpSteps { get; set; } = 32000;
-
-    /// <summary>
-    /// Gets or sets the label smoothing factor for classification.
-    /// </summary>
-    /// <remarks>
-    /// <para>Label smoothing prevents the model from becoming overconfident by
-    /// softening the target distribution. BEATs uses 0.1 label smoothing for fine-tuning.</para>
-    /// </remarks>
-    public double LabelSmoothing { get; set; } = 0.1;
+    public double LabelSmoothing { get; set; } = 0.0;
 
     #endregion
 }
